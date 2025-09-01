@@ -1,0 +1,305 @@
+
+blinky.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .text:
+
+80000000 <_start>:
+80000000:	2081                	jal	80000040 <main>
+
+80000002 <delay>:
+80000002:	1101                	addi	sp,sp,-32
+80000004:	ce22                	sw	s0,28(sp)
+80000006:	1000                	addi	s0,sp,32
+80000008:	fea42623          	sw	a0,-20(s0)
+8000000c:	a011                	j	80000010 <delay+0xe>
+8000000e:	0001                	nop
+80000010:	fec42783          	lw	a5,-20(s0)
+80000014:	fff78713          	addi	a4,a5,-1
+80000018:	fee42623          	sw	a4,-20(s0)
+8000001c:	fbed                	bnez	a5,8000000e <delay+0xc>
+8000001e:	0001                	nop
+80000020:	0001                	nop
+80000022:	4472                	lw	s0,28(sp)
+80000024:	6105                	addi	sp,sp,32
+80000026:	8082                	ret
+
+80000028 <set_a0>:
+80000028:	1101                	addi	sp,sp,-32
+8000002a:	ce22                	sw	s0,28(sp)
+8000002c:	1000                	addi	s0,sp,32
+8000002e:	fea42623          	sw	a0,-20(s0)
+80000032:	fec42783          	lw	a5,-20(s0)
+80000036:	853e                	mv	a0,a5
+80000038:	0001                	nop
+8000003a:	4472                	lw	s0,28(sp)
+8000003c:	6105                	addi	sp,sp,32
+8000003e:	8082                	ret
+
+80000040 <main>:
+80000040:	1101                	addi	sp,sp,-32
+80000042:	ce06                	sw	ra,28(sp)
+80000044:	cc22                	sw	s0,24(sp)
+80000046:	1000                	addi	s0,sp,32
+80000048:	557d                	li	a0,-1
+8000004a:	3ff9                	jal	80000028 <set_a0>
+8000004c:	000f47b7          	lui	a5,0xf4
+80000050:	24078793          	addi	a5,a5,576 # f4240 <_start-0x7ff0bdc0>
+80000054:	fef42623          	sw	a5,-20(s0)
+80000058:	0001                	nop
+8000005a:	fec42783          	lw	a5,-20(s0)
+8000005e:	fff78713          	addi	a4,a5,-1
+80000062:	fee42623          	sw	a4,-20(s0)
+80000066:	fbf5                	bnez	a5,8000005a <main+0x1a>
+80000068:	0f0f17b7          	lui	a5,0xf0f1
+8000006c:	f0f78513          	addi	a0,a5,-241 # f0f0f0f <_start-0x70f0f0f1>
+80000070:	3f65                	jal	80000028 <set_a0>
+80000072:	000f47b7          	lui	a5,0xf4
+80000076:	24078793          	addi	a5,a5,576 # f4240 <_start-0x7ff0bdc0>
+8000007a:	fef42623          	sw	a5,-20(s0)
+8000007e:	0001                	nop
+80000080:	fec42783          	lw	a5,-20(s0)
+80000084:	fff78713          	addi	a4,a5,-1
+80000088:	fee42623          	sw	a4,-20(s0)
+8000008c:	fbf5                	bnez	a5,80000080 <main+0x40>
+8000008e:	fe0405a3          	sb	zero,-21(s0)
+80000092:	a831                	j	800000ae <main+0x6e>
+80000094:	feb44783          	lbu	a5,-21(s0)
+80000098:	853e                	mv	a0,a5
+8000009a:	22fd                	jal	80000288 <gpioSelectGPIO>
+8000009c:	feb44783          	lbu	a5,-21(s0)
+800000a0:	853e                	mv	a0,a5
+800000a2:	2895                	jal	80000116 <gpioSetOutput>
+800000a4:	feb44783          	lbu	a5,-21(s0)
+800000a8:	0785                	addi	a5,a5,1
+800000aa:	fef405a3          	sb	a5,-21(s0)
+800000ae:	feb44703          	lbu	a4,-21(s0)
+800000b2:	478d                	li	a5,3
+800000b4:	fee7f0e3          	bgeu	a5,a4,80000094 <main+0x54>
+800000b8:	fe040523          	sb	zero,-22(s0)
+800000bc:	a819                	j	800000d2 <main+0x92>
+800000be:	fea44783          	lbu	a5,-22(s0)
+800000c2:	4585                	li	a1,1
+800000c4:	853e                	mv	a0,a5
+800000c6:	20c1                	jal	80000186 <gpioWritePin>
+800000c8:	fea44783          	lbu	a5,-22(s0)
+800000cc:	0785                	addi	a5,a5,1
+800000ce:	fef40523          	sb	a5,-22(s0)
+800000d2:	fea44703          	lbu	a4,-22(s0)
+800000d6:	478d                	li	a5,3
+800000d8:	fee7f3e3          	bgeu	a5,a4,800000be <main+0x7e>
+800000dc:	0007a7b7          	lui	a5,0x7a
+800000e0:	12078513          	addi	a0,a5,288 # 7a120 <_start-0x7ff85ee0>
+800000e4:	3f39                	jal	80000002 <delay>
+800000e6:	fe0404a3          	sb	zero,-23(s0)
+800000ea:	a819                	j	80000100 <main+0xc0>
+800000ec:	fe944783          	lbu	a5,-23(s0)
+800000f0:	4581                	li	a1,0
+800000f2:	853e                	mv	a0,a5
+800000f4:	2849                	jal	80000186 <gpioWritePin>
+800000f6:	fe944783          	lbu	a5,-23(s0)
+800000fa:	0785                	addi	a5,a5,1
+800000fc:	fef404a3          	sb	a5,-23(s0)
+80000100:	fe944703          	lbu	a4,-23(s0)
+80000104:	478d                	li	a5,3
+80000106:	fee7f3e3          	bgeu	a5,a4,800000ec <main+0xac>
+8000010a:	0007a7b7          	lui	a5,0x7a
+8000010e:	12078513          	addi	a0,a5,288 # 7a120 <_start-0x7ff85ee0>
+80000112:	3dc5                	jal	80000002 <delay>
+80000114:	b755                	j	800000b8 <main+0x78>
+
+80000116 <gpioSetOutput>:
+80000116:	1101                	addi	sp,sp,-32
+80000118:	ce22                	sw	s0,28(sp)
+8000011a:	1000                	addi	s0,sp,32
+8000011c:	87aa                	mv	a5,a0
+8000011e:	fef407a3          	sb	a5,-17(s0)
+80000122:	200007b7          	lui	a5,0x20000
+80000126:	10878793          	addi	a5,a5,264 # 20000108 <_start-0x5ffffef8>
+8000012a:	4398                	lw	a4,0(a5)
+8000012c:	fef44783          	lbu	a5,-17(s0)
+80000130:	4685                	li	a3,1
+80000132:	00f697b3          	sll	a5,a3,a5
+80000136:	fff7c793          	not	a5,a5
+8000013a:	86be                	mv	a3,a5
+8000013c:	200007b7          	lui	a5,0x20000
+80000140:	10878793          	addi	a5,a5,264 # 20000108 <_start-0x5ffffef8>
+80000144:	8f75                	and	a4,a4,a3
+80000146:	c398                	sw	a4,0(a5)
+80000148:	0001                	nop
+8000014a:	4472                	lw	s0,28(sp)
+8000014c:	6105                	addi	sp,sp,32
+8000014e:	8082                	ret
+
+80000150 <gpioSetInput>:
+80000150:	1101                	addi	sp,sp,-32
+80000152:	ce22                	sw	s0,28(sp)
+80000154:	1000                	addi	s0,sp,32
+80000156:	87aa                	mv	a5,a0
+80000158:	fef407a3          	sb	a5,-17(s0)
+8000015c:	200007b7          	lui	a5,0x20000
+80000160:	10878793          	addi	a5,a5,264 # 20000108 <_start-0x5ffffef8>
+80000164:	4398                	lw	a4,0(a5)
+80000166:	fef44783          	lbu	a5,-17(s0)
+8000016a:	4685                	li	a3,1
+8000016c:	00f697b3          	sll	a5,a3,a5
+80000170:	86be                	mv	a3,a5
+80000172:	200007b7          	lui	a5,0x20000
+80000176:	10878793          	addi	a5,a5,264 # 20000108 <_start-0x5ffffef8>
+8000017a:	8f55                	or	a4,a4,a3
+8000017c:	c398                	sw	a4,0(a5)
+8000017e:	0001                	nop
+80000180:	4472                	lw	s0,28(sp)
+80000182:	6105                	addi	sp,sp,32
+80000184:	8082                	ret
+
+80000186 <gpioWritePin>:
+80000186:	1101                	addi	sp,sp,-32
+80000188:	ce22                	sw	s0,28(sp)
+8000018a:	1000                	addi	s0,sp,32
+8000018c:	87aa                	mv	a5,a0
+8000018e:	872e                	mv	a4,a1
+80000190:	fef407a3          	sb	a5,-17(s0)
+80000194:	87ba                	mv	a5,a4
+80000196:	fef40723          	sb	a5,-18(s0)
+8000019a:	fee44783          	lbu	a5,-18(s0)
+8000019e:	c39d                	beqz	a5,800001c4 <gpioWritePin+0x3e>
+800001a0:	200007b7          	lui	a5,0x20000
+800001a4:	10478793          	addi	a5,a5,260 # 20000104 <_start-0x5ffffefc>
+800001a8:	4398                	lw	a4,0(a5)
+800001aa:	fef44783          	lbu	a5,-17(s0)
+800001ae:	4685                	li	a3,1
+800001b0:	00f697b3          	sll	a5,a3,a5
+800001b4:	86be                	mv	a3,a5
+800001b6:	200007b7          	lui	a5,0x20000
+800001ba:	10478793          	addi	a5,a5,260 # 20000104 <_start-0x5ffffefc>
+800001be:	8f55                	or	a4,a4,a3
+800001c0:	c398                	sw	a4,0(a5)
+800001c2:	a025                	j	800001ea <gpioWritePin+0x64>
+800001c4:	200007b7          	lui	a5,0x20000
+800001c8:	10478793          	addi	a5,a5,260 # 20000104 <_start-0x5ffffefc>
+800001cc:	4398                	lw	a4,0(a5)
+800001ce:	fef44783          	lbu	a5,-17(s0)
+800001d2:	4685                	li	a3,1
+800001d4:	00f697b3          	sll	a5,a3,a5
+800001d8:	fff7c793          	not	a5,a5
+800001dc:	86be                	mv	a3,a5
+800001de:	200007b7          	lui	a5,0x20000
+800001e2:	10478793          	addi	a5,a5,260 # 20000104 <_start-0x5ffffefc>
+800001e6:	8f75                	and	a4,a4,a3
+800001e8:	c398                	sw	a4,0(a5)
+800001ea:	0001                	nop
+800001ec:	4472                	lw	s0,28(sp)
+800001ee:	6105                	addi	sp,sp,32
+800001f0:	8082                	ret
+
+800001f2 <gpioReadPin>:
+800001f2:	1101                	addi	sp,sp,-32
+800001f4:	ce22                	sw	s0,28(sp)
+800001f6:	1000                	addi	s0,sp,32
+800001f8:	87aa                	mv	a5,a0
+800001fa:	fef407a3          	sb	a5,-17(s0)
+800001fe:	200007b7          	lui	a5,0x20000
+80000202:	10078793          	addi	a5,a5,256 # 20000100 <_start-0x5fffff00>
+80000206:	4398                	lw	a4,0(a5)
+80000208:	fef44783          	lbu	a5,-17(s0)
+8000020c:	00f757b3          	srl	a5,a4,a5
+80000210:	0ff7f793          	zext.b	a5,a5
+80000214:	8b85                	andi	a5,a5,1
+80000216:	0ff7f793          	zext.b	a5,a5
+8000021a:	853e                	mv	a0,a5
+8000021c:	4472                	lw	s0,28(sp)
+8000021e:	6105                	addi	sp,sp,32
+80000220:	8082                	ret
+
+80000222 <gpioEnableInterrupt>:
+80000222:	1101                	addi	sp,sp,-32
+80000224:	ce22                	sw	s0,28(sp)
+80000226:	1000                	addi	s0,sp,32
+80000228:	87aa                	mv	a5,a0
+8000022a:	fef407a3          	sb	a5,-17(s0)
+8000022e:	200007b7          	lui	a5,0x20000
+80000232:	11078793          	addi	a5,a5,272 # 20000110 <_start-0x5ffffef0>
+80000236:	4398                	lw	a4,0(a5)
+80000238:	fef44783          	lbu	a5,-17(s0)
+8000023c:	4685                	li	a3,1
+8000023e:	00f697b3          	sll	a5,a3,a5
+80000242:	86be                	mv	a3,a5
+80000244:	200007b7          	lui	a5,0x20000
+80000248:	11078793          	addi	a5,a5,272 # 20000110 <_start-0x5ffffef0>
+8000024c:	8f55                	or	a4,a4,a3
+8000024e:	c398                	sw	a4,0(a5)
+80000250:	0001                	nop
+80000252:	4472                	lw	s0,28(sp)
+80000254:	6105                	addi	sp,sp,32
+80000256:	8082                	ret
+
+80000258 <gpioIsInterruptSet>:
+80000258:	1101                	addi	sp,sp,-32
+8000025a:	ce22                	sw	s0,28(sp)
+8000025c:	1000                	addi	s0,sp,32
+8000025e:	87aa                	mv	a5,a0
+80000260:	fef407a3          	sb	a5,-17(s0)
+80000264:	200007b7          	lui	a5,0x20000
+80000268:	11478793          	addi	a5,a5,276 # 20000114 <_start-0x5ffffeec>
+8000026c:	4398                	lw	a4,0(a5)
+8000026e:	fef44783          	lbu	a5,-17(s0)
+80000272:	00f757b3          	srl	a5,a4,a5
+80000276:	0ff7f793          	zext.b	a5,a5
+8000027a:	8b85                	andi	a5,a5,1
+8000027c:	0ff7f793          	zext.b	a5,a5
+80000280:	853e                	mv	a0,a5
+80000282:	4472                	lw	s0,28(sp)
+80000284:	6105                	addi	sp,sp,32
+80000286:	8082                	ret
+
+80000288 <gpioSelectGPIO>:
+80000288:	1101                	addi	sp,sp,-32
+8000028a:	ce22                	sw	s0,28(sp)
+8000028c:	1000                	addi	s0,sp,32
+8000028e:	87aa                	mv	a5,a0
+80000290:	fef407a3          	sb	a5,-17(s0)
+80000294:	fef44703          	lbu	a4,-17(s0)
+80000298:	47b9                	li	a5,14
+8000029a:	02e7e563          	bltu	a5,a4,800002c4 <gpioSelectGPIO+0x3c>
+8000029e:	200007b7          	lui	a5,0x20000
+800002a2:	10c78793          	addi	a5,a5,268 # 2000010c <_start-0x5ffffef4>
+800002a6:	4398                	lw	a4,0(a5)
+800002a8:	fef44783          	lbu	a5,-17(s0)
+800002ac:	4685                	li	a3,1
+800002ae:	00f697b3          	sll	a5,a3,a5
+800002b2:	fff7c793          	not	a5,a5
+800002b6:	86be                	mv	a3,a5
+800002b8:	200007b7          	lui	a5,0x20000
+800002bc:	10c78793          	addi	a5,a5,268 # 2000010c <_start-0x5ffffef4>
+800002c0:	8f75                	and	a4,a4,a3
+800002c2:	c398                	sw	a4,0(a5)
+800002c4:	0001                	nop
+800002c6:	4472                	lw	s0,28(sp)
+800002c8:	6105                	addi	sp,sp,32
+800002ca:	8082                	ret
+
+800002cc <gpioSelectNON_GPIO>:
+800002cc:	1101                	addi	sp,sp,-32
+800002ce:	ce22                	sw	s0,28(sp)
+800002d0:	1000                	addi	s0,sp,32
+800002d2:	87aa                	mv	a5,a0
+800002d4:	fef407a3          	sb	a5,-17(s0)
+800002d8:	fef44703          	lbu	a4,-17(s0)
+800002dc:	47b9                	li	a5,14
+800002de:	02e7e363          	bltu	a5,a4,80000304 <gpioSelectNON_GPIO+0x38>
+800002e2:	200007b7          	lui	a5,0x20000
+800002e6:	10c78793          	addi	a5,a5,268 # 2000010c <_start-0x5ffffef4>
+800002ea:	4398                	lw	a4,0(a5)
+800002ec:	fef44783          	lbu	a5,-17(s0)
+800002f0:	4685                	li	a3,1
+800002f2:	00f697b3          	sll	a5,a3,a5
+800002f6:	86be                	mv	a3,a5
+800002f8:	200007b7          	lui	a5,0x20000
+800002fc:	10c78793          	addi	a5,a5,268 # 2000010c <_start-0x5ffffef4>
+80000300:	8f55                	or	a4,a4,a3
+80000302:	c398                	sw	a4,0(a5)
+80000304:	0001                	nop
+80000306:	4472                	lw	s0,28(sp)
+80000308:	6105                	addi	sp,sp,32
+8000030a:	8082                	ret

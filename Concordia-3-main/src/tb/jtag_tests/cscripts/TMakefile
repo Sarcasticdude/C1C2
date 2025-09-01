@@ -1,0 +1,37 @@
+# Toolchain
+CC = riscv32-unknown-elf-gcc
+OBJDUMP = riscv32-unknown-elf-objdump
+NM = riscv32-unknown-elf-nm
+
+# Flags
+CFLAGS = -O0 -Wall -g
+LDFLAGS = -lc -lgcc
+
+# Optional linker script: uncomment if needed
+# LDFLAGS += -T linker.ld
+
+# Variables passed from the command line
+PERIPHERAL ?= "UNKNOWN"
+TEST ?= "UNKNOWN"
+
+# Files
+TARGET = test
+SRC = test.c
+OBJ = test.o
+
+all: $(TARGET).elf
+
+$(TARGET).elf: $(OBJ)
+	$(CC) $(OBJ) -o $@ $(LDFLAGS)
+
+$(OBJ): $(SRC)
+	$(CC) $(CFLAGS) -DPERIPHERAL=\"$(PERIPHERAL)\" -DTEST=\"$(TEST)\" -c $(SRC) -o $(OBJ)
+
+dump:
+	$(OBJDUMP) -d $(TARGET).elf
+
+symbols:
+	$(NM) $(TARGET).elf | grep strcmp || echo "strcmp not found"
+
+clean:
+	rm -f *.o *.elf

@@ -1,0 +1,108 @@
+
+firmware.elf:     file format elf32-littleriscv
+
+
+Disassembly of section .text:
+
+80000000 <start>:
+80000000:	00000297          	auipc	t0,0x0
+80000004:	04828293          	addi	t0,t0,72 # 80000048 <save_context>
+80000008:	305293f3          	csrrw	t2,mtvec,t0
+8000000c:	200012b7          	lui	t0,0x20001
+80000010:	c0028293          	addi	t0,t0,-1024 # 20000c00 <start-0x5ffff400>
+80000014:	05000313          	li	t1,80
+80000018:	0062a023          	sw	t1,0(t0)
+8000001c:	0002a223          	sw	zero,4(t0)
+80000020:	6285                	lui	t0,0x1
+80000022:	88028293          	addi	t0,t0,-1920 # 880 <start-0x7ffff780>
+80000026:	304293f3          	csrrw	t2,mie,t0
+8000002a:	42a1                	li	t0,8
+8000002c:	3002a3f3          	csrrs	t2,mstatus,t0
+
+80000030 <main>:
+80000030:	4281                	li	t0,0
+80000032:	80040337          	lui	t1,0x80040
+80000036:	00032503          	lw	a0,0(t1) # 80040000 <save_context+0x3ffb8>
+8000003a:	55fd                	li	a1,-1
+8000003c:	00b32023          	sw	a1,0(t1)
+80000040:	1371                	addi	t1,t1,-4
+80000042:	0002a503          	lw	a0,0(t0)
+
+80000046 <exit>:
+80000046:	a001                	j	80000046 <exit>
+
+80000048 <save_context>:
+80000048:	34011073          	csrw	mscratch,sp
+8000004c:	80042137          	lui	sp,0x80042
+80000050:	f8410113          	addi	sp,sp,-124 # 80041f84 <save_context+0x41f3c>
+80000054:	c20a                	sw	sp,4(sp)
+80000056:	c006                	sw	ra,0(sp)
+80000058:	c40e                	sw	gp,8(sp)
+8000005a:	c612                	sw	tp,12(sp)
+8000005c:	c816                	sw	t0,16(sp)
+8000005e:	ca1a                	sw	t1,20(sp)
+80000060:	cc1e                	sw	t2,24(sp)
+80000062:	ce22                	sw	s0,28(sp)
+80000064:	d026                	sw	s1,32(sp)
+80000066:	d22a                	sw	a0,36(sp)
+80000068:	d42e                	sw	a1,40(sp)
+8000006a:	d632                	sw	a2,44(sp)
+8000006c:	d836                	sw	a3,48(sp)
+8000006e:	da3a                	sw	a4,52(sp)
+80000070:	dc3e                	sw	a5,56(sp)
+80000072:	de42                	sw	a6,60(sp)
+80000074:	c0c6                	sw	a7,64(sp)
+80000076:	c2ca                	sw	s2,68(sp)
+80000078:	c4ce                	sw	s3,72(sp)
+8000007a:	c6d2                	sw	s4,76(sp)
+8000007c:	c8d6                	sw	s5,80(sp)
+8000007e:	cada                	sw	s6,84(sp)
+80000080:	ccde                	sw	s7,88(sp)
+80000082:	cee2                	sw	s8,92(sp)
+80000084:	d0e6                	sw	s9,96(sp)
+80000086:	d2ea                	sw	s10,100(sp)
+80000088:	d4ee                	sw	s11,104(sp)
+8000008a:	d6f2                	sw	t3,108(sp)
+8000008c:	d8f6                	sw	t4,112(sp)
+8000008e:	dafa                	sw	t5,116(sp)
+80000090:	dcfe                	sw	t6,120(sp)
+80000092:	200012b7          	lui	t0,0x20001
+80000096:	c0028293          	addi	t0,t0,-1024 # 20000c00 <start-0x5ffff400>
+8000009a:	0002a303          	lw	t1,0(t0)
+8000009e:	40030313          	addi	t1,t1,1024
+800000a2:	0062a023          	sw	t1,0(t0)
+800000a6:	0002a223          	sw	zero,4(t0)
+800000aa:	4082                	lw	ra,0(sp)
+800000ac:	4112                	lw	sp,4(sp)
+800000ae:	41a2                	lw	gp,8(sp)
+800000b0:	4232                	lw	tp,12(sp)
+800000b2:	42c2                	lw	t0,16(sp)
+800000b4:	4352                	lw	t1,20(sp)
+800000b6:	43e2                	lw	t2,24(sp)
+800000b8:	4472                	lw	s0,28(sp)
+800000ba:	5482                	lw	s1,32(sp)
+800000bc:	5512                	lw	a0,36(sp)
+800000be:	55a2                	lw	a1,40(sp)
+800000c0:	5632                	lw	a2,44(sp)
+800000c2:	56c2                	lw	a3,48(sp)
+800000c4:	5752                	lw	a4,52(sp)
+800000c6:	57e2                	lw	a5,56(sp)
+800000c8:	5872                	lw	a6,60(sp)
+800000ca:	4886                	lw	a7,64(sp)
+800000cc:	4916                	lw	s2,68(sp)
+800000ce:	49a6                	lw	s3,72(sp)
+800000d0:	4a36                	lw	s4,76(sp)
+800000d2:	4ac6                	lw	s5,80(sp)
+800000d4:	4b56                	lw	s6,84(sp)
+800000d6:	4be6                	lw	s7,88(sp)
+800000d8:	4c76                	lw	s8,92(sp)
+800000da:	5c86                	lw	s9,96(sp)
+800000dc:	5d16                	lw	s10,100(sp)
+800000de:	5da6                	lw	s11,104(sp)
+800000e0:	5e36                	lw	t3,108(sp)
+800000e2:	5ec6                	lw	t4,112(sp)
+800000e4:	5f56                	lw	t5,116(sp)
+800000e6:	5fe6                	lw	t6,120(sp)
+800000e8:	07c10113          	addi	sp,sp,124
+800000ec:	34011173          	csrrw	sp,mscratch,sp
+800000f0:	30200073          	mret

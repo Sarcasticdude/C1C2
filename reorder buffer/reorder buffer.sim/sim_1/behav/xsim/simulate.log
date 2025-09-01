@@ -1,0 +1,55 @@
+Vivado Simulator 2018.2
+Time resolution is 1 ps
+Time=0 rst=1 decode=0 s3_decode=x s4_decode=x s5_valid=x tag_rd=xx prd=xx new_pr=xx rob_pr=xx wb_en=x pop_ok=x free_pr=xx free_en=x
+Time=5000 rst=1 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=x pop_ok=1 free_pr=xx free_en=0
+Time=20000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=x pop_ok=1 free_pr=xx free_en=0
+Time=25000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+Time=30000 rst=0 decode=1 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+Time=50000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+Time=55000 rst=0 decode=0 s3_decode=1 s4_decode=0 s5_valid=0 tag_rd=xx prd=00 new_pr=20 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+ROB Update: t=65000, tail=0, pr=32, tag_rd=32
+Free List Pop: t=65000, phy_rd=32, head=0, cnt=63
+Time=65000 rst=0 decode=0 s3_decode=1 s4_decode=1 s5_valid=0 tag_rd=20 prd=00 new_pr=21 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+ROB Update: t=75000, tail=1, pr=32, tag_rd=33
+RAT Update: t=75000, rdaddr=1, new_pr=32, RAT[1]=32
+Reg File Update: t=75000, rdaddr=1, tag_rd=x
+Free List Pop: t=75000, phy_rd=33, head=1, cnt=62
+Time=75000 rst=0 decode=0 s3_decode=0 s4_decode=1 s5_valid=1 tag_rd=21 prd=20 new_pr=22 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+RAT Update: t=85000, rdaddr=4, new_pr=32, RAT[4]=32
+Reg File Update: t=85000, rdaddr=4, tag_rd=x
+Time=85000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=1 tag_rd=21 prd=20 new_pr=22 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+Reg File Update: t=95000, rdaddr=4, tag_rd=32
+Time=95000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=21 prd=20 new_pr=22 rob_pr=xx wb_en=0 pop_ok=1 free_pr=xx free_en=0
+PRF Write: t=105000, rob_pr=x, wdata=000000000000abcd
+ROB Reorder: t=105000, result_rd_tag=32, rob_pr=x, rd_id=x
+Reg File Update: t=105000, rdaddr=4, tag_rd=33
+Time=105000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=21 prd=20 new_pr=22 rob_pr=20 wb_en=0 pop_ok=1 free_pr=xx free_en=0
+PRF Write: t=115000, rob_pr=32, wdata=0000000000001234
+ROB Reorder: t=115000, result_rd_tag=33, rob_pr=32, rd_id=1
+RAT Reorder: t=115000, rd_id=1, rob_pr=32
+Reg File Update: t=115000, rdaddr=4, tag_rd=33
+Reg File Update: t=125000, rdaddr=4, tag_rd=33
+ROB Writeback: t=135000, head=0, pr=32, tag_rd=33, rd_id=4
+Reg File Update: t=135000, rdaddr=4, tag_rd=33
+Reg File Writeback: t=135000, rdaddr=4, v=0
+Time=135000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=20 prd=20 new_pr=22 rob_pr=20 wb_en=1 pop_ok=1 free_pr=xx free_en=0
+RAT Writeback: t=145000, rd_id=1, free_pr=x, wb_pr=x
+Reg File Update: t=145000, rdaddr=4, tag_rd=33
+Time=145000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=20 prd=20 new_pr=22 rob_pr=20 wb_en=0 pop_ok=1 free_pr=20 free_en=1
+ROB Writeback: t=155000, head=1, pr=32, tag_rd=32, rd_id=1
+Reg File Update: t=155000, rdaddr=4, tag_rd=33
+Reg File Writeback: t=155000, rdaddr=4, v=0
+Free List Push: t=155000, push_rd=32, tail=0, cnt=61
+Time=155000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=21 prd=20 new_pr=22 rob_pr=20 wb_en=1 pop_ok=1 free_pr=20 free_en=0
+RAT Writeback: t=165000, rd_id=4, free_pr=32, wb_pr=32
+Reg File Update: t=165000, rdaddr=4, tag_rd=32
+Time=165000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=21 prd=20 new_pr=22 rob_pr=20 wb_en=0 pop_ok=1 free_pr=20 free_en=1
+Reg File Update: t=175000, rdaddr=4, tag_rd=32
+Free List Push: t=175000, push_rd=32, tail=1, cnt=62
+Time=175000 rst=0 decode=0 s3_decode=0 s4_decode=0 s5_valid=0 tag_rd=21 prd=20 new_pr=22 rob_pr=20 wb_en=0 pop_ok=1 free_pr=20 free_en=0
+Reg File Update: t=185000, rdaddr=4, tag_rd=33
+Error: Duplicate PR 32 at indices 0 and 1
+Reg File Update: t=195000, rdaddr=4, tag_rd=33
+Error: Duplicate PR 32 at indices 0 and 1
+Reg File Update: t=205000, rdaddr=4, tag_rd=33
+Error: Dupli

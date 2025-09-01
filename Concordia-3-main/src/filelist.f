@@ -1,0 +1,118 @@
+# Filelist for VCS simulation
+
+# Compilation Flags
+-timescale=1ns/10ps
+-sverilog
+
+
+#+define+PD_BUILD
+#+define+SG
+#+define+BOOT
++define+VCS_SIM   
++define+USE_SRAM
++define+tracer
++define+crypto
++define+pqc
+
+# lib that many module accesses should be compiled first
+soc/core/lib.sv
+soc/debug/debug_pkg.sv
+
+# Core files
+soc/core/alignment_units.sv
+soc/core/alu_control.sv
+soc/core/mul_unit.sv
+soc/core/div_unit.sv
+soc/core/branch_controller.sv
+soc/core/csr_file.sv
+soc/core/imm_gen.sv
+soc/core/decode_control.sv
+soc/core/reg_file.sv
+soc/core/rom.sv
+soc/core/forwarding_unit.sv
+soc/core/hazard_controller.sv
+soc/core/pipeline_controller.sv
+soc/core/decompressor.sv
+soc/core/iadu.sv
+soc/core/atomic_access_controller.sv
+soc/core/exception_encoder.sv
+soc/core/crypto/crypto_bitmanip_lib.sv
+soc/core/crypto/aes_unit.sv   
+soc/core/crypto/crypto_unit.sv
+soc/core/pqc/adder_16x16.v  
+soc/core/pqc/sub_32x32.v
+soc/core/pqc/multiplier_16x16.v 
+soc/core/pqc/montgomery.sv  
+soc/core/pqc/pqc_top.sv  
+soc/core/alu.sv
+
+soc/core/data_path.sv
+soc/core/control_unit.sv
+soc/core/core_dbg_fsm.sv
+soc/core/rv32i_top.sv
+
+# Wishbone interconnect files
+soc/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
+soc/WishboneInterconnect/wb_intercon.sv
+soc/WishboneInterconnect/wishbone_controller.sv
+
+# Peripheral files
+soc/uncore/gpio/gpio_defines.v
+soc/uncore/gpio/bidirec.sv
+soc/uncore/gpio/gpio_top.sv
+soc/uncore/spi/fifo4.v
+soc/uncore/spi/simple_spi.sv
+soc/uncore/uart/uart_defines.v
+soc/uncore/uart/raminfr.v
+soc/uncore/uart/uart_receiver.v
+soc/uncore/uart/uart_regs.v
+soc/uncore/uart/uart_rfifo.v
+soc/uncore/uart/uart_sync_flops.v
+soc/uncore/uart/uart_tfifo.v
+soc/uncore/uart/uart_top.v
+soc/uncore/uart/uart_transmitter.v
+soc/uncore/uart/uart_wb.v
+soc/uncore/clint/clint_wb.sv
+soc/uncore/clint/clint_top.sv
+soc/uncore/ptc/ptc_defines.v
+soc/uncore/ptc/ptc_top.v
+soc/uncore/i2c/rtl/i2c_master_defines.v
+soc/uncore/i2c/rtl/i2c_master_bit_ctrl.v
+soc/uncore/i2c/rtl/i2c_master_byte_ctrl.v
+soc/uncore/i2c/rtl/i2c_master_top.v
+soc/uncore/plic/plic_pkg.sv
+soc/uncore/plic/plic_gateway.sv
+soc/uncore/plic/plic_core.sv
+soc/uncore/plic/plic_top.sv
+
+
+# Debug Unit 
+soc/debug/dtm.sv
+soc/debug/dm.sv
+soc/debug/debug_top.sv
+
+# sram 
+# verilog model for simulation
+soc/core/sram_32k_wrapper.sv
+
+# spi-flash model for simulation
+
+# system verilog models for prototyping
+soc/core/data_mem.sv
+soc/core/inst_mem.sv
+
+
+# rv32i soc top
+soc/io_mux.sv
+soc/rv32i_soc.sv
+
+# pad library and top module file 
+pads/top_rv32i_soc.sv
+
+# Testbench files
+
+tb/core_logger.sv
+rv32i_soc_tb.sv
+
+
+# Optionally, include any other files you want for the simulation.

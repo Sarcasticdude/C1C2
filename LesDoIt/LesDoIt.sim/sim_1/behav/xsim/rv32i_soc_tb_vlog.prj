@@ -1,0 +1,78 @@
+# compile verilog/system verilog design source files
+verilog xil_defaultlib  --include "../../../../../Concordia-3-main/src/soc/uncore/i2c/rtl" --include "../../../../../Concordia-3-main/src/soc/uncore/ptc" --include "../../../../../Concordia-3-main/src/soc/uncore/uart" \
+"../../../../../Concordia-3-main/src/soc/uncore/spi/fifo4.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/i2c/rtl/i2c_master_bit_ctrl.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/i2c/rtl/i2c_master_byte_ctrl.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/i2c/rtl/i2c_master_top.v" \
+"../../../../../Concordia-3-main/src/post_synth_route/post_syn.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/ptc/ptc_top.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/raminfr.v" \
+"../../../../../Concordia-3-main/src/S25fl128s/model/s25fl128s.v" \
+"../../../../../Concordia-3-main/src/post_synth_route/tcb018gbwp7t.v" \
+"../../../../../Concordia-3-main/src/post_synth_route/tpz018nv.v" \
+"../../../../../Concordia-3-main/src/post_synth_route/tsmc_32k_rtl.v" \
+"../../../../../Concordia-3-main/src/soc/sram/tsmc_8k_rtl.v" \
+"../../../../../Concordia-3-main/src/soc/rom/tsmc_rom_1k_rtl.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_receiver.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_regs.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_rfifo.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_sync_flops.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_tfifo.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_top.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_transmitter.v" \
+"../../../../../Concordia-3-main/src/soc/uncore/uart/uart_wb.v" \
+"../../../../../Concordia-3-main/src/soc/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v" \
+
+sv xil_defaultlib  --include "../../../../../Concordia-3-main/src/soc/uncore/i2c/rtl" --include "../../../../../Concordia-3-main/src/soc/uncore/ptc" --include "../../../../../Concordia-3-main/src/soc/uncore/uart" \
+"../../../../../Concordia-3-main/src/soc/core/lib.sv" \
+"../../../../../Concordia-3-main/src/soc/core/alignment_units.sv" \
+"../../../../../Concordia-3-main/src/soc/core/alu.sv" \
+"../../../../../Concordia-3-main/src/soc/core/alu_control.sv" \
+"../../../../../Concordia-3-main/src/soc/core/atomic_access_controller.sv" \
+"../../../../../Concordia-3-main/src/soc/core/branch_controller.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/clint/clint_top.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/clint/clint_wb.sv" \
+"../../../../../Concordia-3-main/src/soc/core/common_pkg.sv" \
+"../../../../../Concordia-3-main/src/soc/core/control_unit.sv" \
+"../../../../../Concordia-3-main/src/soc/debug/debug_pkg.sv" \
+"../../../../../Concordia-3-main/src/soc/core/core_dbg_fsm.sv" \
+"../../../../../Concordia-3-main/src/tb/core_logger.sv" \
+"../../../../../Concordia-3-main/src/soc/core/crypto/crypto_bitmanip_lib.sv" \
+"../../../../../Concordia-3-main/src/soc/core/csr_file.sv" \
+"../../../../../Concordia-3-main/src/soc/core/data_mem.sv" \
+"../../../../../Concordia-3-main/src/soc/core/data_path.sv" \
+"../../../../../Concordia-3-main/src/soc/debug/debug_top.sv" \
+"../../../../../Concordia-3-main/src/soc/core/decode_control.sv" \
+"../../../../../Concordia-3-main/src/soc/core/decompressor.sv" \
+"../../../../../Concordia-3-main/src/soc/core/div_unit.sv" \
+"../../../../../Concordia-3-main/src/soc/debug/dm.sv" \
+"../../../../../Concordia-3-main/src/soc/debug/dtm.sv" \
+"../../../../../Concordia-3-main/src/soc/core/exception_encoder.sv" \
+"../../../../../Concordia-3-main/src/soc/core/forwarding_unit.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/gpio/gpio_top.sv" \
+"../../../../../Concordia-3-main/src/soc/core/hazard_controller.sv" \
+"../../../../../Concordia-3-main/src/soc/core/iadu.sv" \
+"../../../../../Concordia-3-main/src/soc/core/imm_gen.sv" \
+"../../../../../Concordia-3-main/src/soc/core/inst_mem.sv" \
+"../../../../../Concordia-3-main/src/soc/io_mux.sv" \
+"../../../../../Concordia-3-main/src/soc/core/mul_unit.sv" \
+"../../../../../Concordia-3-main/src/soc/core/pipeline_controller.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/plic/plic_pkg.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/plic/plic_core.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/plic/plic_gateway.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/plic/plic_top.sv" \
+"../../../../../Concordia-3-main/src/soc/core/reg_file.sv" \
+"../../../../../Concordia-3-main/src/soc/core/rom.sv" \
+"../../../../../Concordia-3-main/src/soc/rv32i_soc.sv" \
+"../../../../../Concordia-3-main/src/soc/core/rv32i_top.sv" \
+"../../../../../Concordia-3-main/src/soc/uncore/spi/simple_spi.sv" \
+"../../../../../Concordia-3-main/src/pads/top_rv32i_soc.sv" \
+"../../../../../Concordia-3-main/src/soc/WishboneInterconnect/wb_intercon.sv" \
+"../../../../../Concordia-3-main/src/soc/WishboneInterconnect/wishbone_controller.sv" \
+"../../../../../Concordia-3-main/src/rv32i_soc_tb.sv" \
+
+# compile glbl module
+verilog xil_defaultlib "glbl.v"
+
+# Do not sort compile order
+nosort
