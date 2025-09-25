@@ -24,7 +24,7 @@ try:
     from riscv_trace_csv import (RiscvInstructionTraceCsv,
                                  RiscvInstructionTraceEntry,
                                  get_imm_hex_val)
-    from lib import RET_FATAL, gpr_to_abi, sint_to_hex
+    from lib import RET_FATAL, gpr_to_abi, sint_to_hex_64
     import logging
 
 finally:
@@ -33,7 +33,7 @@ finally:
 
 INSTR_RE = re.compile(
     r"^\s*(?P<time>\d+(?:\.\d+)?)(?:\s+ns)?\s+(?P<cycle>\d+)\s+"
-    r"(?P<pc>[0-9a-f]+)\s+(?P<bin>[0-9a-f]+)\s+(?P<instr>\S+\s+\S+)\s*"
+    r"(?P<pc>[0-9a-f]{1,16})\s+(?P<bin>[0-9a-f]{8,16})\s+(?P<instr>\S+(?:\s+\S+)?)\s*"
 )
 RD_RE = re.compile(r"(x(?P<rd>[1-9]\d*)=0x(?P<rd_val>[0-9a-f]+))")
 ADDR_RE = re.compile(r"(?P<imm>[\-0-9]+?)\((?P<rs1>.*)\)")
@@ -177,11 +177,11 @@ def process_imm(trace):
         idx = trace.operand.rfind(',')
         if idx == -1:
             imm = trace.operand
-            imm = str(sint_to_hex(int(imm, 16) - int(trace.pc, 16)))
+            imm = str(sint_to_hex_64(int(imm, 16) - int(trace.pc, 16)))
             trace.operand = imm
         else:
             imm = trace.operand[idx + 1:]
-            imm = str(sint_to_hex(int(imm, 16) - int(trace.pc, 16)))
+            imm = str(sint_to_hex_64(int(imm, 16) - int(trace.pc, 16)))
             trace.operand = trace.operand[0:idx + 1] + imm
 
 

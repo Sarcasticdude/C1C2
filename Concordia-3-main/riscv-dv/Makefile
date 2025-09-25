@@ -5,14 +5,14 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_amo_test
+TEST_LIST       := riscv_arithmetic_basic_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
-ITER            := 10
+ITER            := 1
 SEED            := 564205861
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
-TARGET          := rv32imac
+TARGET          := rv64imc
 
 CUSTOM          ?= 0
 
@@ -23,7 +23,7 @@ ASM_TEST        := $(DV_DIR)/custom_tests/riscv-dv/riscv_amo_test_50.S
 
 
 
-OBJCOPY         := riscv32-unknown-elf-objcopy
+OBJCOPY         := riscv64-unknown-elf-objcopy
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
 CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
 SPIKE_LOG_2_CSV := python3 $(DV_DIR)/scripts/spike_log_to_trace_csv.py

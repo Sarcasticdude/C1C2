@@ -154,15 +154,15 @@ module rv32i_top #(
      logic [31:0] rvfi_insn;
      logic [4:0]  rvfi_rs1_addr;
      logic [4:0]  rvfi_rs2_addr;
-     logic [31:0] rvfi_rs1_rdata;
-     logic [31:0] rvfi_rs2_rdata;
+     logic [63:0] rvfi_rs1_rdata;
+     logic [63:0] rvfi_rs2_rdata;
      logic [4:0]  rvfi_rd_addr;
-     logic [31:0] rvfi_rd_wdata;
-     logic [31:0] rvfi_pc_rdata;
-     logic [31:0] rvfi_pc_wdata;
-     logic [31:0] rvfi_mem_addr;
-     logic [31:0] rvfi_mem_wdata;
-     logic [31:0] rvfi_mem_rdata;
+     logic [63:0] rvfi_rd_wdata;
+     logic [63:0] rvfi_pc_rdata;
+     logic [63:0] rvfi_pc_wdata;
+     logic [63:0] rvfi_mem_addr;
+     logic [63:0] rvfi_mem_wdata;
+     logic [63:0] rvfi_mem_rdata;
      logic        rvfi_valid;
 
     logic tracer_aggregate;

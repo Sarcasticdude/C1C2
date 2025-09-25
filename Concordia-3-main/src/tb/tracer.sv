@@ -55,18 +55,18 @@ module tracer import tracer_pkg::*;(
   input logic [ 4:0] rvfi_rs1_addr_t,
   input logic [ 4:0] rvfi_rs2_addr_t,
   input logic [ 4:0] rvfi_rs3_addr_t,
-  input logic [31:0] rvfi_rs1_rdata_t,
-  input logic [31:0] rvfi_rs2_rdata_t,
-  input logic [31:0] rvfi_rs3_rdata_t,
+  input logic [63:0] rvfi_rs1_rdata_t,
+  input logic [63:0] rvfi_rs2_rdata_t,
+  input logic [63:0] rvfi_rs3_rdata_t,
   input logic [ 4:0] rvfi_rd_addr_t,
-  input logic [31:0] rvfi_rd_wdata_t,
-  input logic [31:0] rvfi_pc_rdata_t,
-  input logic [31:0] rvfi_pc_wdata_t,
-  input logic [31:0] rvfi_mem_addr,
+  input logic [63:0] rvfi_rd_wdata_t,
+  input logic [63:0] rvfi_pc_rdata_t,
+  input logic [63:0] rvfi_pc_wdata_t,
+  input logic [63:0] rvfi_mem_addr,
   input logic [ 3:0] rvfi_mem_rmask,
   input logic [ 3:0] rvfi_mem_wmask,
-  input logic [31:0] rvfi_mem_rdata,
-  input logic [31:0] rvfi_mem_wdata
+  input logic [63:0] rvfi_mem_rdata,
+  input logic [63:0] rvfi_mem_wdata
 );
 
   // These signals are part of RVFI, but not used in this module currently.
@@ -86,13 +86,13 @@ logic [31:0] rvfi_insn;
 logic [ 4:0] rvfi_rs1_addr;
 logic [ 4:0] rvfi_rs2_addr;
 logic [ 4:0] rvfi_rs3_addr;
-logic [31:0] rvfi_rs1_rdata;
-logic [31:0] rvfi_rs2_rdata;
-logic [31:0] rvfi_rs3_rdata;
+logic [63:0] rvfi_rs1_rdata;
+logic [63:0] rvfi_rs2_rdata;
+logic [63:0] rvfi_rs3_rdata;
 logic [4:0] rvfi_rd_addr;
-logic [31:0] rvfi_rd_wdata;
-logic [31:0] rvfi_pc_rdata;
-logic [31:0] rvfi_pc_wdata;
+logic [63:0] rvfi_rd_wdata;
+logic [63:0] rvfi_pc_rdata;
+logic [63:0] rvfi_pc_wdata;
 
 //nonblock load trace signals
 //logic                       nb_valid;
@@ -163,39 +163,39 @@ logic [31:0] rvfi_pc_wdata;
 	
     if ((data_accessed & RS1) != 0) begin
       if(!rs1_float)
-      $fwrite(file_handle, " %s:0x%08x", reg_addr_to_str(rvfi_rs1_addr), rvfi_rs1_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_addr_to_str(rvfi_rs1_addr), rvfi_rs1_rdata);
       else
-      $fwrite(file_handle, " %s:0x%08x", reg_f_addr_to_str(rvfi_rs1_addr), rvfi_rs1_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_f_addr_to_str(rvfi_rs1_addr), rvfi_rs1_rdata);
     end
     if ((data_accessed & RS2) != 0) begin
        if(!rs2_float)
-      $fwrite(file_handle, " %s:0x%08x", reg_addr_to_str(rvfi_rs2_addr), rvfi_rs2_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_addr_to_str(rvfi_rs2_addr), rvfi_rs2_rdata);
        else
-      $fwrite(file_handle, " %s:0x%08x", reg_f_addr_to_str(rvfi_rs2_addr), rvfi_rs2_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_f_addr_to_str(rvfi_rs2_addr), rvfi_rs2_rdata);
     end
 
     if ((data_accessed & RS3) != 0) begin
        if(!rs3_float)
-      $fwrite(file_handle, " %s:0x%08x", reg_addr_to_str(rvfi_rs3_addr), rvfi_rs3_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_addr_to_str(rvfi_rs3_addr), rvfi_rs3_rdata);
        else
-      $fwrite(file_handle, " %s:0x%08x", reg_f_addr_to_str(rvfi_rs3_addr), rvfi_rs3_rdata);
+      $fwrite(file_handle, " %s:0x%016x", reg_f_addr_to_str(rvfi_rs3_addr), rvfi_rs3_rdata);
     end
 
     if ((data_accessed & RD) != 0) begin //HHH:     if ((data_accessed & RD) != 0) begin
        if(!rd_float && rvfi_rd_addr != 0)
-      $fwrite(file_handle, " %s=0x%08x", reg_addr_to_str(rvfi_rd_addr), rvfi_rd_wdata);
+      $fwrite(file_handle, " %s=0x%016x", reg_addr_to_str(rvfi_rd_addr), rvfi_rd_wdata);
        else if(rd_float)
-      $fwrite(file_handle, " %s=0x%08x", reg_f_addr_to_str(rvfi_rd_addr), rvfi_rd_wdata);
+      $fwrite(file_handle, " %s=0x%016x", reg_f_addr_to_str(rvfi_rd_addr), rvfi_rd_wdata);
     end
     
     if ((data_accessed & MEM) != 0) begin
-      $fwrite(file_handle, " PA:0x%08x", rvfi_mem_addr);
+      $fwrite(file_handle, " PA:0x%016x", rvfi_mem_addr);
 
       if (rvfi_mem_rmask != 4'b000) begin
-        $fwrite(file_handle, " store:0x%08x", rvfi_mem_wdata);
+        $fwrite(file_handle, " store:0x%016x", rvfi_mem_wdata);
       end
       if (rvfi_mem_wmask != 4'b000) begin
-        $fwrite(file_handle, " load:0x%08x", rvfi_mem_rdata);
+        $fwrite(file_handle, " load:0x%016x", rvfi_mem_rdata);
       end
     end
     
@@ -518,8 +518,16 @@ logic [31:0] rvfi_pc_wdata;
 
   function automatic void decode_i_shift_insn(input string mnemonic);
     // SLLI, SRLI, SRAI, SROI, SLOI, RORI
-    logic [4:0] shamt;
-    shamt = {rvfi_insn[24:20]};
+    logic [5:0] shamt;
+    shamt = {rvfi_insn[25:20]};
+    data_accessed = RS1 | RD;
+    decoded_str = $sformatf("%s\tx%0d,x%0d,0x%0x", mnemonic, rvfi_rd_addr, rvfi_rs1_addr, shamt);
+  endfunction
+
+  function automatic void decode_i_shift_insn_32(input string mnemonic);
+    // SLLI, SRLI, SRAI, SROI, SLOI, RORI (_W) : 32bit operation?
+    logic [5:0] shamt;
+    shamt = {rvfi_insn[25:20]};
     data_accessed = RS1 | RD;
     decoded_str = $sformatf("%s\tx%0d,x%0d,0x%0x", mnemonic, rvfi_rd_addr, rvfi_rs1_addr, shamt);
   endfunction
@@ -544,7 +552,7 @@ logic [31:0] rvfi_pc_wdata;
   endfunction
 
   function automatic void decode_b_insn(input string mnemonic);
-    logic [31:0] branch_target;
+    logic [63:0] branch_target;
     logic [31:0] imm;
 
     // We cannot use rvfi_pc_wdata for conditional jumps.
@@ -640,7 +648,7 @@ logic [31:0] rvfi_pc_wdata;
 
   function automatic void decode_cb_insn(input string mnemonic);
     logic [7:0] imm;
-    logic [31:0] jump_target;
+    logic [63:0] jump_target;
     if (rvfi_insn[15:13] == 3'b110 || rvfi_insn[15:13] == 3'b111) begin
       // C.BNEZ and C.BEQZ
       // We cannot use rvfi_pc_wdata for conditional jumps.
@@ -1080,6 +1088,11 @@ int i=0;
 				INSN_SLLI:       decode_i_shift_insn("slli");
 				INSN_SRLI:       decode_i_shift_insn("srli");
 				INSN_SRAI:       decode_i_shift_insn("srai");
+        // OPIMM32
+        INSTR_ADDIW:     decode_i_insn("addiw");
+        INSTR_SLLIW:     decode_i_shift_insn_32("slliw");
+        INSTR_SRLIW:     decode_i_shift_insn_32("srliw");
+        INSTR_SRAIW:     decode_i_shift_insn_32("sraiw");
 				// OP
 				INSN_ADD:        decode_r_insn("add");
 				INSN_SUB:        decode_r_insn("sub");
@@ -1091,6 +1104,13 @@ int i=0;
 				INSN_SRA:        decode_r_insn("sra");
 				INSN_OR:         decode_r_insn("or");
 				INSN_AND:        decode_r_insn("and");
+        // OP32
+        INSTR_ADDW:      decode_r_insn("addw");
+        INSTR_SUBW:      decode_r_insn("subw");
+        INSTR_SLLW:      decode_r_insn("sllw"); 
+        INSTR_SRLW:      decode_r_insn("srlw"); 
+        INSTR_SRAW:      decode_r_insn("sraw"); 
+        INSTR_MULW:      decode_r_insn("mulw"); 
 				// SYSTEM (CSR manipulation)
 				INSN_CSRRW:      decode_csr_insn("csrrw");
 				INSN_CSRRS:      decode_csr_insn("csrrs");

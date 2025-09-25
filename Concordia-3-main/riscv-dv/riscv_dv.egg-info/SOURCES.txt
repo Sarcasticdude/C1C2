@@ -18,6 +18,9 @@ riscv_dv.egg-info/requires.txt
 riscv_dv.egg-info/top_level.txt
 sample/sample_rv32imc_test.tar.gz
 scripts/check-status
+scripts/convert_hex.py
+scripts/core_log_to_trace_csv.py
+scripts/format_csv.py
 scripts/genMetricsList.py
 scripts/gen_csr_test.py
 scripts/instr_trace_compare.py
@@ -25,6 +28,8 @@ scripts/lib.py
 scripts/link.ld
 scripts/metrics-regress.py
 scripts/ovpsim_log_to_trace_csv.py
+scripts/patch_csr.py
+scripts/regression_summary.py
 scripts/renode_log_to_trace_csv.py
 scripts/renode_wrapper.py
 scripts/riscv_trace_csv.py

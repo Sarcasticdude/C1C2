@@ -32,9 +32,15 @@ parameter logic [31:0] INSN_SLTIU   = { 17'b?,             3'b011, 5'b?, {OPCODE
 parameter logic [31:0] INSN_XORI    = { 17'b?,             3'b100, 5'b?, {OPCODE_OP_IMM} };
 parameter logic [31:0] INSN_ORI     = { 17'b?,             3'b110, 5'b?, {OPCODE_OP_IMM} };
 parameter logic [31:0] INSN_ANDI    = { 17'b?,             3'b111, 5'b?, {OPCODE_OP_IMM} };
-parameter logic [31:0] INSN_SLLI    = { 7'b0000000, 10'b?, 3'b001, 5'b?, {OPCODE_OP_IMM} };
-parameter logic [31:0] INSN_SRLI    = { 7'b0000000, 10'b?, 3'b101, 5'b?, {OPCODE_OP_IMM} };
-parameter logic [31:0] INSN_SRAI    = { 7'b0100000, 10'b?, 3'b101, 5'b?, {OPCODE_OP_IMM} };
+parameter logic [31:0] INSN_SLLI    = { 6'b000000, 11'b?,  3'b001, 5'b?, {OPCODE_OP_IMM} };
+parameter logic [31:0] INSN_SRLI    = { 6'b000000, 11'b?,  3'b101, 5'b?, {OPCODE_OP_IMM} };
+parameter logic [31:0] INSN_SRAI    = { 6'b010000, 11'b?,  3'b101, 5'b?, {OPCODE_OP_IMM} };
+
+// OP-IMM-32
+parameter INSTR_ADDIW = {17'b?, 3'b000, 5'b?,             {OPCODE_OP_IMM_32}};
+parameter INSTR_SLLIW = {7'b0000000, 10'b?, 3'b001, 5'b?, {OPCODE_OP_IMM_32}};
+parameter INSTR_SRLIW = {7'b0000000, 10'b?, 3'b101, 5'b?, {OPCODE_OP_IMM_32}};
+parameter INSTR_SRAIW = {7'b0100000, 10'b?, 3'b101, 5'b?, {OPCODE_OP_IMM_32}};
 
 // OP
 parameter logic [31:0] INSN_ADD     = { 7'b0000000, 10'b?, 3'b000, 5'b?, {OPCODE_OP} };
@@ -47,6 +53,14 @@ parameter logic [31:0] INSN_SRL     = { 7'b0000000, 10'b?, 3'b101, 5'b?, {OPCODE
 parameter logic [31:0] INSN_SRA     = { 7'b0100000, 10'b?, 3'b101, 5'b?, {OPCODE_OP} };
 parameter logic [31:0] INSN_OR      = { 7'b0000000, 10'b?, 3'b110, 5'b?, {OPCODE_OP} };
 parameter logic [31:0] INSN_AND     = { 7'b0000000, 10'b?, 3'b111, 5'b?, {OPCODE_OP} };
+
+// OP32
+parameter INSTR_ADDW = {7'b0000000, 10'b?, 3'b000, 5'b?, OPCODE_OP_32};
+parameter INSTR_SUBW = {7'b0100000, 10'b?, 3'b000, 5'b?, OPCODE_OP_32};
+parameter INSTR_SLLW = {7'b0000000, 10'b?, 3'b001, 5'b?, OPCODE_OP_32};
+parameter INSTR_SRLW = {7'b0000000, 10'b?, 3'b101, 5'b?, OPCODE_OP_32};
+parameter INSTR_SRAW = {7'b0100000, 10'b?, 3'b101, 5'b?, OPCODE_OP_32};
+parameter INSTR_MULW = {7'b0000001, 10'b?, 3'b???, 5'b?, OPCODE_OP_32};
 
 // SYSTEM
 parameter logic [31:0] INSN_CSRRW   = { 17'b?,             3'b001, 5'b?, {OPCODE_SYSTEM} };

@@ -36,7 +36,7 @@
         logic RESET_N_PAD;         
         logic O_UART_TX_PAD;        
         logic I_UART_RX_PAD;        
-        wire  [31:0] IO_DATA_PAD;  
+        wire  [63:0] IO_DATA_PAD;  
         logic I_TCK_PAD; 
         logic I_TMS_PAD; 
         logic I_TDI_PAD; 

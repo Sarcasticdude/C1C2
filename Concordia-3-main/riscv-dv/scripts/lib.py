@@ -338,6 +338,10 @@ def sint_to_hex(val):
     """Signed integer to hex conversion"""
     return str(hex((val + (1 << 32)) % (1 << 32)))
 
+def sint_to_hex_64(val):
+    """Signed integer to hex conversion (64-bit)"""
+    return str(hex((val + (1 << 64)) % (1 << 64)))
+
 
 BASE_RE = re.compile(
     r"(?P<rd>[a-z0-9]+?),(?P<imm>[\-0-9]*?)\((?P<rs1>[a-z0-9]+?)\)")
