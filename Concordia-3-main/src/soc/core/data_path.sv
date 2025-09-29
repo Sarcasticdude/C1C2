@@ -165,7 +165,7 @@ module data_path #(
     logic [63:0] corrected_pc_if1, corrected_pc_if2;
     logic [63:0] pc_jump_exe, pc_jump_mem;
     logic [63:0] non_mul_result_wb;                                     // also should be 64 bits!
-    logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc;
+    logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
     logic [63:0] trap_pc_tmp;
     logic [5:0]  trap_cause;
     logic        trap_ret_id, trap_ret_exe, trap_ret_mem;
@@ -371,6 +371,7 @@ module data_path #(
     iadu iadu_inst (
         .clk(clk),
         .reset_n(reset_n),
+        .i_misa(misa_csr_reg),
         .i_inst(inst_if2),
         .i_pc(current_pc_if2),
         .i_pc_if1(current_pc_if1),
@@ -1112,6 +1113,7 @@ module data_path #(
         .trap            (trap          ),
         .mtvec           (tvec          ),
         .mepc            (trap_return_pc),
+        .misa            (misa_csr_reg),
         .trap_cause      (trap_cause    ),
         .trap_ret        (trap_ret & ~dont_trap)
     );

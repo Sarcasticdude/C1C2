@@ -4,6 +4,7 @@ module iadu (
     input logic clk,   
     input logic reset_n,  
     input logic [31:0] i_inst, 
+    input logic [63:0] i_misa,
     input logic [63:0] i_pc, 
     input logic [63:0] i_pc_if1,
     input logic        i_decode_busy,
@@ -25,7 +26,9 @@ module iadu (
     logic pc_misaligned;
     logic is_comp, next_is_comp;
     logic its_a_jump;
+    logic mxl_misa;
     assign pc_misaligned = i_pc[1];
+    assign mxl_misa = i_misa[63:62];
 
     // register to save the previous instruction    
     logic [31:0] prev_inst;
@@ -43,6 +46,7 @@ module iadu (
     logic [15:0] decomp_in;
     logic [31:0] decomp_out;
     decompressor decompressor_inst (
+        .mxl_misa(mxl_misa),
         .ins_16(decomp_in),
         .ins_32(decomp_out)
     );

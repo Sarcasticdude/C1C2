@@ -1,5 +1,6 @@
 module decompressor
 			(
+				input mxl_misa,
                 input[15:0] ins_16,
 			    output reg [31:0] ins_32
 			);
@@ -56,12 +57,21 @@ begin
 				ins_32[31:20] = {{6{ins_16[12]}},ins_16[12],ins_16[6:2]}; //imm[11:0]
 				end
 	5'b001_01: begin //C.JAL --> checked
-				ins_32[6:0] = 7'b1101111; //opcode
-				ins_32[11:7] = 5'h1; //rd
-				ins_32[19:12] = {8{ins_16[12]}};	//imm[19:12]
-				ins_32[20]= {ins_16[12]}; //imm[11]
-				ins_32[30:21] = {ins_16[8],ins_16[10:9],ins_16[6],ins_16[7],ins_16[2],ins_16[11],ins_16[5:3]};
-				ins_32[31] = ins_16[12];
+				if (mxl_misa == 1) begin // if arch is 32bit inst is jal
+					ins_32[6:0] = 7'b1101111; //opcode
+					ins_32[11:7] = 5'h1; //rd
+					ins_32[19:12] = {8{ins_16[12]}};	//imm[19:12]
+					ins_32[20]= {ins_16[12]}; //imm[11]
+					ins_32[30:21] = {ins_16[8],ins_16[10:9],ins_16[6],ins_16[7],ins_16[2],ins_16[11],ins_16[5:3]};
+					ins_32[31] = ins_16[12];
+				end
+				else begin // if arch is 64 bit inst is addiw
+					ins_32[6:0] = 7'b0011011; //opcode
+					ins_32[11:7] = ins_16[11:7]; //rd
+					ins_32[14:12] = 3'b000; //funct3
+					ins_32[19:15]  = ins_16[11:7]; //rs
+					ins_32[31:20] = {{6{ins_16[12]}},ins_16[12],ins_16[6:2]}; //imm[11:0]
+				end
 				end
 	5'b010_01: begin //C.LI --> checked
 				ins_32[6:0] = 7'b0010011; //opcode

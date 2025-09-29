@@ -20,6 +20,7 @@ module csr_file (
     output logic         trap,
     output logic [63:0]  mtvec,
     output logic [63:0]  mepc,
+    output logic [63:0]  misa,  // output misa to enable/disable features
     output logic [5:0]   trap_cause,
     input  logic         trap_ret,
 
@@ -196,6 +197,7 @@ module csr_file (
     // REG READ LOGIC
     assign mepc = mepc_reg;
     assign mtvec = mtvec_reg;
+    assign misa = 64'h8000_0000_0000_1105; // hard coded // MXLEN = 2, IMAC
 
     always_comb begin
         case (csr_addr)
@@ -207,7 +209,7 @@ module csr_file (
             ADDR_MCAUSE:   csr_rdata = mcause_reg;
             ADDR_MTVAL:    csr_rdata = mtval_reg;
             ADDR_MIP:      csr_rdata = mip_reg;
-            ADDR_MISA:     csr_rdata = 64'h40001005;
+            ADDR_MISA:     csr_rdata = misa; 
             default:       csr_rdata = 64'h0;
         endcase
     end
