@@ -20,7 +20,7 @@ always_comb begin
         end
         I_TYPE: begin 
             if (fun3 == 3'b001) begin
-                alu_ctrl = alu_t'({fun7, fun3});
+                alu_ctrl = alu_t'({fun7[6:1], 1'b0, fun3}); // fun7 lsb is msb of shamt (rv64 change)
             end else if (fun3 == 3'b101 && fun7 == 7'b0100000) begin 
                 alu_ctrl =  alu_t'({1'b0, fun7[5], 5'b0, fun3});
             end else if (fun3 == 3'b101 && fun7 == 7'b0110100 && rs2 == 5'b00111) begin 

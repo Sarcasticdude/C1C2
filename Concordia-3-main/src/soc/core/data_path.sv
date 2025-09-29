@@ -770,14 +770,14 @@ module data_path #(
 // didnt make any changes here for the moment
     `ifdef pqc
 
-        logic [31:0] pqc_result_mem;
-        logic [31:0] pqc_result_wb;
+        logic [63:0] pqc_result_mem;
+        logic [63:0] pqc_result_wb;
         pqc_top pqc_top_inst (
             .clk, 
             .reset_n,
             .en(exe_mem_reg_en),
-            .operand1_i    (rdata1_frw_exe[31:0]),          
-            .operand2_i    (rdata2_frw_exe[31:0]),         
+            .operand1_i    (rdata1_frw_exe[63:0]),          
+            .operand2_i    (rdata2_frw_exe[63:0]),         
             .inst_28_27_26 (fun7_exe[3:1]),          // bits [28:26] of your decoded instruction
             .result_o      (pqc_result_mem)          
         );

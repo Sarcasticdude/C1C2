@@ -926,8 +926,8 @@ int i=0;
     //RVFI Trace
   	//for(int i=0; i<2; i++) begin
 		if (rvfi_valid) begin
-			rvfi_insn = rvfi_insn_t[31+i*32 -:32]; 
-  		rvfi_pc_rdata = rvfi_pc_rdata_t[31+i*32 -:32];
+			rvfi_insn = rvfi_insn_t[63+i*64 -:64]; 
+  		rvfi_pc_rdata = rvfi_pc_rdata_t[63+i*64 -:64];
   			
       // TODO: Get rs1_addr and rs2_addr from independent of instruction binary from tb_top.sv   			
   		// rvfi_rs1_addr = rvfi_rs1_addr_t[4+i*5 -:5];
@@ -936,11 +936,11 @@ int i=0;
 			rvfi_rs2_addr = rvfi_insn[24:20];
       rvfi_rs3_addr = rvfi_insn[31:27];
 
-			rvfi_rs1_rdata = rvfi_rs1_rdata_t[31+i*32 -:32];
-			rvfi_rs2_rdata = rvfi_rs2_rdata_t[31+i*32 -:32]; 
-      rvfi_rs3_rdata = rvfi_rs3_rdata_t[31+i*32 -:32]; 
+			rvfi_rs1_rdata = rvfi_rs1_rdata_t[63+i*64 -:64];
+			rvfi_rs2_rdata = rvfi_rs2_rdata_t[63+i*64 -:64]; 
+      rvfi_rs3_rdata = rvfi_rs3_rdata_t[63+i*64 -:64]; 
 			rvfi_rd_addr = rvfi_rd_addr_t[4+i*5 -:5];
-			rvfi_rd_wdata = rvfi_rd_wdata_t[31+i*32 -:32];
+			rvfi_rd_wdata = rvfi_rd_wdata_t[63+i*64 -:64];
 			rvfi_pc_wdata = rvfi_pc_wdata_t;
 			
 			decoded_str = "";
