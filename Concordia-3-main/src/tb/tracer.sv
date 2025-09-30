@@ -1089,10 +1089,10 @@ int i=0;
 				INSN_SRLI:       decode_i_shift_insn("srli");
 				INSN_SRAI:       decode_i_shift_insn("srai");
         // OPIMM32
-        INSTR_ADDIW:     decode_i_insn("addiw");
-        INSTR_SLLIW:     decode_i_shift_insn_32("slliw");
-        INSTR_SRLIW:     decode_i_shift_insn_32("srliw");
-        INSTR_SRAIW:     decode_i_shift_insn_32("sraiw");
+        INSN_ADDIW:     decode_i_insn("addiw");
+        INSN_SLLIW:     decode_i_shift_insn_32("slliw");
+        INSN_SRLIW:     decode_i_shift_insn_32("srliw");
+        INSN_SRAIW:     decode_i_shift_insn_32("sraiw");
 				// OP
 				INSN_ADD:        decode_r_insn("add");
 				INSN_SUB:        decode_r_insn("sub");
@@ -1105,12 +1105,17 @@ int i=0;
 				INSN_OR:         decode_r_insn("or");
 				INSN_AND:        decode_r_insn("and");
         // OP32
-        INSTR_ADDW:      decode_r_insn("addw");
-        INSTR_SUBW:      decode_r_insn("subw");
-        INSTR_SLLW:      decode_r_insn("sllw"); 
-        INSTR_SRLW:      decode_r_insn("srlw"); 
-        INSTR_SRAW:      decode_r_insn("sraw"); 
-        INSTR_MULW:      decode_r_insn("mulw"); 
+        INSN_ADDW:      decode_r_insn("addw");
+        INSN_SUBW:      decode_r_insn("subw");
+        INSN_SLLW:      decode_r_insn("sllw"); 
+        INSN_SRLW:      decode_r_insn("srlw"); 
+        INSN_SRAW:      decode_r_insn("sraw"); 
+        INSN_MULW:      decode_r_insn("mulw");
+        INSN_DIVW:      decode_r_insn("divw");
+        INSN_DIVW:      decode_r_insn("divw");
+        INSN_DIVUW:     decode_r_insn("divuw");
+        INSN_REMW:      decode_r_insn("remw");
+        INSN_REMUW:     decode_r_insn("remuw");
 				// SYSTEM (CSR manipulation)
 				INSN_CSRRW:      decode_csr_insn("csrrw");
 				INSN_CSRRS:      decode_csr_insn("csrrs");
