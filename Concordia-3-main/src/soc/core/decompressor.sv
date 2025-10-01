@@ -65,7 +65,7 @@ begin
 					ins_32[30:21] = {ins_16[8],ins_16[10:9],ins_16[6],ins_16[7],ins_16[2],ins_16[11],ins_16[5:3]};
 					ins_32[31] = ins_16[12];
 				end
-				else begin // if arch is 64 bit inst is addiw
+				else begin // if arch is 64 bit inst is c.addiw
 					ins_32[6:0] = 7'b0011011; //opcode
 					ins_32[11:7] = ins_16[11:7]; //rd
 					ins_32[14:12] = 3'b000; //funct3
@@ -121,21 +121,39 @@ begin
 							 end
 					2'b11: begin	//inception
 								case(ins_16[6:5])
-								2'b00: begin //C.SUB  checked
-										 	ins_32[6:0] = 7'b0110011; //opcode
-											ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
-											ins_32[14:12] = 3'b000; //funct3
-											ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
-											ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
-											ins_32[31:25] = 7'h20;//imm[11:0]
+								2'b00: begin //C.SUB //C.SUBW 
+											if(ins_16[12]) begin // // if ins_16[12] = 0 // C.SUBW
+												ins_32[6:0] = 7'b0111011; //opcode
+												ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
+												ins_32[14:12] = 3'b000; //funct3
+												ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
+												ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
+												ins_32[31:25] = 7'h20;//imm[11:0]
+											end else begin // if ins_16[12] = 0 // C.SUB
+												ins_32[6:0] = 7'b0110011; //opcode
+												ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
+												ins_32[14:12] = 3'b000; //funct3
+												ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
+												ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
+												ins_32[31:25] = 7'h20;//imm[11:0]
+											end
 										 end
-								2'b01: begin //C.XOR checked
-										 	ins_32[6:0] = 7'b0110011; //opcode
-											ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
-											ins_32[14:12] = 3'b100; //funct3
-											ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
-											ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
-											ins_32[31:25] = 7'h00;//imm[11:0]
+								2'b01: begin //C.XOR C.ADDW 
+											if(ins_16[12]) begin // // if ins_16[12] = 0 // C.ADDW
+												ins_32[6:0] = 7'b0111011; //opcode OP32
+												ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
+												ins_32[14:12] = 3'b000; //funct3
+												ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
+												ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
+												ins_32[31:25] = 7'h00;//func7
+											end else begin // if ins_16[12] = 0 // C.XOR
+												ins_32[6:0] = 7'b0110011; //opcode
+												ins_32[11:7] = {2'b01,ins_16[9:7]}; //rd
+												ins_32[14:12] = 3'b100; //funct3
+												ins_32[19:15]  = {2'b01,ins_16[9:7]}; //rs1
+												ins_32[24:20]  = {2'b01,ins_16[4:2]}; //rs2
+												ins_32[31:25] = 7'h00;//func7
+											end
 										 end
 								2'b10: begin //C.OR checked
 										 	ins_32[6:0] = 7'b0110011; //opcode

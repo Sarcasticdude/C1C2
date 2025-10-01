@@ -38,9 +38,9 @@ module alu (
         case(alu_ctrl)
             ADD: alu_result_w    = add_ow;
             SUB: alu_result_w    = sub_ow;
-            SLL_: alu_result_w   = op1_w << op2_w[5:0]; 
-            SRL_: alu_result_w   = op1_w >> op2_w[5:0];                                   
-            SRA_: alu_result_w   = $signed(op1_w) >>> op2_w[5:0]; 
+            SLL_: alu_result_w   = op1_w << op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits 
+            SRL_: alu_result_w   = op1_w >> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits                                   
+            SRA_: alu_result_w   = $signed(op1_w) >>> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits
         endcase
             alu_result = {{32{alu_result_w[31]}}, alu_result_w};
         end

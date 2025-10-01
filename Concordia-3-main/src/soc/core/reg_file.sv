@@ -18,20 +18,20 @@ module reg_file #(
     logic [WIDTH - 1:0] reg_file [1:DEPTH-1]; // Exclude x0 (index 0)
 
    int i;
-   initial 
-   begin reg_file[0] = 64'd0; 
-   end 
-   //hardcoded values
-        always @(posedge clk or negedge reset_n) begin 
-         reg_file[0] = 64'd0;
-            reg_file[2] <= 64'd3;
-            if (!reset_n) begin 
-                for (i = 1; i < DEPTH; i = i + 1)
-                    reg_file[i] <= 64'd4000000000000;
-            end else if (reg_write && (waddr != 5'd0)) begin
-                reg_file[waddr] <= wdata;
-            end
+//    initial 
+//    begin reg_file[0] = 64'd0; 
+//    end 
+   //hardcoded values // no need to hardcode values here
+    always @(posedge clk or negedge reset_n) begin 
+    //  reg_file[0] = 64'd0; // no need, cuz aagay read krte hue 0 read kre ga
+        // reg_file[2] <= 64'd3; // WHY??
+        if (!reset_n) begin 
+            for (i = 1; i < DEPTH; i = i + 1)
+                reg_file[i] <= 0;
+        end else if (reg_write && (waddr != 5'd0)) begin
+            reg_file[waddr] <= wdata;
         end
+    end
 
 
 
