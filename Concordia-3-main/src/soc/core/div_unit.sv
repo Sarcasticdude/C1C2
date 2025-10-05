@@ -4,6 +4,7 @@ module div_unit #(parameter XLEN = 32)(
     input  logic             reset_n,
     input  logic             start_i,
     input  logic             flush_i,
+    input  logic             is_word_i, 
     input  logic [2:0]       funct3_i,
     input  logic [XLEN-1:0]  rs1_i,
     input  logic [XLEN-1:0]  rs2_i,
@@ -18,11 +19,17 @@ module div_unit #(parameter XLEN = 32)(
 );
 
   //=======================
+  // For word instructions
+  //=======================
+
+  logic is_word_q, a_neg_w, b_neg_w, res_neg_w;
+
+  //=======================
   // Internal State
   //=======================
   logic [2:0]       funct3_q;
   logic [4:0]       rd_q;
-  logic [63:0]      pc_q;
+  logic [XLEN-1:0]  pc_q;
   logic [XLEN-1:0]  rs1_q, rs2_q;
   logic             op_in_progress;
   logic             is_signed, is_rem;
@@ -33,7 +40,7 @@ module div_unit #(parameter XLEN = 32)(
   logic             start_div;
 
   //=======================
-  // Divider instantiation (unsigned)
+  // Divider instantiation (unsigned)s
   //=======================
   logic            div_start, div_busy, div_done, div_dbz;
   logic [XLEN-1:0] div_quotient, div_remainder;
@@ -45,17 +52,19 @@ module div_unit #(parameter XLEN = 32)(
   logic start_ff;
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
-      funct3_q <= 3'b000;
-      rd_q     <= 5'b0;
-      pc_q     <= 'b0;
-      rs1_q    <= 0;
-      rs2_q    <= 0;
+      funct3_q  <= 3'b000;
+      rd_q      <= 5'b0;
+      pc_q      <= 'b0;
+      rs1_q     <= 0;
+      rs2_q     <= 0;
+      is_word_q <= 0;
     end else if (~div_busy & ~start_ff & start_i) begin
-      funct3_q <= funct3_i;
-      rd_q     <= rd_i;
-      pc_q     <= pc_i;
-      rs1_q    <= rs1_i;
-      rs2_q    <= rs2_i;
+      funct3_q  <= funct3_i;
+      rd_q      <= rd_i;
+      pc_q      <= pc_i;
+      rs1_q     <= rs1_i;
+      rs2_q     <= rs2_i;
+      is_word_q <= is_word_i;
    end
   end
 
@@ -73,15 +82,17 @@ module div_unit #(parameter XLEN = 32)(
   assign is_signed = (funct3_q == 3'b100 || funct3_q == 3'b110); // DIV, REM
   assign is_rem    = (funct3_q == 3'b110 || funct3_q == 3'b111); // REM, REMU
   assign a_neg     = is_signed && rs1_q[XLEN-1];
+  assign a_neg_w   = is_signed && rs1_q[31];
   assign b_neg     = is_signed && rs2_q[XLEN-1];
+  assign b_neg_w   = is_signed && rs2_q[31];
+  assign res_neg_w = is_rem ? a_neg_w : (a_neg_w ^ b_neg_w);
   assign res_neg   = is_rem ? a_neg : (a_neg ^ b_neg);
 
-  assign a_abs_tmp = a_neg ? -rs1_q : {1'b0,rs1_q};
-  assign b_abs_tmp = b_neg ? -rs2_q : {1'b0,rs2_q};
+  assign a_abs_tmp = (a_neg && ~is_word_q) || (a_neg_w && is_word_q) ? -rs1_q : {1'b0,rs1_q};
+  assign b_abs_tmp = (b_neg && ~is_word_q) || (b_neg_w && is_word_q) ? -rs2_q : {1'b0,rs2_q};
 
-  assign a_abs = a_abs_tmp[XLEN-1:0];
-  assign b_abs = b_abs_tmp[XLEN-1:0];
-
+  assign a_abs = is_word_q ? a_abs_tmp[31:0] : a_abs_tmp[XLEN-1:0];
+  assign b_abs = is_word_q ? b_abs_tmp[31:0] : b_abs_tmp[XLEN-1:0];
 
   assign div_start = (!div_busy & start_ff);
 
@@ -103,18 +114,21 @@ module div_unit #(parameter XLEN = 32)(
   // Sign Fix on Output
   //=======================
 
-  assign quotient_tmp  = res_neg ? -div_quotient :  {1'b0,div_quotient };
-  assign reminder_tmp  = a_neg   ? -div_remainder : {1'b0,div_remainder};
-  assign quotient      = quotient_tmp[63:0];
-  assign remainder     = reminder_tmp[63:0];
+  assign quotient_tmp  = ((res_neg && ~is_word_q) || (is_word_q && res_neg_w)) ? -div_quotient :  {1'b0,div_quotient };
+  assign reminder_tmp  = ((a_neg && ~is_word_q) || (a_neg_w && is_word_q)) ? -div_remainder : {1'b0,div_remainder};
+  assign quotient      = is_word_q ? {{33{quotient_tmp[31]}}, quotient_tmp[30:0]} : quotient_tmp[XLEN-1:0];
+  assign remainder     = is_word_q ? {{33{reminder_tmp[31]}}, reminder_tmp[30:0]} : reminder_tmp[XLEN-1:0];
 
-  assign result_o  = div_dbz ? (is_rem ? rs1_q : 32'hFFFFFFFF) :
+  assign result_o  = div_dbz ? (is_rem ? (is_word_q ? {{33{rs1_q[31]}}, rs1_q[30:0]} : rs1_q) : 64'hFFFFFFFF_FFFFFFFF) :
                      (is_rem ? remainder : quotient);
 
   assign ready_o   = div_done;
   assign busy_o    = div_busy | div_start;
 
 endmodule
+
+// Reference: https://projectf.io/posts/division-in-verilog/#long-division
+// Check link for explanation
 
 module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
     input wire logic clk,              // clock

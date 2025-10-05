@@ -825,6 +825,7 @@ module data_path #(
         .reset_n(reset_n),
         .flush_i(flush_div),
         .start_i(is_div_exe & ~exe_mem_reg_clr & exe_mem_reg_en),
+        .is_word_i(is_word_exe),
         .funct3_i(fun3_exe),
         .rs1_i(rdata1_frw_exe),
         .rs2_i(rdata2_frw_exe),
