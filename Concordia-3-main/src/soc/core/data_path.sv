@@ -810,7 +810,7 @@ module data_path #(
         .funct3_i(fun3_exe),
         .rs1_i(rdata1_frw_exe),
         .rs2_i(rdata2_frw_exe),
-        .is_word(is_word_exe),
+        .is_word_i(is_word_exe),
         .result_o(mul_result_mem)
     );   
 
