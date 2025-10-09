@@ -1,0 +1,24 @@
+# Ignore build files
+/build/
+out/
+
+# Ignore object files
+*.o
+*.obj
+
+# Ignore logs
+*.log
+
+# Ignore temporary/editor files
+*.tmp
+*.swp
+.DS_Store
+*.bak
+
+# Ignore Python bytecode (if using Python)
+__pycache__/
+*.pyc
+
+# Ignore IDE project files
+.vscode/
+.idea/
