@@ -1,7 +1,0 @@
-Running: xsim.dir/rv32i_soc_tb_behav/xsimk.exe -simmode gui -wdb rv32i_soc_tb_behav.wdb -simrunnum 0 -socket 57765
-Design successfully loaded
-Design Loading Memory Usage: 138756 KB (Peak: 138756 KB)
-Design Loading CPU Usage: 280 ms
-Simulation completed
-Simulation Memory Usage: 142156 KB (Peak: 142156 KB)
-Simulation CPU Usage: 3593 ms
