@@ -76,7 +76,7 @@
 
         parameter NO_OF_GPIO_PINS = 32;
         
-        logic [31:0] initial_imem [0:IMEM_DEPTH - 1];
+        logic [63:0] initial_imem [0:IMEM_DEPTH - 1];
         logic [63:0] initial_dmem [0:DMEM_DEPTH - 1];
 
         // GPIO - Leds and Switches
@@ -203,8 +203,8 @@
                 release `DUT_PATH.inst_mem_inst.dmem;
                 release `DUT_PATH.data_mem_inst.dmem;          
             `else 
-                $readmemh("/home/it/RivRtos/src/tb/inst_formatted.hex", initial_imem);
-                $readmemh("data_mem.mem", initial_dmem);
+                $readmemh("tb/inst_formatted.hex", initial_imem);
+                $readmemh("tb/data_formatted.hex", initial_dmem);
                 force `DUT_PATH.inst_mem_inst.dmem = initial_imem;
                 force `DUT_PATH.data_mem_inst.dmem = initial_dmem;
                 #1; 

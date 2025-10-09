@@ -297,12 +297,12 @@ module rv32i_soc #(
     // IMEM
     // m2s and s2m dat remain 32 bits as insts can be at max 32 bit wide!
     wire [31:0] wb_m2s_imem_adr;
-    wire [31:0] wb_m2s_imem_dat;
+    wire [63:0] wb_m2s_imem_dat;
     wire  [3:0] wb_m2s_imem_sel;
     wire        wb_m2s_imem_we;
     wire        wb_m2s_imem_cyc;
     wire        wb_m2s_imem_stb;
-    wire [31:0] wb_s2m_imem_dat;
+    wire [63:0] wb_s2m_imem_dat;
     wire        wb_s2m_imem_ack;
     wire        wb_s2m_imem_err;
     wire        wb_s2m_imem_rty;
@@ -781,7 +781,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 `elsif PD_BUILD
     sram_32k_wrapper inst_mem_inst (
 `else 
-    inst_mem #(
+    data_mem #(
         .DEPTH(IMEM_DEPTH)
     ) inst_mem_inst (
 `endif
@@ -803,8 +803,15 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .ack_o       (wb_s2m_imem_ack)
     );
 
-    assign imem_inst = wb_s2m_imem_dat;
+    logic [31:0] imem_addr2_ff;
 
+    always_ff @(posedge clk, negedge reset_n) begin 
+        if(~reset_n)
+            imem_addr2_ff <=  'b0;
+        else 
+            imem_addr2_ff <=  imem_addr[2];
+    end
+    assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
 
     // Modules would most likely need to be updated internally to accomodate 64 bit wide _dat signals!
 
@@ -827,6 +834,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .halt        (core_halted),
         .timer_irq   (timer_irq)
     );
+
 
 
     // ============================================

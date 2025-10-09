@@ -27,7 +27,7 @@ always_ff @(posedge clk_i) ack_o = wb_acc & ~ack_o; // delayed acknoledge
 
 
 logic [$clog2(DEPTH)-1:0] word_addr;
-assign word_addr = adr_i[$clog2(DEPTH)+1:2];
+assign word_addr = adr_i[$clog2(DEPTH)+1:3];
 
 // inst memory here 
 logic [63:0] dmem [0:DEPTH - 1];

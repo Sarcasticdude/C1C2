@@ -9,7 +9,7 @@
 #+define+SG
 #+define+BOOT
 +define+VCS_SIM   
-+define+USE_SRAM
+// +define+USE_SRAM
 +define+tracer
 +define+crypto
 +define+pqc
