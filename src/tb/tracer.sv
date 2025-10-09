@@ -736,6 +736,10 @@ logic [63:0] rvfi_pc_wdata;
       mnemonic = "lh";
     end else if (size == 3'b010) begin
       mnemonic = "lw";
+    end else if (size == 3'b011) begin
+      mnemonic = "ld";
+    end else if (size == 3'b110) begin
+      mnemonic = "lwu";
     end else if (size == 3'b100) begin
       mnemonic = "lbu";
     end else if (size == 3'b101) begin
@@ -758,6 +762,7 @@ logic [63:0] rvfi_pc_wdata;
       2'b00:  mnemonic = "sb";
       2'b01:  mnemonic = "sh";
       2'b10:  mnemonic = "sw";
+      2'b11:  mnemonic = "sd";
       default: begin
         decode_mnemonic("INVALID 2");
         return;

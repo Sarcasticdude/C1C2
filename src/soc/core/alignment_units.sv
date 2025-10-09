@@ -33,14 +33,14 @@ module store_aligner (
     logic [5:0] shift_amount_for_half;
     logic [5:0] shift_amount_for_word; // shift amount for word added
 
-    assign shift_amount_for_byte = addr[2:0] <<7; // shift amount changed
+    assign shift_amount_for_byte = addr[2:0] <<3; // shift amount changed
     assign shift_amount_for_half = addr[2:1] << 4 ;  //shift amount changed
     assign shift_amount_for_word = addr[2] <<5; // shift amount changed
 
     one_hot_mux3x1 #(
         .n(6)
     ) shamt_mux (
-        .sel({1'b0,decoded_store_type[1:0]}), // when its store double, the output will be auto-zero
+        .sel(decoded_store_type[2:0]), // when its store double, the output will be auto-zero
         .in0(shift_amount_for_byte),
         .in1(shift_amount_for_half),
         .in2(shift_amount_for_word),

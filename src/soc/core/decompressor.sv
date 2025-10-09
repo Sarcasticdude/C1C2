@@ -214,12 +214,12 @@ begin
 				ins_32[19:15]  = 5'h2;				//rs1
 				ins_32[31:20] = {4'h0,ins_16[3:2],ins_16[12],ins_16[6:4],2'b0}; //imm
 				end
-	5'b011_10: begin //C.flwsp	
-				ins_32[6:0] = 7'b0000111; 			//opcode
+	5'b011_10: begin //C.ldsp	
+				ins_32[6:0] = 7'b0000011; 			//opcode
 				ins_32[11:7] =ins_16[11:7]; 		//rd
-				ins_32[14:12] = 3'b010; 			//funct3
+				ins_32[14:12] = 3'b011; 			//funct3
 				ins_32[19:15]  = 5'h2;				//sp
-				ins_32[31:20] = {4'h0,ins_16[3:2],ins_16[12],ins_16[6:4],2'b0}; //imm
+				ins_32[31:20] = {3'h0,ins_16[4:2],ins_16[12],ins_16[6:5],3'b0}; //imm
 				end
 	5'b100_10: begin //C.Jr ....	
 				case(ins_16[12])
@@ -271,13 +271,14 @@ begin
 				ins_32[24:20] =  ins_16[6:2]; //rs2
 				ins_32[31:25] =  {4'h0,ins_16[8:7],ins_16[12]};	//imm 11:5
 				end
-	5'b111_10: begin //C.fswsp 
-				ins_32[6:0] = 7'b0100111; //opcode
-				ins_32[11:7] = {ins_16[11:9],2'b0}; //imm 4:0
-				ins_32[14:12] = 3'b010; //funct3
-				ins_32[19:15]  = 2'h2; //rs1 = sp
-				ins_32[24:20] =  ins_16[6:2]; //rs2
-				ins_32[31:25] =  {4'h0,ins_16[8:7],ins_16[12]};	//imm 11:5
+	5'b111_10: begin //C.sdsp (for rv64c) 
+				ins_32[6:0]   = 7'b0100011;      // integer store 
+				ins_32[19:15] = 5'd2;            // rs1 = sp
+
+				ins_32[11:7]  = {ins_16[11:10], 3'b000}; // imm[4:0] = imm[8:6|5:3]
+				ins_32[14:12] = 3'b011;          // funct3 for double word 
+				ins_32[24:20] = ins_16[6:2];     // rs2
+				ins_32[31:25] = {3'b0, ins_16[9:7], ins_16[12]}; // imm[11:5] (aligned)
 				end
 	endcase
 end
