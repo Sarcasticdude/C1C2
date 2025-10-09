@@ -1,6 +1,6 @@
 # Ignore build files
 /build/
-out/
+./risc-dv/out_*
 
 # Ignore object files
 *.o
