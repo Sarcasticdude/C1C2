@@ -6,15 +6,12 @@ module inst_mem #(
   input  wire        rst_i,         // reset (synchronous active high)
   input  wire        cyc_i,         // cycle
   input  wire        stb_i,         // strobe
-  input  wire [$clog2(DEPTH)+1:2] adr_i,         // address
+  input  wire [31:0] adr_i,         // address
   input  wire        we_i,          // write enable
   input  wire [3:0]  sel_i,
   input  wire [31:0] dat_i,         // data input
   output reg  [31:0] dat_o,         // data output
-  output reg         ack_o,         // normal bus termination
-
-  input  wire [14:2] pc,
-  output wire [31:0] inst
+  output reg         ack_o          // normal bus termination
 
 );
     
@@ -44,36 +41,20 @@ always_ff @(posedge clk_i) begin
     end
 end
 
-logic [31:0] data_o_regA, mem_rdataA;
-logic [31:0] data_o_regB, mem_rdataB;
+logic [31:0] data_o_reg, mem_rdata;
 
-assign mem_rdataA  = dmem[word_addr];
-assign mem_rdataB  = dmem[pc];
+assign mem_rdata = dmem[word_addr];
 n_bit_reg #(
     .n(32)
-) data_o_reg_inst1 (
+) data_o_reg_inst (
     .clk(clk_i),
     .reset_n (~rst_i     ),
-    .data_i  (mem_rdataA  ),
-    .data_o  (data_o_regA),
+    .data_i  (mem_rdata  ),
+    .data_o  (data_o_reg ),
     .wen     (1'b1       )
 );
 
-n_bit_reg #(
-    .n(32)
-) data_o_reg_inst2 (
-    .clk(clk_i),
-    .reset_n (~rst_i     ),
-    .data_i  (mem_rdataB  ),
-    .data_o  (data_o_regB),
-    .wen     (1'b1       )
-);
-
-
-assign dat_o = data_o_regA;
-assign inst  = data_o_regB; 
-
-
+assign dat_o = data_o_reg;
 
 
 `ifdef VCS_SIM
