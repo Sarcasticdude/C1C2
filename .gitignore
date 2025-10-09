@@ -3,22 +3,28 @@
 /riscv-dv/out_*/
 
 # Ignore object files
-*.o
-*.obj
+**/*.o
+**/*.obj
 
 # Ignore logs
-*.log
+**/*.log
 
 # Ignore temporary/editor files
-*.tmp
-*.swp
+**/*.tmp
+**/*.swp
 .DS_Store
-*.bak
+**/*.bak
 
 # Ignore Python bytecode (if using Python)
 __pycache__/
-*.pyc
+ **/*.pyc
 
 # Ignore IDE project files
 .vscode/
 .idea/
+**/*.key
+**/*.hex
+**/*.vcd
+**/simv*
+**/csrc*
+
