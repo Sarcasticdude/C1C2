@@ -58,13 +58,13 @@ module atomic_access_controller (
     localparam AMO_MAXU = 5'b11100;
 
     typedef enum logic [2:0] {
-        IDLE,
-        READ,
-        EXECUTE,
-        WRITE,
-        LR_WAIT,
-        LR_DONE,
-        SC_WRITE
+        IDLE,       // 000
+        READ,       // 001
+        EXECUTE,    // 010
+        WRITE,      // 011
+        LR_WAIT,    // 100
+        LR_DONE,    // 101
+        SC_WRITE    // 110
     } state_t;
 
     state_t state, next_state;
@@ -74,6 +74,14 @@ module atomic_access_controller (
     wire [64:0] add_o;
     reg         reservation_valid;
     reg  [31:0] reservation_addr;
+
+        // Mask inputs to 32-bit
+    logic signed [31:0] read_val_w;
+    logic signed [31:0] rs2_val_w;
+    logic [31:0] result32;
+
+    assign read_val_w   = read_val[31:0];
+    assign rs2_val_w    = rs2_val_mem[31:0];
 
     assign add_o = read_val + rs2_val_mem;
 
@@ -171,10 +179,7 @@ module atomic_access_controller (
                     stall_mem = 1'b1;
                 
                 if (amo_funct3_mem == 3'b010) begin  // AMO.W (32-bit)
-                    // Mask inputs to 32-bit
-                    logic signed [31:0] read_val_w   = read_val[31:0];
-                    logic signed [31:0] rs2_val_w    = rs2_val_mem[31:0];
-                    logic [31:0] result32;
+
                 
                     case (amo_funct5_mem)
                         AMO_ADD:  result32 = read_val_w + rs2_val_w;

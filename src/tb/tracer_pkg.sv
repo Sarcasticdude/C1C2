@@ -205,19 +205,30 @@ parameter logic [31:0] INSN_FLTS        ={ 7'b1010000, 10'b?, 3'b001, 5'b?, {OPC
 parameter logic [31:0] INSN_FLES        ={ 7'b1010000, 10'b?, 3'b000, 5'b?, {OPCODE_FOP} };
 
 //AMO (added by qamar) FIXME
-parameter logic [31:0] AMO_LR       = { 5'b00010, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_SC       = { 5'b00011, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_SWAP     = { 5'b00001, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_ADD      = { 5'b00000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_XOR      = { 5'b00100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_AND      = { 5'b01100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_OR       = { 5'b01000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_MIN      = { 5'b10000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_MAX      = { 5'b10100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_MINU     = { 5'b11000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
-parameter logic [31:0] AMO_MAXU     = { 5'b11100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_LR_W     = { 5'b00010, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_SC_W     = { 5'b00011, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_SWAP_W   = { 5'b00001, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_ADD_W    = { 5'b00000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_XOR_W    = { 5'b00100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_AND_W    = { 5'b01100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_OR_W     = { 5'b01000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MIN_W    = { 5'b10000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MAX_W    = { 5'b10100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MINU_W   = { 5'b11000, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MAXU_W   = { 5'b11100, 2'b?, 10'b?, 3'b010, 5'b?, {OPCODE_ATOMIC} };
 
-
+//AMO (added by qamar) FIXME
+parameter logic [31:0] AMO_LR_D     = { 5'b00010, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_SC_D     = { 5'b00011, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_SWAP_D   = { 5'b00001, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_ADD_D    = { 5'b00000, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_XOR_D    = { 5'b00100, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_AND_D    = { 5'b01100, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_OR_D     = { 5'b01000, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MIN_D    = { 5'b10000, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MAX_D    = { 5'b10100, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MINU_D   = { 5'b11000, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
+parameter logic [31:0] AMO_MAXU_D   = { 5'b11100, 2'b?, 10'b?, 3'b011, 5'b?, {OPCODE_ATOMIC} };
 
 // AES instructions four 
 parameter logic [31:0] AES32ESMI = { 2'b? , 5'b10011, 10'b?, 3'b000, 5'b?, {OPCODE_OP} };

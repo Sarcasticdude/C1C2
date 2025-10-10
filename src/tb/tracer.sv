@@ -1366,17 +1366,29 @@ int i=0;
             decoded_str = $sformatf("%s\tf%0d,x%0d", "fmv.w.x", rvfi_rd_addr, rvfi_rs1_addr);
              rd_float = 1;
         end        
-        AMO_LR    : decode_r_insn("lr.w");
-        AMO_SC    : decode_r_insn("sc.w");
-        AMO_SWAP  : decode_r_insn("amoswap.w");
-        AMO_ADD   : decode_r_insn("amoadd.w");
-        AMO_XOR   : decode_r_insn("amoxor.w");
-        AMO_AND   : decode_r_insn("amoand.w");
-        AMO_OR    : decode_r_insn("amoor.w");
-        AMO_MIN   : decode_r_insn("amomin.w");
-        AMO_MAX   : decode_r_insn("amomax.w");
-        AMO_MINU  : decode_r_insn("amominu.w");
-        AMO_MAXU  : decode_r_insn("amomaxu.w");   
+        AMO_LR_W    : decode_r_insn("lr.w");
+        AMO_SC_W    : decode_r_insn("sc.w");
+        AMO_SWAP_W  : decode_r_insn("amoswap.w");
+        AMO_ADD_W   : decode_r_insn("amoadd.w");
+        AMO_XOR_W   : decode_r_insn("amoxor.w");
+        AMO_AND_W   : decode_r_insn("amoand.w");
+        AMO_OR_W    : decode_r_insn("amoor.w");
+        AMO_MIN_W   : decode_r_insn("amomin.w");
+        AMO_MAX_W   : decode_r_insn("amomax.w");
+        AMO_MINU_W  : decode_r_insn("amominu.w");
+        AMO_MAXU_W  : decode_r_insn("amomaxu.w");
+
+        AMO_LR_D    : decode_r_insn("lr.d");
+        AMO_SC_D    : decode_r_insn("sc.d");
+        AMO_SWAP_D  : decode_r_insn("amoswap.d");
+        AMO_ADD_D   : decode_r_insn("amoadd.d");
+        AMO_XOR_D   : decode_r_insn("amoxor.d");
+        AMO_AND_D   : decode_r_insn("amoand.d");
+        AMO_OR_D    : decode_r_insn("amoor.d");
+        AMO_MIN_D   : decode_r_insn("amomin.d");
+        AMO_MAX_D   : decode_r_insn("amomax.d");
+        AMO_MINU_D  : decode_r_insn("amominu.d");
+        AMO_MAXU_D  : decode_r_insn("amomaxu.d");
 
         // four aes insturctions
         AES32ESMI : decode_r_aes_insn("aes32esmi");
