@@ -45,7 +45,8 @@ soc/core/pqc/multiplier_16x16.v
 soc/core/pqc/montgomery.sv  
 soc/core/pqc/pqc_top.sv  
 soc/core/alu.sv
-
+soc/core/rob/rob.sv
+soc/core/rob/rst.sv
 soc/core/data_path.sv
 soc/core/control_unit.sv
 soc/core/core_dbg_fsm.sv

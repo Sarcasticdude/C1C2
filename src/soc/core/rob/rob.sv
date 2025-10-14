@@ -1,0 +1,260 @@
+module rob #(
+  parameter DEPTH = 64, 
+  parameter PTR_WIDTH = $clog2(DEPTH)
+)(
+    input logic        clk, 
+    input logic        reset_n, 
+
+    // signals from the decode stage 
+    input logic        valid_id, 
+    input logic [4:0]  rd_id,
+    input logic [63:0] pc_id,
+    input logic        reg_write_id, 
+`ifdef tracer 
+    input logic [31:0] inst_id,
+    input logic [63:0] reg_rdata1_wb,
+    input logic [63:0] reg_rdata2_wb,
+    input logic [4:0]  rs1_wb,
+    input logic [4:0]  rs2_wb,
+    output logic [31:0] commit_inst,
+    output logic [63:0] commit_rdata1,
+    output logic [63:0] commit_rdata2,
+    output logic [4:0]  commit_rs1,
+    output logic [4:0]  commit_rs2,
+    output logic [63:0] commit_pc,
+`endif
+    // signals back to the decode stage 
+    output logic [$clog2(DEPTH) -1:0] next_rob_id,
+    output logic       rob_stall, 
+    output logic       rob_empty,
+
+    // signals from the memory stage 
+    input logic                      pc_sel_mem, 
+    input logic [$clog2(DEPTH) -1:0] rob_id_mem,
+    input logic [63:0]               next_pc_mem,
+    input logic                      exception_mem, 
+    input logic                      exception_code_mem, 
+    
+    // signals from the memory stage for store instructions 
+    input logic [63:0]               store_addr_mem,
+    input logic [63:0]               store_data_mem,
+    input logic [2:0]                store_op_mem,
+    input logic                      is_store_mem,
+
+    // signals from the writeback stage
+    input logic                      complete_wb,
+    input logic [$clog2(DEPTH) -1:0] rob_id_wb,
+    input logic [63:0]               rd_data_wb,
+    
+    // signals to the regsiter file for final commit 
+    output logic                      commit_reg,
+    output logic [4:0]                commit_rd,
+    output logic [63:0]               commit_data,
+
+    // signals to the memory for the final store commit
+    output logic                      commit_store,
+    output logic [63:0]               commit_store_addr,
+    output logic [63:0]               commit_store_data,
+    output logic [2:0]                commit_store_size,
+
+    // signal to the fetch stage for branch/exception handling
+    output logic                      commit_pc_select,
+    output logic [63:0]               commit_next_pc,
+    output logic                      commit_exception,
+    output logic [5:0]                commit_exception_code,
+    output logic [63:0]               commit_exception_pc,
+
+    // rob read from the decode stage (for operands)
+
+    input logic [$clog2(DEPTH) -1:0] rs1_rob_id,
+    input logic [$clog2(DEPTH) -1:0] rs2_rob_id,
+    output logic                     rob_rs1_ready,
+    output logic                     rob_rs2_ready,
+    output logic [63:0]               rob_rs1_data,
+    output logic [63:0]               rob_rs2_data,
+
+    output logic [4:0]                flush_reg_id, // to flush the rst entry (set the valid bit from 0 to 1)
+    output logic                      flush_rst
+);
+
+
+
+  // ---------------- ROB Entry definition ----------------
+  typedef struct packed {
+    logic          valid;
+    logic          complete;
+
+    logic [5:0]    rd;
+    logic [63:0]   rd_data;
+
+    logic [63:0]   store_addr;
+    logic [63:0]   store_data;
+    logic [2:0]    store_op;
+
+    logic [63:0]   pc;
+
+    logic          pc_select;         // 1 => needs redirect
+    logic [63:0]   next_pc;           // target if branch/exception
+
+    logic          exception;         // 1 => exception occurred
+    logic [5:0]    exception_code;    // 6-bit exception code
+    logic          is_store;          // is this a store instruction?`
+    logic          reg_write;         // does this instruction write to a register?
+  `ifdef tracer 
+    logic [31:0]   inst;              // instruction (for tracing/debugging)
+    logic [63:0]   reg_rdata1;
+    logic [63:0]   reg_rdata2;
+    logic [4:0]    rs1;
+    logic [4:0]    rs2;
+  `endif
+  } rob_entry_t;
+
+
+  logic rob_full;
+  // ---------------- ROB Storage ----------------
+  rob_entry_t rob_entries [DEPTH];    
+  logic [PTR_WIDTH-1:0] head, tail;
+  logic [$clog2(DEPTH):0] num_entries; // number of valid entries in the ROB
+  assign rob_full  = (num_entries == DEPTH);
+  assign rob_empty = (num_entries == 0);
+  assign next_rob_id = tail;
+  assign flush_reg_id = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
+  assign flush_rst    = pc_sel_mem;
+
+  // ---------------- ROB Logic ----------------
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      tail <= '0;
+      num_entries <= '0;
+      head <= '0;
+      for (int i = 0; i < DEPTH; i++) begin
+        rob_entries[i] <= '0;
+      end
+    end else begin
+
+
+
+
+
+      // Insertion logic 
+      if (valid_id && !rob_full) begin
+        rob_entries[tail].valid <= 1'b1;
+        rob_entries[tail].complete <= 1'b0;
+        rob_entries[tail].rd <= rd_id;
+        rob_entries[tail].pc <= pc_id;
+        rob_entries[tail].reg_write <= reg_write_id;
+        rob_entries[tail].pc_select <= 1'b0;
+        rob_entries[tail].exception <= 1'b0;
+        rob_entries[tail].is_store  <= 1'b0;
+      `ifdef tracer
+        rob_entries[tail].inst <= inst_id;
+      `endif
+        tail <= (tail + 1) % DEPTH;
+      end 
+      // Update from memory stage
+      if (pc_sel_mem | exception_mem) begin
+        rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
+        rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
+        rob_entries[rob_id_mem].exception      <= exception_mem;
+        rob_entries[rob_id_mem].exception_code <= exception_code_mem;
+        // logic to flush the instructions from rob_id_mem onwards till tail
+        rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
+      end else if(is_store_mem) begin
+        rob_entries[rob_id_mem].is_store       <= 1'b1;
+        rob_entries[rob_id_mem].store_addr     <= store_addr_mem;
+        rob_entries[rob_id_mem].store_data     <= store_data_mem;
+        rob_entries[rob_id_mem].store_op       <= store_op_mem;
+      end
+
+      // Completion logic from writeback stage
+      if (complete_wb) begin
+        rob_entries[rob_id_wb].complete        <= 1'b1;
+        rob_entries[rob_id_wb].rd_data         <= rd_data_wb;
+      end
+
+
+
+
+      // Commit logic
+      if (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin
+        rob_entries[head] <= '0;
+        head <= (head + 1) % DEPTH;
+        // Commit to register file
+        if (rob_entries[head].reg_write) begin
+          commit_reg      <= 1'b1;
+          commit_rd       <= rob_entries[head].rd;
+          commit_data     <= rob_entries[head].rd_data;
+        `ifdef tracer
+            commit_inst   <= rob_entries[head].inst;
+            commit_rdata1 <= rob_entries[head].reg_rdata1;
+            commit_rdata2 <= rob_entries[head].reg_rdata2;
+            commit_rs1    <= rob_entries[head].rs1;
+            commit_rs2    <= rob_entries[head].rs2;
+            commit_pc     <= rob_entries[head].pc;
+        `endif
+        end else begin
+          commit_reg <= 1'b0;
+        end
+        // Commit to memory for store instructions
+        if (rob_entries[head].is_store) begin
+          commit_store <= 1'b1;
+          commit_store_addr <= rob_entries[head].store_addr;
+          commit_store_data <= rob_entries[head].store_data;
+          commit_store_size <= rob_entries[head].store_op;
+        end else begin
+          commit_store <= 1'b0;
+        end
+        // Handle branch/exception
+        if (rob_entries[head].pc_select || rob_entries[head].exception) begin 
+          commit_pc_select <= rob_entries[head].pc_select;
+          commit_next_pc <= rob_entries[head].next_pc;
+          commit_exception <= rob_entries[head].exception;
+          commit_exception_code <= rob_entries[head].exception_code;
+          commit_exception_pc <= rob_entries[head].pc;
+        end else begin
+          commit_pc_select <= 1'b0;
+          commit_exception <= 1'b0;
+        end
+      end else begin
+        commit_reg <= 1'b0;
+        commit_store <= 1'b0;
+        commit_pc_select <= 1'b0;
+        commit_exception <= 1'b0;
+        if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
+          head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full 
+
+        end
+      end
+
+    end
+
+    // count logic 
+    if(num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin 
+      if(~valid_id | rob_full) begin
+        num_entries <= num_entries - 1; // one out
+      end      
+    end else begin
+      if(num_entries !=0 && ~rob_entries[head].valid) begin 
+        if(~valid_id | rob_full) begin
+          num_entries <= num_entries - 1; // one out
+        end 
+      end else begin 
+        if(valid_id && !rob_full) begin
+          num_entries <= num_entries + 1; // one in
+        end // else no change
+      end
+    end
+  end
+
+
+
+  assign rob_stall = rob_full;
+  
+  // Read logic for operands from decode stage
+  always_comb begin
+    rob_rs1_data  = rob_entries[rs1_rob_id].rd_data;
+    rob_rs2_data  = rob_entries[rs2_rob_id].rd_data;
+    rob_rs1_ready = rob_entries[rs1_rob_id].complete;
+    rob_rs2_ready = rob_entries[rs2_rob_id].complete;
+  end
+endmodule 

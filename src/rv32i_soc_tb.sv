@@ -203,8 +203,8 @@
                 release `DUT_PATH.inst_mem_inst.dmem;
                 release `DUT_PATH.data_mem_inst.dmem;          
             `else 
-                $readmemh("tb/inst_formatted.hex", initial_imem);
-                $readmemh("tb/data_formatted.hex", initial_dmem);
+                $readmemh("/home/qamar/Concordia-2/src/tb/inst_formatted.hex", initial_imem);
+                $readmemh("/home/qamar/Concordia-2/src/tb/data_formatted.hex", initial_dmem);
                 force `DUT_PATH.inst_mem_inst.dmem = initial_imem;
                 force `DUT_PATH.data_mem_inst.dmem = initial_dmem;
                 #1; 

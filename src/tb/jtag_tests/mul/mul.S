@@ -3,7 +3,6 @@
 start:
     li x1, 100
     li x2, 200
-    addi  x0, x0, 0
     li a0, 13
     li a1, 11
     li a2, 0 
@@ -23,3 +22,22 @@ skip_add:
 
 done:
     j done
+
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop
+nop

@@ -148,6 +148,7 @@ module rv32i_top #(
     logic [63:0] next_pc_if1;
     logic        ebreak_inst_mem;
     logic        dont_trap;
+    logic        rob_stall_id;
 
 // didnt change!
 `ifdef tracer
@@ -191,6 +192,10 @@ module rv32i_top #(
         `ifdef tracer 
             .external_irq(external_irq | tracer_aggregate),
         `endif
+        .mem_addr_mem_o(mem_addr_mem),
+        .mem_wdata_mem_o(mem_wdata_mem),
+        .mem_write_mem_o(mem_write_mem),
+        .mem_op_mem_o(mem_op_mem),
         .*
     );
 

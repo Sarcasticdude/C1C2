@@ -338,6 +338,7 @@ package riscv_types;
             logic [63:0] reg_rdata2;
             logic [63:0] imm;
             logic [11:0] csr_addr;
+            logic [5:0]  rob_id;
             // Control signals
             logic        reg_write;
             logic        mem_write;
@@ -377,6 +378,7 @@ package riscv_types;
         logic [63:0] reg_rdata1;
         logic [11:0] csr_addr;
         logic [63:0] current_pc;
+        logic [5:0]  rob_id;
 
         // Control signals
         logic        reg_write;
@@ -409,6 +411,7 @@ package riscv_types;
         logic [63:0] result;
         logic [63:0] mem_rdata;
         logic [63:0] mul_result;
+        logic [5:0]  rob_id;
     `ifdef pqc
         logic [63:0] pqc_result;
         logic        is_montgomery;

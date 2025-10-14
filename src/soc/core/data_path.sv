@@ -2,7 +2,8 @@ import riscv_types::*;
 
 module data_path #(
     parameter DMEM_DEPTH = 1024, 
-    parameter IMEM_DEPTH = 1024
+    parameter IMEM_DEPTH = 1024,
+    parameter ROB_DEPTH = 64
 )(
     input logic clk, 
     input logic reset_n,
@@ -77,14 +78,17 @@ module data_path #(
 
 
     // memory bus (addr, data was changed to 64 bits!)
-    output logic [63:0] mem_addr_mem, 
-    output logic [63:0] mem_wdata_mem, 
-    output logic [2:0] mem_op_mem,
-    input logic [63:0] mem_rdata_mem,
-    output logic mem_write_mem,
+    output logic [63:0] mem_addr_mem_o,  // TODO
+    output logic [63:0] mem_wdata_mem_o, // TODO
+    output logic [2:0] mem_op_mem_o,  // TODO
+    input logic [63:0] mem_rdata_mem, 
+    output logic mem_write_mem_o,     // TODO
     output logic mem_to_reg_mem,
     input logic mem_ack_mem,
     input logic mem_err_mem,
+
+
+
 
     // to pipeline controller from memory bus
     output logic atomic_unit_stall,
@@ -124,7 +128,8 @@ module data_path #(
     input  logic dbg_ret,
     input  logic dont_trap,
     input  logic core_running,
-    output logic is_montgomery_exe
+    output logic is_montgomery_exe,
+    output logic rob_stall_id
 
 // changed address and data to 64 bits!
 `ifdef tracer
@@ -235,6 +240,41 @@ module data_path #(
     logic is_montgomery_mem, is_montgomery_wb;
 
 
+    // ROB signals 
+    logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
+    logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem, rob_id_wb;
+    logic [$clog2(ROB_DEPTH)-1:0] flush_reg_id;
+    logic flush_rst;
+    logic rob_stall;
+    logic rob_empty;
+    logic commit_store;
+    logic [63:0] commit_store_addr;
+    logic [63:0] commit_store_data;
+    logic [2:0]  commit_store_size;
+    logic commit_reg; 
+    logic [4:0] commit_rd;
+    logic [63:0] commit_data;
+
+    logic commit_pc_select;
+    logic [63:0] commit_next_pc;
+    logic commit_exception;
+    logic [5:0] commit_exception_code;
+    logic [63:0] rob_rs1_data;
+    logic [63:0] rob_rs2_data;
+
+
+    // RST signals
+    logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
+    logic rst_rs1_valid, rst_rs2_valid;
+
+
+    logic [31:0] mem_write_mem; 
+    logic [2:0]  mem_op_mem;
+    logic [63:0] mem_addr_mem;
+    logic [63:0] mem_wdata_mem;
+
+
+
     // turned data and pc to 64 bits!
     `ifdef tracer 
         logic [31:0] inst_wb;
@@ -258,14 +298,15 @@ module data_path #(
     assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
     assign trap_pc      = trap_pc_tmp[63:0];
 
-    assign no_jump = ~(trap | (trap_ret & dont_trap) | pc_sel_mem); 
+    // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
+    assign no_jump = ~(trap | (trap_ret & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
 
     always_comb begin 
-        if      (dbg_ret)    next_pc_if1 = dpc;
-        else if (trap)       next_pc_if1 = trap_pc;
-        else if (trap_ret)   next_pc_if1 = trap_return_pc;
-        else if (pc_sel_mem) next_pc_if1 = pc_jump_mem;
-        else                 next_pc_if1 = pc_plus_4_if1;
+        if      (dbg_ret)          next_pc_if1 = dpc;
+        else if (trap)             next_pc_if1 = trap_pc;
+        else if (trap_ret)         next_pc_if1 = trap_return_pc;
+        else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
+        else                       next_pc_if1 = pc_plus_4_if1;
     end
 
     // ============================================
@@ -462,25 +503,52 @@ module data_path #(
     assign reg_write_id_  = sys_inst_id ? csr_inst_id : reg_write_id; 
 
     logic [63:0] reg_rdata1, reg_rdata2;            // changed to 64 bits!
+    logic [63:0] rf_rdata1, rf_rdata2;              
     assign dbg_gpr_rdata = reg_rdata1;
 
     logic dbg_gpr_write;
     assign dbg_gpr_write = dbg_ar_en & dbg_ar_wr & 
                            (dbg_ar_ad>= 32'h1000 && dbg_ar_ad <= 32'h101f);
 
+
+    // regsiter status table (decode stage)
+    rst #(
+        .ROB_DEPTH(ROB_DEPTH)
+    )   rst_inst (
+        .clk(clk),
+        .reset_n(reset_n),
+        .rs1_id(rs1_id),
+        .rs2_id(rs2_id),
+        .rd_id(rd_id),
+        .valid_id(inst_valid_id), 
+        .commit_reg(commit_reg),
+        .commit_rd(commit_rd),
+        .flush_rst(flush_rst),
+        .flush_reg_id(flush_reg_id),
+        .reg_write_id(reg_write_id_),
+        .rob_id_id(next_rob_id),
+        .rs1_rob_id(rs1_rob_id),
+        .rs2_rob_id(rs2_rob_id),
+        .rs1_valid(rst_rs1_valid),
+        .rs2_valid(rst_rs2_valid)
+    );
+
     // register file (decode stage)
     reg_file reg_file_inst (
         .clk         (clk        ),
         .reset_n     (reset_n    ),
-        .reg_write   (core_halted? dbg_gpr_write  : reg_write_wb),
+        .reg_write   (core_halted? dbg_gpr_write  : commit_reg),
         .raddr1      (core_halted? dbg_ar_ad[4:0] : rs1_id),
         .raddr2      (rs2_id),
-        .waddr       (core_halted? dbg_ar_ad[4:0] : rd_wb),
-        .wdata       (core_halted? dbg_ar_do      : reg_wdata_wb),
-        .rdata1      (reg_rdata1),
-        .rdata2      (reg_rdata2)
+        .waddr       (core_halted? dbg_ar_ad[4:0] : commit_rd),
+        .wdata       (core_halted? dbg_ar_do      : commit_data),
+        .rdata1      (rf_rdata1),
+        .rdata2      (rf_rdata2)
     );
 
+    // TODO: final rs1 rs2 data after considering RST (decode stage)
+    assign reg_rdata1 = rst_rs1_valid ? rf_rdata1 : rob_rs1_data;
+    assign reg_rdata2 = rst_rs2_valid ? rf_rdata2 : rob_rs2_data;
 
     // Immediate unit (decode stage_)
     imm_gen imm_gen_inst (
@@ -512,6 +580,9 @@ module data_path #(
         .out_(reg_rdata2_id)
     );  
 
+
+    assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty);
+    assign rob_id_id   = next_rob_id;
     // ============================================
     //             ID-EXE Pipeline Register
     // ============================================
@@ -534,6 +605,7 @@ module data_path #(
         reg_rdata2_id,
         imm_id,
         csr_addr_id,
+        rob_id_id,
         // control signals
         reg_write_id_,
         mem_write_id,
@@ -613,6 +685,7 @@ module data_path #(
     assign is_montgomery_exe = id_exe_bus_o.is_montgomery;
     assign is_word_exe       = id_exe_bus_o.is_word;
     assign inst_exe          = id_exe_bus_o.inst;
+    assign rob_id_exe        = id_exe_bus_o.rob_id;
 
 
 
@@ -857,6 +930,7 @@ module data_path #(
     rdata1_frw_exe, // send the forwarded rs1 data
     csr_addr_exe,
     current_pc_exe,
+    rob_id_exe,
     // control signals
     reg_write_exe,
     mem_write_exe,
@@ -921,7 +995,7 @@ module data_path #(
     assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst;
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
-
+    assign rob_id_mem          = exe_mem_bus_o.rob_id;
     assign inst_mem            = exe_mem_bus_o.inst;
     `ifdef tracer 
     assign rs1_mem             = exe_mem_bus_o.rs1;
@@ -1025,6 +1099,11 @@ module data_path #(
 
 
 
+    assign mem_write_mem_o = commit_store;
+    assign mem_addr_mem_o  = commit_store ? commit_store_addr : mem_addr_mem;
+    assign mem_wdata_mem_o = commit_store_data;
+    assign mem_op_mem_o    = commit_store ? commit_store_size : mem_op_mem;
+    
     // ============================================
     //               Exception Encoder
     // ============================================
@@ -1106,9 +1185,9 @@ module data_path #(
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
         .csr_rdata       (csr_rdata_mem ),
-        .cinst_pc        (cinst_pc      ),
-        .exception_i     (exception_mem ),
-        .e_code          (e_code_mem    ),
+        .cinst_pc        (commit_exception_pc),
+        .exception_i     (commit_exception),
+        .e_code          (commit_exception_code),
         .timer_irq       (timer_irq     ),
         .external_irq    (external_irq  ), 
         .trap            (trap          ),
@@ -1160,6 +1239,7 @@ module data_path #(
     result_mem,
     mem_rdata_mem,
     mul_result_mem,
+    rob_id_mem,
     `ifdef pqc
         pqc_result_mem,
         is_montgomery_mem,
@@ -1211,6 +1291,7 @@ module data_path #(
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
     assign is_mul_wb                = mem_wb_bus_o.is_mul;
     assign inst_valid_wb            = mem_wb_bus_o.inst_valid;
+    assign rob_id_wb                = mem_wb_bus_o.rob_id;
 
     `ifdef tracer 
     assign pc_sel_wb                = mem_wb_bus_o.pc_sel;
@@ -1235,21 +1316,98 @@ module data_path #(
                           mem_to_reg_wb    ? mem_rdata_wb : non_mul_result_wb; 
     assign rd_wb        = rd_wb_;
     assign reg_write_wb = reg_write_wb_;
+
+
+
+    // ============================================
+    //                Reordering Buffer
+    // ============================================
+
+
+    `ifdef tracer
+        wire [31:0] commit_inst;
+        wire [63:0] commit_rdata1, commit_rdata2;
+        wire [4:0]  commit_rs1, commit_rs2;
+        wire [63:0] commit_pc;
+    `endif
+
+    rob #(
+        .DEPTH(ROB_DEPTH)
+    ) rob_inst (
+        .clk            (clk            ),
+        .reset_n        (reset_n        ),
+        .valid_id       (inst_valid_id & ~id_exe_reg_clr), // only valid instructions are sent to the rob),
+        .rd_id          (rd_id          ),
+        .pc_id          (current_pc_id  ),
+        .reg_write_id   (reg_write_id   ),
+        .next_rob_id    (next_rob_id    ),
+`ifdef tracer 
+        .inst_id        (inst_id        ),
+        .reg_rdata1_wb  (reg_rdata1_wb  ),
+        .reg_rdata2_wb  (reg_rdata2_wb  ),
+        .rs1_wb         (rs1_wb         ),
+        .rs2_wb         (rs2_wb         ),
+`endif
+        .rob_stall      (rob_stall      ),
+        .rob_empty      (rob_empty      ),
+        .pc_sel_mem     (pc_sel_mem     ),
+        .rob_id_mem     (rob_id_mem     ),
+        .next_pc_mem    (pc_jump_mem    ), // TODO: not needed 
+        .exception_mem  (exception_mem  ),
+        .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
+        .store_addr_mem (mem_addr_mem   ), 
+        .store_data_mem (mem_wdata_mem  ),
+        .store_op_mem   (mem_op_mem    ),
+        .is_store_mem   (mem_write_mem  ),
+        .complete_wb    (inst_valid_wb  ),
+        .rob_id_wb      (rob_id_wb      ),
+        .rd_data_wb     (reg_wdata_wb   ),
+        .commit_reg     (commit_reg     ),
+        .commit_rd      (commit_rd      ),
+        .commit_data    (commit_data    ),
+`ifdef tracer 
+        .commit_inst    (commit_inst    ),
+        .commit_rdata1  (commit_rdata1  ),
+        .commit_rdata2  (commit_rdata2  ),
+        .commit_rs1     (commit_rs1     ),
+        .commit_rs2     (commit_rs2     ),
+        .commit_pc      (commit_pc      ),
+
+`endif
+        .commit_store   (commit_store   ),
+        .commit_store_addr(commit_store_addr),
+        .commit_store_data(commit_store_data),
+        .commit_store_size(commit_store_size),
+        .commit_pc_select(commit_pc_select), // TODO: not needed 
+        .commit_next_pc (commit_next_pc ),   // TODO: needed for exceptions 
+        .commit_exception(commit_exception),
+        .commit_exception_code(commit_exception_code),
+        .commit_exception_pc(commit_exception_pc),
+        .rs1_rob_id     (rs1_rob_id  ),
+        .rs2_rob_id     (rs2_rob_id  ),
+        .rob_rs1_ready  (rob_rs1_ready  ),
+        .rob_rs2_ready  (rob_rs2_ready  ),
+        .rob_rs1_data   (rob_rs1_data   ),
+        .rob_rs2_data   (rob_rs2_data   ),
+        .flush_reg_id   (flush_reg_id   ),
+        .flush_rst      (flush_rst      )
+    );
+
 // data and pc changed to 64 bits
     `ifdef tracer
-        assign rvfi_insn      = inst_wb;
-        assign rvfi_rs1_addr  = rs1_wb;
-        assign rvfi_rs2_addr  = rs2_wb;
-        assign rvfi_rd_addr   = rd_wb;
-        assign rvfi_rs1_rdata = reg_rdata1_wb;
-        assign rvfi_rs2_rdata = reg_rdata2_wb;
-        assign rvfi_rd_wdata  = reg_wdata_wb;
-        assign rvfi_pc_rdata  = current_pc_wb;
+        assign rvfi_insn      = commit_inst;
+        assign rvfi_rs1_addr  = commit_rs1;
+        assign rvfi_rs2_addr  = commit_rs2;
+        assign rvfi_rd_addr   = commit_rd;
+        assign rvfi_rs1_rdata = commit_rdata1;
+        assign rvfi_rs2_rdata = commit_rdata2;
+        assign rvfi_rd_wdata  = commit_data;
+        assign rvfi_pc_rdata  = commit_pc;
         assign rvfi_pc_wdata  = pc_sel_wb ? current_pc_if1 : current_pc_mem;
         assign rvfi_mem_addr  = 63'd0;
         assign rvfi_mem_rdata = 63'd0;
         assign rvfi_mem_wdata = 63'd0;
-        assign rvfi_valid     = inst_valid_wb;
+        assign rvfi_valid     = commit_reg;
     `endif
 
 endmodule
