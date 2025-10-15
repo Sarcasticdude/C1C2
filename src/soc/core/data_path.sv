@@ -520,7 +520,7 @@ module data_path #(
         .rs1_id(rs1_id),
         .rs2_id(rs2_id),
         .rd_id(rd_id),
-        .valid_id(inst_valid_id), 
+        .valid_id(inst_valid_id & ~id_exe_reg_clr), 
         .commit_reg(commit_reg),
         .commit_rd(commit_rd),
         .flush_rst(flush_rst),

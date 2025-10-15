@@ -27,4 +27,4 @@ __pycache__/
 **/*.vcd
 **/simv*
 **/csrc*
-
+**/vivado_proj
