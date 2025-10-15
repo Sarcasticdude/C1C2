@@ -14,6 +14,7 @@ module rst #(
 
     input logic commit_reg,
     input logic [4:0] commit_rd, 
+    input logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id,
 
     input logic flush_rst,
     input logic [4:0] flush_reg_id,
@@ -38,18 +39,18 @@ module rst #(
     always_ff @(negedge reset_n or posedge clk) begin
         if (!reset_n) begin
             for (i = 1; i < 32; i = i + 1) begin
-                rst_entries[i].valid <= 1'b0;
+                rst_entries[i].valid <= 1'b1;
                 rst_entries[i].rob_id <= '0;
             end
         end else begin
             // on new instruction
-            if (valid_id && reg_write_id) begin
+            if (reg_write_id) begin
                 rst_entries[rd_id].valid <= 1'b0;
                 rst_entries[rd_id].rob_id <= rob_id_id;
             end
 
             // on commit set valid bit
-            if (commit_reg) begin
+            if (commit_reg & rst_entries[commit_rd].rob_id == commit_rob_id) begin
                 rst_entries[commit_rd].valid <= 1'b1;
             end
 

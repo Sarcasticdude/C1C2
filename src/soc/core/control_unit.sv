@@ -77,7 +77,12 @@ module control_unit(
     input logic core_halted,
     input logic core_running,
     input logic dbg_ret,
-    input logic rob_stall_id
+    input logic rob_stall_id,
+
+    output logic flush_div,
+    input logic is_div_exe,
+    input logic div_ready,
+    input logic [4:0] div_rd
 );
 
     decode_control dec_ctrl_inst (
@@ -133,6 +138,8 @@ module control_unit(
     wire atomic_unit_hazard;
     logic mul_hazard;
     logic mem_read_exe;
+    logic div_hazard;
+    logic div_conflict;
     assign mem_read_exe = mem_to_reg_exe;
     
     hazard_controller hazard_handler_inst (

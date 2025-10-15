@@ -49,6 +49,7 @@ module rob #(
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
     output logic [4:0]                commit_rd,
+    output logic [$clog2(DEPTH) -1:0] commit_rob_id,
     output logic [63:0]               commit_data,
 
     // signals to the memory for the final store commit
@@ -183,6 +184,7 @@ module rob #(
         if (rob_entries[head].reg_write) begin
           commit_reg      <= 1'b1;
           commit_rd       <= rob_entries[head].rd;
+          commit_rob_id   <= head;
           commit_data     <= rob_entries[head].rd_data;
         `ifdef tracer
             commit_inst   <= rob_entries[head].inst;

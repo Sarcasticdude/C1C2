@@ -14,10 +14,19 @@ module hazard_controller (
     input wire is_mul_exe,
     input wire is_montgomery_exe,
 
+    input wire is_div_exe,
+    input wire div_busy,
+    input wire [4:0] div_rd,
+    input wire reg_write_mem,
+
     output wire load_hazard,
     output wire branch_hazard,
     output wire atomic_unit_hazard,
-    output wire mul_hazard
+    output wire mul_hazard,
+    
+    output wire div_hazard,
+    output wire flush_div,
+    output wire div_conflict
 );
 
     assign branch_hazard        = pc_sel_mem;
@@ -29,6 +38,13 @@ module hazard_controller (
     
     assign mul_hazard           =   (( is_mul_exe | is_montgomery_exe) & (rd_exe !=0))  
                                 &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id) & exe_use_rs2_id));
-                   
+
+    assign div_hazard           = ((is_div_exe & (rd_exe !=0))  
+                                &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id))))
+                                | ((div_busy & (div_rd !=0))  
+                                &   (((div_rd == rs1_id) & exe_use_rs1_id) | ((div_rd == rs2_id))));
+
+    assign div_conflict         = is_div_exe & div_busy;
+    assign flush_div            = div_busy & (rd_mem == div_rd) & reg_write_mem;       
 
 endmodule : hazard_controller

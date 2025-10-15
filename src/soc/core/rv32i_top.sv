@@ -76,8 +76,11 @@ module rv32i_top #(
     logic atomic_unit_stall;
     logic is_atomic_mem;
     logic is_mul_exe;
+    logic is_div_exe;
     logic div_busy;
-
+    logic div_ready;
+    logic flush_div;
+    logic [4:0]  div_rd;
     // data path to the controller 
     logic [6:0] opcode_id;
     logic [2:0] fun3_exe, fun3_mem;

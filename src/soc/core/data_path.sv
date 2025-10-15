@@ -95,6 +95,10 @@ module data_path #(
     output logic is_atomic_mem,
     output logic is_mul_exe,
     output logic div_busy,
+    output logic div_ready, 
+    output logic is_div_exe,
+    output logic [4:0] div_rd,
+    input logic  flush_div,
 
     // inst mem access (pc was changed to 64 bits!)
     output logic [63:0] current_pc_if,
@@ -216,12 +220,17 @@ module data_path #(
     logic [31:0] inst_if2_uncomp;
 
     logic        is_mul_id, is_mul_mem, is_mul_wb;
-    logic        is_div_id, is_div_exe, div_ready;
+    logic        is_div_id;
     logic [63:0] mul_result_mem, mul_result_wb;                                 // now 64 bits wide
     logic [63:0] div_result;                                                    // now 64 bits wide
-    logic [4:0]  div_rd;
+`ifdef tracer
     logic [63:0] div_pc;                                                        // now 64 bits wide
+    logic [31:0] div_inst;
+`endif
+    logic [$clog2(ROB_DEPTH)-1:0] div_rob_id;
+
     logic        reg_write_mem_;
+
 
     // exeptions support (5 exceptions supported yet)
     logic        ecall_inst_id, ecall_exe, ecall_mem; 
@@ -253,6 +262,7 @@ module data_path #(
     logic [2:0]  commit_store_size;
     logic commit_reg; 
     logic [4:0] commit_rd;
+    logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
     logic [63:0] commit_data;
 
     logic commit_pc_select;
@@ -523,6 +533,7 @@ module data_path #(
         .valid_id(inst_valid_id & ~id_exe_reg_clr), 
         .commit_reg(commit_reg),
         .commit_rd(commit_rd),
+        .commit_rob_id  (commit_rob_id  ),
         .flush_rst(flush_rst),
         .flush_reg_id(flush_reg_id),
         .reg_write_id(reg_write_id_),
@@ -890,26 +901,33 @@ module data_path #(
     // ============================================
     //   Multicycle Division (out_ of the Pipeline)
     // ============================================
-    logic flush_div;
+    logic flush_div_;
 
-    assign flush_div = trap | core_halted;
-    div_unit #(64) div_unit (
+    // assign flush_div_ = trap | core_halted | flush_div;
+    assign flush_div_ = trap | core_halted; // TODO: as of now not flushing on WAW
+    div_unit #(64, ROB_DEPTH) div_unit (
         .clk(clk),
         .reset_n(reset_n),
-        .flush_i(flush_div),
+        .flush_i(flush_div_),
         .start_i(is_div_exe & ~exe_mem_reg_clr & exe_mem_reg_en),
-        .is_word_i(is_word_exe),
         .funct3_i(fun3_exe),
         .rs1_i(rdata1_frw_exe),
         .rs2_i(rdata2_frw_exe),
+        .is_word_i(is_word_exe),
         .rd_i(rd_exe),
-        .pc_i(current_pc_exe),
         .ready_o(div_ready),
         .busy_o(div_busy),
+`ifdef tracer 
+        .pc_i(current_pc_exe),
+        .inst_i(inst_exe),
+        .pc_o(div_pc),
+        .inst_o(div_inst),
+`endif
+        .rob_id_i(rob_id_exe),
+        .rob_id_o(div_rob_id),
         .rd_o(div_rd),
-        .result_o(div_result),
-        .pc_o(div_pc)
-    );   
+        .result_o(div_result)
+    );  
 
     // ============================================
     //           EXE-MEM Pipeline Register
@@ -960,7 +978,7 @@ module data_path #(
     ) exe_mem_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear(exe_mem_reg_clr),
+        .clear((exe_mem_reg_clr & mem_wb_reg_en) | (is_div_exe & exe_mem_reg_en)),
         .wen(exe_mem_reg_en),
         .data_i(exe_mem_bus_i),
         .data_o(exe_mem_bus_o)
@@ -996,7 +1014,7 @@ module data_path #(
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
-    assign inst_mem            = exe_mem_bus_o.inst;
+    // assign inst_mem            = exe_mem_bus_o.inst;
     `ifdef tracer 
     assign rs1_mem             = exe_mem_bus_o.rs1;
     `endif
@@ -1218,12 +1236,12 @@ module data_path #(
     );
 
     // div result is included in the mem result but mul is not becuase of critical path caused by mul
-    assign result_mem = div_ready                ? div_result : 
-                        atomic_unit_valid_rd_mem ? atomic_unit_wdata_mem : mem_result_mux_1_o; 
-    assign rd_mem     = div_ready ? div_rd     : exe_mem_bus_o.rd;  
-    assign reg_write_mem  = reg_write_mem_ | is_mul_mem | div_ready;
-    assign current_pc_mem = (div_ready | div_busy) ? div_pc : current_pc_mem_; 
-    assign inst_valid_mem = exe_mem_bus_o.inst_valid | div_ready;
+    assign result_mem = is_atomic_mem            ? atomic_unit_wdata_mem : mem_result_mux_1_o; 
+    assign rd_mem     = exe_mem_bus_o.rd; 
+    assign reg_write_mem  = reg_write_mem_ | is_mul_mem;
+    assign current_pc_mem = current_pc_mem_; 
+    assign inst_valid_mem = exe_mem_bus_o.inst_valid;
+    assign inst_mem       = exe_mem_bus_o.inst;
 
     // ============================================
     //            MEM-WB Pipeline Register
@@ -1290,17 +1308,17 @@ module data_path #(
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
     assign is_mul_wb                = mem_wb_bus_o.is_mul;
-    assign inst_valid_wb            = mem_wb_bus_o.inst_valid;
-    assign rob_id_wb                = mem_wb_bus_o.rob_id;
+    assign inst_valid_wb            = mem_wb_bus_o.inst_valid | div_ready;
+    assign rob_id_wb                = div_ready?  div_rob_id : mem_wb_bus_o.rob_id;
 
     `ifdef tracer 
     assign pc_sel_wb                = mem_wb_bus_o.pc_sel;
-    assign inst_wb                  = mem_wb_bus_o.inst;
+    assign inst_wb                  = div_ready? div_inst : mem_wb_bus_o.inst;
     assign rs1_wb                   = mem_wb_bus_o.rs1;
     assign rs2_wb                   = mem_wb_bus_o.rs2;
     assign reg_rdata1_wb            = mem_wb_bus_o.reg_rdata1;
     assign reg_rdata2_wb            = mem_wb_bus_o.reg_rdata2;
-    assign current_pc_wb            = mem_wb_bus_o.current_pc;
+    assign current_pc_wb            = div_ready? div_pc : mem_wb_bus_o.current_pc;
     assign mem_wdata_wb             = mem_wb_bus_o.mem_wdata;
     assign mem_addr_wb              = mem_wb_bus_o.mem_addr;
     `endif
@@ -1311,11 +1329,14 @@ module data_path #(
     // ============================================
 
 
-    assign reg_wdata_wb = is_mul_wb ? mul_result_wb:
-              `ifdef pqc  is_montgomery_wb ? pqc_result_wb: `endif
+    assign reg_wdata_wb = div_ready ? div_result : 
+                          is_mul_wb ? mul_result_wb:
+    `ifdef pqc
+                          is_montgomery_wb ? pqc_result_wb: 
+    `endif
                           mem_to_reg_wb    ? mem_rdata_wb : non_mul_result_wb; 
-    assign rd_wb        = rd_wb_;
-    assign reg_write_wb = reg_write_wb_;
+    assign rd_wb        = div_ready ? div_rd : rd_wb_;
+    assign reg_write_wb = reg_write_wb_ | div_ready;
 
 
 
@@ -1363,6 +1384,7 @@ module data_path #(
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
         .commit_reg     (commit_reg     ),
+        .commit_rob_id  (commit_rob_id  ),
         .commit_rd      (commit_rd      ),
         .commit_data    (commit_data    ),
 `ifdef tracer 

@@ -5,13 +5,21 @@ module pipeline_controller (
     input logic atomic_unit_stall,
     input logic atomic_unit_hazard,
     input logic mul_hazard,
+
+    input logic div_hazard,
+    input logic div_ready,
     input logic div_busy,
+    input logic is_div_exe,
+    input logic div_conflict,
+
     input logic trap,
     input logic trap_ret,
     input logic core_halted,
     input logic core_running,
     input logic dbg_ret,
     input logic rob_stall_id,
+    input logic [1:0] forward_rd1_exe,
+    input logic [1:0] forward_rd2_exe,
 
     output logic if_id_reg_clr, 
     output logic id_exe_reg_clr,
@@ -26,14 +34,14 @@ module pipeline_controller (
 );
 
     assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard |                                                  trap | trap_ret;
-    assign id_exe_reg_clr  = rob_stall_id  | core_halted | branch_hazard | (exe_mem_reg_en & (load_hazard | mul_hazard))  | trap | trap_ret;
-    assign exe_mem_reg_clr =                 core_halted | branch_hazard |                                        | trap | trap_ret;
+    assign id_exe_reg_clr  = rob_stall_id  | core_halted | branch_hazard | (exe_mem_reg_en & (load_hazard | mul_hazard | div_hazard))  | trap | trap_ret;
+    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard |                                        | trap | trap_ret;
     assign mem_wb_reg_clr  =                 core_halted |                                                                | trap | trap_ret; 
 
-    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall); // TODO. (core_halted) no need to disable enable when clearing
-    assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign exe_mem_reg_en =  core_running & ~(                div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign mem_wb_reg_en  =  core_running & ~(                div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign pc_reg_en      =  core_running & ~( rob_stall_id | div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall);
+    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | div_ready    | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall); // TODO. (core_halted) no need to disable enable when clearing
+    assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | div_ready    | stall_pipl |                                                 | atomic_unit_stall);
+    assign exe_mem_reg_en =  core_running & ~(                div_conflict                | div_ready    | stall_pipl |                                                 | atomic_unit_stall);
+    assign mem_wb_reg_en  =  core_running & ~( (~exe_mem_reg_en & (forward_rd1_exe[1] | div_ready|  forward_rd2_exe[1]))   | stall_pipl |                                                 | atomic_unit_stall);
+    assign pc_reg_en      =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | div_ready    | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall);
 
 endmodule 

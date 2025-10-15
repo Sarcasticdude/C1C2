@@ -1,5 +1,6 @@
 // changed widths for pc in inputs, outputs
-module div_unit #(parameter XLEN = 32)(
+module div_unit #(parameter XLEN = 32,
+                  parameter ROB_DEPTH = 64)(
     input  logic             clk,
     input  logic             reset_n,
     input  logic             start_i,
@@ -9,13 +10,19 @@ module div_unit #(parameter XLEN = 32)(
     input  logic [XLEN-1:0]  rs1_i,
     input  logic [XLEN-1:0]  rs2_i,
     input  logic [4:0]       rd_i,
+`ifdef tracer
     input  logic [63:0]      pc_i,
+    output logic [63:0]      pc_o,
+    input  logic [31:0]      inst_i,
+    output logic [31:0]      inst_o,
+`endif
 
+    input  logic [$clog2(ROB_DEPTH)-1:0] rob_id_i,
+    output logic [$clog2(ROB_DEPTH)-1:0] rob_id_o,
     output logic             ready_o,
     output logic             busy_o,
     output logic [4:0]       rd_o,
-    output logic [XLEN-1:0]  result_o,
-    output logic [63:0]      pc_o
+    output logic [XLEN-1:0]  result_o
 );
 
   //=======================
@@ -30,6 +37,8 @@ module div_unit #(parameter XLEN = 32)(
   logic [2:0]       funct3_q;
   logic [4:0]       rd_q;
   logic [XLEN-1:0]  pc_q;
+  logic [31:0]      inst_q;
+  logic [$clog2(ROB_DEPTH)-1:0] rob_id_q;
   logic [XLEN-1:0]  rs1_q, rs2_q;
   logic             op_in_progress;
   logic             is_signed, is_rem;
@@ -54,17 +63,25 @@ module div_unit #(parameter XLEN = 32)(
     if (!reset_n) begin
       funct3_q  <= 3'b000;
       rd_q      <= 5'b0;
+`ifdef tracer 
       pc_q      <= 'b0;
+      inst_q    <= '0;
+`endif
       rs1_q     <= 0;
       rs2_q     <= 0;
       is_word_q <= 0;
+      rob_id_q  <= '0;
     end else if (~div_busy & ~start_ff & start_i) begin
       funct3_q  <= funct3_i;
       rd_q      <= rd_i;
+`ifdef tracer   
       pc_q      <= pc_i;
+      inst_q    <= inst_i;
+`endif
       rs1_q     <= rs1_i;
       rs2_q     <= rs2_i;
       is_word_q <= is_word_i;
+      rob_id_q  <= rob_id_i;
    end
   end
 
@@ -74,7 +91,11 @@ module div_unit #(parameter XLEN = 32)(
   end
   
   assign rd_o = rd_q;
+`ifdef tracer
+  assign inst_o = inst_q;
   assign pc_o = pc_q;
+`endif
+    assign rob_id_o = rob_id_q;
 
   //=======================
   // Sign + ABS conversion
