@@ -266,6 +266,7 @@ module data_path #(
     logic [63:0] commit_data;
 
     logic commit_pc_select;
+    logic commit_trap_ret;
     logic [63:0] commit_next_pc;
     logic commit_exception;
     logic [5:0] commit_exception_code;
@@ -1170,7 +1171,7 @@ module data_path #(
     // logic [63:0] cinst_pc;
     assign csr_cmd_mem = fun3_mem[1:0];
     assign csr_wdata_mem = fun3_mem[2] ? imm_mem : reg_rdata1_mem; 
-    assign trap_ret = trap_ret_mem;
+    assign trap_ret = commit_trap_ret;
 
 
     // PC of Oldest Valid (Uncommitted) Instruction
@@ -1372,6 +1373,7 @@ module data_path #(
         .rob_stall      (rob_stall      ),
         .rob_empty      (rob_empty      ),
         .pc_sel_mem     (pc_sel_mem     ),
+        .trap_ret_mem   (trap_ret_mem   ),
         .rob_id_mem     (rob_id_mem     ),
         .next_pc_mem    (pc_jump_mem    ), // TODO: not needed 
         .exception_mem  (exception_mem  ),
@@ -1401,6 +1403,7 @@ module data_path #(
         .commit_store_data(commit_store_data),
         .commit_store_size(commit_store_size),
         .commit_pc_select(commit_pc_select), // TODO: not needed 
+        .commit_trap_ret (commit_trap_ret ),
         .commit_next_pc (commit_next_pc ),   // TODO: needed for exceptions 
         .commit_exception(commit_exception),
         .commit_exception_code(commit_exception_code),

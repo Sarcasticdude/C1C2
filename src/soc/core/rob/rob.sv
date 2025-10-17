@@ -30,6 +30,7 @@ module rob #(
 
     // signals from the memory stage 
     input logic                      pc_sel_mem, 
+    input logic                      trap_ret_mem,
     input logic [$clog2(DEPTH) -1:0] rob_id_mem,
     input logic [63:0]               next_pc_mem,
     input logic                      exception_mem, 
@@ -60,6 +61,7 @@ module rob #(
 
     // signal to the fetch stage for branch/exception handling
     output logic                      commit_pc_select,
+    output logic                      commit_trap_ret,
     output logic [63:0]               commit_next_pc,
     output logic                      commit_exception,
     output logic [5:0]                commit_exception_code,
@@ -98,6 +100,7 @@ module rob #(
     logic [63:0]   next_pc;           // target if branch/exception
 
     logic          exception;         // 1 => exception occurred
+    logic          trap_ret;
     logic [5:0]    exception_code;    // 6-bit exception code
     logic          is_store;          // is this a store instruction?`
     logic          reg_write;         // does this instruction write to a register?
@@ -120,7 +123,7 @@ module rob #(
   assign rob_empty = (num_entries == 0);
   assign next_rob_id = tail;
   assign flush_reg_id = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
-  assign flush_rst    = pc_sel_mem;
+  assign flush_rst    = pc_sel_mem | trap_ret_mem;
 
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
@@ -131,6 +134,12 @@ module rob #(
       for (int i = 0; i < DEPTH; i++) begin
         rob_entries[i] <= '0;
       end
+      commit_trap_ret <= 1'b0;
+      commit_pc_select <= 1'b0;
+      commit_exception <= 1'b0;
+      commit_next_pc <= 64'b0;
+      commit_exception_code <= 6'b0;
+      commit_exception_pc <= 64'b0;
     end else begin
 
 
@@ -153,10 +162,11 @@ module rob #(
         tail <= (tail + 1) % DEPTH;
       end 
       // Update from memory stage
-      if (pc_sel_mem | exception_mem) begin
+      if (pc_sel_mem | exception_mem | trap_ret_mem) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
+        rob_entries[rob_id_mem].trap_ret       <= trap_ret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
         // logic to flush the instructions from rob_id_mem onwards till tail
         rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
@@ -209,6 +219,7 @@ module rob #(
         // Handle branch/exception
         if (rob_entries[head].pc_select || rob_entries[head].exception) begin 
           commit_pc_select <= rob_entries[head].pc_select;
+          commit_trap_ret  <= rob_entries[head].trap_ret;
           commit_next_pc <= rob_entries[head].next_pc;
           commit_exception <= rob_entries[head].exception;
           commit_exception_code <= rob_entries[head].exception_code;
@@ -216,12 +227,14 @@ module rob #(
         end else begin
           commit_pc_select <= 1'b0;
           commit_exception <= 1'b0;
+          commit_trap_ret  <= 1'b0;
         end
       end else begin
         commit_reg <= 1'b0;
         commit_store <= 1'b0;
         commit_pc_select <= 1'b0;
         commit_exception <= 1'b0;
+        commit_trap_ret  <= 1'b0;
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
           head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full 
 
