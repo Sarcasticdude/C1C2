@@ -51,7 +51,8 @@ module rst #(
 
             // on commit set valid bit
             if (commit_reg && commit_rd & rst_entries[commit_rd].rob_id == commit_rob_id) begin
-                rst_entries[commit_rd].valid <= 1'b1;
+                if(~(reg_write_id && rd_id == commit_rd)) 
+                    rst_entries[commit_rd].valid <= 1'b1;
             end
 
             // on flush reset the RST entries
@@ -73,10 +74,9 @@ module rst #(
 
     // dump rst enteries 
     `ifdef tracer 
-        genvar i;
         generate
-          for (i = 1; i < 32; i++) begin : rst_dump
-               wire valid_;
+            for (genvar i = 1; i < 32; i++) begin : rst_dump
+                wire valid_;
                 wire [$clog2(ROB_DEPTH)-1:0] rob_id_;
                 assign valid_  = rst_entries[i].valid;
                 assign rob_id_ = rst_entries[i].rob_id;

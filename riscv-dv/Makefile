@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_amo_test
+TEST_LIST       := riscv_arithmetic_basic_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -135,7 +135,7 @@ sim: build_simv
 #-------------------------------------------------------------------
 # 4) Trace → CSV
 #-------------------------------------------------------------------
-trace: sim
+trace: 
 	@echo "\n📊 Generating trace CSVs…"
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
