@@ -70,4 +70,18 @@ module rst #(
         rs2_valid  = rs2_id ? rst_entries[rs2_id].valid : 'b1;
     end
 
+
+    // dump rst enteries 
+    `ifdef tracer 
+        genvar i;
+        generate
+          for (i = 1; i < 32; i++) begin : rst_dump
+               wire valid_;
+                wire [$clog2(ROB_DEPTH)-1:0] rob_id_;
+                assign valid_  = rst_entries[i].valid;
+                assign rob_id_ = rst_entries[i].rob_id;
+            end
+        endgenerate
+    `endif
+
 endmodule 

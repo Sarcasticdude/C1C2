@@ -272,4 +272,55 @@ module rob #(
     rob_rs1_ready = rob_entries[rs1_rob_id].complete;
     rob_rs2_ready = rob_entries[rs2_rob_id].complete;
   end
+
+
+  // logic to dump the ROb enteries for waveform 
+  `ifdef tracer 
+    genvar i;
+    generate
+      for (i = 0; i < DEPTH; i++) begin : rob_dump
+          // declare each field of the rob entry
+          wire valid_;
+          wire complete_;
+          wire [5:0] rd_;
+          wire [63:0] rd_data_;
+          wire [63:0] store_addr_;
+          wire [63:0] store_data_;
+          wire [2:0] store_op_; 
+          wire [63:0] pc_;
+          wire pc_select_;
+          wire [63:0] next_pc_;
+          wire exception_;
+          wire trap_ret_;
+          wire [5:0] exception_code_;
+          wire is_store_;
+          wire reg_write_;
+          wire [31:0] inst_;  
+          wire [63:0] reg_rdata1_;
+          wire [63:0] reg_rdata2_;
+          wire [4:0] rs1_;
+          wire [4:0] rs2_;
+          assign valid_         = rob_entries[i].valid;
+          assign complete_      = rob_entries[i].complete;
+          assign rd_            = rob_entries[i].rd;
+          assign rd_data_       = rob_entries[i].rd_data;
+          assign store_addr_    = rob_entries[i].store_addr;
+          assign store_data_    = rob_entries[i].store_data;
+          assign store_op_      = rob_entries[i].store_op;
+          assign pc_            = rob_entries[i].pc;
+          assign pc_select_     = rob_entries[i].pc_select;
+          assign next_pc_      = rob_entries[i].next_pc;
+          assign exception_     = rob_entries[i].exception;
+          assign trap_ret_      = rob_entries[i].trap_ret;
+          assign exception_code_= rob_entries[i].exception_code;
+          assign is_store_      = rob_entries[i].is_store;
+          assign reg_write_     = rob_entries[i].reg_write;
+          assign inst_          = rob_entries[i].inst;
+          assign reg_rdata1_    = rob_entries[i].reg_rdata1;
+          assign reg_rdata2_    = rob_entries[i].reg_rdata2;
+          assign rs1_           = rob_entries[i].rs1;
+          assign rs2_           = rob_entries[i].rs2; 
+      end
+    endgenerate
+  `endif
 endmodule 
