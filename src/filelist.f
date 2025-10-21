@@ -50,7 +50,7 @@ soc/core/rob/rst.sv
 soc/core/data_path.sv
 soc/core/control_unit.sv
 soc/core/core_dbg_fsm.sv
-soc/core/rv32i_top.sv
+soc/core/rv64imac_top.sv
 
 # Wishbone interconnect files
 soc/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
@@ -103,17 +103,17 @@ soc/core/data_mem.sv
 soc/core/inst_mem.sv
 
 
-# rv32i soc top
+# soc top
 soc/io_mux.sv
-soc/rv32i_soc.sv
+soc/soc_top.sv
 
 # pad library and top module file 
-pads/top_rv32i_soc.sv
+pads/soc_pad_top.sv
 
 # Testbench files
 
 tb/core_logger.sv
-rv32i_soc_tb.sv
+tb_top.sv
 
 
 # Optionally, include any other files you want for the simulation.

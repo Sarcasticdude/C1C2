@@ -1,4 +1,4 @@
-module rv32i_top #(
+module rv64imac_top #(
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024
 )(
@@ -73,6 +73,7 @@ module rv32i_top #(
     logic pc_sel_mem;
     logic trap;
     logic trap_ret;
+    logic trap_ret_mem;
     logic atomic_unit_stall;
     logic is_atomic_mem;
     logic is_mul_exe;
@@ -252,5 +253,7 @@ module rv32i_top #(
         else dbg_ar_di = dbg_gpr_rdata;
     end
     assign dbg_ar_done = dbg_ar_en;
+
+    assign trap_ret = trap_ret_mem;
 
 endmodule   

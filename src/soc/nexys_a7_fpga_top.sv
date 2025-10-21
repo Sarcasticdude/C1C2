@@ -1,5 +1,5 @@
 
-module rv32i_soc_fpag_top (
+module nexys_a7_fpag_top (
     input logic CLK100MHZ, 
     input logic CPU_RESETN, 
     
@@ -92,7 +92,7 @@ module rv32i_soc_fpag_top (
        assign LED    = o_gpio[15:0];
 
     
-    rv32i_soc #(
+    soc_top #(
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH),
         .NO_OF_GPIO_PINS(NO_OF_GPIO_PINS)

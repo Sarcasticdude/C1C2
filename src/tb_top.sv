@@ -17,7 +17,7 @@
     `endif
    
     `ifndef VIVADO_SIM
-        `define DUT_PATH DUT.u_rv32i_soc
+        `define DUT_PATH DUT.soc_inst
     `else 
         `define DUT_PATH DUT
     `endif
@@ -28,9 +28,11 @@
      `include "post_synth_route/post_route.v"   
     `endif
 
+    `define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
+
     
 
-    module rv32i_soc_tb;
+    module tb_top;
 
         logic CLK_PAD;             
         logic RESET_N_PAD;         
@@ -95,7 +97,7 @@
         // ================================================//
 
     `ifdef VIVADO_SIM
-        rv32i_soc #(
+        soc_top #(
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT (
@@ -112,7 +114,7 @@
             .tdo_o(O_TDO_PAD)
         );
     `else
-        top_rv32i_soc #(
+        soc_pad_top #(
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT(
@@ -156,23 +158,23 @@
             .clk_i(CLK_PAD),
             .rst_ni(RESET_N_PAD),
             .hart_id_i(1),
-            .rvfi_insn_t(`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_insn),
-            .rvfi_rs1_addr_t(`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rs1_addr),
-            .rvfi_rs2_addr_t(`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rs2_addr),
+            .rvfi_insn_t(`DATA_PATH.rvfi_insn),
+            .rvfi_rs1_addr_t(`DATA_PATH.rvfi_rs1_addr),
+            .rvfi_rs2_addr_t(`DATA_PATH.rvfi_rs2_addr),
             .rvfi_rs3_addr_t(),
             .rvfi_rs3_rdata_t(),
             .rvfi_mem_rmask(),
             .rvfi_mem_wmask(),
-            .rvfi_rs1_rdata_t(`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rs1_rdata),
-            .rvfi_rs2_rdata_t(`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rs2_rdata),
-            .rvfi_rd_addr_t  (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rd_addr),
-            .rvfi_rd_wdata_t (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_rd_wdata),
-            .rvfi_pc_rdata_t (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_pc_rdata),
-            .rvfi_pc_wdata_t (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_pc_wdata),
-            .rvfi_mem_addr   (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_mem_addr),
-            .rvfi_mem_wdata  (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_mem_wdata),
-            .rvfi_mem_rdata  (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_mem_rdata),
-            .rvfi_valid( (`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_valid) && ~&`DUT_PATH.rv32i_core_inst.data_path_inst.rvfi_pc_rdata[31:12])
+            .rvfi_rs1_rdata_t(`DATA_PATH.rvfi_rs1_rdata),
+            .rvfi_rs2_rdata_t(`DATA_PATH.rvfi_rs2_rdata),
+            .rvfi_rd_addr_t  (`DATA_PATH.rvfi_rd_addr),
+            .rvfi_rd_wdata_t (`DATA_PATH.rvfi_rd_wdata),
+            .rvfi_pc_rdata_t (`DATA_PATH.rvfi_pc_rdata),
+            .rvfi_pc_wdata_t (`DATA_PATH.rvfi_pc_wdata),
+            .rvfi_mem_addr   (`DATA_PATH.rvfi_mem_addr),
+            .rvfi_mem_wdata  (`DATA_PATH.rvfi_mem_wdata),
+            .rvfi_mem_rdata  (`DATA_PATH.rvfi_mem_rdata),
+            .rvfi_valid( (`DATA_PATH.rvfi_valid) && ~&`DATA_PATH.rvfi_pc_rdata[31:12])
             );
         `endif
 
@@ -220,11 +222,11 @@
                 begin
 		    	
         	`ifdef POST_SYNTH
-                wait(`DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_ecall_)
-                   
-        	`else 
-		        wait(`DUT_PATH.rv32i_core_inst.data_path_inst.ecall_mem)
-	    	`endif 
+                wait(`DATA_PATH.exe_mem_bus_o_ecall_)
+
+        	`else
+		        wait(`DATA_PATH.ecall_mem)
+	    	`endif
                     @(posedge CLK_PAD);
                 end
                 begin 
@@ -244,7 +246,7 @@
                 `endif
         end
             for(int i = 0; i<32; i = i+1) begin 
-                $display("reg_file[%02d] = %03d", i, `DUT_PATH.rv32i_core_inst.data_path_inst.reg_file_inst.reg_file[i]);
+                $display("reg_file[%02d] = %03d", i, `DATA_PATH.reg_file_inst.reg_file[i]);
             end
         `ifndef JTAG
             $finish;
@@ -334,38 +336,38 @@ assign clk = CLK_PAD;
 `ifdef POST_SYNTH
    logic [0:31] current_pc_mem;
     assign current_pc_mem = {
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__0_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__1_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__2_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__3_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__4_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__5_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__6_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__7_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__8_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__9_ ,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__10_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__11_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__12_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__13_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__14_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__15_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__16_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__17_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__18_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__19_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__20_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__21_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__22_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__23_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__24_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__25_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__26_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__27_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__28_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__29_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__30_,
-        `DUT_PATH.rv32i_core_inst.data_path_inst.exe_mem_bus_o_current_pc__31_
+        `DATA_PATH.exe_mem_bus_o_current_pc__0_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__1_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__2_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__3_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__4_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__5_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__6_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__7_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__8_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__9_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__10_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__11_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__12_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__13_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__14_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__15_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__16_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__17_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__18_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__19_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__20_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__21_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__22_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__23_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__24_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__25_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__26_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__27_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__28_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__29_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__30_ ,
+        `DATA_PATH.exe_mem_bus_o_current_pc__31_
     };
 `endif
 
@@ -390,9 +392,9 @@ assign clk = CLK_PAD;
     core_logger core_logger_inst (
     .clk          (CLK_PAD),
     .rst_n        (RESET_N_PAD),
-    .write_wb     (`DUT_PATH.rv32i_core_inst.data_path_inst.reg_write_wb),
-    .valid_wb     (`DUT_PATH.rv32i_core_inst.data_path_inst.inst_valid_wb),
-    .reg_wdata_wb (`DUT_PATH.rv32i_core_inst.data_path_inst.reg_wdata_wb)
+    .write_wb     (`DATA_PATH.reg_write_wb),
+    .valid_wb     (`DATA_PATH.inst_valid_wb),
+    .reg_wdata_wb (`DATA_PATH.reg_wdata_wb)
     );
 
 
