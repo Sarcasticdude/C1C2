@@ -44,15 +44,14 @@ module rst #(
             end
         end else begin
             // on new instruction
-            if (reg_write_id && rd_id) begin
+            if (reg_write_id && valid_id && rd_id) begin
                 rst_entries[rd_id].valid <= 1'b0;
                 rst_entries[rd_id].rob_id <= rob_id_id;
             end
 
             // on commit set valid bit
-            if (commit_reg && commit_rd & rst_entries[commit_rd].rob_id == commit_rob_id) begin
-                if(~(reg_write_id && rd_id == commit_rd)) 
-                    rst_entries[commit_rd].valid <= 1'b1;
+            if (commit_reg && commit_rd && (rst_entries[commit_rd].rob_id == commit_rob_id) && ~(reg_write_id && valid_id && rd_id && (rd_id == commit_rd))) begin
+                rst_entries[commit_rd].valid <= 1'b1;
             end
 
             // on flush reset the RST entries
@@ -74,12 +73,13 @@ module rst #(
 
     // dump rst enteries 
     `ifdef tracer 
+        genvar j;
         generate
-            for (genvar i = 1; i < 32; i++) begin : rst_dump
-                wire valid_;
+          for (j = 1; j < 32; j++) begin : rst_dump
+               wire valid_;
                 wire [$clog2(ROB_DEPTH)-1:0] rob_id_;
-                assign valid_  = rst_entries[i].valid;
-                assign rob_id_ = rst_entries[i].rob_id;
+                assign valid_  = rst_entries[j].valid;
+                assign rob_id_ = rst_entries[j].rob_id;
             end
         endgenerate
     `endif

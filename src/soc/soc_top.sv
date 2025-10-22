@@ -12,7 +12,7 @@
 
 
 // Added a comment
-module rv32i_soc #(
+module soc_top #(
     parameter DMEM_DEPTH = 8*256,
     parameter IMEM_DEPTH = 32*256,  
     parameter NO_OF_GPIO_PINS = 32,
@@ -189,10 +189,10 @@ module rv32i_soc #(
     // ============================================
     //              RISC-V Processor Core
     // ============================================ 
-    rv32i_top #(
+    rv64imac_top #(
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
-    ) rv32i_core_inst (
+    ) rv64imac_core_inst (
         .reset_n(reset_n & ~dbg_ndmreset),
         .*
     );
@@ -999,4 +999,4 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .external_irq(external_irq)
     );
     
-endmodule : rv32i_soc
+endmodule : soc_top

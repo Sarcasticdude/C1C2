@@ -134,18 +134,7 @@ module rob #(
       for (int i = 0; i < DEPTH; i++) begin
         rob_entries[i] <= '0;
       end
-      commit_trap_ret <= 1'b0;
-      commit_pc_select <= 1'b0;
-      commit_exception <= 1'b0;
-      commit_next_pc <= 64'b0;
-      commit_exception_code <= 6'b0;
-      commit_exception_pc <= 64'b0;
     end else begin
-
-
-
-
-
       // Insertion logic 
       if (valid_id && !rob_full) begin
         rob_entries[tail].valid <= 1'b1;
@@ -170,6 +159,7 @@ module rob #(
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
         // logic to flush the instructions from rob_id_mem onwards till tail
         rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
+        
       end else if(is_store_mem) begin
         rob_entries[rob_id_mem].is_store       <= 1'b1;
         rob_entries[rob_id_mem].store_addr     <= store_addr_mem;
@@ -184,60 +174,13 @@ module rob #(
       end
 
 
-
-
       // Commit logic
       if (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
-        // Commit to register file
-        if (rob_entries[head].reg_write) begin
-          commit_reg      <= 1'b1;
-          commit_rd       <= rob_entries[head].rd;
-          commit_rob_id   <= head;
-          commit_data     <= rob_entries[head].rd_data;
-        `ifdef tracer
-            commit_inst   <= rob_entries[head].inst;
-            commit_rdata1 <= rob_entries[head].reg_rdata1;
-            commit_rdata2 <= rob_entries[head].reg_rdata2;
-            commit_rs1    <= rob_entries[head].rs1;
-            commit_rs2    <= rob_entries[head].rs2;
-            commit_pc     <= rob_entries[head].pc;
-        `endif
-        end else begin
-          commit_reg <= 1'b0;
-        end
-        // Commit to memory for store instructions
-        if (rob_entries[head].is_store) begin
-          commit_store <= 1'b1;
-          commit_store_addr <= rob_entries[head].store_addr;
-          commit_store_data <= rob_entries[head].store_data;
-          commit_store_size <= rob_entries[head].store_op;
-        end else begin
-          commit_store <= 1'b0;
-        end
-        // Handle branch/exception
-        if (rob_entries[head].pc_select || rob_entries[head].exception) begin 
-          commit_pc_select <= rob_entries[head].pc_select;
-          commit_trap_ret  <= rob_entries[head].trap_ret;
-          commit_next_pc <= rob_entries[head].next_pc;
-          commit_exception <= rob_entries[head].exception;
-          commit_exception_code <= rob_entries[head].exception_code;
-          commit_exception_pc <= rob_entries[head].pc;
-        end else begin
-          commit_pc_select <= 1'b0;
-          commit_exception <= 1'b0;
-          commit_trap_ret  <= 1'b0;
-        end
       end else begin
-        commit_reg <= 1'b0;
-        commit_store <= 1'b0;
-        commit_pc_select <= 1'b0;
-        commit_exception <= 1'b0;
-        commit_trap_ret  <= 1'b0;
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
           head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full 
-
         end
       end
 
@@ -271,6 +214,68 @@ module rob #(
     rob_rs2_data  = rob_entries[rs2_rob_id].rd_data;
     rob_rs1_ready = rob_entries[rs1_rob_id].complete;
     rob_rs2_ready = rob_entries[rs2_rob_id].complete;
+  end 
+
+
+  // Combinational logic for commit outputs
+  always_comb begin
+      // Commit logic
+      if (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin
+
+        // Commit to register file
+        commit_reg            = rob_entries[head].reg_write;
+        commit_rd             = rob_entries[head].rd;
+        commit_rob_id         = head;
+        commit_data           = rob_entries[head].rd_data;
+        `ifdef tracer
+          commit_inst         = rob_entries[head].inst;
+          commit_rdata1       = rob_entries[head].reg_rdata1;
+          commit_rdata2       = rob_entries[head].reg_rdata2;
+          commit_rs1          = rob_entries[head].rs1;
+          commit_rs2          = rob_entries[head].rs2;
+          commit_pc           = rob_entries[head].pc;
+        `endif
+
+        // logic for store instructions 
+        commit_store          = rob_entries[head].is_store;
+        commit_store_addr     = rob_entries[head].store_addr;
+        commit_store_data     = rob_entries[head].store_data;
+        commit_store_size     = rob_entries[head].store_op;
+
+        // logic for branches, jumps, traps
+        commit_pc_select      = rob_entries[head].pc_select;
+        commit_trap_ret       = rob_entries[head].trap_ret;
+        commit_next_pc        = rob_entries[head].next_pc;
+        commit_exception      = rob_entries[head].exception;
+        commit_exception_code = rob_entries[head].exception_code;
+        commit_exception_pc   = rob_entries[head].pc;
+
+
+      end else begin
+        commit_reg            = 'b0;
+        commit_rd             = 'b0;
+        commit_rob_id         = 'b0;
+        commit_data           = 'b0;
+        `ifdef tracer
+          commit_inst         = 'b0;
+          commit_rdata1       = 'b0;
+          commit_rdata2       = 'b0;
+          commit_rs1          = 'b0;
+          commit_rs2          = 'b0;
+          commit_pc           = 'b0;
+        `endif
+        commit_store          = 1'b0;
+        commit_store_addr     = 64'b0;
+        commit_store_data     = 64'b0;
+        commit_store_size     = 3'b0;
+        commit_pc_select      = 1'b0;
+        commit_trap_ret       = 1'b0;
+        commit_next_pc        = 64'b0;
+        commit_exception      = 1'b0;
+        commit_exception_code = 6'b0;
+        commit_exception_pc   = 64'b0;
+      end
+
   end
 
 
@@ -309,7 +314,7 @@ module rob #(
           assign store_op_      = rob_entries[i].store_op;
           assign pc_            = rob_entries[i].pc;
           assign pc_select_     = rob_entries[i].pc_select;
-          assign next_pc_      = rob_entries[i].next_pc;
+          assign next_pc_       = rob_entries[i].next_pc;
           assign exception_     = rob_entries[i].exception;
           assign trap_ret_      = rob_entries[i].trap_ret;
           assign exception_code_= rob_entries[i].exception_code;

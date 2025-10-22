@@ -1,4 +1,4 @@
-module top_rv32i_soc #(
+module soc_pad_top #(
     parameter DMEM_DEPTH = 2*8*256,
     parameter IMEM_DEPTH = 2*32*256 
 )(
@@ -120,10 +120,10 @@ module top_rv32i_soc #(
   //-------------------------------------------------------------------------
   // The internal nets from the pads are connected to the chip instance.
   
-  rv32i_soc #(
+  soc_top #(
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
-  ) u_rv32i_soc (
+  ) soc_inst (
       .clk          (clk_internal),
       .reset_n      (reset_n_internal),
       .o_uart1_tx   (o_uart_tx_internal),

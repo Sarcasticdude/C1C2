@@ -109,7 +109,7 @@ module data_path #(
     input logic external_irq,
 
     output logic trap,
-    output logic trap_ret,
+    output logic trap_ret_mem,
 
     output logic [63:0] next_pc_if1,        // (pc was changed to 64 bits!)
     output logic        ebreak_inst_mem,
@@ -177,7 +177,8 @@ module data_path #(
     logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
     logic [63:0] trap_pc_tmp;
     logic [5:0]  trap_cause;
-    logic        trap_ret_id, trap_ret_exe, trap_ret_mem;
+    logic        trap_ret_id, trap_ret_exe;
+    logic        trap_ret;
 
 
     logic        reg_write_id_, reg_write_exe;
@@ -286,6 +287,7 @@ module data_path #(
 
 
 
+
     // turned data and pc to 64 bits!
     `ifdef tracer 
         logic [31:0] inst_wb;
@@ -310,12 +312,12 @@ module data_path #(
     assign trap_pc      = trap_pc_tmp[63:0];
 
     // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
-    assign no_jump = ~(trap | (trap_ret & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
+    assign no_jump = ~(trap | (trap_ret_mem & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
 
     always_comb begin 
         if      (dbg_ret)          next_pc_if1 = dpc;
         else if (trap)             next_pc_if1 = trap_pc;
-        else if (trap_ret)         next_pc_if1 = trap_return_pc;
+        else if (trap_ret_mem)     next_pc_if1 = trap_return_pc;
         else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
         else                       next_pc_if1 = pc_plus_4_if1;
     end
@@ -531,7 +533,7 @@ module data_path #(
         .rs1_id(rs1_id),
         .rs2_id(rs2_id),
         .rd_id(rd_id),
-        .valid_id(inst_valid_id & ~id_exe_reg_clr), 
+        .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
         .commit_reg(commit_reg),
         .commit_rd(commit_rd),
         .commit_rob_id  (commit_rob_id  ),
@@ -1358,7 +1360,7 @@ module data_path #(
     ) rob_inst (
         .clk            (clk            ),
         .reset_n        (reset_n        ),
-        .valid_id       (inst_valid_id & ~id_exe_reg_clr), // only valid instructions are sent to the rob),
+        .valid_id       (inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), // only valid instructions are sent to the rob),
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
@@ -1432,7 +1434,7 @@ module data_path #(
         assign rvfi_mem_addr  = 63'd0;
         assign rvfi_mem_rdata = 63'd0;
         assign rvfi_mem_wdata = 63'd0;
-        assign rvfi_valid     = commit_reg;
+        assign rvfi_valid     = commit_reg & ~commit_trap_ret;
     `endif
 
 endmodule

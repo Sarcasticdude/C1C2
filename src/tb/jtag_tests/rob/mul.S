@@ -21,10 +21,19 @@ start:
 #     bnez t0, mul_loop
 
 
-li a0, 900
-li a1, 9 
-div a2, a0, a1  # a2 = 11
-add a2, a0, a1
+# li a0, 900
+# li a1, 9 
+# div a2, a0, a1  # a2  11
+# add a2, a0, a1
+
+
+li a0, 100 
+li a1, 20
+la t0, mret_addr 
+csrrw t0, mepc, t0
+mret 
+mret_addr:
+    li a2, 100
 
 done:
     j done
