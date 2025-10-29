@@ -27,13 +27,11 @@ start:
 # add a2, a0, a1
 
 
-li a0, 100 
-li a1, 20
-la t0, mret_addr 
-csrrw t0, mepc, t0
-mret 
-mret_addr:
-    li a2, 100
+li a0, 10
+li a1, 9 
+mul a2, a0, a1  # a2  90
+add a2, a2, 10 
+
 
 done:
     j done

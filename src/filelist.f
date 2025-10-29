@@ -22,6 +22,7 @@ soc/debug/debug_pkg.sv
 soc/core/alignment_units.sv
 soc/core/alu_control.sv
 soc/core/mul_unit.sv
+soc/core/mul_full_result.sv
 soc/core/div_unit.sv
 soc/core/branch_controller.sv
 soc/core/csr_file.sv

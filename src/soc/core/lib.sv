@@ -392,7 +392,6 @@ package riscv_types;
         logic        csr_en;
         logic        trap_ret;
         logic        is_atomic;
-        logic        is_mul;
         logic        ecall;
         logic        illegal_inst;
         logic        inst_valid;
@@ -410,7 +409,6 @@ package riscv_types;
         logic [4:0]  rd; 
         logic [63:0] result;
         logic [63:0] mem_rdata;
-        logic [63:0] mul_result;
         logic [5:0]  rob_id;
     `ifdef pqc
         logic [63:0] pqc_result;
@@ -419,7 +417,6 @@ package riscv_types;
         // Control signals
         logic        reg_write;
         logic        mem_to_reg;
-        logic        is_mul;
         logic        inst_valid;
         `ifdef tracer 
             logic        pc_sel;

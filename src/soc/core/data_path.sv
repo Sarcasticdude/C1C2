@@ -63,6 +63,8 @@ module data_path #(
     // hazard handler data required from the data path
     output  wire mem_to_reg_exe,
     output  wire [4:0] rd_exe,
+    output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4,
+
 
     // signals to control the flow of the pipeline
     input logic if_id_reg_clr, 
@@ -96,9 +98,12 @@ module data_path #(
     output logic is_mul_exe,
     output logic div_busy,
     output logic div_ready, 
+    output logic mul_ready,
+    output logic inst_valid_mem,
     output logic is_div_exe,
     output logic [4:0] div_rd,
     input logic  flush_div,
+    output logic mul_busy,
 
     // inst mem access (pc was changed to 64 bits!)
     output logic [63:0] current_pc_if,
@@ -173,7 +178,7 @@ module data_path #(
     logic [63:0] pc_minus_2_if1;
     logic [63:0] corrected_pc_if1, corrected_pc_if2;
     logic [63:0] pc_jump_exe, pc_jump_mem;
-    logic [63:0] non_mul_result_wb;                                     // also should be 64 bits!
+    logic [63:0] result_wb;                                     // also should be 64 bits!
     logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
     logic [63:0] trap_pc_tmp;
     logic [5:0]  trap_cause;
@@ -220,10 +225,11 @@ module data_path #(
     logic [11:0] csr_addr_id, csr_addr_exe, csr_addr_mem;                       // addr to reg file?
     logic [31:0] inst_if2_uncomp;
 
-    logic        is_mul_id, is_mul_mem, is_mul_wb;
+    logic        is_mul_id;
     logic        is_div_id;
-    logic [63:0] mul_result_mem, mul_result_wb;                                 // now 64 bits wide
+    logic [63:0] mul_result_mem;                                 // now 64 bits wide
     logic [63:0] div_result;                                                    // now 64 bits wide
+    logic [4:0]  mul_rd;
 `ifdef tracer
     logic [63:0] div_pc;                                                        // now 64 bits wide
     logic [31:0] div_inst;
@@ -245,7 +251,7 @@ module data_path #(
     logic        ebreak_inst_id, ebreak_inst_exe;
 
 
-    logic inst_valid_if2, inst_valid_id, inst_valid_exe, inst_valid_mem;
+    logic inst_valid_if2, inst_valid_id, inst_valid_exe;
 
     logic is_montgomery_mem, is_montgomery_wb;
 
@@ -893,12 +899,22 @@ module data_path #(
     mul_unit #(64) mul_inst (
         .clk(clk),
         .reset_n(reset_n),
+        .start_i(is_mul_exe),
+        .is_word_i(is_word_exe),
         .stall_i(~exe_mem_reg_en),
         .funct3_i(fun3_exe),
+        .rd_i(rd_exe & {5{is_mul_exe}}), 
+        .rob_id_i(rob_id_exe),
         .rs1_i(rdata1_frw_exe),
         .rs2_i(rdata2_frw_exe),
-        .is_word_i(is_word_exe),
-        .result_o(mul_result_mem)
+        .rd_ff  (mul_rd_stage2),
+        .rd_ff1 (mul_rd_stage3),
+        .rd_ff2 (mul_rd_stage4),
+        .rd_o   (mul_rd),
+        .rob_id_o(mul_rob_id),
+        .mul_busy_o(), // TODO: what is the use of this port? mul is pipelined so how can it be busy?
+        .result_o(mul_result_mem),
+        .done_o(mul_ready)
     );   
 
     // ============================================
@@ -964,7 +980,6 @@ module data_path #(
     csr_en_exe,
     trap_ret_exe,
     is_atomic_exe,
-    is_mul_exe,
     ecall_exe,
     illegal_inst_exe,
     inst_valid_exe,
@@ -981,7 +996,7 @@ module data_path #(
     ) exe_mem_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear((exe_mem_reg_clr & mem_wb_reg_en) | (is_div_exe & exe_mem_reg_en)),
+        .clear((exe_mem_reg_clr & mem_wb_reg_en) | ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
         .wen(exe_mem_reg_en),
         .data_i(exe_mem_bus_i),
         .data_o(exe_mem_bus_o)
@@ -1011,12 +1026,11 @@ module data_path #(
     assign csr_en_mem          = exe_mem_bus_o.csr_en;
     assign trap_ret_mem        = exe_mem_bus_o.trap_ret;
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
-    assign is_mul_mem          = exe_mem_bus_o.is_mul;
     assign ecall_mem           = exe_mem_bus_o.ecall;
     assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst;
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
-    assign rob_id_mem          = exe_mem_bus_o.rob_id;
+    assign rob_id_mem          = mul_ready ? mul_rob_id : exe_mem_bus_o.rob_id;
     // assign inst_mem            = exe_mem_bus_o.inst;
     `ifdef tracer 
     assign rs1_mem             = exe_mem_bus_o.rs1;
@@ -1238,10 +1252,11 @@ module data_path #(
         .out_(mem_result_mux_1_o)
     );
 
-    // div result is included in the mem result but mul is not becuase of critical path caused by mul
-    assign result_mem = is_atomic_mem            ? atomic_unit_wdata_mem : mem_result_mux_1_o; 
-    assign rd_mem     = exe_mem_bus_o.rd; 
-    assign reg_write_mem  = reg_write_mem_ | is_mul_mem;
+    // mul_result is included in the mem_result_mem, becuase of less possiblity of another instruction to be in the mem stage at the same time(in case of mulw).
+    assign result_mem = mul_ready       ? mul_result_mem :
+                        is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
+    assign rd_mem     = mul_ready ? mul_rd : exe_mem_bus_o.rd; 
+    assign reg_write_mem  = reg_write_mem_ | mul_ready;
     assign current_pc_mem = current_pc_mem_; 
     assign inst_valid_mem = exe_mem_bus_o.inst_valid;
     assign inst_mem       = exe_mem_bus_o.inst;
@@ -1259,7 +1274,6 @@ module data_path #(
     rd_mem, 
     result_mem,
     mem_rdata_mem,
-    mul_result_mem,
     rob_id_mem,
     `ifdef pqc
         pqc_result_mem,
@@ -1268,7 +1282,6 @@ module data_path #(
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
-    is_mul_mem,
     inst_valid_mem
 
     `ifdef tracer 
@@ -1299,9 +1312,8 @@ module data_path #(
     logic       reg_write_wb_;
     // data signals 
     assign rd_wb_                   = mem_wb_bus_o.rd; 
-    assign non_mul_result_wb        = mem_wb_bus_o.result;
+    assign result_wb                = mem_wb_bus_o.result;
     assign mem_rdata_wb             = mem_wb_bus_o.mem_rdata;
-    assign mul_result_wb            = mem_wb_bus_o.mul_result;
     `ifdef pqc 
         assign pqc_result_wb        = mem_wb_bus_o.pqc_result;
         assign is_montgomery_wb     = mem_wb_bus_o.is_montgomery;
@@ -1310,7 +1322,6 @@ module data_path #(
     // control signals
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
-    assign is_mul_wb                = mem_wb_bus_o.is_mul;
     assign inst_valid_wb            = mem_wb_bus_o.inst_valid | div_ready;
     assign rob_id_wb                = div_ready?  div_rob_id : mem_wb_bus_o.rob_id;
 
@@ -1333,11 +1344,10 @@ module data_path #(
 
 
     assign reg_wdata_wb = div_ready ? div_result : 
-                          is_mul_wb ? mul_result_wb:
     `ifdef pqc
                           is_montgomery_wb ? pqc_result_wb: 
     `endif
-                          mem_to_reg_wb    ? mem_rdata_wb : non_mul_result_wb; 
+                          mem_to_reg_wb    ? mem_rdata_wb : result_wb; 
     assign rd_wb        = div_ready ? div_rd : rd_wb_;
     assign reg_write_wb = reg_write_wb_ | div_ready;
 
