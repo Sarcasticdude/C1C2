@@ -80,8 +80,12 @@ module rv64imac_top #(
     logic is_div_exe;
     logic div_busy;
     logic div_ready;
+    logic mul_ready;
+    logic inst_valid_mem;
     logic flush_div;
-    logic [4:0]  div_rd;
+    logic [4:0]  div_rd;    
+    logic mul_busy;
+
     // data path to the controller 
     logic [6:0] opcode_id;
     logic [2:0] fun3_exe, fun3_mem;
@@ -153,6 +157,8 @@ module rv64imac_top #(
     logic        ebreak_inst_mem;
     logic        dont_trap;
     logic        rob_stall_id;
+
+    logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4;
 
 // didnt change!
 `ifdef tracer

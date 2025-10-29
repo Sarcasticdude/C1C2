@@ -40,13 +40,11 @@ module div_unit #(parameter XLEN = 32,
   logic [31:0]      inst_q;
   logic [$clog2(ROB_DEPTH)-1:0] rob_id_q;
   logic [XLEN-1:0]  rs1_q, rs2_q;
-  logic             op_in_progress;
   logic             is_signed, is_rem;
   logic             a_neg, b_neg, res_neg;
   logic [XLEN-1:0]  a_abs, b_abs;
   logic [XLEN  :0]  a_abs_tmp, b_abs_tmp;
   logic [XLEN-1:0]  quotient, remainder;
-  logic             start_div;
 
   //=======================
   // Divider instantiation (unsigned)s
@@ -122,6 +120,7 @@ module div_unit #(parameter XLEN = 32,
     .rst    (~reset_n), // logic on the reset? is fine? 
     .clear  (flush_i),
     .start  (div_start),
+    .is_word(is_word_q),
     .busy   (div_busy),
     .done   (div_done),
     .dbz    (div_dbz),
@@ -156,6 +155,7 @@ module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
     input wire logic rst,              // reset
     input wire logic clear,
     input wire logic start,            // start calculation
+    input wire logic is_word,       //
     output     logic busy,             // calculation in progress
     output     logic done,             // calculation is complete (high for one tick)
     output     logic dbz,              // divide by zero
@@ -169,6 +169,16 @@ module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
     logic [WIDTH-1:0] quo, quo_next;  // intermediate quotient
     logic [WIDTH:0] acc, acc_next;    // accumulator (1 bit wider)
     logic [$clog2(WIDTH)-1:0] i;      // iteration counter
+
+    logic [$clog2(WIDTH):0] lzc_a;    // leading zero count
+
+    always_comb begin
+        lzc_a = 0;
+        for(int bit_no = WIDTH - 1; bit_no >= 0; bit_no = bit_no - 1) begin
+            if(a[bit_no] == 1) break;
+            lzc_a = lzc_a + 1;
+        end
+    end
 
     // division algorithm iteration
     always_comb begin
@@ -208,15 +218,26 @@ module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
                 busy <= 0;
                 done <= 1;
                 dbz <= 1;
-            end else begin
+            end
+            else if (lzc_a[6]) begin // if a is zero // no need to start division
+                busy <= 0;
+                done <= 1;
+                dbz <= 0;
+                val <= 0; // result 0
+                rem_ <= 0; // remainder 0
+            end 
+            else begin
                 done <= 0;
                 busy <= 1;
                 dbz <= 0;
                 b1 <= b;
-                {acc, quo} <= {{WIDTH{1'b0}}, a, 1'b0};  // initialize calculation
+                // {acc, quo} <= is_word ? {{32{1'b0}}, a, 33'b0} : {{WIDTH{1'b0}}, a, 1'b0};  // initialize calculation
+                // if input is a word, then skip first 32 cycles
+                {acc, quo} <= a << (lzc_a + 1);  // initialize calculation // semantically should assign msb's zero?
             end
         end else if (busy) begin
-            if (i == WIDTH-1) begin  // we're done
+            if (i == (63 - lzc_a)) begin  // we're done
+            // if (i == (is_word ? 6'd32 : WIDTH) - 1) begin  // we're done
                 busy <= 0;
                 done <= 1;
                 val <= quo_next;

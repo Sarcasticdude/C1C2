@@ -74,6 +74,7 @@ module control_unit(
     input logic is_mul_exe,
     input logic is_montgomery_exe,
     input logic div_busy,
+    input logic mul_busy,
     input logic core_halted,
     input logic core_running,
     input logic dbg_ret,
@@ -82,7 +83,11 @@ module control_unit(
     output logic flush_div,
     input logic is_div_exe,
     input logic div_ready,
-    input logic [4:0] div_rd
+    input logic mul_ready, 
+    input logic inst_valid_mem,
+    input logic inst_valid_wb,
+    input logic [4:0] div_rd,
+    input logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4
 );
 
     decode_control dec_ctrl_inst (
