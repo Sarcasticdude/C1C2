@@ -6,7 +6,7 @@ module mul_full_result #(parameter XLEN = 32)(
     input  logic             rs2_sign_i,
     input  logic [XLEN-1:0]  rs1_i,
     input  logic [XLEN-1:0]  rs2_i,
-    output logic [2*XLEN-1:0]  result_o
+    output logic [2*XLEN+1:0]  result_o
 );
 
   localparam HALF = XLEN / 2;

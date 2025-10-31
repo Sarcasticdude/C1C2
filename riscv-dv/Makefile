@@ -19,7 +19,8 @@ CUSTOM          ?= 0
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
+# ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
+ASM_TEST        := $(DV_DIR)/custom_tests/mul_test.S
 # ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
 
@@ -135,7 +136,7 @@ sim: build_simv
 #-------------------------------------------------------------------
 # 4) Trace → CSV
 #-------------------------------------------------------------------
-trace: 
+trace: sim
 	@echo "\n📊 Generating trace CSVs…"
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \

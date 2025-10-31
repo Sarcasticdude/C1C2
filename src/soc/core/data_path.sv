@@ -901,7 +901,7 @@ module data_path #(
         .reset_n(reset_n),
         .start_i(is_mul_exe),
         .is_word_i(is_word_exe),
-        .stall_i(~exe_mem_reg_en),
+        .stall_i(1'b0),
         .funct3_i(fun3_exe),
         .rd_i(rd_exe & {5{is_mul_exe}}), 
         .rob_id_i(rob_id_exe),
