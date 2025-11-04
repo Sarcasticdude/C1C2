@@ -18,7 +18,7 @@
 module mul_unit #(parameter XLEN = 64,
                   parameter ROB_DEPTH = 64)(
     input  logic             clk,
-    input logic              start_i,
+    input logic              valid_i,
     input logic              is_word_i,
     input  logic             reset_n,
     input  logic             stall_i,
@@ -27,14 +27,14 @@ module mul_unit #(parameter XLEN = 64,
     input  logic [$clog2(ROB_DEPTH)-1:0] rob_id_i,
     input  logic [XLEN-1:0]  rs1_i,
     input  logic [XLEN-1:0]  rs2_i,
-    output  logic [4:0]       rd_ff,  // ff stage
-    output  logic [4:0]       rd_ff1, // ff1 stage
-    output  logic [4:0]       rd_ff2, // ff2 stage
-    output  logic [4:0]       rd_o,   // out stage
-    output  logic [$clog2(ROB_DEPTH)-1:0] rob_id_o,   // out stage
+    output logic [4:0]       rd_ff,  // ff stage
+    output logic [4:0]       rd_ff1, // ff1 stage
+    output logic [4:0]       rd_ff2, // ff2 stage
+    output logic [4:0]       rd_o,   // out stage
+    output logic [$clog2(ROB_DEPTH)-1:0] rob_id_o,   // out stage
     output logic [XLEN-1:0]  result_o,
-    output logic             mul_busy_o,
-    output logic             done_o
+    output logic busy_o,
+    output logic valid_o
 );
 
   localparam HALF = XLEN / 2;
@@ -51,6 +51,7 @@ module mul_unit #(parameter XLEN = 64,
   logic signed [XLEN+1:0] z0_ff, z2_ff;
   logic signed [XLEN+1:0] z0_ff1, z1_ff1, z2_ff1;
   logic signed [XLEN+1:0] z0_ff2, z1_ff2, z2_ff2;
+  logic signed [XLEN+1:0] z0_ff3;
 
   logic a_sign, b_sign;
 
@@ -60,17 +61,17 @@ module mul_unit #(parameter XLEN = 64,
   logic [XLEN+1:0] middle_ff2;
 
   logic skip_pipeline;
-  logic mul_busy_ff, mul_busy_ff1, mul_busy_ff2;
+  logic valid_ff, valid_ff1, valid_ff2, valid_ff3;
   logic is_word_ff, is_word_ff1, is_word_ff2, is_word_ff3;
   logic [2:0] funct3_ff, funct3_ff1, funct3_ff2, funct3_ff3;
-  logic signed [2*XLEN-1:0] final_product;                  // 128 bits
   logic signed [2*XLEN+1:0] final_product_ff2;              // 130 bits
   logic signed [2*XLEN+1:0] final_product_ff3;              // 130 bits
+  logic signed [2*XLEN-1:0] final_product;                  // 128 bits
+  logic [2:0] final_funct3;
 
   logic [$clog2(ROB_DEPTH)-1:0] rob_id_ff;  // ff stage
   logic [$clog2(ROB_DEPTH)-1:0] rob_id_ff1; // ff1 stage
   logic [$clog2(ROB_DEPTH)-1:0] rob_id_ff2; // ff2 stage
-
 
   assign a_lo   = rs1_i[HALF-1:0   ];
   assign a_hi   = rs1_i[XLEN-1:HALF];
@@ -79,13 +80,28 @@ module mul_unit #(parameter XLEN = 64,
   assign a_sign = rs1_i[XLEN-1];
   assign b_sign = rs2_i[XLEN-1];
 
-// Stage 0-2: compute a_lo - a_hi and b_lo - b_hi (extended)
+  // busy : cannot take input due to full pipeline and stall
+  assign busy_o = stall_i & valid_ff & valid_ff1 & valid_ff2 & valid_ff3;
+
+  // Stage 0-2: compute a_lo - a_hi and b_lo - b_hi (extended)
   always_ff @ (posedge clk or negedge reset_n) begin
     if (~reset_n) begin
+      funct3_ff   <= 3'b000;
+      rd_ff       <= 'b0;
+      rob_id_ff   <= 'b0;
+      valid_ff    <= 'b0;
+      is_word_ff  <= 1'b0;
+
       alo_ahi_ext_ff <= 'b0;
       blo_bhi_ext_ff <= 'b0;
     end
-    else if (~stall_i) begin
+    else if (~busy_o) begin
+      funct3_ff   <= funct3_i;
+      rd_ff       <= rd_i;
+      rob_id_ff   <= rob_id_i;
+      valid_ff    <= valid_i; 
+      is_word_ff  <= is_word_i;
+
       alo_ahi_ext_ff <= a_lo_ext - a_hi_ext;
       blo_bhi_ext_ff <= b_hi_ext - b_lo_ext;
     end
@@ -132,10 +148,22 @@ module mul_unit #(parameter XLEN = 64,
 
   always_ff @ (posedge clk or negedge reset_n)begin
     if(~reset_n) begin
+      funct3_ff1  <= 3'b000;
+      rd_ff1      <= 'b0;
+      rob_id_ff1  <= 'b0;
+      valid_ff1   <= 'b0;
+      is_word_ff1 <= 1'b0;
+
       z0_ff1 <= 'b0;
       z2_ff1 <= 'b0;
     end
-    else if(~stall_i) begin
+    else if(~(stall_i & valid_ff1 & valid_ff2 & valid_ff3)) begin
+      funct3_ff1  <= funct3_ff;
+      rd_ff1      <= rd_ff;
+      rob_id_ff1  <= rob_id_ff;
+      valid_ff1   <= valid_ff;
+      is_word_ff1 <= is_word_ff;
+
       z0_ff1 <= z0_ff;
       z2_ff1 <= z2_ff;
     end
@@ -151,16 +179,28 @@ module mul_unit #(parameter XLEN = 64,
   // Stage 3: register partials and add - ff1_stage
   always_ff @ (posedge clk or negedge reset_n) begin
     if(~reset_n) begin
+      funct3_ff2  <= 3'b000;
+      rd_ff2      <= 'b0;
+      rob_id_ff2  <= 'b0;
+      valid_ff2   <= 'b0;
+      is_word_ff2 <= 1'b0;
+
       z2_p_z0_ff2 <= 'b0;
-      z0_ff2 <= 'b0;
-      z1_ff2 <= 'b0;
-      z2_ff2 <= 'b0;
+      z0_ff2      <= 'b0;
+      z1_ff2      <= 'b0;
+      z2_ff2      <= 'b0;
     end
-    else if(~stall_i) begin
+    else if(~(stall_i & valid_ff2 & valid_ff3)) begin
+      funct3_ff2  <= funct3_ff1;
+      rd_ff2      <= rd_ff1;
+      rob_id_ff2  <= rob_id_ff1;
+      valid_ff2   <= valid_ff1;
+      is_word_ff2 <= is_word_ff1;
+
       z2_p_z0_ff2 <= z2_p_z0_ff1;
-      z0_ff2 <= z0_ff1;
-      z1_ff2 <= z1_ff1;
-      z2_ff2 <= z2_ff1;
+      z0_ff2      <= z0_ff1;
+      z1_ff2      <= z1_ff1;
+      z2_ff2      <= z2_ff1;
     end
   end
 
@@ -171,88 +211,49 @@ module mul_unit #(parameter XLEN = 64,
                            + (z2_ff2 << (2*HALF));
 
                            
-  // Stage 4: Output stage, not much happening, to be used for retiming
+  // Stage 4: Output stage, not much happening (can be used for retiming)
   always_ff @ (posedge clk or negedge reset_n) begin
     if (~reset_n) begin
+      funct3_ff3  <= 'b0;
+      rd_o        <= 'b0;
+      rob_id_o    <= 'b0;
+      valid_ff3   <= 'b0; 
+      is_word_ff3 <= 'b0;
+
       final_product_ff3 <= 'b0;
+      z0_ff3 <= 'b0;
     end
-    else if(~stall_i) begin
+    else if(~(stall_i & valid_ff3)) begin
+      funct3_ff3  <= funct3_ff2 ;
+      rd_o        <= rd_ff2;
+      rob_id_o    <= rob_id_ff2;
+      valid_ff3   <= valid_ff2; 
+      is_word_ff3 <= is_word_ff2;
+
       final_product_ff3 <= final_product_ff2;
+      z0_ff3 <= z0_ff2;
     end
   end
 
-  // pipelined control signals
-  always_ff @(posedge clk or negedge reset_n) begin
-    if (!reset_n) begin
-      funct3_ff <= 3'b000;
-      funct3_ff1 <= 3'b000;
-      funct3_ff2 <= 3'b000;
-      funct3_ff3 <= 3'b000;
-
-      rd_ff <= 'b0;
-      rd_ff1 <= 'b0;
-      rd_ff2 <= 'b0;
-      rd_o <= 'b0;
-
-      rob_id_ff <= 'b0;
-      rob_id_ff1 <= 'b0;
-      rob_id_ff2 <= 'b0;
-      rob_id_o <= 'b0;
-
-      mul_busy_ff <= 'b0;
-      mul_busy_ff1 <= 'b0;
-      mul_busy_ff2 <= 'b0;
-      done_o <= 'b0;
-
-      is_word_ff <= 1'b0;
-      is_word_ff1 <= 1'b0;
-      is_word_ff2 <= 1'b0;
-      is_word_ff3 <= 1'b0;
-    end else if (!stall_i) begin
-      funct3_ff <= funct3_i;
-      funct3_ff1 <= funct3_ff;
-      funct3_ff2 <= funct3_ff1;
-      funct3_ff3 <= skip_pipeline ? funct3_i : funct3_ff2 ;
-
-      rd_ff <= rd_i;
-      rd_ff1 <= rd_ff;
-      rd_ff2 <= rd_ff1;
-      rd_o <= rd_ff2;
-
-      rob_id_ff <= rob_id_i;
-      rob_id_ff1 <= rob_id_ff;
-      rob_id_ff2 <= rob_id_ff1;
-      rob_id_o <= rob_id_ff2;
-
-      mul_busy_ff <= (skip_pipeline & start_i) ? 1'b0 : start_i; 
-      mul_busy_ff1 <= mul_busy_ff;
-      mul_busy_ff2 <= mul_busy_ff1;
-      done_o <= mul_busy_ff2 | skip_pipeline; 
-
-      is_word_ff <= is_word_i;
-      is_word_ff1 <= is_word_ff;
-      is_word_ff2 <= is_word_ff1;
-      is_word_ff3 <= is_word_ff2 | skip_pipeline;
+  always_comb begin
+    if (valid_ff3) begin
+      final_product = is_word_ff3 ? {{(XLEN*2-31){z0_ff3[31]}}, z0_ff3[30:0]} : final_product_ff3[2*XLEN-1:0]; 
+      final_funct3 = funct3_ff3;
+      valid_o = valid_ff3;
+    end else if (valid_ff2 & is_word_ff2) begin
+      final_product = {{(XLEN*2-31){z0_ff2[31]}}, z0_ff2[30:0]};
+      final_funct3 = funct3_ff2;
+      valid_o = valid_ff2 & is_word_ff2;
+    end else if (valid_ff1 & is_word_ff1) begin 
+      final_product = {{(XLEN*2-31){z0_ff1[31]}}, z0_ff1[30:0]};
+      final_funct3 = funct3_ff1; 
+      valid_o = valid_ff1 & is_word_ff1;
+    end else begin
+      final_product = {{(XLEN*2-31){z0_ff[31]}}, z0_ff[30:0]};
+      final_funct3 = funct3_ff;
+      valid_o = valid_ff & is_word_ff;
     end
+    result_o = (|final_funct3) ? final_product[2*XLEN-1:XLEN] : final_product[XLEN-1:0];
   end
-
-  // if mulw instruction then skip additional cycles (if mul instruction not in pipeline or mulw in pipeline)
-  // TODO: Can be a issue(1) if order is mul, mulw, then mulw. May skip middle mulw instruction and forward the latest mulw?
-  assign skip_pipeline = is_word_i & (~mul_busy_ff2 | is_word_ff2) & (~mul_busy_ff1 | is_word_ff1) & (~mul_busy_ff | is_word_ff);
-  assign mul_busy_o = mul_busy_ff | mul_busy_ff1 | mul_busy_ff2;
-      // z0_ff <= p0;
-      // z1_ff1 <= p1[2*XLEN-HALF-1:0] << HALF;
-      // p2_ff <= p2[2*XLEN-HALF-1:0] << HALF;
-      // z2_ff <= p3[XLEN-1:0] << (2*HALF);
-
-// should it be XLEN+1 as sign bit would be there?
-  // TODO: issue(1) can be avoided by using z0_ff1 (3 cycles for mulw)
-  assign final_product = is_word_ff3 ? {{(XLEN*2-31){z0_ff[31]}}, z0_ff[30:0]} : final_product_ff3[2*XLEN-1:0];
-
-  assign result_o = (funct3_ff3 == 3'b000) ? final_product[XLEN-1:0] :
-                    (funct3_ff3 == 3'b001) ? final_product[2*XLEN-1:XLEN] :
-                    (funct3_ff3 == 3'b010) ? final_product[2*XLEN-1:XLEN] :
-                    (funct3_ff3 == 3'b011) ? final_product[2*XLEN-1:XLEN] :
-                    '0;
 
 endmodule
