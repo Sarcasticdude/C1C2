@@ -15,7 +15,6 @@ module pipeline_controller (
     input logic is_div_exe,
     input logic div_conflict,
 
-    input logic mul_busy,
     input logic trap,
     input logic trap_ret,
     input logic core_halted,

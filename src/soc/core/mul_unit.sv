@@ -37,6 +37,7 @@ module mul_unit #(parameter XLEN = 64,
     output logic valid_o
 );
 
+
   localparam HALF = XLEN / 2;
 
 // 32 bit wide
@@ -145,7 +146,6 @@ module mul_unit #(parameter XLEN = 64,
   );
 
   // input stage ends -- output are above
-
   always_ff @ (posedge clk or negedge reset_n)begin
     if(~reset_n) begin
       funct3_ff1  <= 3'b000;

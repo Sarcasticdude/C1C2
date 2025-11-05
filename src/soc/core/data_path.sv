@@ -899,9 +899,9 @@ module data_path #(
     mul_unit #(64) mul_inst (
         .clk(clk),
         .reset_n(reset_n),
-        .start_i(is_mul_exe),
+        .valid_i(is_mul_exe & ~exe_mem_reg_clr & exe_mem_reg_en),
         .is_word_i(is_word_exe),
-        .stall_i(1'b0),
+        .stall_i(mul_ready & ~mem_wb_reg_en),
         .funct3_i(fun3_exe),
         .rd_i(rd_exe & {5{is_mul_exe}}), 
         .rob_id_i(rob_id_exe),
@@ -912,9 +912,9 @@ module data_path #(
         .rd_ff2 (mul_rd_stage4),
         .rd_o   (mul_rd),
         .rob_id_o(mul_rob_id),
-        .mul_busy_o(), // TODO: what is the use of this port? mul is pipelined so how can it be busy?
+        .busy_o(mul_busy),
         .result_o(mul_result_mem),
-        .done_o(mul_ready)
+        .valid_o (mul_ready)
     );   
 
     // ============================================

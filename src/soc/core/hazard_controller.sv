@@ -12,6 +12,7 @@ module hazard_controller (
     input wire is_atomic_mem,
     input wire atomic_unit_stall,
     input wire is_mul_exe,
+    input wire mul_busy,
     input wire is_montgomery_exe,
 
     input wire is_div_exe,
@@ -43,7 +44,8 @@ module hazard_controller (
                                 |   ((mul_rd_stage3 !=0) 
                                 &   ((mul_rd_stage3 == rs2_exe) | (mul_rd_stage3 == rs1_exe))) 
                                 |   ((mul_rd_stage4 !=0) 
-                                &   ((mul_rd_stage4 == rs2_exe) | (mul_rd_stage4 == rs1_exe))); 
+                                &   ((mul_rd_stage4 == rs2_exe) | (mul_rd_stage4 == rs1_exe)))
+                                |   (is_mul_exe & mul_busy); 
 
     assign div_hazard           = ((is_div_exe & (rd_exe !=0))  
                                 &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id))))
