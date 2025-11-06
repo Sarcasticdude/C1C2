@@ -8,6 +8,7 @@ module exception_encoder (
     input  logic store_amo_addr_malign,
     input  logic store_amo_access_fault,
     input  logic illegal_inst,
+    input  logic [1:0] current_priv_mode,
 
     input  logic [63:0] faulting_lsu_addr,   // address that caused access fault/misalignment
     input  logic [63:0] faulting_inst_addr,   // address that caused access fault/misalignment
@@ -15,7 +16,8 @@ module exception_encoder (
 
     output logic exception_o,
     output logic [4:0] exception_code_o,
-    output logic [63:0] mtval_value_o       // value to write to mtval CSR
+    output logic [63:0] mtval_value_o,       // value to write to mtval CSR
+    output logic [63:0] stval_value_o       // value to write to mtval CSR
 );
 
     // RISC-V exception codes from privileged spec
@@ -27,7 +29,15 @@ module exception_encoder (
     localparam logic [4:0] EXC_LOAD_ACCESS_FAULT         = 5'd5;
     localparam logic [4:0] EXC_STORE_AMO_ADDR_MISALIGNED = 5'd6;
     localparam logic [4:0] EXC_STORE_AMO_ACCESS_FAULT    = 5'd7;
+    localparam logic [4:0] EXC_ECALL_UMODE               = 5'd8;
+    localparam logic [4:0] EXC_ECALL_SMODE               = 5'd9;
     localparam logic [4:0] EXC_ECALL_MMODE               = 5'd11;
+
+    logic M_ecall, S_ecall, U_ecall;
+    
+    assign M_ecall = (current_priv_mode == 2'b11) & ecall;
+    assign S_ecall = (current_priv_mode == 2'b01) & ecall;
+    assign U_ecall = (current_priv_mode == 2'b00) & ecall;
 
     // Exception code encoding (priority-based)
     always_comb begin
@@ -40,7 +50,9 @@ module exception_encoder (
             load_access_fault:         exception_code_o = EXC_LOAD_ACCESS_FAULT;
             store_amo_addr_malign:     exception_code_o = EXC_STORE_AMO_ADDR_MISALIGNED;
             store_amo_access_fault:    exception_code_o = EXC_STORE_AMO_ACCESS_FAULT;
-            ecall:                     exception_code_o = EXC_ECALL_MMODE;
+            U_ecall:                   exception_code_o = EXC_ECALL_UMODE;
+            S_ecall:                   exception_code_o = EXC_ECALL_SMODE;
+            M_ecall:                   exception_code_o = EXC_ECALL_MMODE;
             default:                   exception_code_o = 5'd0;
         endcase
     end
@@ -65,16 +77,33 @@ module exception_encoder (
 
             illegal_inst,
             ecall,                     
-            ebreak:                    mtval_value_o = faulting_instr;
+            ebreak:                    mtval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
 
             load_addr_malign,
             load_access_fault,
             store_amo_addr_malign,
             store_amo_access_fault:    mtval_value_o = faulting_lsu_addr;
 
-            default:                   mtval_value_o = 32'b0;
+            default:                   mtval_value_o = 64'b0;
         endcase
     end
+    always_comb begin
+        stval_value_o = 64'b0;
+        unique case (1'b1)
+            inst_addr_malign,
+            inst_access_fault:         stval_value_o = faulting_inst_addr;
 
+            illegal_inst,
+            ecall,                     
+            ebreak:                    stval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
+
+            load_addr_malign,
+            load_access_fault,
+            store_amo_addr_malign,
+            store_amo_access_fault:    stval_value_o = faulting_lsu_addr;
+
+            default:                   stval_value_o = 64'b0;
+        endcase
+    end
 
 endmodule

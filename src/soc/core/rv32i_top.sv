@@ -31,7 +31,8 @@ module rv32i_top #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic external_irq,
+    input logic irq_mode_vec, // TODO update its length to match len(NUM_CONTEXTS_P)
+    input logic msip_out,
 
     // Debug Signals 
     output logic core_resumeack,
@@ -189,7 +190,7 @@ module rv32i_top #(
         .IMEM_DEPTH(IMEM_DEPTH)
     ) data_path_inst (
         `ifdef tracer 
-            .external_irq(external_irq | tracer_aggregate),
+            .irq_mode_vec(external_irq | tracer_aggregate),
         `endif
         .*
     );

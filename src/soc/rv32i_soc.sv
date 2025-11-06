@@ -182,7 +182,6 @@ module rv32i_soc #(
     logic uart1_irq;
     logic uart2_irq;
     logic gpio_irq;
-    logic external_irq; // to be assigned a value zero until PLIC is added
 
 
 
@@ -820,6 +819,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     //                 CLINT INSTANCE
     // ============================================
 
+    logic msip_out;
     clint_top clint_inst (
         .clk_i       (clk            ),
         .rst_i       (wb_rst),
@@ -832,6 +832,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .dat_o       (wb_s2m_clint_dat),
         .ack_o       (wb_s2m_clint_ack),
         .halt        (core_halted),
+        .msip_out    (msip_out),
         .timer_irq   (timer_irq)
     );
 
@@ -979,7 +980,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     // ============================================
     //                      PLIC
     // ============================================
-
+    logic irq_mode_vec; // TODO update its length to match len(NUM_CONTEXTS_P)
     // Platform Level Interrupt Controller, according the riscv spec 
     plic_top #(
         .NUM_SOURCES_P (7),
@@ -996,7 +997,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .wb_dat_o    (wb_s2m_plic_dat),
         .wb_ack_o    (wb_s2m_plic_ack),
         .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}), // lsb has the small id number so high priority incase of priority clash
-        .external_irq(external_irq)
+        .irq_pending_vec(irq_mode_vec)
     );
     
 endmodule : rv32i_soc

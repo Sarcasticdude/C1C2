@@ -13,7 +13,8 @@ module clint_top (
   output wire        ack_o,
   input wire         halt, 
   // Timer interrupt output from CLINT to the Core
-  output wire        timer_irq
+  output wire        timer_irq,
+  output wire        msip_out
 );
 
   // // Generate the slow clock for mtime using the clock divider.
