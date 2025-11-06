@@ -6,7 +6,7 @@
         PRIV_M = 2'b11   // Machine mode
     } priv_lvl_t;
     
-module csr_file (
+module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         clk,
     input  logic         reset_n,
 
@@ -14,7 +14,7 @@ module csr_file (
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
     input  logic [63:0]  csr_wdata,
-    output logic [31:0]  csr_rdata,
+    output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
 
     input  logic [31:0]  cinst_pc,
@@ -27,8 +27,8 @@ module csr_file (
     input  wire          msip_out,
 
     output logic         trap,
-    output logic [31:0]  tvec,
-    output logic [31:0]  epc,
+    output logic [63:0]  tvec,
+    output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
     input  logic         trap_mret,
     input  logic         trap_sret,
@@ -44,7 +44,6 @@ module csr_file (
     input  logic [63:0]  stval_i, //
 
 
-    output logic [31:0] sepc,
     output logic illegal_access,
 
     output logic [63:0] misa // output misa to some enable/disable features
@@ -79,10 +78,10 @@ always_comb begin
 end
 
     // CSR Registers
-    logic [31:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg;
-    logic [31:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
-    logic [31:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
-    logic [31:0] satp_reg , sscratch_reg;
+    logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg;
+    logic [63:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
+    logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
+    logic [63:0] satp_reg , sscratch_reg;
     // M-Mode CSR addresses and masks
 
     localparam ADDR_MSTATUS   = 12'h300;
@@ -108,35 +107,35 @@ end
     localparam ADDR_MIDELEG   = 12'h303;
 
 
-    localparam MSTATUS_WR_MASK  = 32'hFFFFFFFF;
-    localparam MIE_WR_MASK      = 32'h00000AAA; 
-    localparam MTVEC_WR_MASK    = 32'hFFFFFFFD;
-    localparam MSCRATCH_WR_MASK = 32'hFFFFFFFF;
-    localparam MCAUSE_WR_MASK   = 32'h9000003F;
-    localparam MTVAL_WR_MASK    = 32'hFFFFFFFF;
-    localparam MEPC_WR_MASK     = 32'hFFFFFFFE;
-    localparam MIP_WR_MASK      = 32'h00000AAA;
+    localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
+    localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
+    localparam MTVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
+    localparam MSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam MCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h9000003F;
+    localparam MTVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam MEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFE; // 32'hFFFFFFFE;
+    localparam MIP_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA;
 
     // S-Mode CSR addresses and masks
 
-    localparam SSTATUS_WR_MASK  = 32'h00000122;
-    localparam SIE_WR_MASK      = 32'h00000222; 
-    localparam STVEC_WR_MASK    = 32'hFFFFFFFD;
-    localparam SSCRATCH_WR_MASK = 32'hFFFFFFFF;
-    localparam SEPC_WR_MASK     = 32'hFFFFFFFE;
-    localparam SCAUSE_WR_MASK   = 32'h8000003F;
-    localparam STVAL_WR_MASK    = 32'hFFFFFFFF;
-    localparam SIP_WR_MASK      = 32'h00000222;
-    localparam SATP_WR_MASK     = 32'hFFFFFFFF;
-    localparam MEDELEG_WR_MASK  = 32'h0000F7FF; // 16 and 11 should be zero mandatory
-    localparam MIDELEG_WR_MASK  = 32'h00000222;
+    localparam SSTATUS_WR_MASK  = 64'h0000_0000_0000_0122; // 32'h00000122;
+    localparam SIE_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222; 
+    localparam STVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
+    localparam SSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam SEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFE; // 32'hFFFFFFFE;
+    localparam SCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h8000003F;
+    localparam STVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam SIP_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222;
+    localparam SATP_WR_MASK     = 64'h0000_00FF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_F7FF; // 32'h0000F7FF; // 16 and 11 should be zero mandatory
+    localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
 
 
     // logic        csr_valid_d;
     // logic [1:0]  csr_cmd_d;
     // logic [11:0] csr_addr_d;
     // logic [31:0] csr_wdata_d;
-    logic [31:0] csrdata;
+    logic [63:0] csrdata;
     // logic illegal_decode_d;
     
     logic illegal_decode, illegal_exec;
@@ -174,7 +173,7 @@ end
 
     // MSTATUS and SSTATUS
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin mstatus_reg <= 32'h0; priv_lvl <= PRIV_M; end
+        if (!reset_n) begin mstatus_reg <= 64'h0; priv_lvl <= PRIV_M; end
         else if (trap) begin
             case (trap_priv)
             PRIV_M: begin       
@@ -225,7 +224,7 @@ end
 
     // MIE SIE  //which interrupts are enabled
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) mie_reg <= 32'h0;
+        if (!reset_n) mie_reg <= 64'h0;
         else if ((csr_en && csr_addr == ADDR_MIE)) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -333,8 +332,8 @@ end
     // This register is often used to save the context of the interrupted program.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
-            mscratch_reg <= 32'h0;
-            sscratch_reg <= 32'h0;
+            mscratch_reg <= 64'h0;
+            sscratch_reg <= 64'h0;
         end
         else if (csr_en && csr_addr == ADDR_MSCRATCH) begin
             if (priv_lvl == PRIV_M) begin
@@ -358,7 +357,7 @@ end
      // MEDELEG // Machine Exception Delegation Register
     // This register indicates which exceptions are delegated to S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) medeleg_reg <= 32'h0;
+        if (!reset_n) medeleg_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_MEDELEG) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -373,7 +372,7 @@ end
     // MIDELEG //   Machine Interrupt Delegation Register
     // This register indicates which interrupts are delegated to S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) mideleg_reg <= 32'h0;
+        if (!reset_n) mideleg_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_MIDELEG) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -388,7 +387,7 @@ end
     // SATP // S-Mode Address Translation and Protection Register
     // This register is used for virtual memory management in S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) satp_reg <= 32'h0;
+        if (!reset_n) satp_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_SATP && priv_lvl >= PRIV_S) begin
                 case (csr_cmd)
                     2'b01: satp_reg <= csr_wdata & SATP_WR_MASK;
@@ -405,8 +404,8 @@ end
    
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
-            mtvec_reg <= 32'h0;
-            stvec_reg <= 32'h0;
+            mtvec_reg <= 64'h0;
+            stvec_reg <= 64'h0;
         end
         else if (csr_en && csr_addr == ADDR_MTVEC) begin
             if (priv_lvl == PRIV_M) begin
@@ -431,8 +430,8 @@ end
     // MTVAL STVAL // Trap Value Register
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
-            mtval_reg <= 32'h0;
-            stval_reg <= 32'h0;
+            mtval_reg <= 64'h0;
+            stval_reg <= 64'h0;
         end
         else if (trap) begin
             case(trap_priv) 
@@ -464,13 +463,13 @@ end
     // SCAUSE
      always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
-            mcause_reg <= 32'h0;
-            scause_reg <= 32'h0;
+            mcause_reg <= 64'h0;
+            scause_reg <= 64'h0;
         end
         else if (trap)  begin
             case(trap_priv) 
-                PRIV_M: mcause_reg <= (~exception_i << 31) | {26'd0, trap_cause};
-                PRIV_S: scause_reg <= (~exception_i << 31) | {26'd0, trap_cause};
+                PRIV_M: mcause_reg <= (~exception_i << 63) | {58'd0, trap_cause};
+                PRIV_S: scause_reg <= (~exception_i << 63) | {58'd0, trap_cause};
             endcase
         end 
         else if (csr_en && csr_addr == ADDR_MCAUSE) begin
@@ -497,8 +496,8 @@ end
     // This register holds the address of the instruction that caused the last exception in S-mode.
      always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
-            mepc_reg <= 32'h0;
-            sepc_reg <= 32'h0;
+            mepc_reg <= 64'h0;
+            sepc_reg <= 64'h0;
         end
         else if (trap) begin
             case(trap_priv) 
@@ -659,7 +658,7 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_MCAUSE:   csrdata = mcause_reg;
             ADDR_MTVAL:    csrdata = mtval_reg;
             ADDR_MIP:      csrdata = mip_reg;
-            ADDR_MISA:     csrdata = 32'h40001005;
+            ADDR_MISA:     csrdata = 64'h8000_0000_0000_1105; // hard coded // MXL = 2, IMAC
             ADDR_SSTATUS:  csrdata = mstatus_reg & SSTATUS_WR_MASK;
             ADDR_SIE:      csrdata = mie_reg & SIE_WR_MASK & mideleg_reg;
             ADDR_STVEC:    csrdata = stvec_reg;
@@ -671,11 +670,11 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_SATP:     csrdata = satp_reg;
             ADDR_MEDELEG:  csrdata = medeleg_reg;
             ADDR_MIDELEG:  csrdata = mideleg_reg;
-            default:       csrdata = 32'h0;
+            default:       csrdata = 64'h0;
         endcase
          // If privilege check fails, override
         if (illegal_decode)
-            csr_rdata = 32'h0; // or raise trap in CPU logic
+            csr_rdata = 64'h0; // or raise trap in CPU logic
         else
             csr_rdata = csrdata;
     end
