@@ -23,7 +23,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
   
     input  wire          irq_timer,
-    input  logic [1:0]   irq_mode_vec,
+    input  logic         irq_mode_vec,
     input  wire          msip_out,
 
     output logic         trap,
@@ -78,7 +78,7 @@ always_comb begin
 end
 
     // CSR Registers
-    logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg;
+    logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg, misa_reg;
     logic [63:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
@@ -308,8 +308,8 @@ end
    
     assign irq_m_timer = (~mideleg_reg[5]) & irq_timer;
     assign irq_s_timer = (mideleg_reg[5])  & irq_timer;
-    assign irq_m_ext = ~mideleg_reg[11] && irq_mode_vec[0];
-    assign irq_s_ext =  mideleg_reg[11] && irq_mode_vec[1];
+    assign irq_m_ext = ~mideleg_reg[11] && irq_mode_vec;
+    assign irq_s_ext =  mideleg_reg[11] && irq_mode_vec;
     // MIP logic:
     
     assign mip_reg[1]  = mip_SSIP || (msip_out & (mideleg_reg[1]));// SSIP (Software interrupt pending)
@@ -326,7 +326,7 @@ end
     assign mip_reg[6]   = 1'b0;
     assign mip_reg[8]   = 1'b0;
     assign mip_reg[10]   = 1'b0;
-    assign mip_reg[31:12] = 20'b0;
+    assign mip_reg[63:12] = 20'b0;
    
     // MSCRATCH SCRATCH// Scratch register for M-mode, can be used by the trap handler
     // This register is often used to save the context of the interrupted program.
@@ -599,9 +599,8 @@ assign trap_cause = exception_i         ? e_code :
 
 
     // REG READ LOGIC
-    assign mepc = mepc_reg;
+    assign epc = trap_mret ? mepc_reg : sepc_reg;
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
-    assign sepc = sepc_reg;
 
     always_comb begin
         illegal_decode = 1'b0;
@@ -647,7 +646,9 @@ assign trap_cause = exception_i         ? e_code :
     end
 
     assign illegal_access = csr_en ? (illegal_decode | illegal_exec) : 1'b0;
-    
+
+    assign misa = 64'h8000_0000_0000_1105; // hard coded // MXL = 2, IMAC
+    assign misa_reg = misa;
     always_comb begin
         unique case (csr_addr)
             ADDR_MSTATUS:  csrdata = mstatus_reg;
@@ -658,7 +659,7 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_MCAUSE:   csrdata = mcause_reg;
             ADDR_MTVAL:    csrdata = mtval_reg;
             ADDR_MIP:      csrdata = mip_reg;
-            ADDR_MISA:     csrdata = 64'h8000_0000_0000_1105; // hard coded // MXL = 2, IMAC
+            ADDR_MISA:     csrdata = misa_reg;
             ADDR_SSTATUS:  csrdata = mstatus_reg & SSTATUS_WR_MASK;
             ADDR_SIE:      csrdata = mie_reg & SIE_WR_MASK & mideleg_reg;
             ADDR_STVEC:    csrdata = stvec_reg;

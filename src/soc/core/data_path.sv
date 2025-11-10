@@ -98,7 +98,7 @@ module data_path #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic irq_mode_vec, // TODO update its length to match len(NUM_CONTEXTS_P)
+    input logic irq_mode_vec,
     input wire msip_out,
 
     output logic trap,
@@ -170,6 +170,8 @@ module data_path #(
     logic [63:0] trap_pc_tmp;
     logic [5:0]  trap_cause;
     logic        trap_ret_id, trap_ret_exe, trap_ret_mem;
+    logic        trap_mret_id, trap_mret_exe, trap_mret_mem;
+    logic        trap_sret_id, trap_sret_exe, trap_sret_mem;
 
 
     logic        reg_write_id_, reg_write_exe;
@@ -259,6 +261,8 @@ module data_path #(
     assign trap_base_pc = { tvec[63:2], 2'b00 };
     assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
     assign trap_pc      = trap_pc_tmp[63:0];
+
+    assign trap_ret = trap_mret_mem | trap_sret_mem;
 
     assign no_jump = ~(trap | (trap_ret & dont_trap) | pc_sel_mem); 
 
