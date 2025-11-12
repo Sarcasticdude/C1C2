@@ -10,6 +10,7 @@ module rob #(
     input logic [4:0]  rd_id,
     input logic [63:0] pc_id,
     input logic        reg_write_id, 
+    input logic        is_store_id,
 `ifdef tracer 
     input logic [31:0] inst_id,
     input logic [63:0] reg_rdata1_wb,
@@ -36,16 +37,15 @@ module rob #(
     input logic                      exception_mem, 
     input logic                      exception_code_mem, 
     
-    // signals from the memory stage for store instructions 
-    input logic [63:0]               store_addr_mem,
-    input logic [63:0]               store_data_mem,
-    input logic [2:0]                store_op_mem,
-    input logic                      is_store_mem,
-
     // signals from the writeback stage
     input logic                      complete_wb,
     input logic [$clog2(DEPTH) -1:0] rob_id_wb,
     input logic [63:0]               rd_data_wb,
+
+    // signals from the lsu for load/store completion
+    input logic                      lsu_complete, 
+    input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
+    input logic [63:0]               lsu_rd_data,
     
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
@@ -53,11 +53,8 @@ module rob #(
     output logic [$clog2(DEPTH) -1:0] commit_rob_id,
     output logic [63:0]               commit_data,
 
-    // signals to the memory for the final store commit
+    // signals to the lsu for store commit
     output logic                      commit_store,
-    output logic [63:0]               commit_store_addr,
-    output logic [63:0]               commit_store_data,
-    output logic [2:0]                commit_store_size,
 
     // signal to the fetch stage for branch/exception handling
     output logic                      commit_pc_select,
@@ -90,10 +87,6 @@ module rob #(
     logic [5:0]    rd;
     logic [63:0]   rd_data;
 
-    logic [63:0]   store_addr;
-    logic [63:0]   store_data;
-    logic [2:0]    store_op;
-
     logic [63:0]   pc;
 
     logic          pc_select;         // 1 => needs redirect
@@ -119,11 +112,11 @@ module rob #(
   rob_entry_t rob_entries [DEPTH];    
   logic [PTR_WIDTH-1:0] head, tail;
   logic [$clog2(DEPTH):0] num_entries; // number of valid entries in the ROB
-  assign rob_full  = (num_entries == DEPTH);
-  assign rob_empty = (num_entries == 0);
-  assign next_rob_id = tail;
-  assign flush_reg_id = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
-  assign flush_rst    = pc_sel_mem | trap_ret_mem;
+  assign rob_full        = (num_entries == DEPTH);
+  assign rob_empty       = (num_entries == 0);
+  assign next_rob_id     = tail;
+  assign flush_reg_id    = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
+  assign flush_rst       = pc_sel_mem | trap_ret_mem;
 
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
@@ -144,7 +137,7 @@ module rob #(
         rob_entries[tail].reg_write <= reg_write_id;
         rob_entries[tail].pc_select <= 1'b0;
         rob_entries[tail].exception <= 1'b0;
-        rob_entries[tail].is_store  <= 1'b0;
+        rob_entries[tail].is_store  <= is_store_id;
       `ifdef tracer
         rob_entries[tail].inst <= inst_id;
       `endif
@@ -159,19 +152,21 @@ module rob #(
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
         // logic to flush the instructions from rob_id_mem onwards till tail
         rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
-        
-      end else if(is_store_mem) begin
-        rob_entries[rob_id_mem].is_store       <= 1'b1;
-        rob_entries[rob_id_mem].store_addr     <= store_addr_mem;
-        rob_entries[rob_id_mem].store_data     <= store_data_mem;
-        rob_entries[rob_id_mem].store_op       <= store_op_mem;
       end
+        
 
       // Completion logic from writeback stage
       if (complete_wb) begin
         rob_entries[rob_id_wb].complete        <= 1'b1;
         rob_entries[rob_id_wb].rd_data         <= rd_data_wb;
       end
+
+      // Completion logic from lsu TODO: exception info should also come from the lsu
+      if(lsu_complete) begin
+        rob_entries[lsu_rob_id].complete      <= 1'b1;
+        rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data;
+      end
+
 
 
       // Commit logic
@@ -235,13 +230,6 @@ module rob #(
           commit_rs2          = rob_entries[head].rs2;
           commit_pc           = rob_entries[head].pc;
         `endif
-
-        // logic for store instructions 
-        commit_store          = rob_entries[head].is_store;
-        commit_store_addr     = rob_entries[head].store_addr;
-        commit_store_data     = rob_entries[head].store_data;
-        commit_store_size     = rob_entries[head].store_op;
-
         // logic for branches, jumps, traps
         commit_pc_select      = rob_entries[head].pc_select;
         commit_trap_ret       = rob_entries[head].trap_ret;
@@ -249,6 +237,9 @@ module rob #(
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
+
+        // signal to the lsu for store commit 
+        commit_store          = rob_entries[head].is_store;
 
 
       end else begin
@@ -264,16 +255,13 @@ module rob #(
           commit_rs2          = 'b0;
           commit_pc           = 'b0;
         `endif
-        commit_store          = 1'b0;
-        commit_store_addr     = 64'b0;
-        commit_store_data     = 64'b0;
-        commit_store_size     = 3'b0;
         commit_pc_select      = 1'b0;
         commit_trap_ret       = 1'b0;
         commit_next_pc        = 64'b0;
         commit_exception      = 1'b0;
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
+        commit_store          = 1'b0;
       end
 
   end
@@ -289,9 +277,6 @@ module rob #(
           wire complete_;
           wire [5:0] rd_;
           wire [63:0] rd_data_;
-          wire [63:0] store_addr_;
-          wire [63:0] store_data_;
-          wire [2:0] store_op_; 
           wire [63:0] pc_;
           wire pc_select_;
           wire [63:0] next_pc_;
@@ -309,9 +294,6 @@ module rob #(
           assign complete_      = rob_entries[i].complete;
           assign rd_            = rob_entries[i].rd;
           assign rd_data_       = rob_entries[i].rd_data;
-          assign store_addr_    = rob_entries[i].store_addr;
-          assign store_data_    = rob_entries[i].store_data;
-          assign store_op_      = rob_entries[i].store_op;
           assign pc_            = rob_entries[i].pc;
           assign pc_select_     = rob_entries[i].pc_select;
           assign next_pc_       = rob_entries[i].next_pc;

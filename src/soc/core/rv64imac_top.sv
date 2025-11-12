@@ -158,7 +158,7 @@ module rv64imac_top #(
     logic        dont_trap;
     logic        rob_stall_id;
 
-    logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4;
+    logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd;
 
 // didnt change!
 `ifdef tracer

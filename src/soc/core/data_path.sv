@@ -63,7 +63,7 @@ module data_path #(
     // hazard handler data required from the data path
     output  wire mem_to_reg_exe,
     output  wire [4:0] rd_exe,
-    output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4,
+    output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
 
 
     // signals to control the flow of the pipeline
@@ -229,7 +229,7 @@ module data_path #(
     logic        is_div_id;
     logic [63:0] mul_result_mem;                                 // now 64 bits wide
     logic [63:0] div_result;                                                    // now 64 bits wide
-    logic [4:0]  mul_rd;
+    // logic [4:0]  mul_rd;
 `ifdef tracer
     logic [63:0] div_pc;                                                        // now 64 bits wide
     logic [31:0] div_inst;
@@ -264,9 +264,6 @@ module data_path #(
     logic rob_stall;
     logic rob_empty;
     logic commit_store;
-    logic [63:0] commit_store_addr;
-    logic [63:0] commit_store_data;
-    logic [2:0]  commit_store_size;
     logic commit_reg; 
     logic [4:0] commit_rd;
     logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
@@ -284,6 +281,8 @@ module data_path #(
     // RST signals
     logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
     logic rst_rs1_valid, rst_rs2_valid;
+
+    logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
 
 
     logic [31:0] mem_write_mem; 
@@ -353,6 +352,7 @@ module data_path #(
     `else
             .RESET_VALUE(64'hfffff000)
     `endif
+
     ) PC_inst (
         .clk(clk),
         .reset_n(reset_n),
@@ -1076,24 +1076,10 @@ module data_path #(
     ); 
     
        
-    assign mem_op_mem = fun3_mem;
+    // assign mem_op_mem = fun3_mem;
     logic [63:0] mem_addr;              // now 64 bits wide!
     assign mem_addr = is_atomic_mem ? reg_rdata1_mem : alu_result_mem;
     
-    // // ============================================
-    // //                       PQC 
-    // // ============================================
-    // `ifdef pqc
-    //     logic [31:0] pqc_result_mem;
-    //     logic [31:0] pqc_result_wb;
-    //     pqc_top pqc_top_inst (
-    //         .operand1_i    (reg_rdata1_mem),          
-    //         .operand2_i    (rdata2_frw_mem),         
-    //         .inst_28_27_26 (csr_addr_mem[8:6]),          // bits [28:26] of your decoded instruction
-    //         .result_o      (pqc_result_mem)          
-    //     );
-    // `endif
-
 
     // ============================================
     //              ATOMIC ACCESS LOGIC
@@ -1101,44 +1087,88 @@ module data_path #(
 
     assign fun5_mem = csr_addr_mem[11:7]; // csr addr is fun12
 
-    atomic_access_controller aac_inst (
-        .clk(clk),
-        .rst(~reset_n),
-        .is_atomic_mem(is_atomic_mem),
-        .core_halted(core_halted),
-        .amo_funct5_mem(fun5_mem),
-        .amo_funct3_mem(fun3_mem),
-        .rs2_val_mem(mem_wdata_frw_mem),
-        .mem_read_req(mem_to_reg_req_mem),
-        .mem_write_req(mem_write_req_mem),
-        .mem_addr_req(mem_addr), 
-        .mem_wdata_req(mem_wdata_frw_mem),
-        .mem_op_mem(mem_op_mem),
+    // atomic_access_controller aac_inst (
+    //     .clk(clk),
+    //     .rst(~reset_n),
+    //     .is_atomic_mem(is_atomic_mem),
+    //     .core_halted(core_halted),
+    //     .amo_funct5_mem(fun5_mem),
+    //     .amo_funct3_mem(fun3_mem),
+    //     .rs2_val_mem(mem_wdata_frw_mem),
+    //     .mem_read_req(mem_to_reg_req_mem),
+    //     .mem_write_req(mem_write_req_mem),
+    //     .mem_addr_req(mem_addr), 
+    //     .mem_wdata_req(mem_wdata_frw_mem),
+    //     .mem_op_mem(mem_op_mem),
         
-        .mem_read(mem_to_reg_mem),
-        .mem_write(mem_write_mem),
-        .mem_addr(mem_addr_mem),
-        .mem_wdata(mem_wdata_mem),
-        .mem_rdata(mem_rdata_mem),
-        .mem_ack(mem_ack_mem),
-        .mem_err(mem_err_mem),
+    //     .mem_read(mem_to_reg_mem),
+    //     .mem_write(mem_write_mem),
+    //     .mem_addr(mem_addr_mem),
+    //     .mem_wdata(mem_wdata_mem),
+    //     .mem_rdata(mem_rdata_mem),
+    //     .mem_ack(mem_ack_mem),
+    //     .mem_err(mem_err_mem),
 
-        .stall_mem(atomic_unit_stall),
-        .result_rd(atomic_unit_wdata_mem),
-        .valid_rd(atomic_unit_valid_rd_mem),
-        .load_addr_malign(load_addr_malign_mem),
-        .load_access_fault(load_access_fault_mem),
-        .store_amo_addr_malign(store_amo_addr_malign_mem),
-        .store_amo_access_fault(store_amo_access_fault_mem)
+    //     .stall_mem(atomic_unit_stall),
+    //     .result_rd(atomic_unit_wdata_mem),
+    //     .valid_rd(atomic_unit_valid_rd_mem),
+    //     .load_addr_malign(load_addr_malign_mem),
+    //     .load_access_fault(load_access_fault_mem),
+    //     .store_amo_addr_malign(store_amo_addr_malign_mem),
+    //     .store_amo_access_fault(store_amo_access_fault_mem)
+    // );
+
+    logic lsu_rob_complete_mem;
+    logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
+    logic [63:0] lsu_rob_data_mem;
+
+    lsu lsu_inst (
+        .clk(clk),
+        .reset_n(reset_n),
+
+        .mem_addr_mem_i(mem_addr), 
+        .mem_wdata_mem_i(mem_wdata_frw_mem),
+        .mem_fun3_mem_i(fun3_mem),
+        .mem_read_i(mem_to_reg_req_mem),
+        .mem_write_i(mem_write_req_mem),
+        .mem_rob_id_mem_i(rob_id_mem),
+
+        // interface to memory system 
+        .mem_addr_mem_o     (mem_addr_mem),
+        .mem_wdata_mem_o    (mem_wdata_mem),
+        .mem_fun3_mem_o     (mem_op_mem),
+        .mem_read_mem_o     (mem_to_reg_mem),
+        .mem_write_mem_o    (mem_write_mem),
+        .mem_rdata_mem_i    (mem_rdata_mem),
+        .mem_ack_mem_i      (mem_ack_mem),
+        .mem_err_mem_i      (mem_err_mem),
+
+        .lsu_rob_complete_o (lsu_rob_complete_mem),
+        .lsu_rob_id_o       (lsu_rob_id_mem),
+        .lsu_rob_data_o     (lsu_rob_data_mem),
+
+        // exceptions signals can be added here TODO:
+        .rob_commit_valid_i(commit_store),
+        .rob_commit_rob_id_i(commit_rob_id),
+
+        .rob_flush_i(flush_rst),
+        .rob_flush_rob_id_i(), // to be taken from the rob, rob should support this
+        .lsu_stall_o() // to be sent to the pipeline controller 
+
     );
+    // hardcoding the exceptions to zero as of now
+    assign store_amo_addr_malign_mem = 'b0;
+    assign store_amo_access_fault_mem = 'b0;
+    assign load_addr_malign_mem = 'b0;
+    assign load_access_fault_mem = 'b0;
+    assign atomic_unit_stall = 1'b0;
 
 
+    assign mem_write_mem_o = mem_write_mem; // connect with lsu
+    assign mem_addr_mem_o  = mem_addr_mem;   // connect with lsu
+    assign mem_wdata_mem_o = mem_wdata_mem;  // connect with lsu
+    assign mem_op_mem_o    = mem_op_mem;     // connect with lsu
 
-    assign mem_write_mem_o = commit_store;
-    assign mem_addr_mem_o  = commit_store ? commit_store_addr : mem_addr_mem;
-    assign mem_wdata_mem_o = commit_store_data;
-    assign mem_op_mem_o    = commit_store ? commit_store_size : mem_op_mem;
-    
     // ============================================
     //               Exception Encoder
     // ============================================
@@ -1158,6 +1188,7 @@ module data_path #(
     assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
     assign e_code_mem[5] = 1'b0;
     
+
     exception_encoder exception_encoder_inst (
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
@@ -1189,14 +1220,6 @@ module data_path #(
     assign csr_wdata_mem = fun3_mem[2] ? imm_mem : reg_rdata1_mem; 
     assign trap_ret = commit_trap_ret;
 
-
-    // PC of Oldest Valid (Uncommitted) Instruction
-    // mux2x1 #(32) oldest_valid_inst_pc_mux (
-    //     .sel(pc_sel_wb),
-    //     .in1(current_pc_if1),
-    //     .in0(current_pc_mem),
-    //     .out_(cinst_pc)
-    // ); 
     always_comb begin 
         if(inst_valid_mem)                          cinst_pc = current_pc_mem;
         else if(inst_valid_exe)                     cinst_pc = current_pc_exe;
@@ -1253,10 +1276,11 @@ module data_path #(
     );
 
     // mul_result is included in the mem_result_mem, becuase of less possiblity of another instruction to be in the mem stage at the same time(in case of mulw).
-    assign result_mem = mul_ready       ? mul_result_mem :
-                        is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
-    assign rd_mem     = mul_ready ? mul_rd : exe_mem_bus_o.rd; 
+    assign result_mem     = mul_ready       ? mul_result_mem :
+                            is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
+    assign rd_mem         = mul_ready ? mul_rd : exe_mem_bus_o.rd; 
     assign reg_write_mem  = reg_write_mem_ | mul_ready;
+    
     assign current_pc_mem = current_pc_mem_; 
     assign inst_valid_mem = exe_mem_bus_o.inst_valid;
     assign inst_mem       = exe_mem_bus_o.inst;
@@ -1282,7 +1306,7 @@ module data_path #(
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
-    inst_valid_mem
+    inst_valid_mem | mul_ready
 
     `ifdef tracer 
     ,pc_sel_mem,
@@ -1374,6 +1398,7 @@ module data_path #(
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
+        .is_store_id    (mem_write_id   ),
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer 
         .inst_id        (inst_id        ),
@@ -1390,17 +1415,20 @@ module data_path #(
         .next_pc_mem    (pc_jump_mem    ), // TODO: not needed 
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
-        .store_addr_mem (mem_addr_mem   ), 
-        .store_data_mem (mem_wdata_mem  ),
-        .store_op_mem   (mem_op_mem    ),
-        .is_store_mem   (mem_write_mem  ),
+        
         .complete_wb    (inst_valid_wb  ),
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
+
+        .lsu_complete   (lsu_rob_complete_mem),
+        .lsu_rob_id     (lsu_rob_id_mem ),
+        .lsu_rd_data    (lsu_rob_data_mem ),
+        
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),
         .commit_rd      (commit_rd      ),
         .commit_data    (commit_data    ),
+        .commit_store   (commit_store   ),
 `ifdef tracer 
         .commit_inst    (commit_inst    ),
         .commit_rdata1  (commit_rdata1  ),
@@ -1410,10 +1438,6 @@ module data_path #(
         .commit_pc      (commit_pc      ),
 
 `endif
-        .commit_store   (commit_store   ),
-        .commit_store_addr(commit_store_addr),
-        .commit_store_data(commit_store_data),
-        .commit_store_size(commit_store_size),
         .commit_pc_select(commit_pc_select), // TODO: not needed 
         .commit_trap_ret (commit_trap_ret ),
         .commit_next_pc (commit_next_pc ),   // TODO: needed for exceptions 

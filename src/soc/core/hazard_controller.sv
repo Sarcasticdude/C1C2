@@ -29,7 +29,7 @@ module hazard_controller (
     output wire flush_div,
     output wire div_conflict,
 
-    input wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4
+    input wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd
 );
 
     assign branch_hazard        = pc_sel_mem;
@@ -45,6 +45,8 @@ module hazard_controller (
                                 &   ((mul_rd_stage3 == rs2_exe) | (mul_rd_stage3 == rs1_exe))) 
                                 |   ((mul_rd_stage4 !=0) 
                                 &   ((mul_rd_stage4 == rs2_exe) | (mul_rd_stage4 == rs1_exe)))
+                                |   ((mul_rd !=0) 
+                                &   ((mul_rd == rs2_exe) | (mul_rd == rs1_exe)))
                                 |   (is_mul_exe & mul_busy); 
 
     assign div_hazard           = ((is_div_exe & (rd_exe !=0))  
