@@ -12,7 +12,8 @@
 
 
 // Added a comment
-module rv32i_soc #(
+module rv32i_soc import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 8*256,
     parameter IMEM_DEPTH = 32*256,  
     parameter NO_OF_GPIO_PINS = 32,
@@ -190,6 +191,7 @@ module rv32i_soc #(
     //              RISC-V Processor Core
     // ============================================ 
     rv32i_top #(
+        .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) rv32i_core_inst (

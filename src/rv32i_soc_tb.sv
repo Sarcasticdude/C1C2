@@ -28,8 +28,13 @@
      `include "post_synth_route/post_route.v"   
     `endif
 
-    
+    import cvw::*;
 
+    `include "soc/core/shared/BranchPredictorType.vh"
+    `include "soc/core/rv64gc/config.vh"
+    `include "soc/core/shared/config-shared.vh"
+    `include "soc/core/shared/parameter-defs.vh"
+    
     module rv32i_soc_tb;
 
         logic CLK_PAD;             
@@ -96,6 +101,7 @@
 
     `ifdef VIVADO_SIM
         rv32i_soc #(
+            .P(P),
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT (
@@ -113,6 +119,7 @@
         );
     `else
         top_rv32i_soc #(
+            .P(P),
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT(

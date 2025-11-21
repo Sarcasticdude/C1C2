@@ -1,9 +1,10 @@
 import riscv_types::*;
 
-module data_path #(
+module data_path import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024
-)(
+    )(
     input logic clk, 
     input logic reset_n,
 
@@ -301,7 +302,48 @@ module data_path #(
         .data_o(current_pc_if1)
     );
     assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1); 
-    assign current_pc_if    = corrected_pc_if1;
+    // assign current_pc_if    = corrected_pc_if1;
+
+
+    //Amendments for MMU
+    //Support variables of IMMU
+    logic [3 : 0] satp_mode;
+    logic         ITLBMissOrUpdateAF;
+
+    // assign satp_mode = SATP_REGW[63 : 60];
+
+    //==============================================
+    //              MMU
+    //==============================================
+
+
+    mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
+   //These are defined inside CSR
+    immu(.clk, .reset(~reset_n), .SATP_REGW(1'b0), .STATUS_MXR(1'b0), .STATUS_SUM(1'b0), .STATUS_MPRV(1'b0), .STATUS_MPP(1'b0), .ENVCFG_PBMTE(1'b0), .ENVCFG_ADUE(1'b0),
+        .PrivilegeModeW(1'b11), .DisableTranslation(1'b0),
+        .VAdr({2'b00, corrected_pc_if1}),
+        .Size(2'b10),
+        .PTE(1'b0),
+        .PageTypeWriteVal(1'b0),
+        .TLBWrite(1'b0),
+        .TLBFlush(1'b0),
+        .PhysicalAddress(current_pc_if),
+        .TLBMiss(),
+        .Cacheable(), .Idempotent(), .SelTIM(),
+        .InstrAccessFaultF(), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
+        .InstrPageFaultF(), .LoadPageFaultM(), .StoreAmoPageFaultM(),
+        .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
+        .UpdateDA(), .CMOpM(4'b0),
+        .AtomicAccessM(1'b0),.ExecuteAccessF(1'b1), .WriteAccessM(1'b0), .ReadAccessM(1'b0),
+        .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
+     
+     
+    // assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
+
+
+
+
+
 
     // ============================================
     //              IF1-IF2 Pipeline Register
@@ -328,7 +370,7 @@ module data_path #(
     if1_if2_reg_t if1_if2_bus_i, if1_if2_bus_o;
 
     assign if1_if2_bus_i = {
-        corrected_pc_if1
+      corrected_pc_if1
     };
 
     n_bit_reg_wclr #(

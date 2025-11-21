@@ -46,6 +46,75 @@ soc/core/pqc/montgomery.sv
 soc/core/pqc/pqc_top.sv  
 soc/core/alu.sv
 
+#Config files for mmu
+// soc/core/shared/BranchPredictorType.vh
+/home/icdesign/cvw-main/src/cvw.sv
+// soc/core/rv64gc/config.vh
+// soc/core/shared/config-shared.vh
+// soc/core/shared/parameter-defs.vh
+
+#Supporting fils for MMU
+/home/icdesign/cvw-main/src/generic/adder.sv
+/home/icdesign/cvw-main/src/generic/aplusbeq0.sv
+/home/icdesign/cvw-main/src/generic/arrs.sv
+/home/icdesign/cvw-main/src/generic/binencoder.sv
+/home/icdesign/cvw-main/src/generic/counter.sv 
+/home/icdesign/cvw-main/src/generic/csa.sv
+/home/icdesign/cvw-main/src/generic/decoder.sv
+/home/icdesign/cvw-main/src/generic/mux.sv
+/home/icdesign/cvw-main/src/generic/neg.sv
+/home/icdesign/cvw-main/src/generic/onehotdecoder.sv
+/home/icdesign/cvw-main/src/generic/or_rows.sv
+/home/icdesign/cvw-main/src/generic/priorityonehot.sv
+/home/icdesign/cvw-main/src/generic/prioritythermometer.sv
+/home/icdesign/cvw-main/src/generic/lzc.sv
+
+#flop modules for MMU
+/home/icdesign/cvw-main/src/generic/flop/flop.sv
+/home/icdesign/cvw-main/src/generic/flop/flopen.sv
+/home/icdesign/cvw-main/src/generic/flop/flopenl.sv
+/home/icdesign/cvw-main/src/generic/flop/flopenr.sv
+/home/icdesign/cvw-main/src/generic/flop/flopenrc.sv
+/home/icdesign/cvw-main/src/generic/flop/flopr.sv 
+/home/icdesign/cvw-main/src/generic/flop/synchronizer.sv
+
+#Mem modules for mmu
+// /home/icdesign/cvw-main/src/generic/mem/ram1p1rwbe.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram1p1rwbe_64x22.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram1p1rwbe_64x44.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram1p1rwbe_64x128.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram1p1rwe.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe_64x32.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe_128x64.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe_1024x36.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe_1024x68.sv
+// /home/icdesign/cvw-main/src/generic/mem/ram2p1r1wbe_2048x64.sv
+// /home/icdesign/cvw-main/src/generic/mem/rom1p1r.sv
+// /home/icdesign/cvw-main/src/generic/mem/rom1p1r_128x32.sv
+// /home/icdesign/cvw-main/src/generic/mem/rom1p1r_128x64.sv
+
+#TLB files
+soc/core/mmu/tlb/tlb.sv
+soc/core/mmu/tlb/tlbcam.sv
+soc/core/mmu/tlb/tlbcamline.sv
+soc/core/mmu/tlb/tlbcontrol.sv
+soc/core/mmu/tlb/tlblru.sv
+soc/core/mmu/tlb/tlbmixer.sv
+soc/core/mmu/tlb/tlbram.sv
+soc/core/mmu/tlb/tlbramline.sv 
+soc/core/mmu/tlb/vm64check.sv
+
+# MMU files
+soc/core/mmu/adrdec.sv
+soc/core/mmu/adrdecs.sv
+// soc/core/mmu/hptw.sv
+soc/core/mmu/mmu.sv
+soc/core/mmu/pmachecker.sv
+soc/core/mmu/pmpadrdec.sv
+soc/core/mmu/pmpchecker.sv
+
+
 soc/core/data_path.sv
 soc/core/control_unit.sv
 soc/core/core_dbg_fsm.sv

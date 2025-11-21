@@ -1,4 +1,5 @@
-module rv32i_top #(
+module rv32i_top import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024
 )(
@@ -185,6 +186,7 @@ module rv32i_top #(
 
 
     data_path #(
+        .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) data_path_inst (
