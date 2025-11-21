@@ -48,35 +48,35 @@ soc/core/alu.sv
 
 #Config files for mmu
 // soc/core/shared/BranchPredictorType.vh
-/home/icdesign/cvw-main/src/cvw.sv
+soc/core/cvw.sv
 // soc/core/rv64gc/config.vh
 // soc/core/shared/config-shared.vh
 // soc/core/shared/parameter-defs.vh
 
 #Supporting fils for MMU
-/home/icdesign/cvw-main/src/generic/adder.sv
-/home/icdesign/cvw-main/src/generic/aplusbeq0.sv
-/home/icdesign/cvw-main/src/generic/arrs.sv
-/home/icdesign/cvw-main/src/generic/binencoder.sv
-/home/icdesign/cvw-main/src/generic/counter.sv 
-/home/icdesign/cvw-main/src/generic/csa.sv
-/home/icdesign/cvw-main/src/generic/decoder.sv
-/home/icdesign/cvw-main/src/generic/mux.sv
-/home/icdesign/cvw-main/src/generic/neg.sv
-/home/icdesign/cvw-main/src/generic/onehotdecoder.sv
-/home/icdesign/cvw-main/src/generic/or_rows.sv
-/home/icdesign/cvw-main/src/generic/priorityonehot.sv
-/home/icdesign/cvw-main/src/generic/prioritythermometer.sv
-/home/icdesign/cvw-main/src/generic/lzc.sv
+soc/core/generic/adder.sv
+soc/core/generic/aplusbeq0.sv
+soc/core/generic/arrs.sv
+soc/core/generic/binencoder.sv
+soc/core/generic/counter.sv
+soc/core/generic/csa.sv
+soc/core/generic/decoder.sv
+soc/core/generic/lzc.sv
+soc/core/generic/mux.sv
+soc/core/generic/neg.sv
+soc/core/generic/onehotdecoder.sv
+soc/core/generic/or_rows.sv
+soc/core/generic/priorityonehot.sv 
+soc/core/generic/prioritythermometer.sv
 
 #flop modules for MMU
-/home/icdesign/cvw-main/src/generic/flop/flop.sv
-/home/icdesign/cvw-main/src/generic/flop/flopen.sv
-/home/icdesign/cvw-main/src/generic/flop/flopenl.sv
-/home/icdesign/cvw-main/src/generic/flop/flopenr.sv
-/home/icdesign/cvw-main/src/generic/flop/flopenrc.sv
-/home/icdesign/cvw-main/src/generic/flop/flopr.sv 
-/home/icdesign/cvw-main/src/generic/flop/synchronizer.sv
+soc/core/generic/flop/flop.sv
+soc/core/generic/flop/flopen.sv
+soc/core/generic/flop/flopenl.sv
+soc/core/generic/flop/flopenr.sv
+soc/core/generic/flop/flopenrc.sv
+soc/core/generic/flop/flopr.sv
+soc/core/generic/flop/synchronizer.sv
 
 #Mem modules for mmu
 // /home/icdesign/cvw-main/src/generic/mem/ram1p1rwbe.sv

@@ -335,7 +335,7 @@ module data_path import cvw::*; #(
         .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
         .UpdateDA(), .CMOpM(4'b0),
         .AtomicAccessM(1'b0),.ExecuteAccessF(1'b1), .WriteAccessM(1'b0), .ReadAccessM(1'b0),
-        .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW()));
+        .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
      
      
     // assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
