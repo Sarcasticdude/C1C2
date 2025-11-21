@@ -256,10 +256,13 @@ module data_path #(
     // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
     logic increment_pc_by_2;
     logic hold_pc;
+    logic exception_mem; // from mem stage
+
     assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
     assign pc_minus_2_if1 = current_pc_if1 - 2;
     assign trap_base_pc = { tvec[63:2], 2'b00 };
-    assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+    // Asynchronous interrupts set pc to BASE+4×cause (ref: c3.1 pg40)
+    assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~exception_mem) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
     assign trap_pc      = trap_pc_tmp[63:0];
 
     assign trap_ret = trap_mret_mem | trap_sret_mem;
@@ -456,6 +459,7 @@ module data_path #(
 
 
     assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
+    // csr_en is only high for write op on csr
     assign csr_en_id      = csr_inst_id & ~((fun3_id[1] & rs1_id  == 0) | (fun3_id[2] & fun3_id[1] & imm_id==0));
     assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
     assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
@@ -1039,12 +1043,13 @@ module data_path #(
     //               Exception Encoder
     // ============================================
     logic [5:0] e_code_mem;
-    logic exception_mem;
     logic pc_in_boot_rom;
     logic pc_in_imem;
     logic [63:0] mtval;
     logic [63:0] stval;
     logic [1:0] current_priv_mode;
+    logic [1:0] PrivilegeModeW;
+    assign PrivilegeModeW = current_priv_mode; // for mmu
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
 `ifdef tracer    // allow double space for tracer 64kb

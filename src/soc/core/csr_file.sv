@@ -17,7 +17,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
 
-    input  logic [31:0]  cinst_pc,
+    input  logic [63:0]  cinst_pc,
     input  logic         exception_i,
     input  logic [5:0]   e_code,
 
@@ -47,6 +47,8 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic illegal_access,
 
     output logic [63:0] misa // output misa to some enable/disable features
+
+    
 
 );
 
@@ -80,6 +82,7 @@ end
     // CSR Registers
     logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg, misa_reg;
     logic [63:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
+    logic [63:0] menvcfg_reg;
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
     // M-Mode CSR addresses and masks
@@ -93,6 +96,14 @@ end
     localparam ADDR_MCAUSE    = 12'h342;
     localparam ADDR_MTVAL     = 12'h343;
     localparam ADDR_MIP       = 12'h344;
+    
+    // unimplemented (read-only zeros)
+    localparam ADDR_MVENDORID = 12'hf11;  
+    localparam ADDR_MARCHID   = 12'hf12;
+    localparam ADDR_MIMPID    = 12'hf13;
+    localparam ADDR_MHARTID   = 12'hf14;
+    localparam ADDR_MCONFIGPTR= 12'hf15;
+
     // S mode CSR 
     localparam ADDR_SSTATUS   = 12'h100;
     localparam ADDR_SIE       = 12'h104;
@@ -105,7 +116,7 @@ end
     localparam ADDR_SATP      = 12'h180;
     localparam ADDR_MEDELEG   = 12'h302;
     localparam ADDR_MIDELEG   = 12'h303;
-
+    localparam ADDR_MENVCFG   = 12'h31A;
 
     localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
     localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
@@ -129,6 +140,7 @@ end
     localparam SATP_WR_MASK     = 64'h0000_00FF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_F7FF; // 32'h0000F7FF; // 16 and 11 should be zero mandatory
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
+    localparam MENVCFG_WR_MASK  = 64'h6000_0000_0000_0000; // only 62(PMBTE) and 61(ADUE) but writeable
 
 
     // logic        csr_valid_d;
@@ -192,7 +204,7 @@ end
         end else if (trap_mret && priv_lvl == PRIV_M) begin 
              // mret
                     priv_lvl <= priv_lvl_t'(mstatus_reg[12:11]);
-                if (mstatus_reg[12:11] < PRIV_M) mstatus_reg[17] <= 1'b0;
+                if (mstatus_reg[12:11] < PRIV_M) mstatus_reg[17] <= 1'b0; // if leaving M-mode Clear MPRV
                     mstatus_reg[3] <= mstatus_reg[7];  // MIE <= MPIE
                     mstatus_reg[7] <= 1'b1;            // MPIE <= 1
                     mstatus_reg[12:11] <= 2'b00;       // MPP cleared
@@ -307,7 +319,7 @@ end
 end
    
     assign irq_m_timer = (~mideleg_reg[5]) & irq_timer;
-    assign irq_s_timer = (mideleg_reg[5])  & irq_timer;
+    assign irq_s_timer = (mideleg_reg[5])  & irq_timer; // stimecmp can be added
     assign irq_m_ext = ~mideleg_reg[11] && irq_mode_vec;
     assign irq_s_ext =  mideleg_reg[11] && irq_mode_vec;
     // MIP logic:
@@ -384,6 +396,19 @@ end
         end
     end
 
+    // MENVCFG 
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) menvcfg_reg <= 64'h0;
+        else if (csr_en && csr_addr == ADDR_MENVCFG) begin
+            if (priv_lvl == PRIV_M) begin
+                case (csr_cmd)
+                    2'b01: menvcfg_reg <= csr_wdata & MENVCFG_WR_MASK;
+                    2'b10: menvcfg_reg <= menvcfg_reg | (csr_wdata & MENVCFG_WR_MASK);
+                    2'b11: menvcfg_reg <= menvcfg_reg & ~(csr_wdata & MENVCFG_WR_MASK);
+                endcase
+            end
+        end
+    end
     // SATP // S-Mode Address Translation and Protection Register
     // This register is used for virtual memory management in S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
@@ -602,6 +627,37 @@ assign trap_cause = exception_i         ? e_code :
     assign epc = trap_mret ? mepc_reg : sepc_reg;
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
 
+    logic non_existent;
+    assign non_existent = ~((csr_addr == ADDR_MSTATUS)
+                            |(csr_addr == ADDR_MIE)
+                            |(csr_addr == ADDR_MTVEC)
+                            |(csr_addr == ADDR_MSCRATCH)
+                            |(csr_addr == ADDR_MEPC)
+                            |(csr_addr == ADDR_MCAUSE)
+                            |(csr_addr == ADDR_MTVAL)
+                            |(csr_addr == ADDR_MIP)
+                            |(csr_addr == ADDR_MISA)
+                            |(csr_addr == ADDR_MEDELEG)
+                            |(csr_addr == ADDR_MIDELEG)
+
+                            |(csr_addr == ADDR_SSTATUS)
+                            |(csr_addr == ADDR_SIE)
+                            |(csr_addr == ADDR_STVEC)
+                            |(csr_addr == ADDR_SSCRATCH)
+                            |(csr_addr == ADDR_SEPC)
+                            |(csr_addr == ADDR_SCAUSE)
+                            |(csr_addr == ADDR_STVAL)
+                            |(csr_addr == ADDR_SIP)
+                            |(csr_addr == ADDR_SATP)
+
+                            // read-only zeros
+                            |(csr_addr == ADDR_MVENDORID)
+                            |(csr_addr == ADDR_MARCHID)
+                            |(csr_addr == ADDR_MIMPID)
+                            |(csr_addr == ADDR_MHARTID)
+                            |(csr_addr == ADDR_MCONFIGPTR)
+                            );
+
     always_comb begin
         illegal_decode = 1'b0;
         if (csr_inst) begin
@@ -613,7 +669,6 @@ assign trap_cause = exception_i         ? e_code :
             endcase
         end
     end
-
    always_comb begin
         illegal_exec = 1'b0;
         // Extract required privilege from address
@@ -645,10 +700,12 @@ assign trap_cause = exception_i         ? e_code :
         end
     end
 
-    assign illegal_access = csr_en ? (illegal_decode | illegal_exec) : 1'b0;
+    assign illegal_access = (csr_inst) ? (illegal_decode | illegal_exec) : 1'b0;
 
     assign misa = 64'h8000_0000_0000_1105; // hard coded // MXL = 2, IMAC
     assign misa_reg = misa;
+
+    // CSR read
     always_comb begin
         unique case (csr_addr)
             ADDR_MSTATUS:  csrdata = mstatus_reg;
@@ -671,7 +728,8 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_SATP:     csrdata = satp_reg;
             ADDR_MEDELEG:  csrdata = medeleg_reg;
             ADDR_MIDELEG:  csrdata = mideleg_reg;
-            default:       csrdata = 64'h0;
+            ADDR_MENVCFG:  csrdata = menvcfg_reg;
+            default:       csrdata = 64'h0; // read-only zeros for unimplemented csrs
         endcase
          // If privilege check fails, override
         if (illegal_decode)
