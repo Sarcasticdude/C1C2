@@ -29,8 +29,8 @@ module store_unit #(
 
     input  logic [ROB_BITS-1:0]  st_rob_id_i,
     input  logic [XLEN-1:0]      st_addr_i,
-    input  logic [XLEN-1:0]      st_data_i,
-    input  logic [2:0]           st_funct3_i,
+    input  logic [XLEN-1:0]      st_data_i,      // aligned store data
+    input  logic [7:0]           st_bsel_i,      // byte select mask
 
     // =================================================
     // 2) Commit interface (from ROB)
@@ -52,7 +52,7 @@ module store_unit #(
     output logic [ROB_BITS-1:0]  st_rob_id_o,
     output logic [XLEN-1:0]      st_addr_o,
     output logic [XLEN-1:0]      st_data_o,
-    output logic [2:0]           st_funct3_o,
+    output logic [7:0]           st_bsel_o,
     output logic                 st_has_entry_o, // committed_q not empty
 
     // =================================================
@@ -62,14 +62,16 @@ module store_unit #(
     output logic                 full_o,     // completed_q full (cannot accept more)
 
     // =================================================
-    // 5) Load-store forwarding interface
+    // 5) Load-store forwarding interface (byte-level)
     // =================================================
     input  logic                 fwd_check_i,      // 1 => check for forwarding this cycle
     input  logic [XLEN-1:0]      fwd_addr_i,       // load address
-    // (optional) input  logic [ROB_BITS-1:0] fwd_rob_id_i; // if you want ROB-based age filtering
+    input  logic [7:0]           fwd_ld_bsel_i,    // which bytes does the load need?
 
-    output logic                 fwd_hit_o,        // 1 => we found a matching store
-    output logic [XLEN-1:0]      fwd_data_o        // forwarded data
+    output logic                 fwd_comp_o,       // 1 => all required bytes available
+    output logic                 fwd_hit_o,        // 1 => at least some bytes available
+    output logic [7:0]           fwd_bsel_o,       // which bytes are being forwarded
+    output logic [XLEN-1:0]      fwd_data_o        // forwarded data (partial or complete)
 
 );
 
@@ -78,9 +80,10 @@ module store_unit #(
     // -----------------------------
     typedef struct packed {
         logic [ROB_BITS-1:0] rob_id;
-        logic [XLEN-1:0]     addr;
-        logic [XLEN-1:0]     data;
-        logic [2:0]          funct3;
+        logic [XLEN-1:0]     addr;       // full address (for matching)
+        logic [XLEN-1:0]     data;       // aligned/shifted store data
+        logic [7:0]          bsel;       // byte select - which bytes are valid
+        logic                valid;
     } st_entry_t;
 
     // =================================================
@@ -117,11 +120,21 @@ module store_unit #(
     // -----------------------------
     // Issue interface (from committed_q head)
     // -----------------------------
-    assign st_rob_id_o    = comm_q[comm_head_ptr].rob_id;
-    assign st_addr_o      = comm_q[comm_head_ptr].addr;
-    assign st_data_o      = comm_q[comm_head_ptr].data;
-    assign st_funct3_o    = comm_q[comm_head_ptr].funct3;
-    assign st_has_entry_o = !comm_empty;
+
+    // TODO: need to check why vivado behave stupidly with assign and work with always_comb
+    // assign st_rob_id_o    = comm_q[comm_head_ptr].rob_id;
+    // assign st_addr_o      = comm_q[comm_head_ptr].addr;
+    // assign st_data_o      = comm_q[comm_head_ptr].data;
+    // assign st_funct3_o    = comm_q[comm_head_ptr].funct3;
+    // assign st_has_entry_o = !comm_empty;
+
+    always_comb begin
+        st_rob_id_o    = comm_q[comm_head_ptr].rob_id;
+        st_addr_o      = comm_q[comm_head_ptr].addr;
+        st_data_o      = comm_q[comm_head_ptr].data;
+        st_bsel_o      = comm_q[comm_head_ptr].bsel;
+        st_has_entry_o = !comm_empty;
+    end
 
     // -----------------------------
     // Control conditions
@@ -135,7 +148,9 @@ module store_unit #(
     //   commit_valid_i only when the ROB commits a store that
     //   corresponds to completed_q[comp_head_ptr].
     logic do_commit_move;
-    assign do_commit_move = commit_valid_i && !comp_empty && !comm_full;
+    assign do_commit_move = commit_valid_i && !comp_empty && !comm_full && (
+        commit_rob_id_i == comp_q[comp_head_ptr].rob_id
+    );
 
     // Issue (pop) from committed_q
     logic do_issue;
@@ -163,13 +178,17 @@ module store_unit #(
                     rob_id: '0,
                     addr  : '0,
                     data  : '0,
-                    funct3: '0
+                    bsel  : '0,
+                    valid : '0
+                
                 };
                 comm_q[i] <= '{
                     rob_id: '0,
                     addr  : '0,
                     data  : '0,
-                    funct3: '0
+                    bsel  : '0,
+                    valid : '0
+
                 };
             end
         // end else if (flush_i) begin // TODO
@@ -190,7 +209,8 @@ module store_unit #(
                     rob_id: st_rob_id_i,
                     addr  : st_addr_i,
                     data  : st_data_i,
-                    funct3: st_funct3_i
+                    bsel  : st_bsel_i,
+                    valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
                 comp_count    <= comp_count + 1'b1;
@@ -211,6 +231,8 @@ module store_unit #(
                 // Pop completed_q head
                 comp_head_ptr         <= comp_head_ptr + 1'b1;
                 comp_count            <= comp_count - 1'b1;
+                comp_q[comp_head_ptr].valid <= 1'b0;
+
             end
 
             // =========================================
@@ -220,6 +242,7 @@ module store_unit #(
                 // We consider the committed_q head issued to memory
                 comm_head_ptr <= comm_head_ptr + 1'b1;
                 comm_count    <= comm_count - 1'b1;
+                comm_q[comm_head_ptr].valid <= 1'b0;
             end
         end
     end
@@ -227,68 +250,85 @@ module store_unit #(
     // =================================================
     // Forwarding logic: search comp_q and comm_q
     // =================================================
-    logic        comp_hit;
-    logic [XLEN-1:0] comp_data;
 
-    logic        comm_hit;
-    logic [XLEN-1:0] comm_data;
+    genvar i;
+    logic comp_addr_match   [DEPTH];
+    logic comm_addr_match   [DEPTH];
+    logic [7:0] fwd_bsel_comp;
+    logic [7:0] fwd_bsel_comm;
+    logic [XLEN-1:0] fwd_data_comp;
+    logic [XLEN-1:0] fwd_data_comm;
 
-    // Search completed_q from newest to oldest
-    always_comb begin
-        comp_hit  = 1'b0;
-        comp_data = '0;
+    generate 
+        for(i = 0; i < DEPTH; i = i + 1) begin : GEN_FWD_MATCH
+            // completed_q address match
+            assign comp_addr_match[i] = (comp_q[i].addr[XLEN-1:0] == fwd_addr_i[XLEN-1:0]) & comp_q[i].valid;
 
-        if (fwd_check_i && (comp_count != 0)) begin
-            // Start from the newest entry: comp_tail_ptr - 1
-            logic [$clog2(DEPTH)-1:0] idx;
-            idx = (comp_tail_ptr == '0) ? DEPTH-1 : (comp_tail_ptr - 1'b1);
-
-            // Scan at most comp_count entries
-            for (int k = 0; k < DEPTH; k++) begin
-                if (k == comp_count) begin
-                    // scanned all valid entries
-                    break;
-                end
-
-                if (comp_q[idx].addr == fwd_addr_i) begin
-                    comp_hit  = 1'b1;
-                    comp_data = comp_q[idx].data;
-                    break;   // first match from newest side = youngest store
-                end
-
-                // circular decrement
-                idx = (idx == '0) ? DEPTH-1 : (idx - 1'b1);
-            end
+            // committed_q address match
+            assign comm_addr_match[i] = (comm_q[i].addr[XLEN-1:0] == fwd_addr_i[XLEN-1:0]) & comm_q[i].valid;
         end
-    end
+    endgenerate 
 
-    // Search committed_q from newest to oldest
-    always_comb begin
-        comm_hit  = 1'b0;
-        comm_data = '0;
 
-        if (fwd_check_i && (comm_count != 0)) begin
-            logic [$clog2(DEPTH)-1:0] idx;
-            idx = (comm_tail_ptr == '0) ? DEPTH-1 : (comm_tail_ptr - 1'b1);
-
-            for (int k = 0; k < DEPTH; k++) begin
-                if (k == comm_count) begin
-                    break;
-                end
-
-                if (comm_q[idx].addr == fwd_addr_i) begin
-                    comm_hit  = 1'b1;
-                    comm_data = comm_q[idx].data;
-                    break;
-                end
-
-                idx = (idx == '0) ? DEPTH-1 : (idx - 1'b1);
-            end
+    // data forwarding - byte by byte
+    genvar k;
+    generate
+        for (k = 0; k < 8; k = k + 1) begin : GEN_FWD_BSEL
+            // completed_q byte select for forwarding
+            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[0] & comp_q[comp_tail_ptr+1].bsel[k] ? comp_q[comp_tail_ptr+1].data[k*8+7: k*8] :
+                                                 comp_addr_match[1] & comp_q[comp_tail_ptr+2].bsel[k] ? comp_q[comp_tail_ptr+2].data[k*8+7: k*8] :
+                                                 comp_addr_match[2] & comp_q[comp_tail_ptr+3].bsel[k] ? comp_q[comp_tail_ptr+3].data[k*8+7: k*8] :
+                                                 comp_addr_match[3] & comp_q[comp_tail_ptr+4].bsel[k] ? comp_q[comp_tail_ptr+4].data[k*8+7: k*8] :
+                                                 comp_addr_match[4] & comp_q[comp_tail_ptr+5].bsel[k] ? comp_q[comp_tail_ptr+5].data[k*8+7: k*8] :
+                                                 comp_addr_match[5] & comp_q[comp_tail_ptr+6].bsel[k] ? comp_q[comp_tail_ptr+6].data[k*8+7: k*8] :
+                                                 comp_addr_match[6] & comp_q[comp_tail_ptr+7].bsel[k] ? comp_q[comp_tail_ptr+7].data[k*8+7: k*8] : 
+                                                                                                        comp_q[comp_tail_ptr+8].data[k*8+7: k*8] ;
+            // committed_q byte select for forwarding
+            assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[0] & comm_q[comm_tail_ptr+1].bsel[k] ? comm_q[comm_tail_ptr+1].data[k*8+7: k*8] :
+                                                 comm_addr_match[1] & comm_q[comm_tail_ptr+2].bsel[k] ? comm_q[comm_tail_ptr+2].data[k*8+7: k*8] :
+                                                 comm_addr_match[2] & comm_q[comm_tail_ptr+3].bsel[k] ? comm_q[comm_tail_ptr+3].data[k*8+7: k*8] :
+                                                 comm_addr_match[3] & comm_q[comm_tail_ptr+4].bsel[k] ? comm_q[comm_tail_ptr+4].data[k*8+7: k*8] :
+                                                 comm_addr_match[4] & comm_q[comm_tail_ptr+5].bsel[k] ? comm_q[comm_tail_ptr+5].data[k*8+7: k*8] :
+                                                 comm_addr_match[5] & comm_q[comm_tail_ptr+6].bsel[k] ? comm_q[comm_tail_ptr+6].data[k*8+7: k*8] :
+                                                 comm_addr_match[6] & comm_q[comm_tail_ptr+7].bsel[k] ? comm_q[comm_tail_ptr+7].data[k*8+7: k*8] :
+                                                                                                        comm_q[comm_tail_ptr+8].data[k*8+7: k*8] ;
         end
-    end
+    endgenerate
 
-    // Final forwarding decision:
-    assign fwd_hit_o  = comp_hit | comm_hit;
-    assign fwd_data_o = comp_hit ? comp_data : comm_data;
+    // Byte select for completed_q    // Final Selection of Bytes from Completed or Committed Queues
+    assign fwd_data_o[7:0]   = fwd_bsel_comp[0] ? fwd_data_comp[7:0]   :   fwd_data_comm[7:0];
+    assign fwd_data_o[15:8]  = fwd_bsel_comp[1] ? fwd_data_comp[15:8]  :  fwd_data_comm[15:8];
+    assign fwd_data_o[23:16] = fwd_bsel_comp[2] ? fwd_data_comp[23:16] : fwd_data_comm[23:16];
+    assign fwd_data_o[31:24] = fwd_bsel_comp[3] ? fwd_data_comp[31:24] : fwd_data_comm[31:24];
+    assign fwd_data_o[39:32] = fwd_bsel_comp[4] ? fwd_data_comp[39:32] : fwd_data_comm[39:32];
+    assign fwd_data_o[47:40] = fwd_bsel_comp[5] ? fwd_data_comp[47:40] : fwd_data_comm[47:40];
+    assign fwd_data_o[55:48] = fwd_bsel_comp[6] ? fwd_data_comp[55:48] : fwd_data_comm[55:48];
+    assign fwd_data_o[63:56] = fwd_bsel_comp[7] ? fwd_data_comp[63:56] : fwd_data_comm[63:56];
+
+
+    // Byte select signals
+    assign fwd_bsel_comp     =  {8{comp_addr_match[0]} & comp_q[0].bsel} |
+                                {8{comp_addr_match[1]} & comp_q[1].bsel} |
+                                {8{comp_addr_match[2]} & comp_q[2].bsel} |
+                                {8{comp_addr_match[3]} & comp_q[3].bsel} |
+                                {8{comp_addr_match[4]} & comp_q[4].bsel} |
+                                {8{comp_addr_match[5]} & comp_q[5].bsel} |
+                                {8{comp_addr_match[6]} & comp_q[6].bsel} |
+                                {8{comp_addr_match[7]} & comp_q[7].bsel} ;
+
+    assign fwd_bsel_comm     =  {8{comm_addr_match[0]} & comm_q[0].bsel} |
+                                {8{comm_addr_match[1]} & comm_q[1].bsel} |
+                                {8{comm_addr_match[2]} & comm_q[2].bsel} |
+                                {8{comm_addr_match[3]} & comm_q[3].bsel} |
+                                {8{comm_addr_match[4]} & comm_q[4].bsel} |
+                                {8{comm_addr_match[5]} & comm_q[5].bsel} |
+                                {8{comm_addr_match[6]} & comm_q[6].bsel} |
+                                {8{comm_addr_match[7]} & comm_q[7].bsel} ;
+
+    assign fwd_bsel_o      = fwd_bsel_comp | fwd_bsel_comm;
+    assign fwd_hit_o       = |fwd_bsel_o;
+    assign fwd_comp_o      = &fwd_bsel_o;
 
 endmodule
+
+

@@ -69,6 +69,7 @@ module control_unit(
     input logic stall_pipl,
     input logic trap,
     input logic trap_ret,
+    input logic lsu_stall,
     input logic atomic_unit_stall,
     input logic is_atomic_mem,
     input logic is_mul_exe,
@@ -79,7 +80,8 @@ module control_unit(
     input logic core_running,
     input logic dbg_ret,
     input logic rob_stall_id,
-
+    input logic load_hazard, 
+    
     output logic flush_div,
     input logic is_div_exe,
     input logic div_ready,
@@ -138,7 +140,6 @@ module control_unit(
     );
 
     // detect if there is load hazard
-    wire load_hazard;
     wire branch_hazard;
     wire atomic_unit_hazard;
     logic mul_hazard;

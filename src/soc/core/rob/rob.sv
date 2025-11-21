@@ -108,6 +108,7 @@ module rob #(
 
 
   logic rob_full;
+  logic commit_store_ff;
   // ---------------- ROB Storage ----------------
   rob_entry_t rob_entries [DEPTH];    
   logic [PTR_WIDTH-1:0] head, tail;
@@ -238,14 +239,10 @@ module rob #(
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
 
-        // signal to the lsu for store commit 
-        commit_store          = rob_entries[head].is_store;
-
-
       end else begin
         commit_reg            = 'b0;
         commit_rd             = 'b0;
-        commit_rob_id         = 'b0;
+        commit_rob_id         = head;
         commit_data           = 'b0;
         `ifdef tracer
           commit_inst         = 'b0;
@@ -261,12 +258,11 @@ module rob #(
         commit_exception      = 1'b0;
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
-        commit_store          = 1'b0;
       end
 
+      commit_store          = rob_entries[head].is_store;
   end
-
-
+  
   // logic to dump the ROb enteries for waveform 
   `ifdef tracer 
     genvar i;

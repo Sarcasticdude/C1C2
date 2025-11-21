@@ -35,7 +35,10 @@ soc/core/hazard_controller.sv
 soc/core/pipeline_controller.sv
 soc/core/decompressor.sv
 soc/core/iadu.sv
-soc/core/atomic_access_controller.sv
+soc/core/lsu/load_unit.sv
+soc/core/lsu/store_unit.sv
+soc/core/lsu/lsu_controller.sv
+soc/core/lsu/lsu.sv
 soc/core/exception_encoder.sv
 soc/core/crypto/crypto_bitmanip_lib.sv
 soc/core/crypto/aes_unit.sv   

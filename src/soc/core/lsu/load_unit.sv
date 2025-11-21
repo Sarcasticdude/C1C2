@@ -21,7 +21,8 @@ module load_unit #(
     input  logic [ROB_BITS-1:0]  ld_rob_id_i,  // ROB id for this load
     input  logic [XLEN-1:0]      ld_addr_i,    // effective address
     input  logic [2:0]           ld_funct3_i,  // size / sign info (funct3)
-
+    input  logic [7:0]           st_fwd_bsel_i,    // byte select for this load
+    input  logic [XLEN-1:0]      st_fwd_data_i,   // store data for load-store forwarding
     // -----------------------------
     // Dequeue / issue interface (to LSU controller)
     // -----------------------------
@@ -35,6 +36,13 @@ module load_unit #(
     output logic [ROB_BITS-1:0]  ld_rob_id_o,
     output logic [XLEN-1:0]      ld_addr_o,
     output logic [2:0]           ld_funct3_o,
+    output logic [7:0]           ld_bsel_o,
+    output logic [XLEN-1:0]      fwd_data_o,
+    // Hazard detection forwarding interface
+    input logic  [4:0]           ld_rd_i,
+    input logic  [4:0]           rs1_exe_i,
+    input logic  [4:0]           rs2_exe_i,
+    output logic                 load_hazard_o,
     // -----------------------------
     // Status flags
     // -----------------------------
@@ -47,14 +55,17 @@ module load_unit #(
     // -----------------------------
     typedef struct packed {
         logic [ROB_BITS-1:0] rob_id;
+        logic [4:0]          rd;
         logic [XLEN-1:0]     addr;
         logic [2:0]          funct3;
+        logic [7:0]          bsel; // indicate which of the bytes are already forwarded if any
+        logic [XLEN-1:0]     data; // data pre forwarded from store unit
     } ld_entry_t;
 
     // -----------------------------
     // Storage & pointers
     // -----------------------------
-    ld_entry_t                 ld_q [DEPTH];
+    ld_entry_t                ld_q [DEPTH];
 
     logic [$clog2(DEPTH)-1:0] head_ptr;
     logic [$clog2(DEPTH)-1:0] tail_ptr;
@@ -68,10 +79,18 @@ module load_unit #(
     assign ld_ready_o     = !full_o;
     assign ld_has_entry_o = !empty_o;
 
-    // Head entry (combinational read)
-    assign ld_rob_id_o    = ld_q[head_ptr].rob_id;
-    assign ld_addr_o      = ld_q[head_ptr].addr;
-    assign ld_funct3_o    = ld_q[head_ptr].funct3;
+    // TODO: need to check why vivado behave stupidly with assign and work with always_comb
+    // assign ld_rob_id_o    = ld_q[head_ptr].rob_id;
+    // assign ld_addr_o      = ld_q[head_ptr].addr;
+    // assign ld_funct3_o    = ld_q[head_ptr].funct3;
+    always_comb begin
+        ld_rob_id_o  = ld_q[head_ptr].rob_id;
+        ld_addr_o    = ld_q[head_ptr].addr;
+        ld_funct3_o  = ld_q[head_ptr].funct3;
+        ld_bsel_o    = ld_q[head_ptr].bsel;
+        fwd_data_o   = ld_q[head_ptr].data;
+    end
+
     // -----------------------------
     // Enqueue + Dequeue conditions
     // -----------------------------
@@ -85,6 +104,8 @@ module load_unit #(
     logic do_deq;
     assign do_deq = ld_unqueue_i && !empty_o;
 
+    integer i;
+
     // -----------------------------
     // Pointers & count update
     // -----------------------------
@@ -93,14 +114,21 @@ module load_unit #(
             head_ptr <= '0;
             tail_ptr <= '0;
             count    <= '0;
+            rd       <= '0;
+            for (i = 0; i < DEPTH; i++) begin
+                ld_q[i] <= '0;
+            end
         end else begin
             unique case ({do_enq, do_deq})
                 2'b10: begin
                     // Enqueue only
                     ld_q[tail_ptr] <= '{
                         rob_id : ld_rob_id_i,
+                        rd     : ld_rd_i,
                         addr   : ld_addr_i,
-                        funct3 : ld_funct3_i
+                        funct3 : ld_funct3_i,
+                        bsel   : st_fwd_bsel_i,
+                        data   : st_fwd_data_i
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     count    <= count + 1'b1;
@@ -117,8 +145,11 @@ module load_unit #(
                     // (queue depth unchanged)
                     ld_q[tail_ptr] <= '{
                         rob_id : ld_rob_id_i,
+                        rd     : ld_rd_i,
                         addr   : ld_addr_i,
-                        funct3 : ld_funct3_i
+                        funct3 : ld_funct3_i,
+                        bsel   : st_fwd_bsel_i,
+                        data   : st_fwd_data_i
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     head_ptr <= head_ptr + 1'b1;
@@ -129,6 +160,25 @@ module load_unit #(
                     // 2'b00 -> no change
                 end
             endcase
+        end
+    end
+
+
+    // logic to detect load-use hazard
+
+    // check for rs1 or rs2 match for all entries in the load queue from the head all the way till tail -1 pointer
+    logic rs1_exe_zero;
+    logic rs2_exe_zero;
+
+    assign rs1_exe_zero = (rs1_exe_i == 5'd0);
+    assign rs2_exe_zero = (rs2_exe_i == 5'd0);
+    always_comb begin
+        // default no hazard
+        load_hazard_o = 1'b0;  
+        for (i = head_ptr; i < tail_ptr; i++) begin
+            if((ld_q[i].rd == rs1_exe_i && !rs1_exe_zero) || (ld_q[i].rd == rs2_exe_i && !rs2_exe_zero)) begin
+                load_hazard_o = 1'b1;
+            end               
         end
     end
 

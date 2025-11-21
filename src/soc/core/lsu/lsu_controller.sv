@@ -30,8 +30,11 @@ module lsu_controller (
 
     // Simple priority: loads over stores
     always_comb begin
-        if (ld_has_entry_i) begin
-            sel_ld_trans_o = ~st_fwd_hit;
+        // if (ld_has_entry_i) begin
+        ld_unqueue_o = 1'b0;
+        st_unqueue_o = 1'b0;
+        if (ld_has_entry_i & ~st_fwd_hit) begin
+            sel_ld_trans_o = 1'b1;
             sel_st_trans_o = 1'b0;
             if(mem_ack_i | st_fwd_hit) begin
                 ld_unqueue_o = 1'b1;

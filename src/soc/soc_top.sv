@@ -159,6 +159,7 @@ module soc_top #(
     logic [2:0]  mem_op_mem;
     logic [63:0] mem_rdata_mem;                 // changed to 64 bits
     logic        mem_read_mem;
+    logic [7:0]  mem_wsel_mem;
     logic        mem_ack_mem;
     logic        mem_err_mem;
 
@@ -366,6 +367,7 @@ module soc_top #(
         .proc_wdata (mem_wdata_mem),
         .proc_write (mem_write_mem),
         .proc_read  (mem_read_mem),
+        .proc_wsel  (mem_wsel_mem),
         .proc_op    (mem_op_mem),
         .proc_rdata (mem_rdata_mem),
         .proc_ack   (mem_ack_mem),

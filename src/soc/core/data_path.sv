@@ -64,6 +64,7 @@ module data_path #(
     output  wire mem_to_reg_exe,
     output  wire [4:0] rd_exe,
     output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
+    output  wire       load_hazard,
 
 
     // signals to control the flow of the pipeline
@@ -86,6 +87,7 @@ module data_path #(
     input logic [63:0] mem_rdata_mem, 
     output logic mem_write_mem_o,     // TODO
     output logic mem_to_reg_mem,
+    output logic [7:0] mem_wsel_mem,
     input logic mem_ack_mem,
     input logic mem_err_mem,
 
@@ -93,6 +95,7 @@ module data_path #(
 
 
     // to pipeline controller from memory bus
+    output logic lsu_stall,
     output logic atomic_unit_stall,
     output logic is_atomic_mem,
     output logic is_mul_exe,
@@ -1139,6 +1142,7 @@ module data_path #(
         .mem_fun3_mem_o     (mem_op_mem),
         .mem_read_mem_o     (mem_to_reg_mem),
         .mem_write_mem_o    (mem_write_mem),
+        .mem_wsel_mem_o     (mem_wsel_mem),
         .mem_rdata_mem_i    (mem_rdata_mem),
         .mem_ack_mem_i      (mem_ack_mem),
         .mem_err_mem_i      (mem_err_mem),
@@ -1153,8 +1157,13 @@ module data_path #(
 
         .rob_flush_i(flush_rst),
         .rob_flush_rob_id_i(), // to be taken from the rob, rob should support this
-        .lsu_stall_o() // to be sent to the pipeline controller 
+        .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller 
 
+        // hazard detection interface 
+        .rd_mem_i(exe_mem_bus_o.rd),
+        .rs1_exe_i(rs1_exe),
+        .rs2_exe_i(rs2_exe),
+        .load_hazard_o(load_hazard)
     );
     // hardcoding the exceptions to zero as of now
     assign store_amo_addr_malign_mem = 'b0;
@@ -1327,7 +1336,7 @@ module data_path #(
     ) mem_wb_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear(mem_wb_reg_clr),
+        .clear(mem_wb_reg_clr | mem_to_reg_req_mem | mem_write_req_mem | is_atomic_mem),
         .wen(mem_wb_reg_en),
         .data_i(mem_wb_bus_i),
         .data_o(mem_wb_bus_o)

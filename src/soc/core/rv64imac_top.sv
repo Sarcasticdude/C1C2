@@ -12,6 +12,7 @@ module rv64imac_top #(
     output logic [2:0] mem_op_mem,
     input logic [63:0] mem_rdata_mem,
     output logic mem_read_mem,
+    output logic [7:0] mem_wsel_mem,
     input logic mem_ack_mem,
     input logic mem_err_mem,
 
@@ -74,6 +75,7 @@ module rv64imac_top #(
     logic trap;
     logic trap_ret;
     logic trap_ret_mem;
+    logic lsu_stall;
     logic atomic_unit_stall;
     logic is_atomic_mem;
     logic is_mul_exe;
@@ -118,6 +120,7 @@ module rv64imac_top #(
     wire [1:0] forward_rd1_exe;
     wire [1:0] forward_rd2_exe;
     wire       forward_rd2_mem;
+    wire       load_hazard;
 
 
     // data path to the controller (hazard handler)

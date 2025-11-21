@@ -5,9 +5,10 @@ module wishbone_controller (  // combinational controller, not state based
     input  wire [31:0] proc_addr,     // Processor address
     input  wire [63:0] proc_wdata,    // Processor write data
     input  wire        proc_write,    // Processor write enable
-    input  wire        proc_read,    // Processor write enable
+    input  wire        proc_read,     // Processor write enable
+    input wire  [7:0]  proc_wsel,     // Processor write byte select
     input  wire [2:0]  proc_op,       // Processor operation
-    output wire  [63:0] proc_rdata,    // Processor read data
+    output wire  [63:0] proc_rdata,   // Processor read data
     output logic       proc_ack,
     output logic       proc_err,
     output logic       proc_stall_pipl,
@@ -58,24 +59,9 @@ module wishbone_controller (  // combinational controller, not state based
     end
 
 
-    // assign core_wb_dat_o = proc_wdata;
-    store_aligner store_alignment_unit(
-        .wdata(core_halted ? dbg_am_do_i : proc_wdata),
-        .store_type(store_t'(core_halted ? dbg_am_st_i[1:0] : proc_op)),
-        .addr(wb_adr_o[2:0]),
-        .mem_write(proc_write | dbg_am_wr_i),
-        .wsel(wb_sel_o),
-        .aligned_data(wb_dat_o)
-    );
 
-
-    // assign proc_rdata = core_wb_dat_i;
-    load_aligner load_alignment_unit (
-        .addr(wb_adr_o[2:0]),
-        .fun3(core_halted? dbg_am_st_i[2:0] : proc_op),
-        .rdata(wb_dat_i),
-        .aligned_data(proc_rdata)
-    );
+    assign wb_sel_o = core_halted ? dbg_am_do_i : proc_wdata;
+    assign proc_rdata = wb_dat_i;
 
     // ============================================
     //            Debug Unit Wishbone Access
