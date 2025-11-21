@@ -111,7 +111,7 @@ def get_csr_map(csr_file, xlen):
             csr_name = csr_dict.get("csr")
             csr_address = csr_dict.get("address")
             assert (rv_string in csr_dict), "The {} CSR must be configured for rv{}".format(
-                csr_name, str(rv))
+                csr_name, str(xlen))
             csr_value = bitarray(uintbe=0, length=xlen)
             csr_write_fields = []
             csr_read_mask = bitarray(uintbe=0, length=xlen)
