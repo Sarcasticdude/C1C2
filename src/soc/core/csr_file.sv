@@ -1,4 +1,4 @@
-// Final csr_file.sv with trap-safe delayed CSR writes
+// Final csr_file.sv with trap-safe delayed CSR writes and PMP registers
 // Privilege mode handling
     typedef enum logic [1:0] {
         PRIV_U = 2'b00,  // User mode (optional)
@@ -85,6 +85,17 @@ end
     logic [63:0] menvcfg_reg;
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
+    
+    // PMP Registers
+    logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers
+    logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, pmpcfg4, ..., pmpcfg14)
+    logic [7:0] PMPnCFG [0:63];    // csr fields
+    logic [5:0] pmpaddr_n;
+
+    logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
+    logic pmpaddr_locked;
+    logic pmpncfg_locked;
+
     // M-Mode CSR addresses and masks
 
     localparam ADDR_MSTATUS   = 12'h300;
@@ -96,6 +107,19 @@ end
     localparam ADDR_MCAUSE    = 12'h342;
     localparam ADDR_MTVAL     = 12'h343;
     localparam ADDR_MIP       = 12'h344;
+    
+    // PMP CSR addresses
+    localparam ADDR_PMPCFG0   = 12'h3A0;
+    localparam ADDR_PMPCFG2   = 12'h3A2;
+    localparam ADDR_PMPCFG4   = 12'h3A4;
+    localparam ADDR_PMPCFG6   = 12'h3A6;
+    localparam ADDR_PMPCFG8   = 12'h3A8;
+    localparam ADDR_PMPCFG10  = 12'h3AA;
+    localparam ADDR_PMPCFG12  = 12'h3AC;
+    localparam ADDR_PMPCFG14  = 12'h3AE;
+    
+    // PMPADDR0-63: 12'h3B0 - 12'h3EF
+    localparam ADDR_PMPADDR_BASE = 12'h3B0;
     
     // unimplemented (read-only zeros)
     localparam ADDR_MVENDORID = 12'hf11;  
@@ -142,46 +166,69 @@ end
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
     localparam MENVCFG_WR_MASK  = 64'h6000_0000_0000_0000; // only 62(PMBTE) and 61(ADUE) but writeable
 
+    // PMP masks - bits 2 and 6 are reserved and hardwired to zero in each pmpcfg byte
+    // Each pmpcfg register contains 8 configuration bytes
+    localparam PMPNCFG_BYTE_MASK = 8'h9F;  // 10011111 - bits 6 and 7 are zero
+    localparam PMPADDR_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;  // Full 64-bit address
 
-    // logic        csr_valid_d;
-    // logic [1:0]  csr_cmd_d;
-    // logic [11:0] csr_addr_d;
-    // logic [31:0] csr_wdata_d;
+
     logic [63:0] csrdata;
-    // logic illegal_decode_d;
     
     logic illegal_decode, illegal_exec;
 
-    // Pipeline register 
-    // always_ff @(posedge clk or negedge reset_n) begin
-    //     if (!reset_n) begin
-    //         csr_valid_d <= 'b0;
-    //         csr_cmd_d   <= 'b0;
-    //         csr_addr_d  <= 'b0;
-    //         csr_wdata_d <= 'b0;
-    //         illegal_decode_d <= 'b0;
-    //     end else begin
-    //         if (exe_mem_reg_clr) begin
-    //             csr_valid_d <= 'b0;
-    //             csr_cmd_d   <= 'b0;
-    //             csr_addr_d  <= 'b0;
-    //             csr_wdata_d <= 'b0;
-    //             illegal_decode_d <= 'b0;
-    //         end else if (exe_mem_reg_en) begin
-    //             csr_valid_d <= csr_en;
-    //             csr_cmd_d   <= csr_cmd;
-    //             csr_addr_d  <= csr_addr;
-    //             csr_wdata_d <= csr_wdata;
-    //             illegal_decode_d <= illegal_decode;
-    //         end
-    //     end
-    // end
     
     //M-Mode CSR logic
     // MISA is hardcoded as 32'h40001005
     logic [1:0] trap_priv;
     logic trap_to_s_mode;
     assign trap_priv = trap_to_s_mode ? PRIV_S : PRIV_M;
+    assign pmpaddr_n = csr_addr[5:0] - 6'h30;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
+    
+    // Extract individual PMP configuration bytes from pmpcfg registers
+    always_comb begin        
+        int cfg_reg_idx;
+        int byte_idx;
+        for(int n = 0; n < 64; n++) begin
+            cfg_reg_idx = n / 8;  // Which pmpcfg register (0-7)
+            byte_idx = n % 8;      // Which byte within that register (0-7)
+            PMPnCFG[n] = pmpcfg_reg[cfg_reg_idx][(byte_idx*8) +: 8];
+
+            // Check if this entry is locked
+            if (PMPnCFG[n][7]) begin
+                pmpncfg_locked = 1'b1;
+            end
+            // Check if next entry locks this one (TOR mode)
+            else if (n < 63) begin
+                if (PMPnCFG[n + 1][7] && PMPnCFG[n + 1][4:3] == 2'b01) pmpncfg_locked = 1'b1;
+                else pmpncfg_locked = 1'b0;
+            end else pmpncfg_locked = 1'b0;
+            
+            // Set write mask: if pmpncfg_locked, mask = 0x00 (no writes allowed)
+            if (!pmpncfg_locked) begin
+                pmpcfg_wr_mask[cfg_reg_idx][(byte_idx*8) +: 8] = PMPNCFG_BYTE_MASK;
+            end else pmpcfg_wr_mask[cfg_reg_idx][(byte_idx*8) +: 8] = 8'h00;
+        end
+    end
+
+    // Check if pmpaddr register is locked
+    // A pmpaddr is locked if:
+    // 1. Its own L bit (bit 7) is set, OR
+    // 2. The next entry's L bit is set AND next entry's A field is TOR (01)
+    always_comb begin
+        pmpaddr_locked = 1'b0;
+        if (pmpaddr_n < 64) begin
+            // Check own lock bit
+            if (PMPnCFG[pmpaddr_n][7]) begin
+                pmpaddr_locked = 1'b1;
+            end
+            // Check if next entry locks this one (TOR mode)
+            else if (pmpaddr_n < 63) begin
+                if (PMPnCFG[pmpaddr_n + 1][7] && PMPnCFG[pmpaddr_n + 1][4:3] == 2'b01) begin
+                    pmpaddr_locked = 1'b1;
+                end
+            end
+        end
+    end
 
     // MSTATUS and SSTATUS
     always_ff @(posedge clk or negedge reset_n) begin
@@ -409,6 +456,7 @@ end
             end
         end
     end
+    
     // SATP // S-Mode Address Translation and Protection Register
     // This register is used for virtual memory management in S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
@@ -421,6 +469,95 @@ end
                 endcase
             end
         end
+
+    // PMP Configuration Registers (pmpcfg0, pmpcfg2, ..., pmpcfg14)
+    // RV64: only even-numbered pmpcfg registers exist
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            for (int i = 0; i < 8; i++) begin
+                pmpcfg_reg[i] <= 64'h0;
+            end
+        end
+        else if (csr_en && priv_lvl == PRIV_M) begin
+            case (csr_addr)
+                ADDR_PMPCFG0: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[0] <= csr_wdata & pmpcfg_wr_mask[0];
+                        2'b10: pmpcfg_reg[0] <= pmpcfg_reg[0] | (csr_wdata & pmpcfg_wr_mask[0]);
+                        2'b11: pmpcfg_reg[0] <= pmpcfg_reg[0] & ~(csr_wdata & pmpcfg_wr_mask[0]);
+                    endcase
+                end
+                ADDR_PMPCFG2: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[1] <= csr_wdata & pmpcfg_wr_mask[1];
+                        2'b10: pmpcfg_reg[1] <= pmpcfg_reg[1] | (csr_wdata & pmpcfg_wr_mask[1]);
+                        2'b11: pmpcfg_reg[1] <= pmpcfg_reg[1] & ~(csr_wdata & pmpcfg_wr_mask[1]);
+                    endcase
+                end
+                ADDR_PMPCFG4: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[2] <= csr_wdata & pmpcfg_wr_mask[2];
+                        2'b10: pmpcfg_reg[2] <= pmpcfg_reg[2] | (csr_wdata & pmpcfg_wr_mask[2]);
+                        2'b11: pmpcfg_reg[2] <= pmpcfg_reg[2] & ~(csr_wdata & pmpcfg_wr_mask[2]);
+                    endcase
+                end
+                ADDR_PMPCFG6: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[3] <= csr_wdata & pmpcfg_wr_mask[3];
+                        2'b10: pmpcfg_reg[3] <= pmpcfg_reg[3] | (csr_wdata & pmpcfg_wr_mask[3]);
+                        2'b11: pmpcfg_reg[3] <= pmpcfg_reg[3] & ~(csr_wdata & pmpcfg_wr_mask[3]);
+                    endcase
+                end
+                ADDR_PMPCFG8: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[4] <= csr_wdata & pmpcfg_wr_mask[4];
+                        2'b10: pmpcfg_reg[4] <= pmpcfg_reg[4] | (csr_wdata & pmpcfg_wr_mask[4]);
+                        2'b11: pmpcfg_reg[4] <= pmpcfg_reg[4] & ~(csr_wdata & pmpcfg_wr_mask[4]);
+                    endcase
+                end
+                ADDR_PMPCFG10: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[5] <= csr_wdata & pmpcfg_wr_mask[5];
+                        2'b10: pmpcfg_reg[5] <= pmpcfg_reg[5] | (csr_wdata & pmpcfg_wr_mask[5]);
+                        2'b11: pmpcfg_reg[5] <= pmpcfg_reg[5] & ~(csr_wdata & pmpcfg_wr_mask[5]);
+                    endcase
+                end
+                ADDR_PMPCFG12: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[6] <= csr_wdata & pmpcfg_wr_mask[6];
+                        2'b10: pmpcfg_reg[6] <= pmpcfg_reg[6] | (csr_wdata & pmpcfg_wr_mask[6]);
+                        2'b11: pmpcfg_reg[6] <= pmpcfg_reg[6] & ~(csr_wdata & pmpcfg_wr_mask[6]);
+                    endcase
+                end
+                ADDR_PMPCFG14: begin
+                    case (csr_cmd)
+                        2'b01: pmpcfg_reg[7] <= csr_wdata & pmpcfg_wr_mask[7];
+                        2'b10: pmpcfg_reg[7] <= pmpcfg_reg[7] | (csr_wdata & pmpcfg_wr_mask[7]);
+                        2'b11: pmpcfg_reg[7] <= pmpcfg_reg[7] & ~(csr_wdata & pmpcfg_wr_mask[7]);
+                    endcase
+                end
+            endcase
+        end
+    end
+
+    // PMP Address Registers (pmpaddr0-63)
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            for (int i = 0; i < 64; i++) begin
+                pmpaddr_reg[i] <= 64'h0;
+            end
+        end
+        else if (csr_en && priv_lvl == PRIV_M) begin
+            // Check if address is in pmpaddr range (0x3B0 - 0x3EF) and lock bit is not set of corresponding reg
+            if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) && ~PMPnCFG[pmpaddr_n][7]) begin
+                case (csr_cmd)
+                    2'b01: pmpaddr_reg[pmpaddr_n] <= csr_wdata & PMPADDR_WR_MASK;
+                    2'b10: pmpaddr_reg[pmpaddr_n] <= pmpaddr_reg[pmpaddr_n] | (csr_wdata & PMPADDR_WR_MASK);
+                    2'b11: pmpaddr_reg[pmpaddr_n] <= pmpaddr_reg[pmpaddr_n] & ~(csr_wdata & PMPADDR_WR_MASK);
+                endcase
+            end
+        end
+    end
 
 //____________________________________________________________//
 
@@ -656,7 +793,18 @@ assign trap_cause = exception_i         ? e_code :
                             |(csr_addr == ADDR_MIMPID)
                             |(csr_addr == ADDR_MHARTID)
                             |(csr_addr == ADDR_MCONFIGPTR)
-                            );
+
+                            |(csr_addr == ADDR_PMPCFG0)
+                            |(csr_addr == ADDR_PMPCFG2)
+                            |(csr_addr == ADDR_PMPCFG4)
+                            |(csr_addr == ADDR_PMPCFG6)
+                            |(csr_addr == ADDR_PMPCFG8)
+                            |(csr_addr == ADDR_PMPCFG10)
+                            |(csr_addr == ADDR_PMPCFG12)
+                            |(csr_addr == ADDR_PMPCFG14)
+
+                            |(csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) // pmpaddr_regs
+    );
 
     always_comb begin
         illegal_decode = 1'b0;
@@ -729,6 +877,16 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_MEDELEG:  csrdata = medeleg_reg;
             ADDR_MIDELEG:  csrdata = mideleg_reg;
             ADDR_MENVCFG:  csrdata = menvcfg_reg;
+
+            ADDR_PMPCFG0:  csrdata = pmpcfg_reg[0];
+            ADDR_PMPCFG2:  csrdata = pmpcfg_reg[1];
+            ADDR_PMPCFG4:  csrdata = pmpcfg_reg[2];
+            ADDR_PMPCFG6:  csrdata = pmpcfg_reg[3];
+            ADDR_PMPCFG8:  csrdata = pmpcfg_reg[4];
+            ADDR_PMPCFG10: csrdata = pmpcfg_reg[5];
+            ADDR_PMPCFG12: csrdata = pmpcfg_reg[6];
+            ADDR_PMPCFG14: csrdata = pmpcfg_reg[7];
+            
             default:       csrdata = 64'h0; // read-only zeros for unimplemented csrs
         endcase
          // If privilege check fails, override

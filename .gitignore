@@ -18,7 +18,7 @@
 # Ignore Python bytecode (if using Python)
 __pycache__/
  **/*.pyc
-
+riscv-dv/scripts/lib.pyc
 # Ignore IDE project files
 .vscode/
 .idea/

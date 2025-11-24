@@ -106,7 +106,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -f filelist-synth.f -o simv
 else
 
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -l compile.log
 endif
 
 #-------------------------------------------------------------------
