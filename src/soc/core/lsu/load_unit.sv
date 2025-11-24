@@ -21,6 +21,7 @@ module load_unit #(
     input  logic [ROB_BITS-1:0]  ld_rob_id_i,  // ROB id for this load
     input  logic [XLEN-1:0]      ld_addr_i,    // effective address
     input  logic [2:0]           ld_funct3_i,  // size / sign info (funct3)
+    input  logic [4:0]           ld_rd_i,      // destination register  
     input  logic [7:0]           st_fwd_bsel_i,    // byte select for this load
     input  logic [XLEN-1:0]      st_fwd_data_i,   // store data for load-store forwarding
     // -----------------------------
@@ -28,6 +29,7 @@ module load_unit #(
     // -----------------------------
     // "I have something": queue not empty
     output logic                 ld_has_entry_o,
+    
 
     // Controller asks us to unqueue one entry
     input  logic                 ld_unqueue_i,
@@ -39,9 +41,8 @@ module load_unit #(
     output logic [7:0]           ld_bsel_o,
     output logic [XLEN-1:0]      fwd_data_o,
     // Hazard detection forwarding interface
-    input logic  [4:0]           ld_rd_i,
-    input logic  [4:0]           rs1_exe_i,
-    input logic  [4:0]           rs2_exe_i,
+    input logic  [4:0]           ld_rs1_i,
+    input logic  [4:0]           ld_rs2_i,
     output logic                 load_hazard_o,
     // -----------------------------
     // Status flags
@@ -60,6 +61,7 @@ module load_unit #(
         logic [2:0]          funct3;
         logic [7:0]          bsel; // indicate which of the bytes are already forwarded if any
         logic [XLEN-1:0]     data; // data pre forwarded from store unit
+        logic              valid;
     } ld_entry_t;
 
     // -----------------------------
@@ -114,7 +116,6 @@ module load_unit #(
             head_ptr <= '0;
             tail_ptr <= '0;
             count    <= '0;
-            rd       <= '0;
             for (i = 0; i < DEPTH; i++) begin
                 ld_q[i] <= '0;
             end
@@ -128,7 +129,9 @@ module load_unit #(
                         addr   : ld_addr_i,
                         funct3 : ld_funct3_i,
                         bsel   : st_fwd_bsel_i,
-                        data   : st_fwd_data_i
+                        data   : st_fwd_data_i,
+                        valid  : 1'b1
+
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     count    <= count + 1'b1;
@@ -138,6 +141,7 @@ module load_unit #(
                     // Dequeue only
                     head_ptr <= head_ptr + 1'b1;
                     count    <= count - 1'b1;
+                    ld_q[head_ptr].valid <= 1'b0;
                 end
 
                 2'b11: begin
@@ -149,11 +153,14 @@ module load_unit #(
                         addr   : ld_addr_i,
                         funct3 : ld_funct3_i,
                         bsel   : st_fwd_bsel_i,
-                        data   : st_fwd_data_i
+                        data   : st_fwd_data_i,
+                        valid  : 1'b1
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     head_ptr <= head_ptr + 1'b1;
+                    ld_q[head_ptr].valid <= 1'b0;
                     // count unchanged
+
                 end
 
                 default: begin
@@ -170,16 +177,53 @@ module load_unit #(
     logic rs1_exe_zero;
     logic rs2_exe_zero;
 
-    assign rs1_exe_zero = (rs1_exe_i == 5'd0);
-    assign rs2_exe_zero = (rs2_exe_i == 5'd0);
-    always_comb begin
-        // default no hazard
-        load_hazard_o = 1'b0;  
-        for (i = head_ptr; i < tail_ptr; i++) begin
-            if((ld_q[i].rd == rs1_exe_i && !rs1_exe_zero) || (ld_q[i].rd == rs2_exe_i && !rs2_exe_zero)) begin
-                load_hazard_o = 1'b1;
-            end               
-        end
-    end
+    assign rs1_exe_zero = (ld_rs1_i == 5'd0);
+    assign rs2_exe_zero = (ld_rs2_i == 5'd0);
 
+    // genvar j;
+    // generate 
+    //     assign load_hazard_o = 1'b0;  
+    //     for (j = 0; j < DEPTH; j=j+1) begin : GEN_LD_HAZARD_CHECK
+    //         assign load_hazard_o = load_hazard_o || ((ld_q[j].rd == ld_rs1_i && !rs1_exe_zero & ld_q[j].valid) || (ld_q[j].rd == ld_rs2_i && !rs2_exe_zero & ld_q[j].valid));              
+    //     end
+    // endgenerate
+
+    assign load_hazard_o = ld_q[0].rd == ld_rs1_i && !rs1_exe_zero & ld_q[0].valid ||
+                           ld_q[0].rd == ld_rs2_i && !rs2_exe_zero & ld_q[0].valid ||
+                           ld_q[1].rd == ld_rs1_i && !rs1_exe_zero & ld_q[1].valid ||
+                           ld_q[1].rd == ld_rs2_i && !rs2_exe_zero & ld_q[1].valid ||
+                           ld_q[2].rd == ld_rs1_i && !rs1_exe_zero & ld_q[2].valid ||
+                           ld_q[2].rd == ld_rs2_i && !rs2_exe_zero & ld_q[2].valid ||
+                           ld_q[3].rd == ld_rs1_i && !rs1_exe_zero & ld_q[3].valid ||
+                           ld_q[3].rd == ld_rs2_i && !rs2_exe_zero & ld_q[3].valid ||
+                           ld_q[4].rd == ld_rs1_i && !rs1_exe_zero & ld_q[4].valid ||
+                           ld_q[4].rd == ld_rs2_i && !rs2_exe_zero & ld_q[4].valid ||
+                           ld_q[5].rd == ld_rs1_i && !rs1_exe_zero & ld_q[5].valid ||
+                           ld_q[5].rd == ld_rs2_i && !rs2_exe_zero & ld_q[5].valid ||
+                           ld_q[6].rd == ld_rs1_i && !rs1_exe_zero & ld_q[6].valid ||
+                           ld_q[6].rd == ld_rs2_i && !rs2_exe_zero & ld_q[6].valid ||
+                           ld_q[7].rd == ld_rs1_i && !rs1_exe_zero & ld_q[7].valid ||
+                           ld_q[7].rd == ld_rs2_i && !rs2_exe_zero & ld_q[7].valid ;
+
+
+                        
+    // dumping for debugging 
+    genvar n;
+    generate 
+        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
+           logic [ROB_BITS-1:0] ld_q_rob_id;
+           logic [XLEN-1:0]     ld_q_addr;
+           logic [2:0]          ld_q_funct3;
+           logic [7:0]          ld_q_bsel;
+           logic [XLEN-1:0]     ld_q_data;
+           logic                ld_q_valid;
+           
+           assign ld_q_rob_id  = ld_q[n].rob_id;
+           assign ld_q_addr    = ld_q[n].addr;
+           assign ld_q_funct3  = ld_q[n].funct3;
+           assign ld_q_bsel    = ld_q[n].bsel;
+           assign ld_q_data    = ld_q[n].data;
+           assign ld_q_valid   = ld_q[n].valid;
+        end
+    endgenerate
 endmodule

@@ -13,6 +13,7 @@ module lsu #(
     input logic [ADDR_WIDTH-1:0] mem_addr_mem_i,
     input logic [DATA_WIDTH-1:0] mem_wdata_mem_i,
     input logic [2:0]            mem_fun3_mem_i,
+    input logic [4:0]            mem_rd_mem_i,
     input logic                  mem_read_i,
     input logic                  mem_write_i,
     input logic [ROB_BITS-1:0]   mem_rob_id_mem_i,
@@ -91,17 +92,17 @@ module lsu #(
 
 
 
-    load_decoder load_decoder_inst (
-        .funct3_i(mem_fun3_mem_i),
-        .addr_i(mem_addr_mem_i[2:0]),
-        .bsel_o(ld_bsel)
+    load_bsel_decoder load_decoder_inst (
+        .funct3(mem_fun3_mem_i),
+        .addr(mem_addr_mem_i[2:0]),
+        .bsel(ld_bsel)
     );
 
 
     store_aligner store_alignment_unit(
         .wdata(mem_wdata_mem_i),
         .store_type(store_t'(mem_fun3_mem_i)),
-        .addr(mem_fun3_mem_i[2:0]),
+        .addr(mem_addr_mem_i[2:0]),
         .mem_write(mem_write_i),
         .wsel(st_bsel),
         .aligned_data(mem_wdata_aligned)

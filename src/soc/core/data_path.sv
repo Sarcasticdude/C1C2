@@ -1132,6 +1132,7 @@ module data_path #(
         .mem_addr_mem_i(mem_addr), 
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
+        .mem_rd_mem_i(rd_mem),
         .mem_read_i(mem_to_reg_req_mem),
         .mem_write_i(mem_write_req_mem),
         .mem_rob_id_mem_i(rob_id_mem),

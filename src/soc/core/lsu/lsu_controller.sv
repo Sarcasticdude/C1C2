@@ -40,7 +40,7 @@ module lsu_controller (
                 ld_unqueue_o = 1'b1;
                 st_unqueue_o = 1'b0;
             end
-        end else if (st_has_entry_i) begin
+        end else if (st_has_entry_i & ~st_fwd_hit) begin
             sel_ld_trans_o = 1'b0;
             sel_st_trans_o = 1'b1;
             if(mem_ack_i) begin

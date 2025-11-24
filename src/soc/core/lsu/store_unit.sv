@@ -251,7 +251,7 @@ module store_unit #(
     // Forwarding logic: search comp_q and comm_q
     // =================================================
 
-    genvar i;
+    genvar j;
     logic comp_addr_match   [DEPTH];
     logic comm_addr_match   [DEPTH];
     logic [7:0] fwd_bsel_comp;
@@ -260,12 +260,12 @@ module store_unit #(
     logic [XLEN-1:0] fwd_data_comm;
 
     generate 
-        for(i = 0; i < DEPTH; i = i + 1) begin : GEN_FWD_MATCH
+        for(j = 0; j < DEPTH; j = j + 1) begin : GEN_FWD_MATCH
             // completed_q address match
-            assign comp_addr_match[i] = (comp_q[i].addr[XLEN-1:0] == fwd_addr_i[XLEN-1:0]) & comp_q[i].valid;
+            assign comp_addr_match[j] = (comp_q[j].addr[XLEN-1:3] == fwd_addr_i[XLEN-1:3]) & comp_q[j].valid;
 
             // committed_q address match
-            assign comm_addr_match[i] = (comm_q[i].addr[XLEN-1:0] == fwd_addr_i[XLEN-1:0]) & comm_q[i].valid;
+            assign comm_addr_match[j] = (comm_q[j].addr[XLEN-1:3] == fwd_addr_i[XLEN-1:3]) & comm_q[j].valid;
         end
     endgenerate 
 
@@ -275,23 +275,23 @@ module store_unit #(
     generate
         for (k = 0; k < 8; k = k + 1) begin : GEN_FWD_BSEL
             // completed_q byte select for forwarding
-            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[0] & comp_q[comp_tail_ptr+1].bsel[k] ? comp_q[comp_tail_ptr+1].data[k*8+7: k*8] :
-                                                 comp_addr_match[1] & comp_q[comp_tail_ptr+2].bsel[k] ? comp_q[comp_tail_ptr+2].data[k*8+7: k*8] :
-                                                 comp_addr_match[2] & comp_q[comp_tail_ptr+3].bsel[k] ? comp_q[comp_tail_ptr+3].data[k*8+7: k*8] :
-                                                 comp_addr_match[3] & comp_q[comp_tail_ptr+4].bsel[k] ? comp_q[comp_tail_ptr+4].data[k*8+7: k*8] :
-                                                 comp_addr_match[4] & comp_q[comp_tail_ptr+5].bsel[k] ? comp_q[comp_tail_ptr+5].data[k*8+7: k*8] :
-                                                 comp_addr_match[5] & comp_q[comp_tail_ptr+6].bsel[k] ? comp_q[comp_tail_ptr+6].data[k*8+7: k*8] :
-                                                 comp_addr_match[6] & comp_q[comp_tail_ptr+7].bsel[k] ? comp_q[comp_tail_ptr+7].data[k*8+7: k*8] : 
-                                                                                                        comp_q[comp_tail_ptr+8].data[k*8+7: k*8] ;
+            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[comp_tail_ptr-1] & comp_q[comp_tail_ptr-1].bsel[k] ? comp_q[comp_tail_ptr+1].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-2] & comp_q[comp_tail_ptr-2].bsel[k] ? comp_q[comp_tail_ptr+2].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-3] & comp_q[comp_tail_ptr-3].bsel[k] ? comp_q[comp_tail_ptr+3].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-4] & comp_q[comp_tail_ptr-4].bsel[k] ? comp_q[comp_tail_ptr+4].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-5] & comp_q[comp_tail_ptr-5].bsel[k] ? comp_q[comp_tail_ptr+5].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-6] & comp_q[comp_tail_ptr-6].bsel[k] ? comp_q[comp_tail_ptr+6].data[k*8+7: k*8] :
+                                                 comp_addr_match[comp_tail_ptr-7] & comp_q[comp_tail_ptr-7].bsel[k] ? comp_q[comp_tail_ptr+7].data[k*8+7: k*8] : 
+                                                                                                        comp_q[comp_tail_ptr-8].data[k*8+7: k*8] ;
             // committed_q byte select for forwarding
-            assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[0] & comm_q[comm_tail_ptr+1].bsel[k] ? comm_q[comm_tail_ptr+1].data[k*8+7: k*8] :
-                                                 comm_addr_match[1] & comm_q[comm_tail_ptr+2].bsel[k] ? comm_q[comm_tail_ptr+2].data[k*8+7: k*8] :
-                                                 comm_addr_match[2] & comm_q[comm_tail_ptr+3].bsel[k] ? comm_q[comm_tail_ptr+3].data[k*8+7: k*8] :
-                                                 comm_addr_match[3] & comm_q[comm_tail_ptr+4].bsel[k] ? comm_q[comm_tail_ptr+4].data[k*8+7: k*8] :
-                                                 comm_addr_match[4] & comm_q[comm_tail_ptr+5].bsel[k] ? comm_q[comm_tail_ptr+5].data[k*8+7: k*8] :
-                                                 comm_addr_match[5] & comm_q[comm_tail_ptr+6].bsel[k] ? comm_q[comm_tail_ptr+6].data[k*8+7: k*8] :
-                                                 comm_addr_match[6] & comm_q[comm_tail_ptr+7].bsel[k] ? comm_q[comm_tail_ptr+7].data[k*8+7: k*8] :
-                                                                                                        comm_q[comm_tail_ptr+8].data[k*8+7: k*8] ;
+            assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[comm_tail_ptr-1] & comm_q[comm_tail_ptr-1].bsel[k] ? comm_q[comm_tail_ptr+1].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-2] & comm_q[comm_tail_ptr-2].bsel[k] ? comm_q[comm_tail_ptr+2].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-3] & comm_q[comm_tail_ptr-3].bsel[k] ? comm_q[comm_tail_ptr+3].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-4] & comm_q[comm_tail_ptr-4].bsel[k] ? comm_q[comm_tail_ptr+4].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-5] & comm_q[comm_tail_ptr-5].bsel[k] ? comm_q[comm_tail_ptr+5].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-6] & comm_q[comm_tail_ptr-6].bsel[k] ? comm_q[comm_tail_ptr+6].data[k*8+7: k*8] :
+                                                 comm_addr_match[comm_tail_ptr-7] & comm_q[comm_tail_ptr-7].bsel[k] ? comm_q[comm_tail_ptr+7].data[k*8+7: k*8] :
+                                                                                                        comm_q[comm_tail_ptr-8].data[k*8+7: k*8] ;
         end
     endgenerate
 
@@ -307,27 +307,60 @@ module store_unit #(
 
 
     // Byte select signals
-    assign fwd_bsel_comp     =  {8{comp_addr_match[0]} & comp_q[0].bsel} |
-                                {8{comp_addr_match[1]} & comp_q[1].bsel} |
-                                {8{comp_addr_match[2]} & comp_q[2].bsel} |
-                                {8{comp_addr_match[3]} & comp_q[3].bsel} |
-                                {8{comp_addr_match[4]} & comp_q[4].bsel} |
-                                {8{comp_addr_match[5]} & comp_q[5].bsel} |
-                                {8{comp_addr_match[6]} & comp_q[6].bsel} |
-                                {8{comp_addr_match[7]} & comp_q[7].bsel} ;
+    assign fwd_bsel_comp     =  {8{comp_addr_match[0]}} & comp_q[0].bsel |
+                                {8{comp_addr_match[1]}} & comp_q[1].bsel |
+                                {8{comp_addr_match[2]}} & comp_q[2].bsel |
+                                {8{comp_addr_match[3]}} & comp_q[3].bsel |
+                                {8{comp_addr_match[4]}} & comp_q[4].bsel |
+                                {8{comp_addr_match[5]}} & comp_q[5].bsel |
+                                {8{comp_addr_match[6]}} & comp_q[6].bsel |
+                                {8{comp_addr_match[7]}} & comp_q[7].bsel ;
 
-    assign fwd_bsel_comm     =  {8{comm_addr_match[0]} & comm_q[0].bsel} |
-                                {8{comm_addr_match[1]} & comm_q[1].bsel} |
-                                {8{comm_addr_match[2]} & comm_q[2].bsel} |
-                                {8{comm_addr_match[3]} & comm_q[3].bsel} |
-                                {8{comm_addr_match[4]} & comm_q[4].bsel} |
-                                {8{comm_addr_match[5]} & comm_q[5].bsel} |
-                                {8{comm_addr_match[6]} & comm_q[6].bsel} |
-                                {8{comm_addr_match[7]} & comm_q[7].bsel} ;
-
+    assign fwd_bsel_comm     =  {8{comm_addr_match[0]}} & comm_q[0].bsel |
+                                {8{comm_addr_match[1]}} & comm_q[1].bsel |
+                                {8{comm_addr_match[2]}} & comm_q[2].bsel |
+                                {8{comm_addr_match[3]}} & comm_q[3].bsel |
+                                {8{comm_addr_match[4]}} & comm_q[4].bsel |
+                                {8{comm_addr_match[5]}} & comm_q[5].bsel |
+                                {8{comm_addr_match[6]}} & comm_q[6].bsel |
+                                {8{comm_addr_match[7]}} & comm_q[7].bsel ;
     assign fwd_bsel_o      = fwd_bsel_comp | fwd_bsel_comm;
     assign fwd_hit_o       = |fwd_bsel_o;
     assign fwd_comp_o      = &fwd_bsel_o;
+
+
+
+    // dumping for debugging 
+    genvar n;
+    generate 
+        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
+           logic [ROB_BITS-1:0] comp_rob_id;
+           logic [XLEN-1:0]     comp_addr;       // full address (for matching)
+           logic [XLEN-1:0]     comp_data;       // aligned/shifted store data
+           logic [7:0]          comp_bsel;       // byte select - which bytes are valid
+           logic                comp_valid;
+           logic [ROB_BITS-1:0] comm_rob_id;
+           logic [XLEN-1:0]     comm_addr;       // full address (for matching)
+           logic [XLEN-1:0]     comm_data;       // aligned/shifted store data
+           logic [7:0]          comm_bsel;       // byte select - which bytes are valid
+           logic                comm_valid;
+           wire compq_match, commq_match;
+           
+           assign compq_match = comp_addr_match[n];
+           assign commq_match = comm_addr_match[n];
+           assign comp_addr    = comp_q[n].addr;
+           assign comp_data    = comp_q[n].data;
+           assign comp_bsel    = comp_q[n].bsel;
+           assign comp_rob_id  = comp_q[n].rob_id;
+           assign comp_valid   = comp_q[n].valid;
+
+           assign comm_addr    = comm_q[n].addr;
+           assign comm_data    = comm_q[n].data;
+           assign comm_bsel    = comm_q[n].bsel;
+           assign comm_rob_id  = comm_q[n].rob_id;
+           assign comm_valid   = comm_q[n].valid;
+        end
+    endgenerate
 
 endmodule
 
