@@ -31,9 +31,6 @@ module lsu_controller (
     input logic st_fwd_hit
 );
 
-    logic load_transaction_ready;
-    logic store_transaction_ready;
-
     logic transaction_in_progress;
     logic store_in_progress;
     logic load_in_progress;

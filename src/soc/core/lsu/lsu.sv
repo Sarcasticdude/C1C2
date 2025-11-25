@@ -192,6 +192,7 @@ module lsu #(
         .mem_read_i(mem_read_i),
         .mem_write_i(mem_write_i),
         .mem_ack_i(mem_ack_mem_i),
+        .mem_err_i(mem_err_mem_i),
         .ld_unqueue_o(ld_unqueue),
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),
