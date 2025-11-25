@@ -55,7 +55,8 @@ module lsu #(
     input logic                  rob_flush_i,
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
     // output to the pipeline controller to stall 
-    output logic                 lsu_stall_o
+    output logic                 lsu_stall_o,
+    output logic                 lsu_rob_stall_o
 );
 
     logic ld_has_entry;
@@ -177,7 +178,8 @@ module lsu #(
         .fwd_addr_i     (mem_addr_mem_i),
         .fwd_ld_bsel_i  (ld_bsel),
         .fwd_data_o     (st_fwd_data),
-        .fwd_bsel_o     (fwd_bsel)
+        .fwd_bsel_o     (fwd_bsel),
+        .st_rob_stall_o (lsu_rob_stall_o)
     );
 
 
@@ -227,7 +229,7 @@ module lsu #(
 
 
     // fwd
-    assign st_fwd_hit = &st_fwd_bsel_o;
+    assign st_fwd_hit = (&st_fwd_bsel_o) & ld_has_entry;
     assign lsu_rob_complete_o      =  (mem_ack_mem_i & mem_read_mem_o) | st_fwd_hit;
     assign lsu_rob_id_o            = (sel_ld_o | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;

@@ -541,15 +541,20 @@ module data_path #(
         .reset_n(reset_n),
         .rs1_id(rs1_id),
         .rs2_id(rs2_id),
-        .rd_id(rd_id),
-        .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
+        // .rd_id(rd_id),
+        // .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
+        // .reg_write_id(reg_write_id_),
+        // .rob_id_id(next_rob_id),
+        .rd_exe(rd_exe),
+        .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & exe_mem_reg_en), 
+        .reg_write_exe(reg_write_exe),
+        .rob_id_exe(rob_id_exe),
+
         .commit_reg(commit_reg),
         .commit_rd(commit_rd),
         .commit_rob_id  (commit_rob_id  ),
         .flush_rst(flush_rst),
         .flush_reg_id(flush_reg_id),
-        .reg_write_id(reg_write_id_),
-        .rob_id_id(next_rob_id),
         .rs1_rob_id(rs1_rob_id),
         .rs2_rob_id(rs2_rob_id),
         .rs1_valid(rst_rs1_valid),
@@ -1124,6 +1129,7 @@ module data_path #(
     logic lsu_rob_complete_mem;
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
     logic [63:0] lsu_rob_data_mem;
+    logic        lsu_rob_stall;
 
     lsu lsu_inst (
         .clk(clk),
@@ -1164,7 +1170,8 @@ module data_path #(
         .rd_mem_i(exe_mem_bus_o.rd),
         .rs1_id_i(rs1_id),
         .rs2_id_i(rs2_id),
-        .load_hazard_o(load_hazard)
+        .load_hazard_o(load_hazard),
+        .lsu_rob_stall_o(lsu_rob_stall)
     );
     // hardcoding the exceptions to zero as of now
     assign store_amo_addr_malign_mem = 'b0;
@@ -1433,7 +1440,8 @@ module data_path #(
         .lsu_complete   (lsu_rob_complete_mem),
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_rd_data    (lsu_rob_data_mem ),
-        
+        .lsu_rob_stall  (lsu_rob_stall),
+
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),
         .commit_rd      (commit_rd      ),

@@ -46,6 +46,7 @@ module rob #(
     input logic                      lsu_complete, 
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
+    input logic                      lsu_rob_stall,
     
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
@@ -119,6 +120,12 @@ module rob #(
   assign flush_reg_id    = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
   assign flush_rst       = pc_sel_mem | trap_ret_mem;
 
+
+  logic commit;
+  assign commit = num_entries > 0 
+                  && rob_entries[head].valid 
+                  && (rob_entries[head].complete | rob_entries[head].is_store)
+                  && ~lsu_rob_stall;
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
@@ -171,7 +178,7 @@ module rob #(
 
 
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin
+      if (commit) begin
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
       end else begin
@@ -183,7 +190,7 @@ module rob #(
     end
 
     // count logic 
-    if(num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin 
+    if(commit) begin 
       if(~valid_id | rob_full) begin
         num_entries <= num_entries - 1; // one out
       end      

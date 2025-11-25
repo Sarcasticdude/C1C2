@@ -71,7 +71,9 @@ module store_unit #(
     output logic                 fwd_comp_o,       // 1 => all required bytes available
     output logic                 fwd_hit_o,        // 1 => at least some bytes available
     output logic [7:0]           fwd_bsel_o,       // which bytes are being forwarded
-    output logic [XLEN-1:0]      fwd_data_o        // forwarded data (partial or complete)
+    output logic [XLEN-1:0]      fwd_data_o,        // forwarded data (partial or complete)
+
+    output logic                 st_rob_stall_o
 
 );
 
@@ -146,12 +148,13 @@ module store_unit #(
     logic do_commit_move;
     assign do_enq = st_valid_i && !comp_full && !(comp_empty & do_commit_move);
 
+
     // Move from completed_q head -> committed_q tail on commit
     // NOTE: We assume:
     //   commit_valid_i only when the ROB commits a store that
     //   corresponds to completed_q[comp_head_ptr].
     assign do_commit_move = commit_valid_i && (!comp_empty | st_valid_i) && !comm_full;
-
+    assign st_rob_stall_o = commit_valid_i && comm_full;
     // Issue (pop) from committed_q
     logic do_issue;
     assign do_issue = st_unqueue_i && !comm_empty;

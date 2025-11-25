@@ -6,11 +6,16 @@ module rst #(
     input logic reset_n,
     input logic [4:0] rs1_id,
     input logic [4:0] rs2_id,
-    input logic [4:0] rd_id, 
-    input logic valid_id,
 
-    input logic [$clog2(ROB_DEPTH)-1:0] rob_id_id,
-    input logic reg_write_id,
+    // input logic [4:0] rd_id, 
+    // input logic valid_id,
+    // input logic [$clog2(ROB_DEPTH)-1:0] rob_id_id,
+    // input logic reg_write_id,
+
+    input logic [4:0] rd_exe,
+    input logic valid_exe,
+    input logic [$clog2(ROB_DEPTH)-1:0] rob_id_exe,
+    input logic reg_write_exe,
 
     input logic commit_reg,
     input logic [4:0] commit_rd, 
@@ -34,6 +39,10 @@ module rst #(
 
     rst_entry_t rst_entries [31:1]; // 32 integer registers
     integer i;
+
+    logic insert_exe;
+
+    assign insert_exe = reg_write_exe && valid_exe && rd_exe;
     
     // RST logic 
     always_ff @(negedge reset_n or posedge clk) begin
@@ -44,30 +53,30 @@ module rst #(
             end
         end else begin
             // on new instruction
-            if (reg_write_id && valid_id && rd_id) begin
-                rst_entries[rd_id].valid <= 1'b0;
-                rst_entries[rd_id].rob_id <= rob_id_id;
+            if (insert_exe) begin
+                rst_entries[rd_exe].valid <= 1'b0;
+                rst_entries[rd_exe].rob_id <= rob_id_exe;
             end
 
             // on commit set valid bit
-            if (commit_reg && commit_rd && (rst_entries[commit_rd].rob_id == commit_rob_id) && ~(reg_write_id && valid_id && rd_id && (rd_id == commit_rd))) begin
+            if (commit_reg && commit_rd && (rst_entries[commit_rd].rob_id == commit_rob_id) && ~(insert_exe && (rd_exe == commit_rd))) begin
                 rst_entries[commit_rd].valid <= 1'b1;
             end
 
-            // on flush reset the RST entries
-            if (flush_rst && flush_reg_id) begin
-                rst_entries[flush_reg_id].valid <= 1'b1;
-            end
+            // on flush reset the RST entries (NOT NEEDED INCASE WE UPDATE RST IN EXE STAGE)
+            // if (flush_rst && flush_reg_id) begin
+            //     rst_entries[flush_reg_id].valid <= 1'b1;
+            // end
             
         end
     end
 
     // read logic
     always_comb begin
-        rs1_rob_id = rs1_id ? rst_entries[rs1_id].rob_id : 'b0;
-        rs1_valid  = rs1_id ? rst_entries[rs1_id].valid : 'b1;
-        rs2_rob_id = rs2_id ? rst_entries[rs2_id].rob_id : 'b0;
-        rs2_valid  = rs2_id ? rst_entries[rs2_id].valid : 'b1;
+        rs1_rob_id = rs1_id ? (insert_exe & (rs1_id == rd_exe) ? rob_id_exe : rst_entries[rs1_id].rob_id) : 'b0; 
+        rs1_valid  = rs1_id ? (insert_exe & (rs1_id == rd_exe) ? 1'b0 : rst_entries[rs1_id].valid) : 'b1;
+        rs2_rob_id = rs2_id ? (insert_exe & (rs2_id == rd_exe) ? rob_id_exe : rst_entries[rs2_id].rob_id) : 'b0;
+        rs2_valid  = rs2_id ? (insert_exe & (rs2_id == rd_exe) ? 1'b0 : rst_entries[rs2_id].valid) : 'b1;
     end
 
 
