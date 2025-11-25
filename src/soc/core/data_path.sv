@@ -313,7 +313,7 @@ module data_path import cvw::*; #(
     // assign satp_mode = SATP_REGW[63 : 60];
 
     //==============================================
-    //              MMU
+    //              IMMU
     //==============================================
 
 
@@ -341,7 +341,27 @@ module data_path import cvw::*; #(
     // assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
 
 
+    //DMMU dummy instance
 
+    logic [63 : 0] mem_addr_mem_virt;
+        mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
+    dmmu(.clk, .reset(~reset_n), .SATP_REGW('0), .STATUS_MXR('0), .STATUS_SUM('0), .STATUS_MPRV('0), .STATUS_MPP('0), .ENVCFG_PBMTE('0), .ENVCFG_ADUE('0),
+      .PrivilegeModeW(1'b11), .DisableTranslation(1'b0), 
+      .VAdr({2'b0, mem_addr_mem_virt}), 
+      .Size(2'b10),
+      .PTE('0), 
+      .PageTypeWriteVal('0), 
+      .TLBWrite('0), 
+      .TLBFlush('0),
+      .PhysicalAddress(mem_addr_mem), 
+      .TLBMiss(), 
+      .Cacheable(), .Idempotent(), .SelTIM(),
+      .InstrAccessFaultF(), .LoadAccessFaultM(), .StoreAmoAccessFaultM(), 
+      .InstrPageFaultF(), .LoadPageFaultM(), .StoreAmoPageFaultM(),
+      .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
+      .UpdateDA(), .CMOpM(),
+      .AtomicAccessM(), .ExecuteAccessF(1'b0), .WriteAccessM(), .ReadAccessM(PreLSURWM[1]),
+      .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
 
 
 
@@ -880,6 +900,45 @@ module data_path import cvw::*; #(
         .pc_o(div_pc)
     );   
 
+    //////////////////////////////////////////////////////////////////
+    //                          HPTW                                //
+    //////////////////////////////////////////////////////////////////
+//     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM, .AtomicM, .ITLBMissOrUpdateAF, .ITLBWriteF,
+//       .DTLBMissOrUpdateDAM, .DTLBWriteM,
+//       .FlushW, .DCacheBusStallM, .SATP_REGW, .PCSpillF,
+//       .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_ADUE, .PrivilegeModeW,
+//       .ReadDataM(ReadDataM[P.XLEN-1:0]), // ReadDataM is LLEN, but HPTW only needs XLEN
+//       .WriteDataM(WriteDataZM), .Funct3M, .LSUFunct3M, .Funct7M, .LSUFunct7M,
+//       .IEUAdrExtM, .PTE, .IHWriteDataM, .PageType, .PreLSURWM, .LSUAtomicM,
+//       .IHAdrM, .CMOpM, .LSUCMOpM, .HPTWStall, .SelHPTW,
+//       .HPTWFlushW, .LSULoadAccessFaultM, .LSUStoreAmoAccessFaultM,
+//       .LoadAccessFaultM, .StoreAmoAccessFaultM, .HPTWInstrAccessFaultF,
+//       .LoadPageFaultM, .StoreAmoPageFaultM, .LSULoadPageFaultM, .LSUStoreAmoPageFaultM, .HPTWInstrPageFaultF
+// );
+
+    //////////////////////////////////////////////////////////////////
+    //                          DMMU                                //
+    //////////////////////////////////////////////////////////////////
+
+
+    // mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
+    // dmmu(.clk, .reset(~reset_n), .SATP_REGW, .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE, .ENVCFG_ADUE,
+    //   .PrivilegeModeW, .DisableTranslation, .VAdr(IHAdrM), .Size(LSUFunct3M[1:0]),
+    //   .PTE, .PageTypeWriteVal(PageType), .TLBWrite(DTLBWriteM), .TLBFlush(sfencevmaM),
+    //   .PhysicalAddress(PAdrM), .TLBMiss(DTLBMissM), .Cacheable(CacheableM), .Idempotent(), .SelTIM(SelDTIM),
+    //   .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM),
+    //   .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM),
+    //   .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
+    //   .LoadMisalignedFaultM, .StoreAmoMisalignedFaultM,
+    //   .UpdateDA(DataUpdateDAM), .CMOpM(LSUCMOpM),
+    //   .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0),
+    //   .WriteAccessM, .ReadAccessM(PreLSURWM[1]),
+    //   .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW);
+
+
+
+
+
     // ============================================
     //           EXE-MEM Pipeline Register
     // ============================================
@@ -1050,7 +1109,7 @@ module data_path import cvw::*; #(
         
         .mem_read(mem_to_reg_mem),
         .mem_write(mem_write_mem),
-        .mem_addr(mem_addr_mem),
+        .mem_addr(mem_addr_mem_virt),
         .mem_wdata(mem_wdata_mem),
         .mem_rdata(mem_rdata_mem),
         .mem_ack(mem_ack_mem),

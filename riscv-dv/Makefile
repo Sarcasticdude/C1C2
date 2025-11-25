@@ -103,7 +103,7 @@ else ifeq ($(POST_ROUTE),1)
 	cd $(SIM_DIR) && \
 	  vcs -full64 \
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
-	      -f filelist-synth.f -o simv
+	      -f filelist-synth.f -o simv -l compile.log
 else
 
 	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv
