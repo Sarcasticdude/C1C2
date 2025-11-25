@@ -233,9 +233,11 @@ module store_unit #(
 
             // 10: only move head (pop) on commit
             2'b10: begin
-                comp_head_ptr               <= comp_head_ptr + 1'b1;
-                comp_count                  <= comp_count - 1'b1;
-                comp_q[comp_head_ptr].valid <= 1'b0;
+                if(!comp_empty) begin
+                    comp_head_ptr               <= comp_head_ptr + 1'b1;
+                    comp_count                  <= comp_count - 1'b1;
+                    comp_q[comp_head_ptr].valid <= 1'b0;
+                end
             end
 
             // 11: enqueue + pop in same cycle  -> depth unchanged
