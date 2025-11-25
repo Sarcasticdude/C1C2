@@ -61,39 +61,14 @@ n_bit_reg #(
 assign dat_o = data_o_reg;
 
 
-`ifdef VCS_SIM
-    logic [63:0] dmem_0 ;
-    logic [63:0] dmem_1 ;
-    logic [63:0] dmem_2 ;
-    logic [63:0] dmem_3 ;
-    logic [63:0] dmem_4 ;
-    logic [63:0] dmem_5 ;
-    logic [63:0] dmem_6 ;
-    logic [63:0] dmem_7 ;
-    logic [63:0] dmem_8 ;
-    logic [63:0] dmem_9 ;
-    logic [63:0] dmem_10;
-    logic [63:0] dmem_11;
-    logic [63:0] dmem_12;
-    logic [63:0] dmem_13;
-    logic [63:0] dmem_14;
+// dump
+genvar i;
 
-    assign dmem_0  = dmem[0 ];
-    assign dmem_1  = dmem[1 ];
-    assign dmem_2  = dmem[2 ];
-    assign dmem_3  = dmem[3 ];
-    assign dmem_4  = dmem[4 ];
-    assign dmem_5  = dmem[5 ];
-    assign dmem_6  = dmem[6 ];
-    assign dmem_7  = dmem[7 ];
-    assign dmem_8  = dmem[8 ];
-    assign dmem_9  = dmem[9 ];
-    assign dmem_10 = dmem[10];
-    assign dmem_11 = dmem[11];
-    assign dmem_12 = dmem[12];
-    assign dmem_13 = dmem[13];
-    assign dmem_14 = dmem[14];
-
-`endif
+generate
+    for (i = 0; i < DEPTH; i = i + 1) begin : DUMP_LOOP
+        logic [63:0] dmem_data;
+        assign dmem_data = dmem[i];
+    end
+endgenerate
 
 endmodule

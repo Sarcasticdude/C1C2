@@ -90,6 +90,8 @@ module store_unit #(
     // completed_q : MEM-done, waiting for ROB commit
     // =================================================
     st_entry_t                   comp_q   [DEPTH];
+    st_entry_t                   comm_q_in;
+
 
     logic [$clog2(DEPTH)-1:0]    comp_head_ptr;
     logic [$clog2(DEPTH)-1:0]    comp_tail_ptr;
@@ -141,20 +143,25 @@ module store_unit #(
     // -----------------------------
     // Enqueue to completed_q
     logic do_enq;
-    assign do_enq = st_valid_i && !comp_full;
+    logic do_commit_move;
+    assign do_enq = st_valid_i && !comp_full && !(comp_empty & do_commit_move);
 
     // Move from completed_q head -> committed_q tail on commit
     // NOTE: We assume:
     //   commit_valid_i only when the ROB commits a store that
     //   corresponds to completed_q[comp_head_ptr].
-    logic do_commit_move;
-    assign do_commit_move = commit_valid_i && !comp_empty && !comm_full && (
-        commit_rob_id_i == comp_q[comp_head_ptr].rob_id
-    );
+    assign do_commit_move = commit_valid_i && (!comp_empty | st_valid_i) && !comm_full;
 
     // Issue (pop) from committed_q
     logic do_issue;
     assign do_issue = st_unqueue_i && !comm_empty;
+
+
+    assign comm_q_in.rob_id = comp_empty ? st_rob_id_i : comp_q[comp_head_ptr].rob_id;
+    assign comm_q_in.addr   = comp_empty ? st_addr_i   : comp_q[comp_head_ptr].addr  ;
+    assign comm_q_in.data   = comp_empty ? st_data_i   : comp_q[comp_head_ptr].data  ;
+    assign comm_q_in.bsel   = comp_empty ? st_bsel_i   : comp_q[comp_head_ptr].bsel  ;
+    assign comm_q_in.valid  = 1'b1;
 
     // -----------------------------
     // Sequential logic
@@ -201,49 +208,97 @@ module store_unit #(
         //     // comm_tail_ptr <= '0;
         //     // comm_count    <= '0;
         end else begin
+
             // =========================================
-            // 1) Enqueue into completed_q
+            // 1) completed_q: enqueue + pop-on-commit
+            //    controlled by (do_commit_move, do_enq)
             // =========================================
-            if (do_enq) begin
+            unique case ({do_commit_move, do_enq})
+
+            // 00: nothing
+            2'b00: ;
+
+            // 01: only enqueue into completed_q
+            2'b01: begin
                 comp_q[comp_tail_ptr] <= '{
-                    rob_id: st_rob_id_i,
-                    addr  : st_addr_i,
-                    data  : st_data_i,
-                    bsel  : st_bsel_i,
-                    valid : 1'b1
+                rob_id: st_rob_id_i,
+                addr  : st_addr_i,
+                data  : st_data_i,
+                bsel  : st_bsel_i,
+                valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
                 comp_count    <= comp_count + 1'b1;
             end
 
+            // 10: only move head (pop) on commit
+            2'b10: begin
+                comp_head_ptr               <= comp_head_ptr + 1'b1;
+                comp_count                  <= comp_count - 1'b1;
+                comp_q[comp_head_ptr].valid <= 1'b0;
+            end
+
+            // 11: enqueue + pop in same cycle  -> depth unchanged
+            2'b11: begin
+                // enqueue new completed entry
+                comp_q[comp_tail_ptr] <= '{
+                rob_id: st_rob_id_i,
+                addr  : st_addr_i,
+                data  : st_data_i,
+                bsel  : st_bsel_i,
+                valid : 1'b1
+                };
+                comp_tail_ptr <= comp_tail_ptr + 1'b1;
+
+                // pop old head
+                comp_head_ptr               <= comp_head_ptr + 1'b1;
+                comp_q[comp_head_ptr].valid <= 1'b0;
+                // comp_count unchanged
+            end
+
+            endcase
+
+
             // =========================================
-            // 2) Move completed_q head -> committed_q tail on commit
+            // 2) committed_q: push-on-commit + issue
+            //    controlled by (do_commit_move, do_issue)
             // =========================================
-            if (do_commit_move) begin
-                // (Optional) assertion: ROB id matches head
+            unique case ({do_commit_move, do_issue})
+
+            // 00: nothing
+            2'b00: ;
+
+            // 01: only issue from committed_q
+            2'b01: begin
+                comm_head_ptr               <= comm_head_ptr + 1'b1;
+                comm_q[comm_head_ptr].valid <= 1'b0;
+                comm_count                  <= comm_count - 1'b1;
+            end
+
+            // 10: only push new committed entry
+            2'b10: begin
+                // Optional: assert ROB id matches completed_q head
                 // assert(commit_rob_id_i == comp_q[comp_head_ptr].rob_id);
 
-                // Copy from completed_q head to committed_q tail
-                comm_q[comm_tail_ptr] <= comp_q[comp_head_ptr];
+                comm_q[comm_tail_ptr] <= comm_q_in;
                 comm_tail_ptr         <= comm_tail_ptr + 1'b1;
                 comm_count            <= comm_count + 1'b1;
-
-                // Pop completed_q head
-                comp_head_ptr         <= comp_head_ptr + 1'b1;
-                comp_count            <= comp_count - 1'b1;
-                comp_q[comp_head_ptr].valid <= 1'b0;
-
             end
 
-            // =========================================
-            // 3) Issue from committed_q head
-            // =========================================
-            if (do_issue) begin
-                // We consider the committed_q head issued to memory
-                comm_head_ptr <= comm_head_ptr + 1'b1;
-                comm_count    <= comm_count - 1'b1;
+            // 11: commit + issue same cycle -> depth unchanged
+            2'b11: begin
+                // push new committed entry at tail
+                comm_q[comm_tail_ptr] <= comm_q_in;
+                comm_tail_ptr         <= comm_tail_ptr + 1'b1;
+
+                // issue from head
+                comm_head_ptr               <= comm_head_ptr + 1'b1;
                 comm_q[comm_head_ptr].valid <= 1'b0;
+
+                // comm_count unchanged
             end
+
+            endcase
         end
     end
 
@@ -275,23 +330,23 @@ module store_unit #(
     generate
         for (k = 0; k < 8; k = k + 1) begin : GEN_FWD_BSEL
             // completed_q byte select for forwarding
-            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[comp_tail_ptr-1] & comp_q[comp_tail_ptr-1].bsel[k] ? comp_q[comp_tail_ptr+1].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-2] & comp_q[comp_tail_ptr-2].bsel[k] ? comp_q[comp_tail_ptr+2].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-3] & comp_q[comp_tail_ptr-3].bsel[k] ? comp_q[comp_tail_ptr+3].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-4] & comp_q[comp_tail_ptr-4].bsel[k] ? comp_q[comp_tail_ptr+4].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-5] & comp_q[comp_tail_ptr-5].bsel[k] ? comp_q[comp_tail_ptr+5].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-6] & comp_q[comp_tail_ptr-6].bsel[k] ? comp_q[comp_tail_ptr+6].data[k*8+7: k*8] :
-                                                 comp_addr_match[comp_tail_ptr-7] & comp_q[comp_tail_ptr-7].bsel[k] ? comp_q[comp_tail_ptr+7].data[k*8+7: k*8] : 
-                                                                                                        comp_q[comp_tail_ptr-8].data[k*8+7: k*8] ;
+            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[(comp_tail_ptr-1) % DEPTH] & comp_q[(comp_tail_ptr-1) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-1) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-2) % DEPTH] & comp_q[(comp_tail_ptr-2) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-2) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-3) % DEPTH] & comp_q[(comp_tail_ptr-3) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-3) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-4) % DEPTH] & comp_q[(comp_tail_ptr-4) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-4) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-5) % DEPTH] & comp_q[(comp_tail_ptr-5) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-5) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-6) % DEPTH] & comp_q[(comp_tail_ptr-6) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-6) % DEPTH].data[k*8+7: k*8] :
+                                                 comp_addr_match[(comp_tail_ptr-7) % DEPTH] & comp_q[(comp_tail_ptr-7) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-7) % DEPTH].data[k*8+7: k*8] : 
+                                                                                                                      comp_q[(comp_tail_ptr)].data[k*8+7: k*8] ;
             // committed_q byte select for forwarding
-            assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[comm_tail_ptr-1] & comm_q[comm_tail_ptr-1].bsel[k] ? comm_q[comm_tail_ptr+1].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-2] & comm_q[comm_tail_ptr-2].bsel[k] ? comm_q[comm_tail_ptr+2].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-3] & comm_q[comm_tail_ptr-3].bsel[k] ? comm_q[comm_tail_ptr+3].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-4] & comm_q[comm_tail_ptr-4].bsel[k] ? comm_q[comm_tail_ptr+4].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-5] & comm_q[comm_tail_ptr-5].bsel[k] ? comm_q[comm_tail_ptr+5].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-6] & comm_q[comm_tail_ptr-6].bsel[k] ? comm_q[comm_tail_ptr+6].data[k*8+7: k*8] :
-                                                 comm_addr_match[comm_tail_ptr-7] & comm_q[comm_tail_ptr-7].bsel[k] ? comm_q[comm_tail_ptr+7].data[k*8+7: k*8] :
-                                                                                                        comm_q[comm_tail_ptr-8].data[k*8+7: k*8] ;
+            assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[(comm_tail_ptr-1) % DEPTH] & comm_q[(comm_tail_ptr-1) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-1) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-2) % DEPTH] & comm_q[(comm_tail_ptr-2) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-2) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-3) % DEPTH] & comm_q[(comm_tail_ptr-3) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-3) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-4) % DEPTH] & comm_q[(comm_tail_ptr-4) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-4) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-5) % DEPTH] & comm_q[(comm_tail_ptr-5) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-5) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-6) % DEPTH] & comm_q[(comm_tail_ptr-6) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-6) % DEPTH].data[k*8+7: k*8] :
+                                                 comm_addr_match[(comm_tail_ptr-7) % DEPTH] & comm_q[(comm_tail_ptr-7) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-7) % DEPTH].data[k*8+7: k*8] :
+                                                                                                                      comm_q[comm_tail_ptr].data[k*8+7: k*8] ;
         end
     endgenerate
 

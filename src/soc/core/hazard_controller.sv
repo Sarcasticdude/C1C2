@@ -28,12 +28,13 @@ module hazard_controller (
     output wire flush_div,
     output wire div_conflict,
 
-    input wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd
+    input wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
+    output wire load_hazard
 );
 
     assign branch_hazard        = pc_sel_mem;
-    // assign load_hazard          =   (mem_read_exe  &  (rd_exe !=0)) 
-    //                             &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id) & exe_use_rs2_id));
+    assign load_hazard          =   (mem_read_exe  &  (rd_exe !=0)) 
+                                &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id) & exe_use_rs2_id));
     
     assign atomic_unit_hazard   =   (is_atomic_mem  &  ~atomic_unit_stall & (rd_mem !=0)) 
                                 &   ((rd_mem == rs2_exe) | (rd_mem == rs1_exe));

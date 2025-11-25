@@ -60,7 +60,7 @@ module wishbone_controller (  // combinational controller, not state based
 
 
 
-    assign wb_sel_o = core_halted ? dbg_am_do_i : proc_wdata;
+    assign wb_sel_o = core_halted ? dbg_am_do_i : proc_wsel;
     assign proc_rdata = wb_dat_i;
 
     // ============================================
@@ -93,6 +93,7 @@ module wishbone_controller (  // combinational controller, not state based
     assign wb_we_o  = core_halted ? dbg_wb_we_o  : core_wb_we_o ; 
     assign wb_cyc_o = core_halted ? dbg_wb_cyc_o : core_wb_cyc_o; 
     assign wb_stb_o = core_halted ? dbg_wb_stb_o : core_wb_stb_o; 
+    assign wb_dat_o = core_halted ? dbg_am_do_i  : proc_wdata;
 
     assign core_wb_ack_i = core_halted ? 1'b0 : wb_ack_i;
 

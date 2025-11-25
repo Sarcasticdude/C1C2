@@ -31,8 +31,8 @@ module lsu #(
 
     // hazard detection interface 
     input  logic [4:0]            rd_mem_i, 
-    input  logic [4:0]            rs1_exe_i,
-    input  logic [4:0]            rs2_exe_i,
+    input  logic [4:0]            rs1_id_i,
+    input  logic [4:0]            rs2_id_i,
     output logic                  load_hazard_o,
 
 
@@ -125,13 +125,13 @@ module lsu #(
         .st_fwd_bsel_i(fwd_bsel),
         .st_fwd_data_i(st_fwd_data),
         .ld_has_entry_o(ld_has_entry), 
-        .ld_unqueue_i(ld_unqueue), // unqueue on load ack or store forward hit
+        .ld_unqueue_i(ld_unqueue | st_fwd_hit), // unqueue on load ack or store forward hit
         .ld_rob_id_o(ld_rob_id_o),
         .ld_addr_o(ld_addr_o),
         .ld_funct3_o(ld_funct3_o),
         .ld_rd_i(rd_mem_i),
-        .ld_rs1_i(rs1_exe_i),
-        .ld_rs2_i(rs2_exe_i),
+        .ld_rs1_i(rs1_id_i),
+        .ld_rs2_i(rs2_id_i),
         .load_hazard_o(load_hazard_o),
         .empty_o(),
         .full_o(),
@@ -183,6 +183,8 @@ module lsu #(
 
     // Instantiate LSU controller
     lsu_controller lsu_controller_inst (
+        .clk(clk),
+        .reset_n(reset_n),
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),
@@ -225,7 +227,7 @@ module lsu #(
 
     // fwd
     assign st_fwd_hit = &st_fwd_bsel_o;
-    assign lsu_rob_complete_o      =  mem_ack_mem_i | st_fwd_hit;
+    assign lsu_rob_complete_o      =  (mem_ack_mem_i & mem_read_mem_o) | st_fwd_hit;
     assign lsu_rob_id_o            = (sel_ld_o | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;

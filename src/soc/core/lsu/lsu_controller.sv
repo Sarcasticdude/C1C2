@@ -1,4 +1,7 @@
 module lsu_controller (
+
+    input logic clk, 
+    input logic reset_n,
     
     // from load unit
     input logic ld_has_entry_i, 
@@ -28,35 +31,61 @@ module lsu_controller (
     input logic st_fwd_hit
 );
 
-    // Simple priority: loads over stores
+    logic load_transaction_ready;
+    logic store_transaction_ready;
+
+    logic transaction_in_progress;
+    logic store_in_progress;
+    logic load_in_progress;
+
+    // Mux select logic
     always_comb begin
-        // if (ld_has_entry_i) begin
-        ld_unqueue_o = 1'b0;
-        st_unqueue_o = 1'b0;
-        if (ld_has_entry_i & ~st_fwd_hit) begin
-            sel_ld_trans_o = 1'b1;
-            sel_st_trans_o = 1'b0;
-            if(mem_ack_i | st_fwd_hit) begin
-                ld_unqueue_o = 1'b1;
-                st_unqueue_o = 1'b0;
-            end
-        end else if (st_has_entry_i & ~st_fwd_hit) begin
-            sel_ld_trans_o = 1'b0;
-            sel_st_trans_o = 1'b1;
-            if(mem_ack_i) begin
-                ld_unqueue_o = 1'b0;
-                st_unqueue_o = 1'b1;
-            end
+        sel_ld_trans_o = (ld_has_entry_i & ~st_fwd_hit) & !store_in_progress;
+        sel_st_trans_o = (st_has_entry_i & ~st_fwd_hit) & !load_in_progress;
+    end
+
+    // FSM to track load/store transaction in progress
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            store_in_progress       <= 1'b0;
+            load_in_progress        <= 1'b0;
         end else begin
-            sel_ld_trans_o = 1'b0;
-            sel_st_trans_o = 1'b0;
-            ld_unqueue_o   = 1'b0;
-            st_unqueue_o   = 1'b0;
+            if(~transaction_in_progress) begin 
+                if(sel_ld_trans_o)
+                    load_in_progress        <= 1'b1;
+                else if (sel_st_trans_o)    
+                    store_in_progress       <= 1'b1;
+            end else if(mem_ack_i || mem_err_i) begin
+                store_in_progress       <= 1'b0;
+                load_in_progress        <= 1'b0;
+            end
+        end
+    end
+
+    assign transaction_in_progress = load_in_progress | store_in_progress;
+
+    // Logic to unqueue load/store operations
+    always_comb begin
+        if(load_in_progress) begin
+            ld_unqueue_o    = mem_ack_i | mem_err_i;
+            st_unqueue_o    = 1'b0;
+        end else if (store_in_progress) begin
+            ld_unqueue_o    = 1'b0;
+            st_unqueue_o    = mem_ack_i | mem_err_i;
+        end else begin
+            ld_unqueue_o    = 1'b0;
+            st_unqueue_o    = 1'b0;
         end
     end
 
     // Stall LSU if there is a valid memory operation but neither load nor store unit is ready
     assign lsu_stall_o = (mem_read_i  && !ld_ready_i) ||
                          (mem_write_i && !st_ready_i);
+
+
+
+
+
+
 
 endmodule 

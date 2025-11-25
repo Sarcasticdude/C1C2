@@ -72,6 +72,9 @@ module load_unit #(
     logic [$clog2(DEPTH)-1:0] head_ptr;
     logic [$clog2(DEPTH)-1:0] tail_ptr;
     logic [$clog2(DEPTH):0]   count;  // can count up to DEPTH
+    
+
+    logic [4:0]          ld_rd_o;
 
     // -----------------------------
     // Status
@@ -91,6 +94,7 @@ module load_unit #(
         ld_funct3_o  = ld_q[head_ptr].funct3;
         ld_bsel_o    = ld_q[head_ptr].bsel;
         fwd_data_o   = ld_q[head_ptr].data;
+        ld_rd_o      = ld_q[head_ptr].rd;
     end
 
     // -----------------------------
@@ -203,7 +207,9 @@ module load_unit #(
                            ld_q[6].rd == ld_rs1_i && !rs1_exe_zero & ld_q[6].valid ||
                            ld_q[6].rd == ld_rs2_i && !rs2_exe_zero & ld_q[6].valid ||
                            ld_q[7].rd == ld_rs1_i && !rs1_exe_zero & ld_q[7].valid ||
-                           ld_q[7].rd == ld_rs2_i && !rs2_exe_zero & ld_q[7].valid ;
+                           ld_q[7].rd == ld_rs2_i && !rs2_exe_zero & ld_q[7].valid || 
+                           ld_rd_i == ld_rs1_i && !rs1_exe_zero & do_enq ||
+                           ld_rd_i == ld_rs2_i && !rs2_exe_zero & do_enq ;
 
 
                         

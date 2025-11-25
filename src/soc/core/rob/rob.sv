@@ -171,19 +171,19 @@ module rob #(
 
 
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
       end else begin
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
-          head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full 
+          head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full  (it should directly move to the next valid instruction)
         end
       end
 
     end
 
     // count logic 
-    if(num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin 
+    if(num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin 
       if(~valid_id | rob_full) begin
         num_entries <= num_entries - 1; // one out
       end      
@@ -216,7 +216,7 @@ module rob #(
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin
 
         // Commit to register file
         commit_reg            = rob_entries[head].reg_write;
@@ -238,6 +238,7 @@ module rob #(
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
+        commit_store          = rob_entries[head].is_store;
 
       end else begin
         commit_reg            = 'b0;
@@ -258,9 +259,9 @@ module rob #(
         commit_exception      = 1'b0;
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
+        commit_store          = 1'b0;
       end
 
-      commit_store          = rob_entries[head].is_store;
   end
   
   // logic to dump the ROb enteries for waveform 

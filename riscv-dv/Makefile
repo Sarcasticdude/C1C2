@@ -179,6 +179,19 @@ compare: format_csvs
 	  done \
 	done
 
+
+only_compare: 
+	@echo "\n🔍 Comparing traces…"
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    $(COMPARE) \
+	      --csv_file_1 $(OUT_DIR)/$$test/spike_trace_$$i.csv \
+	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_$$i.csv \
+	      --csv_name_1 spike --csv_name_2 core \
+	      > $(OUT_DIR)/$$test/diff_$$i.log \
+	    || echo "❌ Compare $$i failed"; \
+	  done \
+	done
 #-------------------------------------------------------------------
 # 6) Summarize
 #-------------------------------------------------------------------

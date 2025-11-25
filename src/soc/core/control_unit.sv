@@ -149,7 +149,8 @@ module control_unit(
     assign mem_read_exe = mem_to_reg_exe;
     
     hazard_controller hazard_handler_inst (
-        .*
+        .*,
+        .load_hazard(load_hazard_id)
     );
 
     pipeline_controller pipeline_controller_inst(

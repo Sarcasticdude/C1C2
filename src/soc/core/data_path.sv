@@ -1162,8 +1162,8 @@ module data_path #(
 
         // hazard detection interface 
         .rd_mem_i(exe_mem_bus_o.rd),
-        .rs1_exe_i(rs1_exe),
-        .rs2_exe_i(rs2_exe),
+        .rs1_id_i(rs1_id),
+        .rs2_id_i(rs2_id),
         .load_hazard_o(load_hazard)
     );
     // hardcoding the exceptions to zero as of now
@@ -1337,7 +1337,7 @@ module data_path #(
     ) mem_wb_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear(mem_wb_reg_clr | mem_to_reg_req_mem | mem_write_req_mem | is_atomic_mem),
+        .clear(mem_wb_reg_clr | mem_to_reg_req_mem | is_atomic_mem),
         .wen(mem_wb_reg_en),
         .data_i(mem_wb_bus_i),
         .data_o(mem_wb_bus_o)
