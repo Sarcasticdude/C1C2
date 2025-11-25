@@ -337,7 +337,7 @@ module store_unit #(
                                                  comp_addr_match[(comp_tail_ptr-5) % DEPTH] & comp_q[(comp_tail_ptr-5) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-5) % DEPTH].data[k*8+7: k*8] :
                                                  comp_addr_match[(comp_tail_ptr-6) % DEPTH] & comp_q[(comp_tail_ptr-6) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-6) % DEPTH].data[k*8+7: k*8] :
                                                  comp_addr_match[(comp_tail_ptr-7) % DEPTH] & comp_q[(comp_tail_ptr-7) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-7) % DEPTH].data[k*8+7: k*8] : 
-                                                                                                                      comp_q[(comp_tail_ptr)].data[k*8+7: k*8] ;
+                                                                                                                                          comp_q[(comp_tail_ptr)].data[k*8+7: k*8] ;
             // committed_q byte select for forwarding
             assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[(comm_tail_ptr-1) % DEPTH] & comm_q[(comm_tail_ptr-1) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-1) % DEPTH].data[k*8+7: k*8] :
                                                  comm_addr_match[(comm_tail_ptr-2) % DEPTH] & comm_q[(comm_tail_ptr-2) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-2) % DEPTH].data[k*8+7: k*8] :
@@ -379,7 +379,7 @@ module store_unit #(
                                 {8{comm_addr_match[5]}} & comm_q[5].bsel |
                                 {8{comm_addr_match[6]}} & comm_q[6].bsel |
                                 {8{comm_addr_match[7]}} & comm_q[7].bsel ;
-    assign fwd_bsel_o      = fwd_bsel_comp | fwd_bsel_comm;
+    assign fwd_bsel_o      = (fwd_bsel_comp | fwd_bsel_comm);
     assign fwd_hit_o       = |fwd_bsel_o;
     assign fwd_comp_o      = &fwd_bsel_o;
 
