@@ -479,59 +479,62 @@ end
             end
         end
         else if (csr_en && priv_lvl == PRIV_M) begin
+            // CSRRW (01): Keep locked bits from old, write unlocked bits from new
+            // CSRRS (10): Unchanged
+            // CSRRC (11): Unchanged
             case (csr_addr)
                 ADDR_PMPCFG0: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[0] <= csr_wdata & pmpcfg_wr_mask[0];
+                        2'b01: pmpcfg_reg[0] <= (pmpcfg_reg[0] & ~pmpcfg_wr_mask[0]) | (csr_wdata & pmpcfg_wr_mask[0]);
                         2'b10: pmpcfg_reg[0] <= pmpcfg_reg[0] | (csr_wdata & pmpcfg_wr_mask[0]);
                         2'b11: pmpcfg_reg[0] <= pmpcfg_reg[0] & ~(csr_wdata & pmpcfg_wr_mask[0]);
                     endcase
                 end
                 ADDR_PMPCFG2: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[1] <= csr_wdata & pmpcfg_wr_mask[1];
+                        2'b01: pmpcfg_reg[1] <= (pmpcfg_reg[1] & ~pmpcfg_wr_mask[1]) | (csr_wdata & pmpcfg_wr_mask[1]);
                         2'b10: pmpcfg_reg[1] <= pmpcfg_reg[1] | (csr_wdata & pmpcfg_wr_mask[1]);
                         2'b11: pmpcfg_reg[1] <= pmpcfg_reg[1] & ~(csr_wdata & pmpcfg_wr_mask[1]);
                     endcase
                 end
                 ADDR_PMPCFG4: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[2] <= csr_wdata & pmpcfg_wr_mask[2];
+                        2'b01: pmpcfg_reg[2] <= (pmpcfg_reg[2] & ~pmpcfg_wr_mask[2]) | (csr_wdata & pmpcfg_wr_mask[2]);
                         2'b10: pmpcfg_reg[2] <= pmpcfg_reg[2] | (csr_wdata & pmpcfg_wr_mask[2]);
                         2'b11: pmpcfg_reg[2] <= pmpcfg_reg[2] & ~(csr_wdata & pmpcfg_wr_mask[2]);
                     endcase
                 end
                 ADDR_PMPCFG6: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[3] <= csr_wdata & pmpcfg_wr_mask[3];
+                        2'b01: pmpcfg_reg[3] <= (pmpcfg_reg[3] & ~pmpcfg_wr_mask[3]) | (csr_wdata & pmpcfg_wr_mask[3]);
                         2'b10: pmpcfg_reg[3] <= pmpcfg_reg[3] | (csr_wdata & pmpcfg_wr_mask[3]);
                         2'b11: pmpcfg_reg[3] <= pmpcfg_reg[3] & ~(csr_wdata & pmpcfg_wr_mask[3]);
                     endcase
                 end
                 ADDR_PMPCFG8: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[4] <= csr_wdata & pmpcfg_wr_mask[4];
+                        2'b01: pmpcfg_reg[4] <= (pmpcfg_reg[4] & ~pmpcfg_wr_mask[4]) | (csr_wdata & pmpcfg_wr_mask[4]);
                         2'b10: pmpcfg_reg[4] <= pmpcfg_reg[4] | (csr_wdata & pmpcfg_wr_mask[4]);
                         2'b11: pmpcfg_reg[4] <= pmpcfg_reg[4] & ~(csr_wdata & pmpcfg_wr_mask[4]);
                     endcase
                 end
                 ADDR_PMPCFG10: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[5] <= csr_wdata & pmpcfg_wr_mask[5];
+                        2'b01: pmpcfg_reg[5] <= (pmpcfg_reg[5] & ~pmpcfg_wr_mask[5]) | (csr_wdata & pmpcfg_wr_mask[5]);
                         2'b10: pmpcfg_reg[5] <= pmpcfg_reg[5] | (csr_wdata & pmpcfg_wr_mask[5]);
                         2'b11: pmpcfg_reg[5] <= pmpcfg_reg[5] & ~(csr_wdata & pmpcfg_wr_mask[5]);
                     endcase
                 end
                 ADDR_PMPCFG12: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[6] <= csr_wdata & pmpcfg_wr_mask[6];
+                        2'b01: pmpcfg_reg[6] <= (pmpcfg_reg[6] & ~pmpcfg_wr_mask[6]) | (csr_wdata & pmpcfg_wr_mask[6]);
                         2'b10: pmpcfg_reg[6] <= pmpcfg_reg[6] | (csr_wdata & pmpcfg_wr_mask[6]);
                         2'b11: pmpcfg_reg[6] <= pmpcfg_reg[6] & ~(csr_wdata & pmpcfg_wr_mask[6]);
                     endcase
                 end
                 ADDR_PMPCFG14: begin
                     case (csr_cmd)
-                        2'b01: pmpcfg_reg[7] <= csr_wdata & pmpcfg_wr_mask[7];
+                        2'b01: pmpcfg_reg[7] <= (pmpcfg_reg[7] & ~pmpcfg_wr_mask[7]) | (csr_wdata & pmpcfg_wr_mask[7]);
                         2'b10: pmpcfg_reg[7] <= pmpcfg_reg[7] | (csr_wdata & pmpcfg_wr_mask[7]);
                         2'b11: pmpcfg_reg[7] <= pmpcfg_reg[7] & ~(csr_wdata & pmpcfg_wr_mask[7]);
                     endcase
@@ -895,8 +898,34 @@ assign trap_cause = exception_i         ? e_code :
         else
             csr_rdata = csrdata;
     end
+    // // PMP Registers
+    // logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers
+    // logic [7:0] PMPnCFG [0:63];    // csr fields
 
-   
+    // logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, pmpcfg4, ..., pmpcfg14)
+    // logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
+
+    // dump rst enteries 
+    `ifdef tracer 
+        genvar i;
+        generate
+          for (i = 0; i < 64; i++) begin : pmp64_dump
+                logic [63:0] pmpaddr_reg_;
+                logic [7:0] PMPnCFG_;
+                assign pmpaddr_reg_  = pmpaddr_reg[i];
+                assign PMPnCFG_ = PMPnCFG[i];
+            end
+        endgenerate
+        genvar j;
+        generate
+          for (j = 0; j < 8; j++) begin : pmp8_dump
+                wire [63:0] pmpcfg_reg_;
+                wire [63:0] pmpcfg_wr_mask_;
+                assign pmpcfg_reg_  = pmpcfg_reg[j];
+                assign pmpcfg_wr_mask_ = pmpcfg_wr_mask[j];
+            end
+        endgenerate
+    `endif
     
    
 endmodule

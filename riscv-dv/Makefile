@@ -14,15 +14,13 @@ POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
 TARGET          := rv64imac
 
-CUSTOM          ?= 0
+CUSTOM          ?= 1
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
-# ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
-
-
+# ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
+ASM_TEST        := $(DV_DIR)/out_2025-11-21/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
