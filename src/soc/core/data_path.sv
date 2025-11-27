@@ -99,7 +99,8 @@ module data_path import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic external_irq,
+    input logic irq_mode_vec,
+    input wire msip_out,
 
     output logic trap,
     output logic trap_ret,
@@ -170,6 +171,8 @@ module data_path import cvw::*; #(
     logic [63:0] trap_pc_tmp;
     logic [5:0]  trap_cause;
     logic        trap_ret_id, trap_ret_exe, trap_ret_mem;
+    logic        trap_mret_id, trap_mret_exe, trap_mret_mem;
+    logic        trap_sret_id, trap_sret_exe, trap_sret_mem;
 
 
     logic        reg_write_id_, reg_write_exe;
@@ -226,6 +229,7 @@ module data_path import cvw::*; #(
     logic        load_addr_malign_mem;
     logic        load_access_fault_mem;
     logic        illegal_inst_exe, illegal_inst_mem;
+    logic        csr_illegal_access;
     logic        store_amo_addr_malign_mem;
     logic        store_amo_access_fault_mem;
     logic        ebreak_inst_id, ebreak_inst_exe;
@@ -253,11 +257,16 @@ module data_path import cvw::*; #(
     // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
     logic increment_pc_by_2;
     logic hold_pc;
+    logic exception_mem; // from mem stage
+
     assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
     assign pc_minus_2_if1 = current_pc_if1 - 2;
     assign trap_base_pc = { tvec[63:2], 2'b00 };
-    assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+    // Asynchronous interrupts set pc to BASE+4×cause (ref: c3.1 pg40)
+    assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~exception_mem) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
     assign trap_pc      = trap_pc_tmp[63:0];
+
+    assign trap_ret = trap_mret_mem | trap_sret_mem;
 
     assign no_jump = ~(trap | (trap_ret & dont_trap) | pc_sel_mem); 
 
@@ -512,12 +521,13 @@ module data_path import cvw::*; #(
 
 
     assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
+    // csr_en is only high for write op on csr
     assign csr_en_id      = csr_inst_id & ~((fun3_id[1] & rs1_id  == 0) | (fun3_id[2] & fun3_id[1] & imm_id==0));
     assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
     assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
+    assign sret_inst_id   = sys_inst_id & (fun3_id == 0) & (fun12_id == 12'h102);
     assign mret_inst_id   = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h302);
     assign wfi_inst_id    = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h105);
-    assign trap_ret_id    = mret_inst_id;
     assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
     assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
 
@@ -609,7 +619,8 @@ module data_path import cvw::*; #(
         alu_op_id,
         csr_inst_id,
         csr_en_id,
-        trap_ret_id,
+        mret_inst_id,
+        sret_inst_id,
         is_atomic_id,
         is_mul_id, 
         is_div_id,
@@ -664,7 +675,8 @@ module data_path import cvw::*; #(
     assign alu_op_exe        = id_exe_bus_o.alu_op;
     assign csr_inst_exe      = id_exe_bus_o.csr_inst;
     assign csr_en_exe        = id_exe_bus_o.csr_en;
-    assign trap_ret_exe      = id_exe_bus_o.trap_ret;
+    assign trap_mret_exe     = id_exe_bus_o.trap_mret;
+    assign trap_sret_exe     = id_exe_bus_o.trap_sret;
     assign is_atomic_exe     = id_exe_bus_o.is_atomic;
     assign is_mul_exe        = id_exe_bus_o.is_mul;
     assign is_div_exe        = id_exe_bus_o.is_div;
@@ -968,7 +980,8 @@ module data_path import cvw::*; #(
     zero_exe,
     csr_inst_exe,
     csr_en_exe,
-    trap_ret_exe,
+    trap_mret_exe,
+    trap_sret_exe,
     is_atomic_exe,
     is_mul_exe,
     ecall_exe,
@@ -1015,11 +1028,12 @@ module data_path import cvw::*; #(
     assign zero_mem            = exe_mem_bus_o.zero;
     assign csr_inst_mem        = exe_mem_bus_o.csr_inst;
     assign csr_en_mem          = exe_mem_bus_o.csr_en;
-    assign trap_ret_mem        = exe_mem_bus_o.trap_ret;
+    assign trap_mret_mem       = exe_mem_bus_o.trap_mret;
+    assign trap_sret_mem       = exe_mem_bus_o.trap_sret;    
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
     assign is_mul_mem          = exe_mem_bus_o.is_mul;
     assign ecall_mem           = exe_mem_bus_o.ecall;
-    assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst;
+    assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst | csr_illegal_access; // illegal inst exception incase for illegal csr access
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
 
@@ -1130,10 +1144,13 @@ module data_path import cvw::*; #(
     //               Exception Encoder
     // ============================================
     logic [5:0] e_code_mem;
-    logic exception_mem;
     logic pc_in_boot_rom;
     logic pc_in_imem;
-    
+    logic [63:0] mtval;
+    logic [63:0] stval;
+    logic [1:0] current_priv_mode;
+    logic [1:0] PrivilegeModeW;
+    assign PrivilegeModeW = current_priv_mode; // for mmu
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
 `ifdef tracer    // allow double space for tracer 64kb
@@ -1144,7 +1161,7 @@ module data_path import cvw::*; #(
     assign inst_addr_malign_mem  =  current_pc_mem[0]; 
     assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
     assign e_code_mem[5] = 1'b0;
-    
+
     exception_encoder exception_encoder_inst (
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
@@ -1159,7 +1176,10 @@ module data_path import cvw::*; #(
         .faulting_lsu_addr       (mem_addr_mem),
         .faulting_instr          (inst_mem),
         .exception_o             (exception_mem),
-        .exception_code_o        (e_code_mem[4:0])
+        .exception_code_o        (e_code_mem[4:0]),
+        .mtval_value_o           (mtval),
+        .stval_value_o           (stval),
+        .current_priv_mode       (current_priv_mode)
     );
 
 
@@ -1174,8 +1194,6 @@ module data_path import cvw::*; #(
     // logic [63:0] cinst_pc;
     assign csr_cmd_mem = fun3_mem[1:0];
     assign csr_wdata_mem = fun3_mem[2] ? imm_mem : reg_rdata1_mem; 
-    assign trap_ret = trap_ret_mem;
-
 
     // PC of Oldest Valid (Uncommitted) Instruction
     // mux2x1 #(32) oldest_valid_inst_pc_mux (
@@ -1210,14 +1228,21 @@ module data_path import cvw::*; #(
         .cinst_pc        (cinst_pc      ),
         .exception_i     (exception_mem ),
         .e_code          (e_code_mem    ),
-        .timer_irq       (timer_irq     ),
-        .external_irq    (external_irq  ), 
+        .irq_timer       (timer_irq),
+        .irq_mode_vec    (irq_mode_vec),
+        .priv_lvl        (current_priv_mode),
         .trap            (trap          ),
-        .mtvec           (tvec          ),
-        .mepc            (trap_return_pc),
-        .misa            (misa_csr_reg),
+        .tvec            (tvec          ),
+        .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),
-        .trap_ret        (trap_ret & ~dont_trap)
+        .trap_mret       (trap_mret_mem & ~dont_trap),
+        .trap_sret       (trap_sret_mem & ~dont_trap), 
+        .mtval_i         (mtval),
+        .stval_i         (stval),
+        .illegal_access  (csr_illegal_access),
+        .msip_out        (msip_out),
+        .csr_inst        (csr_inst_mem),
+        .misa            (misa_csr_reg)
     );
 
     assign dbg_csr_result = csr_rdata_mem;

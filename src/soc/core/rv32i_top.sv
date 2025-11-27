@@ -32,7 +32,8 @@ module rv32i_top import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic external_irq,
+    input logic irq_mode_vec,
+    input logic msip_out,
 
     // Debug Signals 
     output logic core_resumeack,
@@ -190,9 +191,6 @@ module rv32i_top import cvw::*; #(
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) data_path_inst (
-        `ifdef tracer 
-            .external_irq(external_irq | tracer_aggregate),
-        `endif
         .*
     );
 

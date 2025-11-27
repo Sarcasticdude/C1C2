@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_amo_test
+TEST_LIST       := riscv_arithmetic_basic_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -14,15 +14,13 @@ POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
 TARGET          := rv64imac
 
-CUSTOM          ?= 0
+CUSTOM          ?= 1
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
-# ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
-
-
+# ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
+ASM_TEST        := $(DV_DIR)/out_2025-11-21/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
@@ -106,7 +104,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -f filelist-synth.f -o simv -l compile.log
 else
 
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -l compile.log
 endif
 
 #-------------------------------------------------------------------
