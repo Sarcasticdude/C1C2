@@ -171,6 +171,10 @@ end
     localparam PMPNCFG_BYTE_MASK = 8'h9F;  // 10011111 - bits 6 and 7 are zero
     localparam PMPADDR_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;  // Full 64-bit address
 
+    // PMP Granularity
+    // G=3 implies 2^(3+2) = 32 bytes = 256 bits (One Cache Line)
+    localparam  PMP_G = 3;
+
 
     logic [63:0] csrdata;
     
@@ -182,7 +186,7 @@ end
     logic [1:0] trap_priv;
     logic trap_to_s_mode;
     assign trap_priv = trap_to_s_mode ? PRIV_S : PRIV_M;
-    assign pmpaddr_n = csr_addr[5:0] - 6'h30;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
+    assign pmpaddr_n = csr_addr - ADDR_PMPADDR_BASE;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
     
     // Extract individual PMP configuration bytes from pmpcfg registers
     always_comb begin        
@@ -229,6 +233,34 @@ end
             end
         end
     end
+
+    logic [63:0] pmpaddr_read_view [0:63]; // Array to hold the corrected read values
+    // PMP Address Read Correction (Grain Alignment)
+    always_comb begin
+        for(int i = 0; i < 64; i++) begin
+            logic [63:0] raw_val;
+            raw_val = pmpaddr_reg[i];
+
+            // Check PMP Mode (Bit 4 of CFG is 1 for NAPOT/NA4, 0 for TOR/OFF)
+            if (PMPnCFG[i][4]) begin
+                // NAPOT: Force bottom G-1 bits to 1s
+                // For G=3, we force bits [1:0] to 11
+                if (PMP_G > 1) 
+                    pmpaddr_read_view[i] = {raw_val[63:(PMP_G-1)], {(PMP_G-1){1'b1}}};
+                else 
+                    pmpaddr_read_view[i] = raw_val;
+            end 
+            else begin
+                // TOR or OFF: Force bottom G bits to 0s
+                // For G=3, we force bits [2:0] to 000
+                if (PMP_G > 0)
+                    pmpaddr_read_view[i] = {raw_val[63:PMP_G], {PMP_G{1'b0}}};
+                else
+                    pmpaddr_read_view[i] = raw_val;
+            end
+        end
+    end
+
 
     // MSTATUS and SSTATUS
     always_ff @(posedge clk or negedge reset_n) begin
@@ -890,7 +922,15 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_PMPCFG12: csrdata = pmpcfg_reg[6];
             ADDR_PMPCFG14: csrdata = pmpcfg_reg[7];
             
-            default:       csrdata = 64'h0; // read-only zeros for unimplemented csrs
+            default: begin
+                // Check for PMP Address Range (0x3B0 - 0x3EF)
+                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) begin
+                    // Read from the GRAIN ALIGNED view, not the raw register
+                    csrdata = pmpaddr_read_view[pmpaddr_n];
+                end else begin
+                    csrdata = 64'h0;
+                end
+            end
         endcase
          // If privilege check fails, override
         if (illegal_decode)
