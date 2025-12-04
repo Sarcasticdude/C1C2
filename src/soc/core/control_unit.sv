@@ -25,6 +25,7 @@ module control_unit(
     output logic illegal_inst_id,
     output logic is_montgomery_id,
     output logic is_word_id,
+    // output logic is_fence, // TODO: logic to be added 
 
     // alu_controller output
     output [9:0] alu_ctrl_exe,
@@ -109,7 +110,8 @@ module control_unit(
         .is_atomic(is_atomic_id),
         .illegal_inst(illegal_inst_id),
         .is_montgomery(is_montgomery_id),
-        .is_word(is_word_id)
+        .is_word(is_word_id),
+        .misc_mem(misc_mem_id)
     );
 
     wire exe_use_rs1_id;

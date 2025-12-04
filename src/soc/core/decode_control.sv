@@ -15,7 +15,8 @@ module decode_control (
     output logic       is_atomic,
     output logic       illegal_inst,
     output logic       is_montgomery,
-    output logic       is_word
+    output logic       is_word,
+    output logic       misc_mem
 );
 
 always_comb begin
@@ -36,6 +37,7 @@ always_comb begin
     is_word       = 1'b0;
     illegal_inst  = 1'b0;
     is_montgomery = 1'b0;
+    misc_mem      = 1'b0;
     
     case (opcode)
       7'b0110011: begin // R-type
@@ -120,6 +122,9 @@ always_comb begin
       7'b1010111: begin 
         is_montgomery = 1'b1;
         reg_write     = 1'b1;
+      end
+      7'b0001111: begin // MISC-MEM
+        misc_mem      = 1'b1;
       end
       7'b0000000: begin // flushed instruction 
       end
