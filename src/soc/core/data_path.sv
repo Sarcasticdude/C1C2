@@ -911,7 +911,7 @@ module data_path #(
         .is_word_i(is_word_exe),
         .stall_i(mul_ready & ~mem_wb_reg_en),
         .funct3_i(fun3_exe),
-        .rd_i(rd_exe & {5{is_mul_exe}}), 
+        .rd_i(rd_exe & {5{is_mul_exe & ~exe_mem_reg_clr & exe_mem_reg_en}}), 
         .rob_id_i(rob_id_exe),
         .rs1_i(rdata1_frw_exe),
         .rs2_i(rdata2_frw_exe),
