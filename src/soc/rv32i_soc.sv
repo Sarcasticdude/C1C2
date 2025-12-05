@@ -736,6 +736,7 @@ module rv32i_soc #(
         assign wb_s2m_i2c_rty = 1'b0;
 
 
+
     // ============================================
     //            SRAM Memory Instances
     // ============================================    
@@ -747,7 +748,7 @@ module rv32i_soc #(
 `elsif PD_BUILD
     sram_8k_wrapper data_mem_inst (
 `else 
-    data_mem #(
+    data_mem_cache #(
         .DEPTH(DMEM_DEPTH)
     ) data_mem_inst (
 `endif

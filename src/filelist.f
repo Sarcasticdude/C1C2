@@ -47,6 +47,8 @@ soc/core/pqc/montgomery.sv
 soc/core/pqc/pqc_top.sv  
 soc/core/alu.sv
 
+
+
 soc/core/data_path.sv
 soc/core/control_unit.sv
 soc/core/core_dbg_fsm.sv
@@ -100,7 +102,15 @@ soc/core/sram_32k_wrapper.sv
 
 # system verilog models for prototyping
 soc/core/data_mem.sv
+soc/core/data_mem_cache.sv
 soc/core/inst_mem.sv
+soc/core/l2_cache.sv
+soc/core/axi_mem_slave.sv
+soc/core/l2_cache_axi.sv
+soc/core/l2_cache_core.sv
+soc/core/l2_cache_data_ram.sv
+soc/core/l2_cache_outport.sv
+soc/core/l2_cache_tag_ram.sv
 
 
 # rv32i soc top
