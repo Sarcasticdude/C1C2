@@ -35,7 +35,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
     input  logic         dont_trap,
 
-    output priv_lvl_t    priv_lvl, //
+    output priv_lvl_t    priv_lvl, // Current privilege level of the processeor
     
     input  logic         exe_mem_reg_clr,
     input  logic         exe_mem_reg_en,
@@ -46,11 +46,20 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
     output logic illegal_access,
 
-    output logic [63:0] misa // output misa to some enable/disable features
+    output logic [63:0] misa, // output misa to some enable/disable features
 
-    
+    output logic [63 : 0] SATP_REGW, // supervisor address translation register
+    output logic STATUS_MXR, // Status CSR: make executable page readable
+    output logic STATUS_SUM, // Status CSR: Supervisor access to user memory
+    output logic STATUS_MPRV,   // Status CSR: modify machine privilege
+    output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
+    output logic ENVCFG_PBMTE,   // Page-based memory types enabled
+    output logic ENVCFG_ADUE    // HPTW A/D Update enable
+
 
 );
+
+
 
     logic         irq_m_timer;
     logic         irq_m_ext;
@@ -86,6 +95,16 @@ end
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
     
+    //Assigning the output values for MMU
+    assign SATP_REGW = satp_reg;
+    assign STATUS_MXR = mstatus_reg[19];
+    assign STATUS_SUM = mstatus_reg[18];
+    assign STATUS_MPRV = mstatus_reg[17];
+    assign STATUS_MPP = mstatus_reg[12 : 11];
+    assign ENVCFG_PBMTE = menvcfg_reg[62];
+    assign ENVCFG_ADUE = menvcfg_reg[61];
+
+
     // PMP Registers
     logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers
     logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, pmpcfg4, ..., pmpcfg14)

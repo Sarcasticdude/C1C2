@@ -239,6 +239,19 @@ module data_path import cvw::*; #(
 
     logic is_montgomery_mem, is_montgomery_wb;
 
+    logic [1:0] current_priv_mode;
+    
+    //Virtual Memory
+    logic [63 : 0] PTE;
+    logic [1 : 0] PageType;
+    logic [ 1 : 0] PreLSURWM, LSUAtomicM;
+    logic DTLBWriteM, ITLBWriteF;
+
+    logic DTLBMissOrUpdateDAM;
+    logic [63 : 0] mem_addr_mem_virt;
+    logic LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;
+    logic LSULoadPageFaultM, LSUStoreAmoPageFaultM;
+
 
     // turned data and pc to 64 bits!
     `ifdef tracer 
@@ -325,19 +338,45 @@ module data_path import cvw::*; #(
     //              IMMU
     //==============================================
 
+    //csr_file signals
+    logic [63 : 0] SATP_REGW;
+    logic STATUS_MXR;
+    logic STATUS_SUM;
+    logic STATUS_MPRV;  
+    logic [1 : 0] STATUS_MPP; 
+    logic ENVCFG_PBMTE;   
+    logic ENVCFG_ADUE;
+    logic TLBFlush;
+    logic Exec_to_mem_prev;
+    logic ITLBMissOrUpdateAF;
+    logic ITLBMissF;
+    logic InstrUpdateAF;
+
+    //Flop to capture the enable signal of execute to memory from previous stage
+    always_ff@(posedge clk or negedge reset_n)
+        begin
+            if(!reset_n)
+                Exec_to_mem_prev <= 1'b0;
+            else 
+                Exec_to_mem_prev <= exe_mem_reg_en; //Storing previous stage
+        end
+
+    bit sfencevmaM;
+    assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;   //TLBFlush pulse
+
 
     mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
    //These are defined inside CSR
-    immu(.clk, .reset(~reset_n), .SATP_REGW(1'b0), .STATUS_MXR(1'b0), .STATUS_SUM(1'b0), .STATUS_MPRV(1'b0), .STATUS_MPP(1'b0), .ENVCFG_PBMTE(1'b0), .ENVCFG_ADUE(1'b0),
-        .PrivilegeModeW(1'b11), .DisableTranslation(1'b0),
+    immu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM0), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
+        .PrivilegeModeW(current_priv_mode), .DisableTranslation(1'b0),
         .VAdr({2'b00, corrected_pc_if1}),
         .Size(2'b10),
-        .PTE(1'b0),
-        .PageTypeWriteVal(1'b0),
-        .TLBWrite(1'b0),
-        .TLBFlush(1'b0),
+        .PTE(PTE),  //From hptw
+        .PageTypeWriteVal(PageType),    //From hptw
+        .TLBWrite(ITLBWriteF),  //From hptw
+        .TLBFlush(TLBFlush),    
         .PhysicalAddress(current_pc_if),
-        .TLBMiss(),
+        .TLBMiss(ITLBMissF),
         .Cacheable(), .Idempotent(), .SelTIM(),
         .InstrAccessFaultF(), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
         .InstrPageFaultF(), .LoadPageFaultM(), .StoreAmoPageFaultM(),
@@ -347,31 +386,7 @@ module data_path import cvw::*; #(
         .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
      
      
-    // assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
-
-
-    //DMMU dummy instance
-
-    logic [63 : 0] mem_addr_mem_virt;
-        mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
-    dmmu(.clk, .reset(~reset_n), .SATP_REGW('0), .STATUS_MXR('0), .STATUS_SUM('0), .STATUS_MPRV('0), .STATUS_MPP('0), .ENVCFG_PBMTE('0), .ENVCFG_ADUE('0),
-      .PrivilegeModeW(1'b11), .DisableTranslation(1'b0), 
-      .VAdr({2'b0, mem_addr_mem_virt}), 
-      .Size(2'b10),
-      .PTE('0), 
-      .PageTypeWriteVal('0), 
-      .TLBWrite('0), 
-      .TLBFlush('0),
-      .PhysicalAddress(mem_addr_mem), 
-      .TLBMiss(), 
-      .Cacheable(), .Idempotent(), .SelTIM(),
-      .InstrAccessFaultF(), .LoadAccessFaultM(), .StoreAmoAccessFaultM(), 
-      .InstrPageFaultF(), .LoadPageFaultM(), .StoreAmoPageFaultM(),
-      .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
-      .UpdateDA(), .CMOpM(),
-      .AtomicAccessM(), .ExecuteAccessF(1'b0), .WriteAccessM(), .ReadAccessM(PreLSURWM[1]),
-      .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
-
+    assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
 
 
     // ============================================
@@ -915,38 +930,63 @@ module data_path import cvw::*; #(
     //////////////////////////////////////////////////////////////////
     //                          HPTW                                //
     //////////////////////////////////////////////////////////////////
-//     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM, .AtomicM, .ITLBMissOrUpdateAF, .ITLBWriteF,
-//       .DTLBMissOrUpdateDAM, .DTLBWriteM,
-//       .FlushW, .DCacheBusStallM, .SATP_REGW, .PCSpillF,
-//       .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_ADUE, .PrivilegeModeW,
-//       .ReadDataM(ReadDataM[P.XLEN-1:0]), // ReadDataM is LLEN, but HPTW only needs XLEN
-//       .WriteDataM(WriteDataZM), .Funct3M, .LSUFunct3M, .Funct7M, .LSUFunct7M,
-//       .IEUAdrExtM, .PTE, .IHWriteDataM, .PageType, .PreLSURWM, .LSUAtomicM,
-//       .IHAdrM, .CMOpM, .LSUCMOpM, .HPTWStall, .SelHPTW,
-//       .HPTWFlushW, .LSULoadAccessFaultM, .LSUStoreAmoAccessFaultM,
-//       .LoadAccessFaultM, .StoreAmoAccessFaultM, .HPTWInstrAccessFaultF,
-//       .LoadPageFaultM, .StoreAmoPageFaultM, .LSULoadPageFaultM, .LSUStoreAmoPageFaultM, .HPTWInstrPageFaultF
-// );
+    
+    // Constructing AtomicM for Wally compatibility
+    logic [1:0] AtomicM;
+    logic is_lr_sc; // True if instruction is LR or SC
+
+    // Helper: Check funct5 to distinguish LR/SC from standard AMOs
+    // AMO_LR = 5'b00010, AMO_SC = 5'b00011
+    assign is_lr_sc = (fun5_mem == 5'b00010) | (fun5_mem == 5'b00011);
+
+    always_comb begin
+        if (!is_atomic_mem) begin
+            AtomicM = 2'b00; // Standard Load/Store
+        end else if (is_lr_sc) begin
+            AtomicM = 2'b01; // Load-Reserved / Store-Conditional
+        end else begin
+            AtomicM = 2'b10; // Standard Atomic (Swap, Add, etc.)
+        end
+    end
+
+    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({mem_to_reg_mem, mem_write_mem}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
+      .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
+      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
+      .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
+      .ReadDataM(mem_rdata_mem), // ReadDataM is LLEN, but HPTW only needs XLEN
+      .WriteDataM(mem_wdata_mem), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(/*Needs to be implemented*/), .LSUFunct7M(),
+      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(), .PageType(PageType), .PreLSURWM(PreLSURWM), .LSUAtomicM(LSUAtomicM),
+      .IHAdrM(), .CMOpM(/*Needs to be implemented*/), .LSUCMOpM(), .HPTWStall(), .SelHPTW(),
+      .HPTWFlushW(), .LSULoadAccessFaultM(), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
+      .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(),
+      .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF()
+);
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
 
 
-    // mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
-    // dmmu(.clk, .reset(~reset_n), .SATP_REGW, .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE, .ENVCFG_ADUE,
-    //   .PrivilegeModeW, .DisableTranslation, .VAdr(IHAdrM), .Size(LSUFunct3M[1:0]),
-    //   .PTE, .PageTypeWriteVal(PageType), .TLBWrite(DTLBWriteM), .TLBFlush(sfencevmaM),
-    //   .PhysicalAddress(PAdrM), .TLBMiss(DTLBMissM), .Cacheable(CacheableM), .Idempotent(), .SelTIM(SelDTIM),
-    //   .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM),
-    //   .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM),
-    //   .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
-    //   .LoadMisalignedFaultM, .StoreAmoMisalignedFaultM,
-    //   .UpdateDA(DataUpdateDAM), .CMOpM(LSUCMOpM),
-    //   .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0),
-    //   .WriteAccessM, .ReadAccessM(PreLSURWM[1]),
-    //   .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW);
+    mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
+    dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
+      .PrivilegeModeW(current_priv_mode), .DisableTranslation(1'b0), 
+      .VAdr({2'b0, mem_addr_mem_virt}), 
+      .Size(fun3_mem[1 : 0]),
+      .PTE(PTE), 
+      .PageTypeWriteVal(PageType), 
+      .TLBWrite(DTLBWriteM), 
+      .TLBFlush(sfencevmaM),
+      .PhysicalAddress(mem_addr_mem), 
+      .TLBMiss(DTLBMissM), 
+      .Cacheable(), .Idempotent(), .SelTIM(),
+      .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), 
+      .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
+      .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
+      .UpdateDA(DataUpdateDAM), .CMOpM(),
+      .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(PreLSURWM[0]), .ReadAccessM(PreLSURWM[1]),
+      .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
 
+    assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
 
 
 
@@ -1139,6 +1179,7 @@ module data_path import cvw::*; #(
     );
 
 
+  
 
     // ============================================
     //               Exception Encoder
@@ -1148,7 +1189,6 @@ module data_path import cvw::*; #(
     logic pc_in_imem;
     logic [63:0] mtval;
     logic [63:0] stval;
-    logic [1:0] current_priv_mode;
     logic [1:0] PrivilegeModeW;
     assign PrivilegeModeW = current_priv_mode; // for mmu
     
@@ -1242,7 +1282,14 @@ module data_path import cvw::*; #(
         .illegal_access  (csr_illegal_access),
         .msip_out        (msip_out),
         .csr_inst        (csr_inst_mem),
-        .misa            (misa_csr_reg)
+        .misa            (misa_csr_reg),
+        .SATP_REGW(SATP_REGW), 
+        .STATUS_MXR(STATUS_MXR), 
+        .STATUS_SUM(STATUS_SUM),
+        .STATUS_MPRV(STATUS_MPRV),  
+        .STATUS_MPP(STATUS_MPP), 
+        .ENVCFG_PBMTE(ENVCFG_PBMTE),   
+        .ENVCFG_ADUE(ENVCFG_ADUE)   
     );
 
     assign dbg_csr_result = csr_rdata_mem;
