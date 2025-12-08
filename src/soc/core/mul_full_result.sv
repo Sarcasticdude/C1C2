@@ -19,14 +19,10 @@ module mul_full_result #(parameter XLEN = 32)(
 
   logic signed [XLEN+1:0] p0, p1, p2, p3;
 
-  logic a_sign, b_sign;
-
   assign a_lo   = rs1_i[HALF-1:0   ];
   assign a_hi   = rs1_i[XLEN-1:HALF];
   assign b_lo   = rs2_i[HALF-1:0   ];
   assign b_hi   = rs2_i[XLEN-1:HALF];
-  assign a_sign = rs1_i[XLEN-1];
-  assign b_sign = rs2_i[XLEN-1];
 
   assign a_lo_ext = {1'b0  , a_lo};
   assign b_lo_ext = {1'b0  , b_lo};
