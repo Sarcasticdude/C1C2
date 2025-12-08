@@ -24,7 +24,6 @@ assign wb_acc = cyc_i & stb_i;
 assign mem_write = wb_acc &  we_i;
 assign mem_read  = wb_acc & ~we_i;
 
-always_ff @(posedge clk_i) ack_o = wb_acc & ~ack_o; // delayed acknoledge
 
  //----------------------------------------------------------------------
     // CONNECT TO CACHE_AXI (CPU <-> cache core interface)
@@ -57,18 +56,9 @@ always_ff @(posedge clk_i) ack_o = wb_acc & ~ack_o; // delayed acknoledge
 
     //----------------------------------------------------------------------
     // OUTPUT READ DATA FROM CACHE
- //   always @(posedge rst_i)
- //   begin
- //       if (cache_ack)
-   //         dat_o <= cache_rdata;
- //   end    //----------------------------------------------------------------------
-
-
-    always_ff @(posedge clk_i)
-    begin
-        if (cache_ack)
-            dat_o <= cache_rdata;
-    end
+    //----------------------------------------------------------------------
+    assign dat_o = cache_rdata;
+    assign ack_o = cache_ack;
 
 endmodule
 

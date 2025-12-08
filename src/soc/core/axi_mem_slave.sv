@@ -70,14 +70,15 @@ module axi_mem_slave #(
     // ==========================================================
     // INITIALIZE MEMORY
     // ==========================================================
-    initial begin
-        for (int i = 0; i < MEM_BYTES; i++) begin
-            mem[i] = (i[7:0] ^ 8'hA5);
-            written_mask[i] = 0;
-        end
+    // TODO: commented by qamar on Dec 8, as we are initializing in the tb
+    // initial begin
+    //     for (int i = 0; i < MEM_BYTES; i++) begin
+    //         mem[i] = (i[7:0] ^ 8'hA5);
+    //         written_mask[i] = 0;
+    //     end
 
-        $display("[axi_mem_slave] Memory initialized.");
-    end
+    //     $display("[axi_mem_slave] Memory initialized.");
+    // end
 
     // ==========================================================
     // INTERNAL STATE
@@ -132,6 +133,12 @@ module axi_mem_slave #(
     // READ CHANNEL
     // ==========================================================
     byte val;
+    logic [31:0] ar_line_addr;
+    logic [31:0] tmp_addr;
+    logic [255:0] line;
+
+
+    
     always @(posedge clk) begin
         if (rst) begin
             arready <= 0;
@@ -141,21 +148,12 @@ module axi_mem_slave #(
             arready <= 1;
 
             if (arvalid && arready) begin
-                logic [31:0] ar_line_addr;
-                logic [31:0] tmp_addr;
-                logic [255:0] line;
 
                 ar_line_addr = araddr & 32'hFFFF_FFE0;
 
                 for (int b = 0; b < 32; b++) begin
                     tmp_addr = (ar_line_addr + b) & (MEM_BYTES - 1);
-
-                    if (tmp_addr < MEM_BYTES)
-                        val = written_mask[tmp_addr] ? mem[tmp_addr] :
-                                (tmp_addr[7:0] ^ 8'hA5);
-                    else
-                        val = 8'h00;
-
+                    val = mem[tmp_addr];
                     line[b*8 +: 8] = val;
                 end
 
@@ -172,6 +170,18 @@ module axi_mem_slave #(
 always @(posedge clk)
     if (rvalid && !rready)
         $display("[MEM] WARNING: DUT not asserting rready! Deadlock risk.");
+
+
+
+     // TODO: DUMPING FOR DEBUGGING
+     genvar n;
+
+     generate
+         for (n = 0; n < MEM_BYTES; n++) begin: dump_mem
+            wire [7:0] mem_;
+            assign mem_ = mem[n];
+         end
+     endgenerate
 
 endmodule
 

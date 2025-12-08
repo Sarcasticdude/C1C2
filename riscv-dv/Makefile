@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_amo_test
+TEST_LIST       := riscv_mmu_stress_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -26,6 +26,7 @@ ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
+CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
 CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
 SPIKE_LOG_2_CSV := python3 $(DV_DIR)/scripts/spike_log_to_trace_csv.py
 COMPARE         := python3 $(DV_DIR)/scripts/instr_trace_compare.py
@@ -123,8 +124,8 @@ sim: build_simv
 	    $(OBJCOPY) -O verilog -j .data \
 	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
 	      $(OUT_DIR)/data.hex; \
-	    $(CONVERT_HEX) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
-	    $(CONVERT_HEX) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
+	    $(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
+	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
 	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
 	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
 	    cd $(SIM_DIR) && ./simv > /dev/null; \
