@@ -1,8 +1,8 @@
 module data_mem_cache #(
     parameter AXI_ID = 0,
-    parameter MEM_BYTES = (1 << 20)
+    parameter MEM_BYTES = (1 << 14)
 )(
-  // 32bit WISHBONE bus slave interface
+  // 32 bit WISHBONE bus slave interface
   input  wire        clk_i,         // clock
   input  wire        rst_i,         // reset (synchronous active high)
   input  wire        cyc_i,         // cycle

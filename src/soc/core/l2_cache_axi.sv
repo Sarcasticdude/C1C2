@@ -3,7 +3,7 @@
 module cache_axi
 #(
     parameter AXI_ID     = 0,
-    parameter MEM_BYTES  = (1 << 20)
+    parameter MEM_BYTES  = (1 << 14)
 )(
     input  logic clk_i,
     input  logic rst_i,

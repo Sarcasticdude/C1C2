@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 module axi_mem_slave #(
-    parameter MEM_BYTES = 1 << 20
+    parameter MEM_BYTES = 1 << 14
 )(
     input  logic clk,
     input  logic rst,
