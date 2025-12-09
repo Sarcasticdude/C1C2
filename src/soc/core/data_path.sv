@@ -126,7 +126,10 @@ module data_path import cvw::*; #(
     input  logic dbg_ret,
     input  logic dont_trap,
     input  logic core_running,
-    output logic is_montgomery_exe
+    output logic is_montgomery_exe,
+
+    //For CMO instructions
+    output logic [2 : 0] fun3_CMO
 
 // changed address and data to 64 bits!
 `ifdef tracer
@@ -524,6 +527,7 @@ module data_path import cvw::*; #(
     assign rs2_id      = inst_id[24:20];
     assign rd_id       = inst_id[11:7] ;
     assign fun3_id     = inst_id[14:12];
+    assign [2 : 0] fun3_CMO = fun3_id;  //For CMO operations
     assign fun7_id     = inst_id[31:25];
     assign opcode_id   = inst_id[6:0];
     assign csr_addr_id = inst_id[31:20];

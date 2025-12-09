@@ -109,7 +109,7 @@ soc/core/mmu/tlb/vm64check.sv
 # MMU files
 soc/core/mmu/adrdec.sv
 soc/core/mmu/adrdecs.sv
-// soc/core/mmu/hptw.sv
+soc/core/mmu/hptw.sv
 soc/core/mmu/mmu.sv
 soc/core/mmu/pmachecker.sv
 soc/core/mmu/pmpadrdec.sv
