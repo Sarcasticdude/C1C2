@@ -190,6 +190,16 @@ end
     localparam PMPNCFG_BYTE_MASK = 8'h9F;  // 10011111 - bits 6 and 7 are zero
     localparam PMPADDR_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;  // Full 64-bit address
 
+    // PMP Granularity
+    // G=3 implies 2^(3+2) = 32 bytes = 256 bits (One Cache Line)
+    localparam int PMP_G = 3; // Tested with 0
+
+    // HELPER CONSTANTS FOR SYNTAX SAFETY
+    // If G > 1, use G-1. Otherwise use 1 (just to keep syntax valid, logic will ignore it).
+    localparam int Gm1_SAFE = (PMP_G > 1) ? (PMP_G - 1) : 1;
+    // If G > 0, use G. Otherwise use 1 (just to keep syntax valid).
+    localparam int G_SAFE   = (PMP_G > 0) ? PMP_G : 1;
+
 
     logic [63:0] csrdata;
     
@@ -201,7 +211,7 @@ end
     logic [1:0] trap_priv;
     logic trap_to_s_mode;
     assign trap_priv = trap_to_s_mode ? PRIV_S : PRIV_M;
-    assign pmpaddr_n = csr_addr[5:0] - 6'h30;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
+    assign pmpaddr_n = csr_addr - ADDR_PMPADDR_BASE;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
     
     // Extract individual PMP configuration bytes from pmpcfg registers
     always_comb begin        
@@ -245,6 +255,33 @@ end
                 if (PMPnCFG[pmpaddr_n + 1][7] && PMPnCFG[pmpaddr_n + 1][4:3] == 2'b01) begin
                     pmpaddr_locked = 1'b1;
                 end
+            end
+        end
+    end
+
+    logic [63:0] pmpaddr_read_view [0:63]; // Array to hold the corrected read values
+    // PMP Address Read Correction (Grain Alignment)
+    always_comb begin
+        for(int i = 0; i < 64; i++) begin
+            logic [63:0] raw_val;
+            raw_val = pmpaddr_reg[i];
+
+            // Check PMP Mode (Bit 4 of CFG is 1 for NAPOT/NA4, 0 for TOR/OFF)
+            if (PMPnCFG[i][4]) begin
+                // NAPOT: Force bottom G-1 bits to 1s
+                // Use Gm1_SAFE to ensure we never have a negative replication count
+                if (PMP_G > 1) 
+                    pmpaddr_read_view[i] = {raw_val[63:Gm1_SAFE], {(Gm1_SAFE){1'b1}}};
+                else 
+                    pmpaddr_read_view[i] = raw_val;
+            end 
+            else begin
+                // TOR or OFF: Force bottom G bits to 0s
+                // Use G_SAFE to ensure we never replicate 0 times (some tools hate {0{1'b0}})
+                if (PMP_G > 0)
+                    pmpaddr_read_view[i] = {raw_val[63:G_SAFE], {(G_SAFE){1'b0}}};
+                else
+                    pmpaddr_read_view[i] = raw_val;
             end
         end
     end
@@ -488,9 +525,46 @@ end
                 endcase
             end
         end
+    // -------------------------------------------------------------
+    // PMP Write Legalization Logic
+    // -------------------------------------------------------------
+    
+    // 1. Select the registers to modify based on the Address
+    logic [63:0] target_pmp_old_val;
+    logic [63:0] target_pmp_mask;
+    logic [63:0] next_pmp_val;     // Output from the module
 
-    // PMP Configuration Registers (pmpcfg0, pmpcfg2, ..., pmpcfg14)
+    always_comb begin
+        target_pmp_old_val = 64'h0;
+        target_pmp_mask    = 64'h0;
+        
+        // Simple Mux to pick the right register and mask
+        case (csr_addr)
+            ADDR_PMPCFG0:  begin target_pmp_old_val = pmpcfg_reg[0]; target_pmp_mask = pmpcfg_wr_mask[0]; end
+            ADDR_PMPCFG2:  begin target_pmp_old_val = pmpcfg_reg[1]; target_pmp_mask = pmpcfg_wr_mask[1]; end
+            ADDR_PMPCFG4:  begin target_pmp_old_val = pmpcfg_reg[2]; target_pmp_mask = pmpcfg_wr_mask[2]; end
+            ADDR_PMPCFG6:  begin target_pmp_old_val = pmpcfg_reg[3]; target_pmp_mask = pmpcfg_wr_mask[3]; end
+            ADDR_PMPCFG8:  begin target_pmp_old_val = pmpcfg_reg[4]; target_pmp_mask = pmpcfg_wr_mask[4]; end
+            ADDR_PMPCFG10: begin target_pmp_old_val = pmpcfg_reg[5]; target_pmp_mask = pmpcfg_wr_mask[5]; end
+            ADDR_PMPCFG12: begin target_pmp_old_val = pmpcfg_reg[6]; target_pmp_mask = pmpcfg_wr_mask[6]; end
+            ADDR_PMPCFG14: begin target_pmp_old_val = pmpcfg_reg[7]; target_pmp_mask = pmpcfg_wr_mask[7]; end
+            default:       begin target_pmp_old_val = 64'h0;         target_pmp_mask = 64'h0;             end
+        endcase
+    end
+
+    // 2. Instantiate the Legalizer Module
+    pmp_legalizer #(
+        .PMP_G(PMP_G)
+    ) legalizer_inst (
+        .old_val   (target_pmp_old_val),
+        .wdata     (csr_wdata),
+        .mask      (target_pmp_mask),
+        .cmd       (csr_cmd),
+        .final_val (next_pmp_val) // This is the calculated result
+    );
+
     // RV64: only even-numbered pmpcfg registers exist
+    // PMP Configuration Registers (pmpcfg0, pmpcfg2, ..., pmpcfg14)
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             for (int i = 0; i < 8; i++) begin
@@ -498,66 +572,16 @@ end
             end
         end
         else if (csr_en && priv_lvl == PRIV_M) begin
-            // CSRRW (01): Keep locked bits from old, write unlocked bits from new
-            // CSRRS (10): Unchanged
-            // CSRRC (11): Unchanged
+            // Simply assign the pre-calculated 'next_pmp_val' to the correct register
             case (csr_addr)
-                ADDR_PMPCFG0: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[0] <= (pmpcfg_reg[0] & ~pmpcfg_wr_mask[0]) | (csr_wdata & pmpcfg_wr_mask[0]);
-                        2'b10: pmpcfg_reg[0] <= pmpcfg_reg[0] | (csr_wdata & pmpcfg_wr_mask[0]);
-                        2'b11: pmpcfg_reg[0] <= pmpcfg_reg[0] & ~(csr_wdata & pmpcfg_wr_mask[0]);
-                    endcase
-                end
-                ADDR_PMPCFG2: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[1] <= (pmpcfg_reg[1] & ~pmpcfg_wr_mask[1]) | (csr_wdata & pmpcfg_wr_mask[1]);
-                        2'b10: pmpcfg_reg[1] <= pmpcfg_reg[1] | (csr_wdata & pmpcfg_wr_mask[1]);
-                        2'b11: pmpcfg_reg[1] <= pmpcfg_reg[1] & ~(csr_wdata & pmpcfg_wr_mask[1]);
-                    endcase
-                end
-                ADDR_PMPCFG4: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[2] <= (pmpcfg_reg[2] & ~pmpcfg_wr_mask[2]) | (csr_wdata & pmpcfg_wr_mask[2]);
-                        2'b10: pmpcfg_reg[2] <= pmpcfg_reg[2] | (csr_wdata & pmpcfg_wr_mask[2]);
-                        2'b11: pmpcfg_reg[2] <= pmpcfg_reg[2] & ~(csr_wdata & pmpcfg_wr_mask[2]);
-                    endcase
-                end
-                ADDR_PMPCFG6: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[3] <= (pmpcfg_reg[3] & ~pmpcfg_wr_mask[3]) | (csr_wdata & pmpcfg_wr_mask[3]);
-                        2'b10: pmpcfg_reg[3] <= pmpcfg_reg[3] | (csr_wdata & pmpcfg_wr_mask[3]);
-                        2'b11: pmpcfg_reg[3] <= pmpcfg_reg[3] & ~(csr_wdata & pmpcfg_wr_mask[3]);
-                    endcase
-                end
-                ADDR_PMPCFG8: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[4] <= (pmpcfg_reg[4] & ~pmpcfg_wr_mask[4]) | (csr_wdata & pmpcfg_wr_mask[4]);
-                        2'b10: pmpcfg_reg[4] <= pmpcfg_reg[4] | (csr_wdata & pmpcfg_wr_mask[4]);
-                        2'b11: pmpcfg_reg[4] <= pmpcfg_reg[4] & ~(csr_wdata & pmpcfg_wr_mask[4]);
-                    endcase
-                end
-                ADDR_PMPCFG10: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[5] <= (pmpcfg_reg[5] & ~pmpcfg_wr_mask[5]) | (csr_wdata & pmpcfg_wr_mask[5]);
-                        2'b10: pmpcfg_reg[5] <= pmpcfg_reg[5] | (csr_wdata & pmpcfg_wr_mask[5]);
-                        2'b11: pmpcfg_reg[5] <= pmpcfg_reg[5] & ~(csr_wdata & pmpcfg_wr_mask[5]);
-                    endcase
-                end
-                ADDR_PMPCFG12: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[6] <= (pmpcfg_reg[6] & ~pmpcfg_wr_mask[6]) | (csr_wdata & pmpcfg_wr_mask[6]);
-                        2'b10: pmpcfg_reg[6] <= pmpcfg_reg[6] | (csr_wdata & pmpcfg_wr_mask[6]);
-                        2'b11: pmpcfg_reg[6] <= pmpcfg_reg[6] & ~(csr_wdata & pmpcfg_wr_mask[6]);
-                    endcase
-                end
-                ADDR_PMPCFG14: begin
-                    case (csr_cmd)
-                        2'b01: pmpcfg_reg[7] <= (pmpcfg_reg[7] & ~pmpcfg_wr_mask[7]) | (csr_wdata & pmpcfg_wr_mask[7]);
-                        2'b10: pmpcfg_reg[7] <= pmpcfg_reg[7] | (csr_wdata & pmpcfg_wr_mask[7]);
-                        2'b11: pmpcfg_reg[7] <= pmpcfg_reg[7] & ~(csr_wdata & pmpcfg_wr_mask[7]);
-                    endcase
-                end
+                ADDR_PMPCFG0:  pmpcfg_reg[0] <= next_pmp_val;
+                ADDR_PMPCFG2:  pmpcfg_reg[1] <= next_pmp_val;
+                ADDR_PMPCFG4:  pmpcfg_reg[2] <= next_pmp_val;
+                ADDR_PMPCFG6:  pmpcfg_reg[3] <= next_pmp_val;
+                ADDR_PMPCFG8:  pmpcfg_reg[4] <= next_pmp_val;
+                ADDR_PMPCFG10: pmpcfg_reg[5] <= next_pmp_val;
+                ADDR_PMPCFG12: pmpcfg_reg[6] <= next_pmp_val;
+                ADDR_PMPCFG14: pmpcfg_reg[7] <= next_pmp_val;
             endcase
         end
     end
@@ -909,7 +933,15 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_PMPCFG12: csrdata = pmpcfg_reg[6];
             ADDR_PMPCFG14: csrdata = pmpcfg_reg[7];
             
-            default:       csrdata = 64'h0; // read-only zeros for unimplemented csrs
+            default: begin
+                // Check for PMP Address Range (0x3B0 - 0x3EF)
+                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) begin
+                    // Read from the GRAIN ALIGNED view, not the raw register
+                    csrdata = pmpaddr_read_view[pmpaddr_n];
+                end else begin
+                    csrdata = 64'h0;
+                end
+            end
         endcase
          // If privilege check fails, override
         if (illegal_decode)
@@ -947,4 +979,68 @@ assign trap_cause = exception_i         ? e_code :
     `endif
     
    
+endmodule
+
+// -------------------------------------------------------------------
+// PMP Configuration Legalization Function (Synthesizable)
+// Handles WARL (Write Any Read Legal) requirements:
+// 1. Legalizes R/W/X bits (W=1, R=0 is illegal -> W=0)
+// 2. Checks Granularity (If G > 0, NA4 mode is illegal -> Keep old mode)
+// -------------------------------------------------------------------
+
+module pmp_legalizer #(
+    parameter int PMP_G = 3
+)(
+    input  logic [63:0] old_val,    // Current Register Value
+    input  logic [63:0] wdata,      // Data from CPU
+    input  logic [63:0] mask,       // Lock Mask (0=Locked, 1=Writable)
+    input  logic [1:0]  cmd,        // CSR Command (01=RW, 10=RS, 11=RC)
+    output logic [63:0] final_val   // The Clean, Legalized Result
+);
+
+    logic [63:0] intended_write;
+    
+    // 1. Determine what the CPU *wants* to write based on the command
+    always_comb begin
+        case (cmd)
+            2'b01: intended_write = wdata;                // CSRRW
+            2'b10: intended_write = old_val | wdata;      // CSRRS
+            2'b11: intended_write = old_val & ~wdata;     // CSRRC
+            default: intended_write = old_val;
+        endcase
+    end
+
+    // 2. Apply Locks and Legalize (Byte by Byte)
+    always_comb begin
+        for (int i = 0; i < 8; i++) begin
+            logic [7:0] old_byte;
+            logic [7:0] new_byte;
+            logic [7:0] mask_byte;
+            logic [7:0] result_byte;
+
+            old_byte  = old_val[i*8 +: 8];
+            new_byte  = intended_write[i*8 +: 8];
+            mask_byte = mask[i*8 +: 8];
+
+            // A. Apply Lock Mask
+            // If mask bit is 0, keep old. If mask bit is 1, take new.
+            result_byte = (old_byte & ~mask_byte) | (new_byte & mask_byte);
+
+            // B. Legalize RW (Write-Only check)
+            // If Write=1 and Read=0 (Binary 10 in bits 1:0), force Write=0
+            if (result_byte[1:0] == 2'b10) begin
+                result_byte[1] = 1'b0;
+            end
+
+            // C. Legalize NA4 (Granularity check)
+            // If G > 0 and Mode (bits 4:3) is NA4 (Binary 10), keep OLD mode
+            if (PMP_G > 0 && result_byte[4:3] == 2'b10) begin
+                result_byte[4:3] = old_byte[4:3];
+            end
+
+            // Assign to output
+            final_val[i*8 +: 8] = result_byte;
+        end
+    end
+
 endmodule
