@@ -1,6 +1,5 @@
 module decode_control (
     input  logic [6:0] opcode,
-    input logic [2 : 0] fun3_CMO,
     output logic       reg_write, 
     output logic       mem_write, 
     output logic       mem_to_reg, 

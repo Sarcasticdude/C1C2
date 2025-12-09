@@ -54,8 +54,10 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic STATUS_MPRV,   // Status CSR: modify machine privilege
     output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
-    output logic ENVCFG_ADUE    // HPTW A/D Update enable
+    output logic ENVCFG_ADUE,    // HPTW A/D Update enable
 
+    output var logic [7 : 0] PMPCFG_ARRAY_REGW [63 : 0],
+    output var logic [53 : 0] PMPADDR_ARRAY_REGW [63:0]
 
 );
 
@@ -106,7 +108,9 @@ end
 
 
     // PMP Registers
-    logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers
+    logic [63:0] pmpaddr_read_view [0:63]; // Array to hold the corrected read values // <<--- USE THIS AS PMP REGS (these hold legal values)
+    logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers // (these can hold illegal values)
+
     logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, pmpcfg4, ..., pmpcfg14)
     logic [7:0] PMPnCFG [0:63];    // csr fields
     logic [5:0] pmpaddr_n;
@@ -114,6 +118,14 @@ end
     logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
     logic pmpaddr_locked;
     logic pmpncfg_locked;
+
+    generate
+        genvar i;
+        for (i = 0; i < 64; i++) begin : pmp_map
+            assign PMPCFG_ARRAY_REGW[i]  = PMPnCFG[i];
+            assign PMPADDR_ARRAY_REGW[i] = pmpaddr_read_view[i];
+        end
+    endgenerate
 
     // M-Mode CSR addresses and masks
 
@@ -259,7 +271,6 @@ end
         end
     end
 
-    logic [63:0] pmpaddr_read_view [0:63]; // Array to hold the corrected read values
     // PMP Address Read Correction (Grain Alignment)
     always_comb begin
         for(int i = 0; i < 64; i++) begin

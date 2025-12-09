@@ -126,10 +126,8 @@ module data_path import cvw::*; #(
     input  logic dbg_ret,
     input  logic dont_trap,
     input  logic core_running,
-    output logic is_montgomery_exe,
+    output logic is_montgomery_exe
 
-    //For CMO instructions
-    output logic [2 : 0] fun3_CMO
 
 // changed address and data to 64 bits!
 `ifdef tracer
@@ -354,6 +352,9 @@ module data_path import cvw::*; #(
     logic ITLBMissOrUpdateAF;
     logic ITLBMissF;
     logic InstrUpdateAF;
+    var logic [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
+    var logic [53 : 0] PMPADDR_ARRAY_REGW [63:0];
+    
 
     //Flop to capture the enable signal of execute to memory from previous stage
     always_ff@(posedge clk or negedge reset_n)
@@ -386,7 +387,7 @@ module data_path import cvw::*; #(
         .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
         .UpdateDA(), .CMOpM(4'b0),
         .AtomicAccessM(1'b0),.ExecuteAccessF(1'b1), .WriteAccessM(1'b0), .ReadAccessM(1'b0),
-        .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
+        .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW);
      
      
     assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
@@ -527,7 +528,6 @@ module data_path import cvw::*; #(
     assign rs2_id      = inst_id[24:20];
     assign rd_id       = inst_id[11:7] ;
     assign fun3_id     = inst_id[14:12];
-    assign [2 : 0] fun3_CMO = fun3_id;  //For CMO operations
     assign fun7_id     = inst_id[31:25];
     assign opcode_id   = inst_id[6:0];
     assign csr_addr_id = inst_id[31:20];
@@ -988,7 +988,8 @@ module data_path import cvw::*; #(
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
       .UpdateDA(DataUpdateDAM), .CMOpM(),
       .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(PreLSURWM[0]), .ReadAccessM(PreLSURWM[1]),
-      .PMPCFG_ARRAY_REGW(), .PMPADDR_ARRAY_REGW());
+      .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW
+      );
 
     assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
 
@@ -1258,6 +1259,7 @@ module data_path import cvw::*; #(
     assign dbg_csr_write = dbg_ar_en & dbg_ar_wr & 
                            (dbg_ar_ad< 32'h1000);
 
+
     csr_file csr_file_inst (
         .clk             (clk           ),
         .reset_n         (reset_n       ),
@@ -1293,7 +1295,9 @@ module data_path import cvw::*; #(
         .STATUS_MPRV(STATUS_MPRV),  
         .STATUS_MPP(STATUS_MPP), 
         .ENVCFG_PBMTE(ENVCFG_PBMTE),   
-        .ENVCFG_ADUE(ENVCFG_ADUE)   
+        .ENVCFG_ADUE(ENVCFG_ADUE),
+        .PMPCFG_ARRAY_REGW, 
+        .PMPADDR_ARRAY_REGW
     );
 
     assign dbg_csr_result = csr_rdata_mem;
