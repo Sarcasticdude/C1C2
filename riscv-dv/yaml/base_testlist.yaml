@@ -119,6 +119,7 @@
     +directed_instr_3=riscv_mem_region_stress_test,10
     +no_csr_instr=1
     +no_fence=1
+    +boot_mode=m
   rtl_test: core_base_test
 
 - test: riscv_no_fence_test
@@ -189,7 +190,7 @@
 - test: riscv_csr_test
   description: >
     Test all CSR instructions on all implemented CSR registers
-  iterations: 0
+  iterations: 1
   no_iss: 10
   rtl_test: core_csr_test
   no_post_compare: 1

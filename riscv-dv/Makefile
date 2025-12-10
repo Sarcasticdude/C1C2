@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_arithmetic_basic_test
+TEST_LIST       := riscv_csr_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -14,7 +14,7 @@ POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
 TARGET          := rv64imac
 
-CUSTOM          ?= 1
+CUSTOM          ?= 0
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
@@ -59,6 +59,7 @@ dv_gen:
 	@for test in $(TEST_LIST); do \
 	  cd $(DV_DIR) && \
 	  python3 run.py \
+	    --priv msu \
 	    --test $$test \
 	    --simulator vcs \
 	    --target $(TARGET) \

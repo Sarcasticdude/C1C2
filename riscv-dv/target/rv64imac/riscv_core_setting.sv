@@ -21,11 +21,12 @@
 parameter int XLEN = 64;
 
 // Parameter for SATP mode, set to BARE if address translation is not supported
-parameter satp_mode_t SATP_MODE = BARE;
+parameter satp_mode_t SATP_MODE = SV39; // was BARE
 
-// Supported Privileged mode
-privileged_mode_t supported_privileged_mode[] = {MACHINE_MODE};
-
+// Supported Privileged mode // was MACHINE_MODE
+privileged_mode_t supported_privileged_mode[] = {USER_MODE,
+                                                 SUPERVISOR_MODE,
+                                                 MACHINE_MODE};
 // Unsupported instructions
 riscv_instr_name_t unsupported_instr[$];
 
