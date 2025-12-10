@@ -960,7 +960,7 @@ module data_path import cvw::*; #(
       .ReadDataM(mem_rdata_mem), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(mem_wdata_mem), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(/*Needs to be implemented*/), .LSUFunct7M(),
       .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(), .PageType(PageType), .PreLSURWM(PreLSURWM), .LSUAtomicM(LSUAtomicM),
-      .IHAdrM(), .CMOpM(/*Needs to be implemented*/), .LSUCMOpM(), .HPTWStall(), .SelHPTW(),
+      .IHAdrM(), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(), .SelHPTW(),
       .HPTWFlushW(), .LSULoadAccessFaultM(), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(),
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF()
@@ -986,7 +986,7 @@ module data_path import cvw::*; #(
       .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), 
       .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
-      .UpdateDA(DataUpdateDAM), .CMOpM(),
+      .UpdateDA(DataUpdateDAM), .CMOpM('b0),
       .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(PreLSURWM[0]), .ReadAccessM(PreLSURWM[1]),
       .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW
       );
