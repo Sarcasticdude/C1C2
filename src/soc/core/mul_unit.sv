@@ -167,7 +167,7 @@ module mul_unit #(parameter XLEN = 64,
       funct3_ff1  <= funct3_ff;
       rd_ff1      <= rd_ff;
       rob_id_ff1  <= rob_id_ff;
-      valid_ff1   <= retiring_ff ? 1'b0 : valid_ff; // if retiring in ff, stop valid propagation
+      valid_ff1   <= (retiring_ff && ~stall_i) ? 1'b0 : valid_ff; // if retiring in ff, stop valid propagation
       is_word_ff1 <= is_word_ff;
 
       z0_ff1 <= z0_ff;
@@ -199,7 +199,7 @@ module mul_unit #(parameter XLEN = 64,
       funct3_ff2  <= funct3_ff1;
       rd_ff2      <= rd_ff1;
       rob_id_ff2  <= rob_id_ff1;
-      valid_ff2   <= retiring_ff1 ? 1'b0 : valid_ff1;
+      valid_ff2   <= (retiring_ff1 && ~stall_i) ? 1'b0 : valid_ff1;
       is_word_ff2 <= is_word_ff1;
 
       z2_p_z0_ff2 <= z2_p_z0_ff1;
@@ -241,7 +241,7 @@ module mul_unit #(parameter XLEN = 64,
       funct3_ff3  <= funct3_ff2 ;
       rd_ff3      <= rd_ff2;
       rob_id_ff3  <= rob_id_ff2;
-      valid_ff3   <= retiring_ff2 ? 1'b0 : valid_ff2;
+      valid_ff3   <= (retiring_ff2 && ~stall_i) ? 1'b0 : valid_ff2;
       is_word_ff3 <= is_word_ff2;
 
       final_product_ff3 <= final_product_ff2;
@@ -275,7 +275,7 @@ module mul_unit #(parameter XLEN = 64,
     rd_o         = rd_ff3;
     rob_id_o     = rob_id_ff3;
     
-    // Priority Encoder (matches your original else-if logic)
+    // Priority Encoder
     if (valid_ff3) begin
       retiring_ff3 = 1'b1;         // Standard 64-bit completion
     end else if (valid_ff2 & is_word_ff2) begin
