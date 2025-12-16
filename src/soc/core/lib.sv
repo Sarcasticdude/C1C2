@@ -399,6 +399,7 @@ package riscv_types;
         logic        ebreak_inst;
         logic        is_montgomery;
         logic [31:0] inst;
+        logic [6 : 0] fun7;
         `ifdef tracer 
             logic [4:0]  rs1;
         `endif

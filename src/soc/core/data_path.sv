@@ -252,7 +252,8 @@ module data_path import cvw::*; #(
     logic [63 : 0] mem_addr_mem_virt;
     logic LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;
     logic LSULoadPageFaultM, LSUStoreAmoPageFaultM;
-
+    logic [63:0] atomic_unit_wdata_intermediate; // Intermediate signal
+    logic [6 : 0] fun7_mem;
 
     // turned data and pc to 64 bits!
     `ifdef tracer 
@@ -958,8 +959,8 @@ module data_path import cvw::*; #(
       .FlushW(mem_wb_reg_clr), .DCacheBusStallM(), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem), // ReadDataM is LLEN, but HPTW only needs XLEN
-      .WriteDataM(mem_wdata_mem), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(/*Needs to be implemented*/), .LSUFunct7M(),
-      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(), .PageType(PageType), .PreLSURWM(PreLSURWM), .LSUAtomicM(LSUAtomicM),
+      .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
+      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(PreLSURWM), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(), .SelHPTW(),
       .HPTWFlushW(), .LSULoadAccessFaultM(), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(),
@@ -1034,7 +1035,8 @@ module data_path import cvw::*; #(
     inst_valid_exe,
     ebreak_inst_exe,
     is_montgomery_exe,
-    inst_exe
+    inst_exe,
+    fun7_exe
     `ifdef tracer 
         ,rs1_exe
     `endif
@@ -1062,7 +1064,8 @@ module data_path import cvw::*; #(
     assign reg_rdata1_mem  = exe_mem_bus_o.reg_rdata1;
     assign csr_addr_mem    = exe_mem_bus_o.csr_addr;
     assign current_pc_mem_ = exe_mem_bus_o.current_pc;
-    
+    assign fun7_mem        = exe_mem_bus_o.fun7;
+
     // control signals
     assign reg_write_mem_      = exe_mem_bus_o.reg_write;
     assign mem_write_req_mem   = exe_mem_bus_o.mem_write;
@@ -1169,7 +1172,7 @@ module data_path import cvw::*; #(
         .mem_read(mem_to_reg_mem),
         .mem_write(mem_write_mem),
         .mem_addr(mem_addr_mem_virt),
-        .mem_wdata(mem_wdata_mem),
+        .mem_wdata(atomic_unit_wdata_intermediate),
         .mem_rdata(mem_rdata_mem),
         .mem_ack(mem_ack_mem),
         .mem_err(mem_err_mem),
@@ -1184,8 +1187,7 @@ module data_path import cvw::*; #(
     );
 
 
-  
-
+   
     // ============================================
     //               Exception Encoder
     // ============================================
