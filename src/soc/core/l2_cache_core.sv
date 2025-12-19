@@ -1,4 +1,3 @@
-
 `timescale 1ns/1ps
 module l2_cache_core
 (
@@ -141,12 +140,24 @@ begin
 
     if (state_q == STATE_LOOKUP)
     begin
-        // Previous access missed - do not accept new requests
-        if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && !tag_hit_any_m_w)
+        // 1. Stall if the current M-stage instruction missed (Existing logic)
+        if ((inport_rd_m_q || (|inport_wr_m_q)) && !tag_hit_any_m_w)
             inport_accept_r = 1'b0;
-        // Write followed by read - detect writes to the same line, or addresses which alias in tag lookups
-        else if ((|inport_wr_m_q) && inport_rd_i && inport_addr_i[31:2] == inport_addr_m_q[31:2])
+
+        // 2. Stall if a write just hit. This creates a bubble to allow the write
+        // to commit to the data RAMs before a new read starts.
+        else if ((|inport_wr_m_q) && tag_hit_any_m_w)
             inport_accept_r = 1'b0;
+
+        // 3. 64-bit Address Hazard (Your updated [31:3] logic)
+        else if ((|inport_wr_m_q) && inport_rd_i && inport_addr_i[31:3] == inport_addr_m_q[31:3])
+            inport_accept_r = 1'b0;
+            
+        // 4. NEW: Stall on back-to-back reads. If the previous instruction was a read hit,
+        // stall the next instruction for one cycle to prevent the output mux from using stale hit signals.
+        else if (inport_rd_m_q && tag_hit_any_m_w)
+            inport_accept_r = 1'b0;
+
         else
             inport_accept_r = 1'b1;
     end
@@ -485,7 +496,7 @@ if (state_q == STATE_REFILL)
 
 else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
 begin
-    case (inport_addr_m_q[3:2])       // only 0–3 now
+    case (inport_addr_m_q[4:3])       // only 0 3 now
         2'd0: data0_write_m_r[7:0]    = inport_wr_m_q & {8{tag0_hit_m_w}};
         2'd1: data0_write_m_r[15:8]   = inport_wr_m_q & {8{tag0_hit_m_w}};
         2'd2: data0_write_m_r[23:16]  = inport_wr_m_q & {8{tag0_hit_m_w}};
@@ -610,7 +621,7 @@ if (state_q == STATE_REFILL)
 
 else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
 begin
-    case (inport_addr_m_q[3:2])       // only 0–3 now
+    case (inport_addr_m_q[4:3])       // only 0 3 now
         2'd0: data1_write_m_r[7:0]    = inport_wr_m_q & {8{tag1_hit_m_w}};
         2'd1: data1_write_m_r[15:8]   = inport_wr_m_q & {8{tag1_hit_m_w}};
         2'd2: data1_write_m_r[23:16]  = inport_wr_m_q & {8{tag1_hit_m_w}};
@@ -779,14 +790,15 @@ else if (state_q == STATE_LOOKUP && next_state_r == STATE_FLUSH_ADDR)
 //-----------------------------------------------------------------
 // Output Result
 //-----------------------------------------------------------------
-reg [1:0] data_sel_q;
+logic [1:0] data_sel_q;
+// wire [1:0] data_sel_q = inport_addr_m_q[4:3];
+// always @ (posedge clk_i )
+// if (rst_i)
+//    data_sel_q <= 2'b0;
+// else
+//  data_sel_q <= data_addr_x_r[2:1];
 
-always @ (posedge clk_i )
-if (rst_i)
-    data_sel_q <= 2'b0;
-else
-    data_sel_q <= data_addr_x_r[3:2];
-
+assign data_sel_q = data_addr_x_r[2:1];
 // Data output mux
 reg [63:0]  data_r;
 reg [255:0] data_wide_r;
