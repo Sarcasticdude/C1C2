@@ -36,7 +36,6 @@ def compare_trace_csv(csv1, csv2, name1, name2, log,
     matched_cnt = 0
     mismatch_cnt = 0
 
-    # ensure that in order mode is disabled if necessary
     if compare_final_value_only:
         in_order_mode = 0
 
@@ -55,6 +54,33 @@ def compare_trace_csv(csv1, csv2, name1, name2, log,
         trace_csv_2 = RiscvInstructionTraceCsv(fd2)
         trace_csv_1.read_trace(instr_trace_1)
         trace_csv_2.read_trace(instr_trace_2)
+
+        # =========================================================
+        # FIXED LOGIC: Stall Detection with Margin
+        # =========================================================
+        
+        # Define a safety margin (e.g., 100 instructions). 
+        # The Core is allowed to be slightly shorter than Spike due to 
+        # differences in how the simulation ends (write_to_host latency).
+        trace_len_margin = 100 
+
+        # We also ensure trace_2 is not empty (which would be an instant fail)
+        if len(instr_trace_2) == 0 and len(instr_trace_1) > 0:
+             fd.write("FATAL: Core trace is empty!\n")
+             return "[FAILED]: Core trace empty\n"
+
+        # Check if Spike is significantly longer than Core
+        if len(instr_trace_1) > (len(instr_trace_2) + trace_len_margin):
+            msg = "FATAL: Significant trace length mismatch detected.\n"
+            msg += "{} (Spike): {} instructions\n".format(name1, len(instr_trace_1))
+            msg += "{} (Core) : {} instructions\n".format(name2, len(instr_trace_2))
+            msg += "The Core trace is shorter by >{} instructions, indicating a likely stall or timeout.\n".format(trace_len_margin)
+            
+            fd.write(msg)
+            if log: fd.close()
+            return "[FAILED]: Core trace truncated (Stall detected)\n"
+        # =========================================================
+
         trace_1_index = 0
         trace_2_index = 0
         mismatch_cnt = 0
