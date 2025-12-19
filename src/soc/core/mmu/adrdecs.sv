@@ -51,15 +51,16 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // adrdec #(P.PA_BITS) spidec(PhysicalAddress, P.SPI_BASE[P.PA_BITS-1:0], P.SPI_RANGE[P.PA_BITS-1:0], P.SPI_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[11]);
 
   adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], P.IMEM_END_ADDRESS[P.PA_BITS-1:0], P.IMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], P.DMEM_END_ADDRESS[P.PA_BITS-1:0], P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], P.UART1_END_ADDRESS[P.PA_BITS-1:0], P.UART1_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], P.UART2_END_ADDRESS[P.PA_BITS-1:0], P.UART2_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], P.SPI1_END_ADDRESS[P.PA_BITS-1:0], P.SPI1_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) spi2dec(PhysicalAddress, P.SPI2_BASE_ADDRESS[P.PA_BITS-1:0], P.SPI2_END_ADDRESS[P.PA_BITS-1:0], P.SPI2_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) i2cdec(PhysicalAddress, P.I2C_BASE_ADDRESS[P.PA_BITS-1:0], P.I2C_END_ADDRESS[P.PA_BITS-1:0], P.I2C_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) plicdec(PhysicalAddress, P.PLIC_BASE_ADDRESS[P.PA_BITS-1:0], P.PLIC_END_ADDRESS[P.PA_BITS-1:0], P.PLIC_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) clintdec(PhysicalAddress, P.CLINT_BASE_ADDRESS[P.PA_BITS-1:0], P.CLINT_END_ADDRESS[P.PA_BITS-1:0], P.CLINT_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) gpiodec(PhysicalAddress, P.GPIO_BASE_ADDRESS[P.PA_BITS-1:0], P.GPIO_END_ADDRESS[P.PA_BITS-1:0], P.GPIO_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
+  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], P.DMEM_END_ADDRESS[P.PA_BITS-1:0], P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
+  adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], P.UART1_END_ADDRESS[P.PA_BITS-1:0], P.UART1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[3]);
+  adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], P.UART2_END_ADDRESS[P.PA_BITS-1:0], P.UART2_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[4]);
+  adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], P.SPI1_END_ADDRESS[P.PA_BITS-1:0], P.SPI1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[5]);
+  adrdec #(P.PA_BITS) spi2dec(PhysicalAddress, P.SPI2_BASE_ADDRESS[P.PA_BITS-1:0], P.SPI2_END_ADDRESS[P.PA_BITS-1:0], P.SPI2_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[6]);
+  adrdec #(P.PA_BITS) i2cdec(PhysicalAddress, P.I2C_BASE_ADDRESS[P.PA_BITS-1:0], P.I2C_END_ADDRESS[P.PA_BITS-1:0], P.I2C_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[7]);
+  adrdec #(P.PA_BITS) plicdec(PhysicalAddress, P.PLIC_BASE_ADDRESS[P.PA_BITS-1:0], P.PLIC_END_ADDRESS[P.PA_BITS-1:0], P.PLIC_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[8]);
+  adrdec #(P.PA_BITS) clintdec(PhysicalAddress, P.CLINT_BASE_ADDRESS[P.PA_BITS-1:0], P.CLINT_END_ADDRESS[P.PA_BITS-1:0], P.CLINT_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[9]);
+  adrdec #(P.PA_BITS) gpiodec(PhysicalAddress, P.GPIO_BASE_ADDRESS[P.PA_BITS-1:0], P.GPIO_END_ADDRESS[P.PA_BITS-1:0], P.GPIO_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[10]);
+  adrdec #(P.PA_BITS) ptcdec(PhysicalAddress, P.PTC_BASE_ADDRESS[P.PA_BITS-1:0], P.PTC_END_ADDRESS[P.PA_BITS-1:0], P.PTC_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[11]);
 
 
   assign SelRegions[0] = ~|(SelRegions[11:1]); // none of the regions are selected

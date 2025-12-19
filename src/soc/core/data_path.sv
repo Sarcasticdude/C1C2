@@ -356,6 +356,12 @@ module data_path import cvw::*; #(
     var logic [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
     var logic [53 : 0] PMPADDR_ARRAY_REGW [63:0];
     
+    logic hptw_instr_page_fault;
+    logic hptw_instr_access_fault;
+    logic instr_page_fault_if;
+    logic instr_access_fault_if;
+    logic final_instr_pf_if;
+    logic final_instr_af_if;
 
     //Flop to capture the enable signal of execute to memory from previous stage
     always_ff@(posedge clk or negedge reset_n)
@@ -383,8 +389,8 @@ module data_path import cvw::*; #(
         .PhysicalAddress(current_pc_if),
         .TLBMiss(ITLBMissF),
         .Cacheable(), .Idempotent(), .SelTIM(),
-        .InstrAccessFaultF(), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
-        .InstrPageFaultF(), .LoadPageFaultM(), .StoreAmoPageFaultM(),
+        .InstrAccessFaultF(instr_access_fault_if), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
+        .InstrPageFaultF(instr_page_fault_if), .LoadPageFaultM(), .StoreAmoPageFaultM(),
         .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
         .UpdateDA(), .CMOpM(4'b0),
         .AtomicAccessM(1'b0),.ExecuteAccessF(1'b1), .WriteAccessM(1'b0), .ReadAccessM(1'b0),
@@ -392,7 +398,8 @@ module data_path import cvw::*; #(
      
      
     assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
-
+    assign final_instr_pf_if = instr_page_fault_if | hptw_instr_page_fault;
+    assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault;
 
     // ============================================
     //              IF1-IF2 Pipeline Register
@@ -489,7 +496,10 @@ module data_path import cvw::*; #(
         corrected_pc_if2,
         is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
         inst_if2_uncomp,
-        inst_valid_if2
+        inst_valid_if2,
+        instr_page_fault_if,
+        final_instr_pf_if,
+        final_instr_af_if
     };
 
     n_bit_reg_wclr #(
@@ -503,11 +513,14 @@ module data_path import cvw::*; #(
         .data_o(if2_id_bus_o)
     );
 
-
-    assign current_pc_id  = if2_id_bus_o.current_pc;
-    assign pc_plus_4_id   = if2_id_bus_o.pc_plus_4;
-    assign inst_id        = if2_id_bus_o.inst;
-    assign inst_valid_id  = if2_id_bus_o.inst_valid;
+    logic instr_pf_id;
+    logic instr_af_id;
+    assign instr_af_id               = if2_id_bus_o.final_instr_af;
+    assign instr_page_fault_id       = if2_id_bus_o.final_instr_pf;
+    assign current_pc_id             = if2_id_bus_o.current_pc;
+    assign pc_plus_4_id              = if2_id_bus_o.pc_plus_4;
+    assign inst_id                   = if2_id_bus_o.inst;
+    assign inst_valid_id             = if2_id_bus_o.inst_valid;
 
     // ============================================
     //                Decode Stage 
@@ -650,7 +663,9 @@ module data_path import cvw::*; #(
         ebreak_inst_id,
         is_montgomery_id,
         is_word_id,
-        inst_id
+        inst_id,
+        instr_pf_id,
+        instr_af_id
     };
 
     n_bit_reg_wclr #(
@@ -664,6 +679,10 @@ module data_path import cvw::*; #(
         .data_o(id_exe_bus_o)
     );
 
+    logic instr_pf_exe;
+    logic instr_af_exe;
+    assign instr_pf_exe = id_exe_bus_o.final_instr_pf;
+    assign instr_af_exe = id_exe_bus_o.final_instr_af;
     // data signals 
     assign current_pc_exe  = id_exe_bus_o.current_pc; // 64
     assign pc_plus_4_exe   = id_exe_bus_o.pc_plus_4;  // 64
@@ -936,6 +955,15 @@ module data_path import cvw::*; #(
     //                          HPTW                                //
     //////////////////////////////////////////////////////////////////
     
+
+    logic hptw_stall;       // Stalls pipeline during page walk
+    logic sel_hptw;         // High when HPTW controls the bus (Hazard prevention)
+    logic hptw_flush;       // internal flush signal (optional depending on LSU)
+    logic [65:0] hptw_muxed_addr;   // IHAdrM (P.XLEN+2 width)
+    logic core_mem_read;
+    logic core_mem_write;
+    logic [1 : 0] hptw_muxed_rw;
+
     // Constructing AtomicM for Wally compatibility
     logic [1:0] AtomicM;
     logic is_lr_sc; // True if instruction is LR or SC
@@ -954,18 +982,21 @@ module data_path import cvw::*; #(
         end
     end
 
-    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({mem_to_reg_mem, mem_write_mem}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
+    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read, core_mem_write}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
-      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
+      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(~mem_ack_mem), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
-      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(PreLSURWM), .LSUAtomicM(LSUAtomicM),
-      .IHAdrM(), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(), .SelHPTW(),
-      .HPTWFlushW(), .LSULoadAccessFaultM(), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
-      .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(),
-      .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF()
-);
+      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
+      .IHAdrM(hptw_muxed_addr), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
+      .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
+      .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(hptw_instr_access_fault),
+      .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
+    );
+
+    assign mem_reg_mem = hptw_muxed_rw[1];
+    assign mem_write_mem = hptw_muxed_rw[0];
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
@@ -974,8 +1005,8 @@ module data_path import cvw::*; #(
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
-      .PrivilegeModeW(current_priv_mode), .DisableTranslation(1'b0), 
-      .VAdr({2'b0, mem_addr_mem_virt}), 
+      .PrivilegeModeW(current_priv_mode), .DisableTranslation(sel_hptw), 
+      .VAdr(hptw_muxed_addr), 
       .Size(fun3_mem[1 : 0]),
       .PTE(PTE), 
       .PageTypeWriteVal(PageType), 
@@ -1036,7 +1067,9 @@ module data_path import cvw::*; #(
     ebreak_inst_exe,
     is_montgomery_exe,
     inst_exe,
-    fun7_exe
+    fun7_exe,
+    instr_pf_exe,
+    instr_af_exe
     `ifdef tracer 
         ,rs1_exe
     `endif
@@ -1053,18 +1086,23 @@ module data_path import cvw::*; #(
         .data_o(exe_mem_bus_o)
     );
 
-    // data signals 
-    assign pc_plus_4_mem   = exe_mem_bus_o.pc_plus_4;  // 64
-    assign pc_jump_mem     = exe_mem_bus_o.pc_jump;
-    assign rs2_mem         = exe_mem_bus_o.rs2;
-    assign fun3_mem        = exe_mem_bus_o.fun3;
-    assign rdata2_frw_mem  = exe_mem_bus_o.rdata2_frw;
-    assign imm_mem         = exe_mem_bus_o.imm;
-    assign alu_result_mem  = exe_mem_bus_o.crypto_alu_result;
-    assign reg_rdata1_mem  = exe_mem_bus_o.reg_rdata1;
-    assign csr_addr_mem    = exe_mem_bus_o.csr_addr;
-    assign current_pc_mem_ = exe_mem_bus_o.current_pc;
-    assign fun7_mem        = exe_mem_bus_o.fun7;
+    logic instr_pf_mem;
+    logic instr_af_mem;
+    assign instr_pf_mem         = exe_mem_bus_o.final_instr_pf;
+    assign instr_af_mem         = exe_mem_bus_o.final_instr_af;
+    
+
+    assign pc_plus_4_mem        = exe_mem_bus_o.pc_plus_4;  // 64
+    assign pc_jump_mem          = exe_mem_bus_o.pc_jump;
+    assign rs2_mem              = exe_mem_bus_o.rs2;
+    assign fun3_mem             = exe_mem_bus_o.fun3;
+    assign rdata2_frw_mem       = exe_mem_bus_o.rdata2_frw;
+    assign imm_mem              = exe_mem_bus_o.imm;
+    assign alu_result_mem       = exe_mem_bus_o.crypto_alu_result;
+    assign reg_rdata1_mem       = exe_mem_bus_o.reg_rdata1;
+    assign csr_addr_mem         = exe_mem_bus_o.csr_addr;
+    assign current_pc_mem_      = exe_mem_bus_o.current_pc;
+    assign fun7_mem             = exe_mem_bus_o.fun7;
 
     // control signals
     assign reg_write_mem_      = exe_mem_bus_o.reg_write;
@@ -1157,7 +1195,7 @@ module data_path import cvw::*; #(
 
     atomic_access_controller aac_inst (
         .clk(clk),
-        .rst(~reset_n),
+        .rst(~reset_n | mem_wb_reg_clr),
         .is_atomic_mem(is_atomic_mem),
         .core_halted(core_halted),
         .amo_funct5_mem(fun5_mem),
@@ -1169,15 +1207,15 @@ module data_path import cvw::*; #(
         .mem_wdata_req(mem_wdata_frw_mem),
         .mem_op_mem(mem_op_mem),
         
-        .mem_read(mem_to_reg_mem),
-        .mem_write(mem_write_mem),
+        .mem_read(core_mem_read),
+        .mem_write(core_mem_write),
         .mem_addr(mem_addr_mem_virt),
         .mem_wdata(atomic_unit_wdata_intermediate),
         .mem_rdata(mem_rdata_mem),
-        .mem_ack(mem_ack_mem),
+        .mem_ack(mem_ack_mem & ~ sel_hptw),
         .mem_err(mem_err_mem),
 
-        .stall_mem(atomic_unit_stall),
+        .stall_mem(aac_stall),
         .result_rd(atomic_unit_wdata_mem),
         .valid_rd(atomic_unit_valid_rd_mem),
         .load_addr_malign(load_addr_malign_mem),
@@ -1186,6 +1224,7 @@ module data_path import cvw::*; #(
         .store_amo_access_fault(store_amo_access_fault_mem)
     );
 
+    assign atomic_unit_stall = aac_stall | hptw_stall;
 
    
     // ============================================
@@ -1213,11 +1252,11 @@ module data_path import cvw::*; #(
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
         .inst_addr_malign        (inst_addr_malign_mem),
-        .inst_access_fault       (inst_access_fault_mem),
+        .inst_access_fault       (inst_access_fault_mem | instr_af_mem),
         .load_addr_malign        (load_addr_malign_mem),
-        .load_access_fault       (load_access_fault_mem),
+        .load_access_fault       (load_access_fault_mem | LSULoadAccessFaultM),
         .store_amo_addr_malign   (store_amo_addr_malign_mem),
-        .store_amo_access_fault  (store_amo_access_fault_mem),
+        .store_amo_access_fault  (store_amo_access_fault_mem | LSUStoreAmoAccessFaultM),
         .illegal_inst            (illegal_inst_mem),
         .faulting_inst_addr      (current_pc_mem),
         .faulting_lsu_addr       (mem_addr_mem),
@@ -1226,7 +1265,10 @@ module data_path import cvw::*; #(
         .exception_code_o        (e_code_mem[4:0]),
         .mtval_value_o           (mtval),
         .stval_value_o           (stval),
-        .current_priv_mode       (current_priv_mode)
+        .current_priv_mode       (current_priv_mode),
+        .instr_page_fault        (instr_pf_mem),
+        .load_page_fault         (LSULoadPageFaultM),
+        .store_amo_page_fault    (LSUStoreAmoPageFaultM)
     );
 
 

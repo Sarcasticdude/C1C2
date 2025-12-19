@@ -14,6 +14,11 @@ module exception_encoder (
     input  logic [63:0] faulting_inst_addr,   // address that caused access fault/misalignment
     input  logic [31:0] faulting_instr,     // illegal instruction / ebreak instruction
 
+    //Faults from hptw
+    logic instr_page_fault,
+    logic load_page_fault,
+    logic store_amo_page_fault,
+
     output logic exception_o,
     output logic [4:0] exception_code_o,
     output logic [63:0] mtval_value_o,       // value to write to mtval CSR
@@ -32,6 +37,10 @@ module exception_encoder (
     localparam logic [4:0] EXC_ECALL_UMODE               = 5'd8;
     localparam logic [4:0] EXC_ECALL_SMODE               = 5'd9;
     localparam logic [4:0] EXC_ECALL_MMODE               = 5'd11;
+    //HPTW access fault exceptions
+    localparam logic [4:0] EXC_INSTR_PAGE_FAULT          = 5'd12;
+    localparam logic [4:0] EXC_LOAD_PAGE_FAULT           = 5'd13;
+    localparam logic [4:0] EXC_STORE_AMO_PAGE_FAULT      = 5'd15;
 
     logic M_ecall, S_ecall, U_ecall;
     
@@ -42,14 +51,17 @@ module exception_encoder (
     // Exception code encoding (priority-based)
     always_comb begin
         unique case (1'b1)
-            inst_addr_malign:           exception_code_o = EXC_INST_ADDR_MISALIGNED;
-            inst_access_fault:          exception_code_o = EXC_INST_ACCESS_FAULT;
-            illegal_inst:               exception_code_o = EXC_ILLEGAL_INSTRUCTION;
-            ebreak:                     exception_code_o = EXC_BREAKPOINT;
+            inst_addr_malign:          exception_code_o = EXC_INST_ADDR_MISALIGNED;
+            inst_access_fault:         exception_code_o = EXC_INST_ACCESS_FAULT;
+            instr_page_fault:          exception_code_o = EXC_INSTR_PAGE_FAULT;
+            illegal_inst:              exception_code_o = EXC_ILLEGAL_INSTRUCTION;
+            ebreak:                    exception_code_o = EXC_BREAKPOINT;
             load_addr_malign:          exception_code_o = EXC_LOAD_ADDR_MISALIGNED;
             load_access_fault:         exception_code_o = EXC_LOAD_ACCESS_FAULT;
+            load_page_fault:           exception_code_o = EXC_LOAD_PAGE_FAULT;
             store_amo_addr_malign:     exception_code_o = EXC_STORE_AMO_ADDR_MISALIGNED;
             store_amo_access_fault:    exception_code_o = EXC_STORE_AMO_ACCESS_FAULT;
+            store_amo_page_fault:      exception_code_o = EXC_STORE_AMO_PAGE_FAULT;
             U_ecall:                   exception_code_o = EXC_ECALL_UMODE;
             S_ecall:                   exception_code_o = EXC_ECALL_SMODE;
             M_ecall:                   exception_code_o = EXC_ECALL_MMODE;
@@ -61,6 +73,9 @@ module exception_encoder (
     assign exception_o = inst_addr_malign
                        | inst_access_fault
                        | illegal_inst
+                       | instr_page_fault
+                       | load_page_fault
+                       | store_amo_page_fault
                        | ebreak
                        | load_addr_malign
                        | load_access_fault
@@ -73,7 +88,8 @@ module exception_encoder (
         mtval_value_o = 64'd0;
         unique case (1'b1)
             inst_addr_malign,
-            inst_access_fault:         mtval_value_o = faulting_inst_addr;
+            inst_access_fault,
+            instr_page_fault:         mtval_value_o = faulting_inst_addr;
 
             illegal_inst,
             ecall,                     
@@ -81,26 +97,31 @@ module exception_encoder (
 
             load_addr_malign,
             load_access_fault,
+            load_page_fault,
             store_amo_addr_malign,
-            store_amo_access_fault:    mtval_value_o = faulting_lsu_addr;
+            store_amo_access_fault,
+            store_amo_page_fault:       mtval_value_o = faulting_lsu_addr;
 
-            default:                   mtval_value_o = 64'b0;
+        default:                        mtval_value_o = 64'b0;
         endcase
     end
     always_comb begin
         stval_value_o = 64'b0;
         unique case (1'b1)
             inst_addr_malign,
-            inst_access_fault:         stval_value_o = faulting_inst_addr;
+            inst_access_fault,
+            instr_page_fault:           stval_value_o = faulting_inst_addr;
 
             illegal_inst,
             ecall,                     
-            ebreak:                    stval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
+            ebreak:                     stval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
 
             load_addr_malign,
             load_access_fault,
+            load_page_fault,
             store_amo_addr_malign,
-            store_amo_access_fault:    stval_value_o = faulting_lsu_addr;
+            store_amo_access_fault,
+            store_amo_page_fault:       stval_value_o = faulting_lsu_addr;
 
             default:                   stval_value_o = 64'b0;
         endcase

@@ -744,32 +744,32 @@ module rv32i_soc import cvw::*; #(
 
     // needs to be changed internally the module to accomodate 64 bits!! [for dat_i, dat_o]
 
-// `ifdef USE_SRAM
-//     sram_8k_wrapper data_mem_inst (
-// `elsif PD_BUILD
-//     sram_8k_wrapper data_mem_inst (
-// `else 
-//     data_mem_cache #(
-//         .DEPTH(DMEM_DEPTH)
-//     ) data_mem_inst (
-// `endif
-//         .clk_i       (clk            ),
-//         .rst_i       (wb_rst         ),
-//         .cyc_i       (wb_m2s_dmem_cyc), 
-//         .stb_i       (wb_m2s_dmem_stb),
-// `ifdef USE_SRAM
-//         .adr_i       (wb_m2s_dmem_adr[12:2]),
-// `elsif PD_BUILD
-//         .adr_i       (wb_m2s_dmem_adr[12:2]),
-// `else
-//         .adr_i       (wb_m2s_dmem_adr),
-// `endif
-//         .we_i        (wb_m2s_dmem_we ),
-//         .sel_i       (wb_m2s_dmem_sel),
-//         .dat_i       (wb_m2s_dmem_dat),
-//         .dat_o       (wb_s2m_dmem_dat),
-//         .ack_o       (wb_s2m_dmem_ack)
-//     );
+`ifdef USE_SRAM
+    sram_8k_wrapper data_mem_inst (
+`elsif PD_BUILD
+    sram_8k_wrapper data_mem_inst (
+`else 
+    data_mem_cache #(
+        .DEPTH(DMEM_DEPTH)
+    ) data_mem_inst (
+`endif
+        .clk_i       (clk            ),
+        .rst_i       (wb_rst         ),
+        .cyc_i       (wb_m2s_dmem_cyc), 
+        .stb_i       (wb_m2s_dmem_stb),
+`ifdef USE_SRAM
+        .adr_i       (wb_m2s_dmem_adr[12:2]),
+`elsif PD_BUILD
+        .adr_i       (wb_m2s_dmem_adr[12:2]),
+`else
+        .adr_i       (wb_m2s_dmem_adr),
+`endif
+        .we_i        (wb_m2s_dmem_we ),
+        .sel_i       (wb_m2s_dmem_sel),
+        .dat_i       (wb_m2s_dmem_dat),
+        .dat_o       (wb_s2m_dmem_dat),
+        .ack_o       (wb_s2m_dmem_ack)
+    );
 
 
 
