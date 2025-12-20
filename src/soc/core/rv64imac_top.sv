@@ -108,6 +108,10 @@ module rv64imac_top #(
     wire [4:0] rs2_mem;
     wire [4:0] rd_mem;
     wire [4:0] rd_wb;
+    wire [4:0] commit_rd;
+    wire       commit_reg;
+    wire [4:0] mul_rd_wb;
+    wire       mul_ready;
     wire       reg_write_mem;
     wire       reg_write_wb;
     wire       is_montgomery_id;
@@ -115,8 +119,8 @@ module rv64imac_top #(
     wire       is_word_id;
 
     // controller(forwarding unit) to the data path 
-    wire       forward_rd1_id;
-    wire       forward_rd2_id;
+    wire [1:0] forward_rd1_id;
+    wire [1:0] forward_rd2_id;
     wire [1:0] forward_rd1_exe;
     wire [1:0] forward_rd2_exe;
     wire       forward_rd2_mem;

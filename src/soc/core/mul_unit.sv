@@ -272,12 +272,14 @@ module mul_unit #(parameter XLEN = 64,
     retiring_ff2 = 1'b0;
     retiring_ff1 = 1'b0;
     retiring_ff  = 1'b0;
-    rd_o         = rd_ff3;
-    rob_id_o     = rob_id_ff3;
+    rd_o         = 'b0;
+    rob_id_o     = 'b0;
     
     // Priority Encoder
     if (valid_ff3) begin
       retiring_ff3 = 1'b1;         // Standard 64-bit completion
+      rd_o         = rd_ff3;
+      rob_id_o     = rob_id_ff3;
     end else if (valid_ff2 & is_word_ff2) begin
       retiring_ff2 = 1'b1;         // Early exit Word in Stage 
       rd_o = rd_ff2;

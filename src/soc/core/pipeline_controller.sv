@@ -40,10 +40,10 @@ module pipeline_controller (
 
 
     assign load_hazard_ = load_hazard | load_hazard_id;
-    assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard |                                                     trap | trap_ret;
-    assign id_exe_reg_clr  = rob_stall_id  | core_halted | branch_hazard | (exe_mem_reg_en & (div_hazard | load_hazard_))    | trap | trap_ret;
-    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard |                                                   | trap | trap_ret | (mul_hazard & exe_mem_reg_en);
-    assign mem_wb_reg_clr  =                 core_halted |                                                                   | trap; 
+    assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard |                                                                  trap | trap_ret;
+    assign id_exe_reg_clr  = rob_stall_id  | core_halted | branch_hazard | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_))    | trap | trap_ret;
+    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard |                                                                | trap | trap_ret;
+    assign mem_wb_reg_clr  =                 core_halted |                                                                                | trap; 
 
     assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | (div_ready & inst_valid_wb) | (mul_ready & inst_valid_mem) | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall); // TODO. (core_halted) no need to disable enable when clearing
     assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | (div_ready & inst_valid_wb) | (mul_ready & inst_valid_mem) |                mul_hazard  | lsu_stall  | atomic_unit_stall);

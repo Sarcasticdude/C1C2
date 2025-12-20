@@ -50,11 +50,14 @@ module data_path #(
     output wire [4:0] rs2_mem,
     output wire [4:0] rd_mem,
     output wire [4:0] rd_wb,
+    output wire [4:0] commit_rd,
+    output wire commit_reg,
+    output wire [4:0] mul_rd_wb,
     output wire reg_write_mem,
     output wire reg_write_wb,
 
-    input  wire forward_rd1_id,
-    input  wire forward_rd2_id,
+    input  wire [1:0] forward_rd1_id,
+    input  wire [1:0] forward_rd2_id,
     input  wire [1:0] forward_rd1_exe,
     input  wire [1:0] forward_rd2_exe,
     input  wire forward_rd2_mem,
@@ -267,8 +270,6 @@ module data_path #(
     logic rob_stall;
     logic rob_empty;
     logic commit_store;
-    logic commit_reg; 
-    logic [4:0] commit_rd;
     logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
     logic [63:0] commit_data;
 
@@ -593,18 +594,20 @@ module data_path #(
    // changed to 64 bits wide! 
 
    // forwarding mux for rd1 (decode stage)
-    mux2x1 #(64) reg_file_rd1_mux (
-        .sel(forward_rd1_id),
+    mux3x1 #(64) reg_file_rd1_mux (
+        .sel(forward_rd1_id & !mul_rd_wb),
         .in0(reg_rdata1),
         .in1(reg_wdata_wb),
+        .in2(rob_rs1_data),
         .out_(reg_rdata1_id)
     );
 
     // forwarding mux for rd2 (decode stage)
-    mux2x1 #(64) reg_file_rd2_mux (
-        .sel(forward_rd2_id),
+    mux3x1 #(64) reg_file_rd2_mux (
+        .sel(forward_rd2_id & !mul_rd_wb),
         .in0(reg_rdata2),
         .in1(reg_wdata_wb),
+        .in2(rob_rs2_data),
         .out_(reg_rdata2_id)
     );  
 
@@ -754,7 +757,8 @@ module data_path #(
 
     // Forwarding mux for rd1 (now 64 bits wide!)
     mux3x1 #(64) forwarding_mux_a (
-        .sel(forward_rd1_exe),
+        // dont forward mul data
+        .sel((forward_rd1_exe == 2'b10 & (|mul_rd_wb)) ? 2'b00 : (forward_rd1_exe == 2'b01 & mul_ready) ? 2'b00 : forward_rd1_exe),
         .in0(reg_rdata1_exe),
         .in1(result_mem),
         .in2(reg_wdata_wb),
@@ -763,7 +767,7 @@ module data_path #(
 
     // Forwarding mux for rd2 (now 64 bits wide!)
     mux3x1 #(64) forwarding_mux_b (
-        .sel(forward_rd2_exe),
+        .sel((forward_rd2_exe == 2'b10 & (|mul_rd_wb)) ? 2'b00 : (forward_rd2_exe == 2'b01 & mul_ready) ? 2'b00 : forward_rd2_exe),
         .in0(reg_rdata2_exe),
         .in1(result_mem),
         .in2(reg_wdata_wb),
@@ -1323,7 +1327,8 @@ module data_path #(
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
-    inst_valid_mem | mul_ready
+    inst_valid_mem | mul_ready,
+    mul_rd
 
     `ifdef tracer 
     ,pc_sel_mem,
@@ -1364,6 +1369,7 @@ module data_path #(
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
     assign inst_valid_wb            = mem_wb_bus_o.inst_valid | div_ready;
+    assign mul_rd_wb                = mem_wb_bus_o.mul_rd;
     assign rob_id_wb                = div_ready?  div_rob_id : mem_wb_bus_o.rob_id;
 
     `ifdef tracer 

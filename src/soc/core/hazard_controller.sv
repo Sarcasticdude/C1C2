@@ -15,6 +15,8 @@ module hazard_controller (
     input wire mul_busy,
     input wire is_montgomery_exe,
 
+    input wire [4:0] mul_rd_wb,
+    input wire mul_ready,
     input wire is_div_exe,
     input wire div_busy,
     input wire [4:0] div_rd,
@@ -39,14 +41,18 @@ module hazard_controller (
     assign atomic_unit_hazard   =   (is_atomic_mem  &  ~atomic_unit_stall & (rd_mem !=0)) 
                                 &   ((rd_mem == rs2_exe) | (rd_mem == rs1_exe));
     
-    assign mul_hazard           =   ((mul_rd_stage2 !=0) 
-                                &   ((mul_rd_stage2 == rs2_exe) | (mul_rd_stage2 == rs1_exe)))
+    assign mul_hazard           =   ((rd_exe !=0) 
+                                &   ((rd_exe == rs2_id) | (rd_exe == rs1_id)))
+                                |   ((mul_rd_stage2 !=0) 
+                                &   ((mul_rd_stage2 == rs2_id) | (mul_rd_stage2 == rs1_id)))
                                 |   ((mul_rd_stage3 !=0) 
-                                &   ((mul_rd_stage3 == rs2_exe) | (mul_rd_stage3 == rs1_exe))) 
+                                &   ((mul_rd_stage3 == rs2_id) | (mul_rd_stage3 == rs1_id))) 
                                 |   ((mul_rd_stage4 !=0) 
-                                &   ((mul_rd_stage4 == rs2_exe) | (mul_rd_stage4 == rs1_exe)))
+                                &   ((mul_rd_stage4 == rs2_id) | (mul_rd_stage4 == rs1_id)))
                                 |   ((mul_rd !=0) 
-                                &   ((mul_rd == rs2_exe) | (mul_rd == rs1_exe)))
+                                &   ((mul_rd == rs2_id) | (mul_rd == rs1_id)))
+                                |   ((mul_rd_wb !=0) 
+                                &   ((mul_rd_wb == rs2_id) | (mul_rd_wb == rs1_id)))
                                 |   (is_mul_exe & mul_busy); 
 
     assign div_hazard           = ((is_div_exe & (rd_exe !=0))  

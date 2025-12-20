@@ -418,6 +418,7 @@ package riscv_types;
         logic        reg_write;
         logic        mem_to_reg;
         logic        inst_valid;
+        logic  [4:0] mul_rd;
         `ifdef tracer 
             logic        pc_sel;
             logic [31:0] inst;

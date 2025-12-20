@@ -6,7 +6,7 @@ OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
 TEST_LIST       := riscv_arithmetic_basic_test
-# TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test
+# TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
 POST_SYNTH      := 0
@@ -19,14 +19,14 @@ CUSTOM          ?= 0
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-# ASM_TEST        := $(DV_DIR)/custom_tests/rv64amo.S
-ASM_TEST        := $(DV_DIR)/custom_tests/mul_test.S
+ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
 # ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
-
+GCC ?= riscv64-unknown-elf-gcc
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
+CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
 CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
 SPIKE_LOG_2_CSV := python3 $(DV_DIR)/scripts/spike_log_to_trace_csv.py
 COMPARE         := python3 $(DV_DIR)/scripts/instr_trace_compare.py
@@ -62,6 +62,7 @@ dv_gen:
 	@for test in $(TEST_LIST); do \
 	  cd $(DV_DIR) && \
 	  python3 run.py \
+	    --seed 1235062161 \
 	    --test $$test \
 	    --simulator vcs \
 	    --target $(TARGET) \
@@ -132,6 +133,81 @@ sim: build_simv
 	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
 	  done \
 	done
+
+#-------------------------------------------------------------------
+# Custom Rule: Generate Hex from ASM_TEST directly
+# Usage: make asm_to_hex ASM_TEST=path/to/test.S
+#-------------------------------------------------------------------
+asm_to_hex:
+	@echo "\n🚀 Generating HEX from $(ASM_TEST)..."
+	@mkdir -p $(OUT_DIR)
+	
+	@# 1. Compile .S to .elf
+	$(GCC) -march=$(TARGET) -mabi=lp64 -static -mcmodel=medany \
+		-fvisibility=hidden -nostdlib -nostartfiles \
+		-T$(LINKER_SCRIPT) \
+		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
+
+	@# 1.5 Disassemble for verification (creates dis1.s)
+	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+		$(OUT_DIR)/temp.elf > $(OUT_DIR)/dis1.s
+
+	@# 2. Extract .text (Instruction Memory)
+	$(OBJCOPY) -O verilog -j .text \
+		$(OUT_DIR)/temp.elf \
+		$(OUT_DIR)/inst.hex
+
+	@# 3. Extract .data (Data Memory)
+	$(OBJCOPY) -O verilog -j .data \
+		$(OUT_DIR)/temp.elf \
+		$(OUT_DIR)/data.hex
+
+	@# 4. Format Hex
+	$(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
+	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
+	
+	@echo "✅ Done! Files generated in $(OUT_DIR):"
+	@echo "   Disassembly:  dis1.s"
+	@echo "   Instructions: inst_conv.hex"
+	@echo "   Data:         data_conv.hex"
+	@rm -f $(OUT_DIR)/temp.elf
+
+#-------------------------------------------------------------------
+# Custom Rule: Compile ASM -> Hex -> Run VCS (No Spike)
+# Usage: make run_hex ASM_TEST=path/to/test.S
+#-------------------------------------------------------------------
+run_hex: build_simv
+	@echo "\n🚀 Compiling and Running $(ASM_TEST) on VCS..."
+	@mkdir -p $(OUT_DIR)
+
+	@# 1. Compile & Disassemble
+	$(GCC) -march=$(TARGET) -mabi=lp64 -static -mcmodel=medany \
+		-fvisibility=hidden -nostdlib -nostartfiles \
+		-T$(LINKER_SCRIPT) \
+		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
+	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+		$(OUT_DIR)/temp.elf > $(OUT_DIR)/disasm.s
+
+	@# 2. Extract Raw Hex
+	$(OBJCOPY) -O verilog -j .text $(OUT_DIR)/temp.elf $(OUT_DIR)/inst.hex
+	$(OBJCOPY) -O verilog -j .data $(OUT_DIR)/temp.elf $(OUT_DIR)/data.hex
+
+	@# 3. Format Hex for Testbench
+	$(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
+	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
+
+	@# 4. Copy to Simulation Directory
+	cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex
+	cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
+
+	@# 5. Run VCS
+	@echo "▶ Executing simv..."
+	cd $(SIM_DIR) && ./simv
+
+	@echo "\n✅ Run Complete."
+	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"
+	@echo "   Disassembly: $(OUT_DIR)/disasm.s"
+	@rm -f $(OUT_DIR)/temp.elf
 
 #-------------------------------------------------------------------
 # 4) Trace → CSV
