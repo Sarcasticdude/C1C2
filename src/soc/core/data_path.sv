@@ -756,20 +756,20 @@ module data_path #(
 
 
     // Forwarding mux for rd1 (now 64 bits wide!)
+    // With multiply bypassing WB, we need to check mul_ready for MEM stage forwarding
     mux3x1 #(64) forwarding_mux_a (
-        // dont forward mul data
-        .sel((forward_rd1_exe == 2'b10 & (|mul_rd_wb)) ? 2'b00 : (forward_rd1_exe == 2'b01 & mul_ready) ? 2'b00 : forward_rd1_exe),
+        .sel(forward_rd1_exe),
         .in0(reg_rdata1_exe),
-        .in1(result_mem),
+        .in1(mul_ready ? mul_result_mem : result_mem),  // Forward mul result when available
         .in2(reg_wdata_wb),
         .out_(rdata1_frw_exe)
     );
 
     // Forwarding mux for rd2 (now 64 bits wide!)
     mux3x1 #(64) forwarding_mux_b (
-        .sel((forward_rd2_exe == 2'b10 & (|mul_rd_wb)) ? 2'b00 : (forward_rd2_exe == 2'b01 & mul_ready) ? 2'b00 : forward_rd2_exe),
+        .sel(forward_rd2_exe),
         .in0(reg_rdata2_exe),
-        .in1(result_mem),
+        .in1(mul_ready ? mul_result_mem : result_mem),  // Forward mul result when available
         .in2(reg_wdata_wb),
         .out_(rdata2_frw_exe)
     );      
@@ -913,7 +913,7 @@ module data_path #(
         .reset_n(reset_n),
         .valid_i(is_mul_exe & ~exe_mem_reg_clr & exe_mem_reg_en),
         .is_word_i(is_word_exe),
-        .stall_i(mul_ready & ~mem_wb_reg_en),
+        .stall_i(1'b0),  // No stall needed - mul writes directly to ROB
         .funct3_i(fun3_exe),
         .rd_i(rd_exe & {5{is_mul_exe & ~exe_mem_reg_clr & exe_mem_reg_en}}), 
         .rob_id_i(rob_id_exe),
@@ -1296,11 +1296,10 @@ module data_path #(
         .out_(mem_result_mux_1_o)
     );
 
-    // mul_result is included in the mem_result_mem, becuase of less possiblity of another instruction to be in the mem stage at the same time(in case of mulw).
-    assign result_mem     = mul_ready       ? mul_result_mem :
-                            is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
-    assign rd_mem         = mul_ready ? mul_rd : exe_mem_bus_o.rd; 
-    assign reg_write_mem  = reg_write_mem_ | mul_ready;
+    // mul_result now writes directly to ROB, no longer goes through MEM stage
+    assign result_mem     = is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
+    assign rd_mem         = exe_mem_bus_o.rd;
+    assign reg_write_mem  = reg_write_mem_;
     
     assign current_pc_mem = current_pc_mem_; 
     assign inst_valid_mem = exe_mem_bus_o.inst_valid;
@@ -1327,7 +1326,7 @@ module data_path #(
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
-    inst_valid_mem | mul_ready,
+    inst_valid_mem,  // mul_ready no longer goes through WB stage
     mul_rd
 
     `ifdef tracer 
@@ -1447,6 +1446,10 @@ module data_path #(
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_rd_data    (lsu_rob_data_mem ),
         .lsu_rob_stall  (lsu_rob_stall),
+
+        .mul_complete   (mul_ready      ),
+        .mul_rob_id     (mul_rob_id     ),
+        .mul_rd_data    (mul_result_mem ),
 
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),

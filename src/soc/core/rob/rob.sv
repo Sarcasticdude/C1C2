@@ -43,10 +43,15 @@ module rob #(
     input logic [63:0]               rd_data_wb,
 
     // signals from the lsu for load/store completion
-    input logic                      lsu_complete, 
+    input logic                      lsu_complete,
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
     input logic                      lsu_rob_stall,
+
+    // signals from the multiply unit for direct completion
+    input logic                      mul_complete,
+    input logic [$clog2(DEPTH) -1:0] mul_rob_id,
+    input logic [63:0]               mul_rd_data,
     
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
@@ -175,6 +180,11 @@ module rob #(
         rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data;
       end
 
+      // Completion logic from multiply unit
+      if(mul_complete) begin
+        rob_entries[mul_rob_id].complete      <= 1'b1;
+        rob_entries[mul_rob_id].rd_data       <= mul_rd_data;
+      end
 
 
       // Commit logic
