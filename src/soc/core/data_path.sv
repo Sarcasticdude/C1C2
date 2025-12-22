@@ -482,8 +482,25 @@ module data_path #(
     assign inst_id        = if2_id_bus_o.inst;
     assign inst_valid_id  = if2_id_bus_o.inst_valid;
 
+    // Track if instruction is fresh (just loaded) or stale (held from stall)
+    // This prevents re-allocating the same instruction to ROB multiple times
+    logic if_id_reg_en_prev;
+    logic inst_is_fresh_id;
+
+    always_ff @(posedge clk, negedge reset_n) begin
+        if (~reset_n) begin
+            if_id_reg_en_prev <= 1'b0;
+        end else begin
+            if_id_reg_en_prev <= if_id_reg_en;
+        end
+    end
+
+    // Instruction is fresh if IF-ID register was enabled in previous cycle
+    // This means a new instruction was loaded, not held
+    assign inst_is_fresh_id = if_id_reg_en_prev | if_id_reg_clr | if_id_reg_clr_ff;
+
     // ============================================
-    //                Decode Stage 
+    //                Decode Stage
     // ============================================
 
     // Giving descriptive names to field of instructions 
@@ -1416,7 +1433,7 @@ module data_path #(
     ) rob_inst (
         .clk            (clk            ),
         .reset_n        (reset_n        ),
-        .valid_id       (inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), // only valid instructions are sent to the rob),
+        .valid_id       (inst_valid_id & inst_is_fresh_id & ~id_exe_reg_clr & id_exe_reg_en), // only valid AND fresh instructions are sent to the rob),
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
