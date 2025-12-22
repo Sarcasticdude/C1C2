@@ -1365,7 +1365,7 @@ module data_path #(
     ) mem_wb_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear(mem_wb_reg_clr | mem_to_reg_req_mem | is_atomic_mem),
+        .clear(mem_wb_reg_clr),  // Only clear on trap/halt, NOT on loads/atomics
         .wen(mem_wb_reg_en),
         .data_i(mem_wb_bus_i),
         .data_o(mem_wb_bus_o)
