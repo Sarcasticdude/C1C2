@@ -56,8 +56,8 @@ module data_path #(
     output wire reg_write_mem,
     output wire reg_write_wb,
 
-    input  wire [1:0] forward_rd1_id,
-    input  wire [1:0] forward_rd2_id,
+    input  wire [2:0] forward_rd1_id,
+    input  wire [2:0] forward_rd2_id,
     input  wire [1:0] forward_rd1_exe,
     input  wire [1:0] forward_rd2_exe,
     input  wire forward_rd2_mem,
@@ -610,26 +610,30 @@ module data_path #(
 
    // changed to 64 bits wide!
 
-   // Forwarding mux for rd1 (decode stage) - 4-way mux using always_comb
-   // Selects from: register file, MEM stage result, WB stage result, ROB data
+   // Forwarding mux for rd1 (decode stage) - 5-way mux using always_comb
+   // Selects from: register file, EXE result, MEM result, WB result, ROB data
+   // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
     always_comb begin
         case (forward_rd1_id)
-            2'b00: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
-            2'b01: reg_rdata1_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
-            2'b10: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
-            2'b11: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
+            3'b000: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
+            3'b001: reg_rdata1_id = result_exe;           // Forward from EXE stage (just computed)
+            3'b010: reg_rdata1_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            3'b011: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
+            3'b100: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
             default: reg_rdata1_id = reg_rdata1;
         endcase
     end
 
-    // Forwarding mux for rd2 (decode stage) - 4-way mux using always_comb
-    // Selects from: register file, MEM stage result, WB stage result, ROB data
+    // Forwarding mux for rd2 (decode stage) - 5-way mux using always_comb
+    // Selects from: register file, EXE result, MEM result, WB result, ROB data
+    // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
     always_comb begin
         case (forward_rd2_id)
-            2'b00: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
-            2'b01: reg_rdata2_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
-            2'b10: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
-            2'b11: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
+            3'b000: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
+            3'b001: reg_rdata2_id = result_exe;           // Forward from EXE stage (just computed)
+            3'b010: reg_rdata2_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            3'b011: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
+            3'b100: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
             default: reg_rdata2_id = reg_rdata2;
         endcase
     end

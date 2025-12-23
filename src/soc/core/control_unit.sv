@@ -39,16 +39,20 @@ module control_unit(
     input wire [4:0] rs1_exe,
     input wire [4:0] rs2_exe,
     input wire [4:0] rs2_mem,
+    input wire [4:0] rd_exe,
     input wire [4:0] rd_mem,
     input wire [4:0] rd_wb,
     input wire [4:0] commit_rd,
     input wire commit_reg,
     input wire [4:0] mul_rd_wb,
+    input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
+    input wire rst_rs1_valid,
+    input wire rst_rs2_valid,
 
-    output wire [1:0] forward_rd1_id,
-    output wire [1:0] forward_rd2_id,
+    output wire [2:0] forward_rd1_id,
+    output wire [2:0] forward_rd2_id,
     output wire [1:0] forward_rd1_exe,
     output wire [1:0] forward_rd2_exe,
     output wire forward_rd2_mem,
@@ -56,7 +60,6 @@ module control_unit(
 
     // hazard handler data required from the data path
     input wire mem_to_reg_exe,
-    input wire [4:0] rd_exe,
 
     // signals to control the flow of the pipeline
     output logic if_id_reg_clr, 

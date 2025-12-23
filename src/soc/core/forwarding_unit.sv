@@ -4,49 +4,57 @@ module forwarding_unit (
     input wire [4:0] rs1_exe,
     input wire [4:0] rs2_exe,
     input wire [4:0] rs2_mem,
+    input wire [4:0] rd_exe,
     input wire [4:0] rd_mem,
     input wire [4:0] rd_wb,
     input wire [4:0] commit_rd,
     input wire commit_reg,
+    input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
+    input wire rst_rs1_valid,
+    input wire rst_rs2_valid,
     input wire mul_hazard,
     input wire mul_ready,
 
-    output logic [1:0] forward_rd1_id,
-    output logic [1:0] forward_rd2_id,
+    output logic [2:0] forward_rd1_id,
+    output logic [2:0] forward_rd2_id,
     output wire [1:0] forward_rd1_exe,
     output wire [1:0] forward_rd2_exe,
     output wire forward_rd2_mem
 );
 
-//  Forwarding to ID stage - now includes MEM stage forwarding
-//  Priority: MEM > WB > ROB > Register File
-//  Encoding: 00=RegFile, 01=MEM, 10=WB, 11=ROB
+//  Forwarding to ID stage - includes EXE, MEM, WB, and ROB forwarding
+//  Priority: EXE > MEM > WB > ROB (if !rst_valid) > Register File
+//  Encoding: 000=RegFile, 001=EXE, 010=MEM, 011=WB, 100=ROB
 
     // Forwarding for rs1 at ID stage
     always_comb begin
-        if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd1_id = 2'b01;  // Forward from MEM stage (highest priority)
+        if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
+            forward_rd1_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
+        end else if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
+            forward_rd1_id = 3'b010;  // Forward from MEM stage
         end else if (reg_write_wb & (rs1_id == rd_wb) & (rd_wb != 0)) begin
-            forward_rd1_id = 2'b10;  // Forward from WB stage
-        end else if (commit_reg & (rs1_id == commit_rd) & (commit_rd != 0)) begin
-            forward_rd1_id = 2'b11;  // Forward from ROB
+            forward_rd1_id = 3'b011;  // Forward from WB stage
+        end else if (!rst_rs1_valid & (rs1_id != 0)) begin
+            forward_rd1_id = 3'b100;  // Forward from ROB (data not yet in register file)
         end else begin
-            forward_rd1_id = 2'b00;  // Use register file (no forwarding)
+            forward_rd1_id = 3'b000;  // Use register file (no forwarding needed)
         end
     end
 
     // Forwarding for rs2 at ID stage
     always_comb begin
-        if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd2_id = 2'b01;  // Forward from MEM stage (highest priority)
+        if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
+            forward_rd2_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
+        end else if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
+            forward_rd2_id = 3'b010;  // Forward from MEM stage
         end else if (reg_write_wb & (rs2_id == rd_wb) & (rd_wb != 0)) begin
-            forward_rd2_id = 2'b10;  // Forward from WB stage
-        end else if (commit_reg & (rs2_id == commit_rd) & (commit_rd != 0)) begin
-            forward_rd2_id = 2'b11;  // Forward from ROB
+            forward_rd2_id = 3'b011;  // Forward from WB stage
+        end else if (!rst_rs2_valid & (rs2_id != 0)) begin
+            forward_rd2_id = 3'b100;  // Forward from ROB (data not yet in register file)
         end else begin
-            forward_rd2_id = 2'b00;  // Use register file (no forwarding)
+            forward_rd2_id = 3'b000;  // Use register file (no forwarding needed)
         end
     end
 //  Forwarding to exe stage
