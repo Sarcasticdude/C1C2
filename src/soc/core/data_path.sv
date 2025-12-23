@@ -994,8 +994,8 @@ module data_path import cvw::*; #(
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
     );
 
-    // assign mem_reg_mem = hptw_muxed_rw[0];
-    // assign mem_write_mem = hptw_muxed_rw[1];
+    assign mem_to_reg_mem = hptw_muxed_rw[1];
+    assign mem_write_mem = hptw_muxed_rw[0];
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
@@ -1206,8 +1206,8 @@ module data_path import cvw::*; #(
         .mem_wdata_req(mem_wdata_frw_mem),
         .mem_op_mem(mem_op_mem),
         
-        .mem_read(mem_to_reg_mem),
-        .mem_write(mem_write_mem),
+        .mem_read(core_mem_read),
+        .mem_write(core_mem_write),
         .mem_addr(mem_addr_mem_virt),
         .mem_wdata(atomic_unit_wdata_intermediate),
         .mem_rdata(mem_rdata_mem),
