@@ -26,8 +26,8 @@ parameter satp_mode_t SATP_MODE = BARE;
 // Supported Privileged mode
 privileged_mode_t supported_privileged_mode[] = {MACHINE_MODE};
 
-// // Unsupported instructions
-// riscv_instr_name_t unsupported_instr[$];
+// Unsupported instructions
+riscv_instr_name_t unsupported_instr[$];
 
 // riscv_instr_name_t unsupported_instr[$] = {
 //     MULHSU, MULHU, MULH, MUL, MULW, DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
@@ -37,10 +37,10 @@ privileged_mode_t supported_privileged_mode[] = {MACHINE_MODE};
 //     MULHSU, MULHU, MULH, MUL, MULW
 // };
 
-// // Unsupported instructionsswha
-riscv_instr_name_t unsupported_instr[$] = {
-    DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
-};
+// // // Unsupported instructionsswha
+// riscv_instr_name_t unsupported_instr[$] = {
+//     DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
+// };
 
 // ISA supported by the processor
 riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
