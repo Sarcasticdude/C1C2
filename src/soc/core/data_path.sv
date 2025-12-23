@@ -243,17 +243,17 @@ module data_path import cvw::*; #(
     logic [1:0] current_priv_mode;
     
     //Virtual Memory
-    logic [63 : 0] PTE;
-    logic [1 : 0] PageType;
-    logic [ 1 : 0] PreLSURWM, LSUAtomicM;
-    logic DTLBWriteM, ITLBWriteF;
+    bit [63 : 0] PTE;
+    bit [1 : 0] PageType;
+    bit [ 1 : 0] PreLSURWM, LSUAtomicM;
+    bit DTLBWriteM, ITLBWriteF;
 
-    logic DTLBMissOrUpdateDAM;
-    logic [63 : 0] mem_addr_mem_virt;
-    logic LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;
-    logic LSULoadPageFaultM, LSUStoreAmoPageFaultM;
-    logic [63:0] atomic_unit_wdata_intermediate; // Intermediate signal
-    logic [6 : 0] fun7_mem;
+    bit DTLBMissOrUpdateDAM;
+    bit [63 : 0] mem_addr_mem_virt;
+    bit LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;
+    bit LSULoadPageFaultM, LSUStoreAmoPageFaultM;
+    bit [63:0] atomic_unit_wdata_intermediate; // Intermediate signal
+    bit [6 : 0] fun7_mem;
 
     // turned data and pc to 64 bits!
     `ifdef tracer 
@@ -331,8 +331,8 @@ module data_path import cvw::*; #(
 
     //Amendments for MMU
     //Support variables of IMMU
-    logic [3 : 0] satp_mode;
-    logic         ITLBMissOrUpdateAF;
+    bit [3 : 0] satp_mode;
+    bit         ITLBMissOrUpdateAF;
 
     // assign satp_mode = SATP_REGW[63 : 60];
 
@@ -341,27 +341,27 @@ module data_path import cvw::*; #(
     //==============================================
 
     //csr_file signals
-    logic [63 : 0] SATP_REGW;
-    logic STATUS_MXR;
-    logic STATUS_SUM;
-    logic STATUS_MPRV;  
-    logic [1 : 0] STATUS_MPP; 
-    logic ENVCFG_PBMTE;   
-    logic ENVCFG_ADUE;
-    logic TLBFlush;
-    logic Exec_to_mem_prev;
-    logic ITLBMissOrUpdateAF;
-    logic ITLBMissF;
-    logic InstrUpdateAF;
-    var logic [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
-    var logic [53 : 0] PMPADDR_ARRAY_REGW [63:0];
+    bit [63 : 0] SATP_REGW;
+    bit STATUS_MXR;
+    bit STATUS_SUM;
+    bit STATUS_MPRV;  
+    bit [1 : 0] STATUS_MPP; 
+    bit ENVCFG_PBMTE;   
+    bit ENVCFG_ADUE;
+    bit TLBFlush;
+    bit Exec_to_mem_prev;
+    bit ITLBMissOrUpdateAF;
+    bit ITLBMissF;
+    bit InstrUpdateAF;
+    var bit [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
+    var bit [53 : 0] PMPADDR_ARRAY_REGW [63:0];
     
-    logic hptw_instr_page_fault;
-    logic hptw_instr_access_fault;
-    logic instr_page_fault_if;
-    logic instr_access_fault_if;
-    logic final_instr_pf_if;
-    logic final_instr_af_if;
+    bit hptw_instr_page_fault;
+    bit hptw_instr_access_fault;
+    bit instr_page_fault_if;
+    bit instr_access_fault_if;
+    bit final_instr_pf_if;
+    bit final_instr_af_if;
 
     //Flop to capture the enable signal of execute to memory from previous stage
     always_ff@(posedge clk or negedge reset_n)
@@ -405,8 +405,8 @@ module data_path import cvw::*; #(
     //              IF1-IF2 Pipeline Register
     // ============================================
     
-    logic if_id_reg_en_ff;
-    logic if_id_reg_clr_ff;
+    bit if_id_reg_en_ff;
+    bit if_id_reg_clr_ff;
     n_bit_reg_wo_en #(
         .n(1)
     ) if_id_reg_en_ff_inst (
@@ -497,7 +497,6 @@ module data_path import cvw::*; #(
         is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
         inst_if2_uncomp,
         inst_valid_if2,
-        instr_page_fault_if,
         final_instr_pf_if,
         final_instr_af_if
     };
@@ -513,8 +512,8 @@ module data_path import cvw::*; #(
         .data_o(if2_id_bus_o)
     );
 
-    logic instr_pf_id;
-    logic instr_af_id;
+    bit instr_pf_id;
+    bit instr_af_id;
     assign instr_af_id               = if2_id_bus_o.final_instr_af;
     assign instr_page_fault_id       = if2_id_bus_o.final_instr_pf;
     assign current_pc_id             = if2_id_bus_o.current_pc;
@@ -679,8 +678,8 @@ module data_path import cvw::*; #(
         .data_o(id_exe_bus_o)
     );
 
-    logic instr_pf_exe;
-    logic instr_af_exe;
+    bit instr_pf_exe;
+    bit instr_af_exe;
     assign instr_pf_exe = id_exe_bus_o.final_instr_pf;
     assign instr_af_exe = id_exe_bus_o.final_instr_af;
     // data signals 
@@ -956,17 +955,17 @@ module data_path import cvw::*; #(
     //////////////////////////////////////////////////////////////////
     
 
-    logic hptw_stall;       // Stalls pipeline during page walk
-    logic sel_hptw;         // High when HPTW controls the bus (Hazard prevention)
-    logic hptw_flush;       // internal flush signal (optional depending on LSU)
-    logic [65:0] hptw_muxed_addr;   // IHAdrM (P.XLEN+2 width)
-    logic core_mem_read;
-    logic core_mem_write;
-    logic [1 : 0] hptw_muxed_rw;
+    bit hptw_stall;       // Stalls pipeline during page walk
+    bit sel_hptw;         // High when HPTW controls the bus (Hazard prevention)
+    bit hptw_flush;       // internal flush signal (optional depending on LSU)
+    bit [65:0] hptw_muxed_addr;   // IHAdrM (P.XLEN+2 width)
+    bit core_mem_read;
+    bit core_mem_write;
+    bit [1 : 0] hptw_muxed_rw;
 
     // Constructing AtomicM for Wally compatibility
-    logic [1:0] AtomicM;
-    logic is_lr_sc; // True if instruction is LR or SC
+    bit [1:0] AtomicM;
+    bit is_lr_sc; // True if instruction is LR or SC
 
     // Helper: Check funct5 to distinguish LR/SC from standard AMOs
     // AMO_LR = 5'b00010, AMO_SC = 5'b00011
@@ -995,8 +994,8 @@ module data_path import cvw::*; #(
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
     );
 
-    assign mem_reg_mem = hptw_muxed_rw[1];
-    assign mem_write_mem = hptw_muxed_rw[0];
+    // assign mem_reg_mem = hptw_muxed_rw[0];
+    // assign mem_write_mem = hptw_muxed_rw[1];
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
@@ -1207,8 +1206,8 @@ module data_path import cvw::*; #(
         .mem_wdata_req(mem_wdata_frw_mem),
         .mem_op_mem(mem_op_mem),
         
-        .mem_read(core_mem_read),
-        .mem_write(core_mem_write),
+        .mem_read(mem_to_reg_mem),
+        .mem_write(mem_write_mem),
         .mem_addr(mem_addr_mem_virt),
         .mem_wdata(atomic_unit_wdata_intermediate),
         .mem_rdata(mem_rdata_mem),
