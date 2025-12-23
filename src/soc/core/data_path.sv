@@ -221,6 +221,7 @@ module data_path #(
     logic [63:0] mem_rdata_wb;
 
     /// additional signal for crypto result (signals now 64 bits wide!)
+    logic [63:0] result_exe;
     logic [63:0] crypto_result_exe;                     
     logic [63:0] alu_result_exe, alu_result_mem;
     logic [63:0] result_mem;
@@ -617,7 +618,7 @@ module data_path #(
         case (forward_rd1_id)
             3'b000: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
             3'b001: reg_rdata1_id = result_exe;           // Forward from EXE stage (just computed)
-            3'b010: reg_rdata1_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            3'b010: reg_rdata1_id = result_mem;  // Forward from MEM stage
             3'b011: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
             3'b100: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
             default: reg_rdata1_id = reg_rdata1;
@@ -631,7 +632,7 @@ module data_path #(
         case (forward_rd2_id)
             3'b000: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
             3'b001: reg_rdata2_id = result_exe;           // Forward from EXE stage (just computed)
-            3'b010: reg_rdata2_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            3'b010: reg_rdata2_id = result_mem;  // Forward from MEM stage
             3'b011: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
             3'b100: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
             default: reg_rdata2_id = reg_rdata2;
@@ -843,7 +844,6 @@ module data_path #(
         .zero(zero_exe)
     );
 
-    logic [63:0] result_exe;
 
 // `ifdef pqc
 //     logic [31:0] pqc_result_exe;
