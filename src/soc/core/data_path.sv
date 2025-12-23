@@ -608,25 +608,31 @@ module data_path #(
         .imm(imm_id)
     );
 
-   // changed to 64 bits wide! 
+   // changed to 64 bits wide!
 
-   // forwarding mux for rd1 (decode stage)
-    mux3x1 #(64) reg_file_rd1_mux (
-        .sel(forward_rd1_id & !mul_rd_wb),
-        .in0(reg_rdata1),
-        .in1(reg_wdata_wb),
-        .in2(rob_rs1_data),
-        .out_(reg_rdata1_id)
-    );
+   // Forwarding mux for rd1 (decode stage) - 4-way mux using always_comb
+   // Selects from: register file, MEM stage result, WB stage result, ROB data
+    always_comb begin
+        case (forward_rd1_id)
+            2'b00: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
+            2'b01: reg_rdata1_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            2'b10: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
+            2'b11: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
+            default: reg_rdata1_id = reg_rdata1;
+        endcase
+    end
 
-    // forwarding mux for rd2 (decode stage)
-    mux3x1 #(64) reg_file_rd2_mux (
-        .sel(forward_rd2_id & !mul_rd_wb),
-        .in0(reg_rdata2),
-        .in1(reg_wdata_wb),
-        .in2(rob_rs2_data),
-        .out_(reg_rdata2_id)
-    );  
+    // Forwarding mux for rd2 (decode stage) - 4-way mux using always_comb
+    // Selects from: register file, MEM stage result, WB stage result, ROB data
+    always_comb begin
+        case (forward_rd2_id)
+            2'b00: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
+            2'b01: reg_rdata2_id = mul_ready ? mul_result_mem : result_mem;  // Forward from MEM stage
+            2'b10: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
+            2'b11: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
+            default: reg_rdata2_id = reg_rdata2;
+        endcase
+    end
 
 
     assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty);
@@ -772,24 +778,10 @@ module data_path #(
     // assign rdata2_frw_exe = (exe_mem_reg_en_rise & ~|forward_rd2_exe) ? rdata2_frw_exe_tmp_ff : rdata2_frw_exe_tmp;
 
 
-    // Forwarding mux for rd1 (now 64 bits wide!)
-    // With multiply bypassing WB, we need to check mul_ready for MEM stage forwarding
-    mux3x1 #(64) forwarding_mux_a (
-        .sel(forward_rd1_exe),
-        .in0(reg_rdata1_exe),
-        .in1(mul_ready ? mul_result_mem : result_mem),  // Forward mul result when available
-        .in2(reg_wdata_wb),
-        .out_(rdata1_frw_exe)
-    );
-
-    // Forwarding mux for rd2 (now 64 bits wide!)
-    mux3x1 #(64) forwarding_mux_b (
-        .sel(forward_rd2_exe),
-        .in0(reg_rdata2_exe),
-        .in1(mul_ready ? mul_result_mem : result_mem),  // Forward mul result when available
-        .in2(reg_wdata_wb),
-        .out_(rdata2_frw_exe)
-    );      
+    // Forwarding now happens at DECODE stage, so EXE stage just uses the forwarded values
+    // Data has already been forwarded at ID stage through reg_rdata1_id and reg_rdata2_id
+    assign rdata1_frw_exe = reg_rdata1_exe;
+    assign rdata2_frw_exe = reg_rdata2_exe;
 
 
     // jalr multiplexer
