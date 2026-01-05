@@ -53,6 +53,11 @@ module rob #(
     input logic [$clog2(DEPTH) -1:0] mul_rob_id,
     input logic [63:0]               mul_rd_data,
     
+    // signals from the div unit for direct completion
+    input logic                      div_complete,
+    input logic [$clog2(DEPTH) -1:0] div_rob_id,
+    input logic [63:0]               div_rd_data,
+
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
     output logic [4:0]                commit_rd,
@@ -185,7 +190,11 @@ module rob #(
         rob_entries[mul_rob_id].complete      <= 1'b1;
         rob_entries[mul_rob_id].rd_data       <= mul_rd_data;
       end
-
+      // Completion logic from div unit
+      if(div_complete) begin
+        rob_entries[div_rob_id].complete      <= 1'b1;
+        rob_entries[div_rob_id].rd_data       <= div_rd_data;
+      end
 
       // Commit logic
       if (commit) begin

@@ -1,7 +1,7 @@
 module hazard_controller (
     input wire pc_sel_mem,
-    input wire exe_use_rs1_id,
-    input wire exe_use_rs2_id,
+    input wire exe_use_rs1_id, //
+    input wire exe_use_rs2_id, // why are they used here?
     input wire [4:0] rs1_id,
     input wire [4:0] rs2_id,
     input wire [4:0] rs1_exe,
@@ -19,6 +19,7 @@ module hazard_controller (
     input wire mul_ready,
     input wire is_div_exe,
     input wire div_busy,
+    input wire div_ready,
     input wire [4:0] div_rd,
     input wire reg_write_mem,
 
@@ -57,7 +58,7 @@ module hazard_controller (
 
     assign div_hazard           = ((is_div_exe & (rd_exe !=0))  
                                 &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id))))
-                                | ((div_busy & (div_rd !=0))  
+                                | (((div_busy | div_ready) & (div_rd !=0))  
                                 &   (((div_rd == rs1_id) & exe_use_rs1_id) | ((div_rd == rs2_id))));
 
     assign div_conflict         = is_div_exe & div_busy;

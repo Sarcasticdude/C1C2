@@ -1380,18 +1380,18 @@ module data_path #(
     // control signals
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
-    assign inst_valid_wb            = mem_wb_bus_o.inst_valid | div_ready;
+    assign inst_valid_wb            = mem_wb_bus_o.inst_valid;
     assign mul_rd_wb                = mem_wb_bus_o.mul_rd;
-    assign rob_id_wb                = div_ready?  div_rob_id : mem_wb_bus_o.rob_id;
+    assign rob_id_wb                = mem_wb_bus_o.rob_id;
 
     `ifdef tracer 
     assign pc_sel_wb                = mem_wb_bus_o.pc_sel;
-    assign inst_wb                  = div_ready? div_inst : mem_wb_bus_o.inst;
+    assign inst_wb                  = mem_wb_bus_o.inst;
     assign rs1_wb                   = mem_wb_bus_o.rs1;
     assign rs2_wb                   = mem_wb_bus_o.rs2;
     assign reg_rdata1_wb            = mem_wb_bus_o.reg_rdata1;
     assign reg_rdata2_wb            = mem_wb_bus_o.reg_rdata2;
-    assign current_pc_wb            = div_ready? div_pc : mem_wb_bus_o.current_pc;
+    assign current_pc_wb            = mem_wb_bus_o.current_pc;
     assign mem_wdata_wb             = mem_wb_bus_o.mem_wdata;
     assign mem_addr_wb              = mem_wb_bus_o.mem_addr;
     `endif
@@ -1402,13 +1402,13 @@ module data_path #(
     // ============================================
 
 
-    assign reg_wdata_wb = div_ready ? div_result : 
+    assign reg_wdata_wb =  
     `ifdef pqc
                           is_montgomery_wb ? pqc_result_wb: 
     `endif
-                          mem_to_reg_wb    ? mem_rdata_wb : result_wb; 
-    assign rd_wb        = div_ready ? div_rd : rd_wb_;
-    assign reg_write_wb = reg_write_wb_ | div_ready;
+                          result_wb; 
+    assign rd_wb        = rd_wb_;
+    assign reg_write_wb = reg_write_wb_;
 
 
 
@@ -1463,6 +1463,10 @@ module data_path #(
         .mul_complete   (mul_ready      ),
         .mul_rob_id     (mul_rob_id     ),
         .mul_rd_data    (mul_result_mem ),
+
+        .div_complete   (div_ready),
+        .div_rob_id     (div_rob_id),
+        .div_rd_data    (div_result),
 
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),
