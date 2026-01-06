@@ -38,24 +38,24 @@ module l2_cache_tag_ram
     ,input           clk1_i
     ,input           rst1_i
     ,input  [ 10:0]  addr1_i
-    ,input  [ 17:0]  data1_i
+    ,input  [ 21:0]  data1_i
     ,input           wr1_i
 
     // Outputs
-    ,output [ 17:0]  data0_o
+    ,output [ 21:0]  data0_o
 );
 
 
 
 //-----------------------------------------------------------------
-// Tag RAM 4KB (2048 x 18)
+// Tag RAM 4KB (2048 x 22)
 // Mode: Write First
 //-----------------------------------------------------------------
 /* verilator lint_off MULTIDRIVEN */
-reg [17:0]   ram [2047:0] /*verilator public*/;
+reg [21:0]   ram [2047:0] /*verilator public*/;
 /* verilator lint_on MULTIDRIVEN */
 
-reg [17:0] ram_read0_q;
+reg [21:0] ram_read0_q;
 
 always @ (posedge clk1_i)
 begin
@@ -73,7 +73,7 @@ if (rst1_i)
 else
     data0_wr_q <= (|wr1_i) && (addr1_i == addr0_i);
 
-reg [17:0] data0_bypass_q;
+reg [21:0] data0_bypass_q;
 always @ (posedge clk1_i)
     data0_bypass_q <= data1_i;
 
@@ -82,3 +82,4 @@ assign data0_o = data0_wr_q ? data0_bypass_q : ram_read0_q;
 
 
 endmodule
+

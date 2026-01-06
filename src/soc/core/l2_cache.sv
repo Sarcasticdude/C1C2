@@ -14,7 +14,7 @@ module l2_cache
      input           clk_i
     ,input           rst_i
     ,input           dbg_mode_i
-
+    ,input           SelHPTW
     // --- CORE INPORT (now exposed so CPU/Wishbone drives core directly)
     ,input  [ 31:0]  inport_addr_i
     ,input  [ 63:0]  inport_data_wr_i
@@ -81,7 +81,7 @@ wire flush_w = !dbg_mode_i & dbg_mode_q;
 //       signals directly (inport_* ports above) so your CPU/Wishbone
 //       can drive the cache core.
 
-l2_cache_core
+l2_cache_core_vipt
 u_core
 (
      .clk_i(clk_i)
@@ -90,6 +90,8 @@ u_core
     ,.flush_i(flush_w)
 
     // Core inport - now hooked to top-level ports (driven by CPU)
+    ,.SelHPTW (1'b1)
+    ,.NextSet (inport_addr_i [11:0])
     ,.inport_addr_i(inport_addr_i)
     ,.inport_data_wr_i(inport_data_wr_i)
     ,.inport_rd_i(inport_rd_i)

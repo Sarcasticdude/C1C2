@@ -37,6 +37,8 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
 );
 
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
+  localparam logic [63 : 0] DMEM_MASK = P.DMEM_END_ADDRESS - P.DMEM_BASE_ADDRESS;
+  localparam logic [63 : 0] IMEM_MASK = P.IMEM_END_ADDRESS - P.IMEM_BASE_ADDRESS;
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
   // adrdec #(P.PA_BITS) iromdec(PhysicalAddress, P.IROM_BASE[P.PA_BITS-1:0], P.IROM_RANGE[P.PA_BITS-1:0], P.IROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[2]);
@@ -50,8 +52,8 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // adrdec #(P.PA_BITS) sdcdec(PhysicalAddress, P.SDC_BASE[P.PA_BITS-1:0], P.SDC_RANGE[P.PA_BITS-1:0], P.SDC_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE & 4'b1100, SelRegions[10]);
   // adrdec #(P.PA_BITS) spidec(PhysicalAddress, P.SPI_BASE[P.PA_BITS-1:0], P.SPI_RANGE[P.PA_BITS-1:0], P.SPI_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[11]);
 
-  adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], P.IMEM_END_ADDRESS[P.PA_BITS-1:0], P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[1]);
-  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], P.DMEM_END_ADDRESS[P.PA_BITS-1:0], P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
+  adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[1]);
+  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
   adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], P.UART1_END_ADDRESS[P.PA_BITS-1:0], P.UART1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[3]);
   adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], P.UART2_END_ADDRESS[P.PA_BITS-1:0], P.UART2_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[4]);
   adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], P.SPI1_END_ADDRESS[P.PA_BITS-1:0], P.SPI1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[5]);

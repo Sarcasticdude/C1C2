@@ -174,11 +174,16 @@ soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv
 soc/core/l2_cache_axi.sv
-soc/core/l2_cache_core.sv
+soc/core/l2_cache_core_vipt.sv
 soc/core/l2_cache_data_ram.sv
 soc/core/l2_cache_outport.sv
 soc/core/l2_cache_tag_ram.sv
-
+soc/core/l2_cache_32.v
+soc/core/l2_cache_axi_32.sv
+soc/core/l2_cache_core_32_vipt.v
+soc/core/l2_cache_data_ram_32.v
+soc/core/l2_cache_outport_32.v
+soc/core/l2_cache_tag_ram_32.v
 
 # rv32i soc top
 soc/io_mux.sv

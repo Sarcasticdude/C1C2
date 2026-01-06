@@ -199,8 +199,8 @@ localparam logic DMEM_SUPPORTED  = 1;
 localparam logic IMEM_SUPPORTED  = 1;
 localparam logic PTC_SUPPORTED   = 1;
 
-localparam logic [63 : 0] DMEM_BASE_ADDRESS  = 32'h80008000;
-localparam logic [63 : 0] DMEM_END_ADDRESS   = 32'h8000BFFF;
+localparam logic [63 : 0] DMEM_BASE_ADDRESS  = 32'h80040000;
+localparam logic [63 : 0] DMEM_END_ADDRESS   = 32'h80043FFF;
 localparam logic [63 : 0] IMEM_BASE_ADDRESS  = 32'h80000000;
 localparam logic [63 : 0] IMEM_END_ADDRESS   = 32'h80007FFF;
 localparam logic [63 : 0] UART1_BASE_ADDRESS = 32'h20000000;

@@ -76,7 +76,8 @@ module control_unit(
     input logic div_busy,
     input logic core_halted,
     input logic core_running,
-    input logic dbg_ret
+    input logic dbg_ret,
+    input logic icache_stall
 );
 
     decode_control dec_ctrl_inst (

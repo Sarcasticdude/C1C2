@@ -23,7 +23,16 @@ assign wb_acc = cyc_i & stb_i;
 assign mem_write = wb_acc &  we_i;
 assign mem_read  = wb_acc & ~we_i;
 
-always_ff @(posedge clk_i) ack_o = wb_acc & ~ack_o; // delayed acknoledge
+// always_ff @(posedge clk_i) ack_o = wb_acc & ~ack_o; // delayed acknoledge
+
+
+always_ff @(posedge clk_i) begin
+    if (rst_i) begin
+        ack_o = 1'b0;      // Reset to known state
+    end else begin
+        ack_o = wb_acc & ~ack_o;
+    end
+end
 
 
 logic [$clog2(DEPTH)-1:0] word_addr;

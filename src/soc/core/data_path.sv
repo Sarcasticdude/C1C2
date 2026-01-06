@@ -401,6 +401,7 @@ module data_path import cvw::*; #(
     assign final_instr_pf_if = instr_page_fault_if | hptw_instr_page_fault;
     assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault;
 
+
     // ============================================
     //              IF1-IF2 Pipeline Register
     // ============================================
@@ -981,11 +982,13 @@ module data_path import cvw::*; #(
         end
     end
 
+    wire [63 : 0] mem_rdata_mem_cache;  //Cause it cause an error in cache that's why the name of inport port is changed
+    
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read, core_mem_write}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
       .FlushW(mem_wb_reg_clr), .DCacheBusStallM(~mem_ack_mem), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
-      .ReadDataM(mem_rdata_mem), // ReadDataM is LLEN, but HPTW only needs XLEN
+      .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
       .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
@@ -1000,7 +1003,7 @@ module data_path import cvw::*; #(
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
-
+    bit is_dcacheable;
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
@@ -1013,7 +1016,7 @@ module data_path import cvw::*; #(
       .TLBFlush(sfencevmaM),
       .PhysicalAddress(mem_addr_mem), 
       .TLBMiss(DTLBMissM), 
-      .Cacheable(), .Idempotent(), .SelTIM(),
+      .Cacheable(is_dcacheable), .Idempotent(), .SelTIM(),
       .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), 
       .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
@@ -1210,7 +1213,7 @@ module data_path import cvw::*; #(
         .mem_write(core_mem_write),
         .mem_addr(mem_addr_mem_virt),
         .mem_wdata(atomic_unit_wdata_intermediate),
-        .mem_rdata(mem_rdata_mem),
+        .mem_rdata(mem_rdata_mem_cache),
         .mem_ack(mem_ack_mem & ~ sel_hptw),
         .mem_err(mem_err_mem),
 
@@ -1222,9 +1225,133 @@ module data_path import cvw::*; #(
         .store_amo_addr_malign(store_amo_addr_malign_mem),
         .store_amo_access_fault(store_amo_access_fault_mem)
     );
+    
+    //Instantiating the cache wrapper with AXI slave memory encapsulated
 
-    assign atomic_unit_stall = aac_stall | hptw_stall;
+    bit dcache_ack_o;
+    bit dcache_stall;
+    bit [7 : 0] dcache_wstb;
+    wire dcache_cpu_accept_o;
+    bit wait_for_dcache_ready;
+    bit [63:0] aligned_wdata;
 
+    always_comb 
+        begin
+            dcache_wstb = 8'h00;
+            if(mem_write_mem)
+                begin
+                    case(fun3_mem)
+                        3'b000: dcache_wstb = 8'h01 << hptw_muxed_addr[2 : 0];      //Store byte
+                        3'b001: dcache_wstb = 8'h03 << hptw_muxed_addr[2 : 0];      //Store half word
+                        3'b010: dcache_wstb = 8'h0F << hptw_muxed_addr[2 : 0];      //Store word
+                        3'b011: dcache_wstb = 8'hFF;                                //Store double word
+                        default: dcache_wstb = 8'h00;
+                    endcase
+                end 
+        end
+
+    always_comb begin
+        if(mem_write_mem)
+            begin
+                aligned_wdata = mem_wdata_mem << (hptw_muxed_addr[2:0] * 8);
+            end
+        else
+            aligned_wdata = mem_wdata_mem;
+    end
+
+    cache_axi #(0, (1 << 14))
+    dcache_inst (
+        .clk_i(clk),
+        .rst_i(~reset_n),
+        // CPU/Wishbone → cache core interface
+        // (internal use only — wrapper does NOT expose outward)
+    //    .SelHPTW (sel_hptw);
+        .SelHPTW (1'b1),
+        .cpu_addr_i(hptw_muxed_addr),
+        .cpu_wdata_i(aligned_wdata),
+        .cpu_rd_i(hptw_muxed_rw[1]),
+        .cpu_wr_i(dcache_wstb),
+        .cpu_rdata_o(mem_rdata_mem_cache),
+        .cpu_accept_o(dcache_cpu_accept_o),
+        .cpu_ack_o(dcache_ack_o),
+        .cpu_error_o()
+    );
+
+
+// State definitions
+    typedef enum logic [1:0] {
+        IDLE,
+        WAIT_ACCEPT,
+        WAIT_ACK
+    } state_t;
+
+    state_t state_q, state_d;
+    logic hptw_req_active, hptw_pipeline_stall;
+
+    // Detect if current instruction is a Read/Write
+    assign hptw_req_active = (hptw_muxed_rw[0] | hptw_muxed_rw[1]);
+
+    // --------------------------------------------------------
+    // NEXT STATE LOGIC
+    // --------------------------------------------------------
+    always_comb begin
+        state_d = state_q; 
+
+        case (state_q)
+            IDLE: begin
+                if (hptw_req_active) begin
+                    // YOUR BEHAVIOR: If accept is 1 now, it will be 0 next cycle.
+                    // We must capture this NOW and move to waiting for Data.
+                    if (dcache_cpu_accept_o) 
+                        state_d = WAIT_ACK;
+                    else              
+                        state_d = WAIT_ACCEPT;
+                end
+            end
+
+            WAIT_ACCEPT: begin
+                // If we missed the window, wait for accept to return to 1
+                if (dcache_cpu_accept_o) 
+                    state_d = WAIT_ACK;
+            end
+
+            WAIT_ACK: begin
+                // YOUR BEHAVIOR: Wait here while accept is 0.
+                // Leave only when data is ready.
+                if (dcache_ack_o) 
+                    state_d = IDLE;
+            end
+            
+            default: state_d = IDLE;
+        endcase
+    end
+
+    // --------------------------------------------------------
+    // STALL LOGIC (Combinational)
+    // --------------------------------------------------------
+    always_comb begin
+        hptw_pipeline_stall = 1'b0;
+
+        case (state_q)
+            IDLE:        hptw_pipeline_stall = hptw_req_active; // Stall immediately on new req
+            WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;            // Keep stalling
+            WAIT_ACK:    hptw_pipeline_stall = ~dcache_ack_o;   // UNSTALL when Ack arrives
+            default:     hptw_pipeline_stall = 1'b0;
+        endcase
+    end
+
+    // --------------------------------------------------------
+    // SEQUENTIAL LOGIC
+    // --------------------------------------------------------
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (~reset_n) state_q <= IDLE;
+        else       state_q <= state_d;
+    end
+
+    // assign dcache_stall = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_ack_o;
+    // assign wait_for_dcache_ready = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_cpu_accept_o;
+    // assign atomic_unit_stall = aac_stall | hptw_stall | dcache_stall | wait_for_dcache_ready;
+    assign atomic_unit_stall = aac_stall | hptw_stall | hptw_pipeline_stall;
    
     // ============================================
     //               Exception Encoder
@@ -1373,6 +1500,39 @@ module data_path import cvw::*; #(
     // ============================================
     //            MEM-WB Pipeline Register
     // ============================================
+
+
+    // --------------------------------------------------------
+    // Load Aligner (Read Path)
+    // --------------------------------------------------------
+    logic [63:0] aligned_rdata;
+    logic [63:0] rdata_shifted;
+    
+    // 1. Shift the data right so the desired byte/halfword is at bit 0
+    assign rdata_shifted = mem_rdata_mem_cache >> (hptw_muxed_addr[2:0] * 8);
+
+    // 2. Sign-Extend or Zero-Extend based on funct3 (LB, LH, LW, LBU, etc.)
+    always_comb begin
+        if(mem_to_reg_mem)  
+        begin
+            case (fun3_mem)
+                // --- SIGNED LOADS (Sign-extend to 64 bits) ---
+                3'b000: aligned_rdata = {{56{rdata_shifted[7]}},  rdata_shifted[7:0]};   // LB
+                3'b001: aligned_rdata = {{48{rdata_shifted[15]}}, rdata_shifted[15:0]};  // LH
+                3'b010: aligned_rdata = {{32{rdata_shifted[31]}}, rdata_shifted[31:0]};  // LW
+                3'b011: aligned_rdata = rdata_shifted;                                   // LD (64-bit)
+
+                // --- UNSIGNED LOADS (Zero-extend to 64 bits) ---
+                3'b100: aligned_rdata = {56'b0, rdata_shifted[7:0]};                     // LBU
+                3'b101: aligned_rdata = {48'b0, rdata_shifted[15:0]};                    // LHU
+                3'b110: aligned_rdata = {32'b0, rdata_shifted[31:0]};                    // LWU
+
+                default: aligned_rdata = rdata_shifted;
+            endcase
+        end
+        else
+            aligned_rdata = mem_rdata_mem_cache;
+    end
     
     mem_wb_reg_t mem_wb_bus_i, mem_wb_bus_o;
     logic [63:0] alu_mem_result_wb;
@@ -1382,7 +1542,7 @@ module data_path import cvw::*; #(
     // data signals 
     rd_mem, 
     result_mem,
-    mem_rdata_mem,
+    aligned_rdata,
     mul_result_mem,
     `ifdef pqc
         pqc_result_mem,

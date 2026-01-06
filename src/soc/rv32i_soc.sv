@@ -441,7 +441,7 @@ module rv32i_soc import cvw::*; #(
     .wb_dmem_cyc_o       (wb_m2s_dmem_cyc),
     .wb_dmem_stb_o       (wb_m2s_dmem_stb),
     .wb_dmem_dat_i       (wb_s2m_dmem_dat),
-    .wb_dmem_ack_i       (wb_s2m_dmem_ack),
+    .wb_dmem_ack_i       (0),
     .wb_dmem_err_i       (wb_s2m_dmem_err),
     .wb_dmem_rty_i       (wb_s2m_dmem_rty),
 
@@ -744,32 +744,32 @@ module rv32i_soc import cvw::*; #(
 
     // needs to be changed internally the module to accomodate 64 bits!! [for dat_i, dat_o]
 
-`ifdef USE_SRAM
-    sram_8k_wrapper data_mem_inst (
-`elsif PD_BUILD
-    sram_8k_wrapper data_mem_inst (
-`else 
-    data_mem_cache #(
-        .DEPTH(DMEM_DEPTH)
-    ) data_mem_inst (
-`endif
-        .clk_i       (clk            ),
-        .rst_i       (wb_rst         ),
-        .cyc_i       (wb_m2s_dmem_cyc), 
-        .stb_i       (wb_m2s_dmem_stb),
-`ifdef USE_SRAM
-        .adr_i       (wb_m2s_dmem_adr[12:2]),
-`elsif PD_BUILD
-        .adr_i       (wb_m2s_dmem_adr[12:2]),
-`else
-        .adr_i       (wb_m2s_dmem_adr),
-`endif
-        .we_i        (wb_m2s_dmem_we ),
-        .sel_i       (wb_m2s_dmem_sel),
-        .dat_i       (wb_m2s_dmem_dat),
-        .dat_o       (wb_s2m_dmem_dat),
-        .ack_o       (wb_s2m_dmem_ack)
-    );
+// `ifdef USE_SRAM
+//     sram_8k_wrapper data_mem_inst (
+// `elsif PD_BUILD
+//     sram_8k_wrapper data_mem_inst (
+// `else 
+//     data_mem_cache #(
+//         .DEPTH(DMEM_DEPTH)
+//     ) data_mem_inst (
+// `endif
+//         .clk_i       (clk            ),
+//         .rst_i       (wb_rst         ),
+//         .cyc_i       (wb_m2s_dmem_cyc), 
+//         .stb_i       (wb_m2s_dmem_stb),
+// `ifdef USE_SRAM
+//         .adr_i       (wb_m2s_dmem_adr[12:2]),
+// `elsif PD_BUILD
+//         .adr_i       (wb_m2s_dmem_adr[12:2]),
+// `else
+//         .adr_i       (wb_m2s_dmem_adr),
+// `endif
+//         .we_i        (wb_m2s_dmem_we ),
+//         .sel_i       (wb_m2s_dmem_sel),
+//         .dat_i       (wb_m2s_dmem_dat),
+//         .dat_o       (wb_s2m_dmem_dat),
+//         .ack_o       (wb_s2m_dmem_ack)
+//     );
 
 
 
@@ -778,32 +778,32 @@ logic [31:0] imem_inst;
 // inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
 assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
           
-`ifdef USE_SRAM
-    sram_32k_wrapper inst_mem_inst (
-`elsif PD_BUILD
-    sram_32k_wrapper inst_mem_inst (
-`else 
-    data_mem #(
-        .DEPTH(IMEM_DEPTH)
-    ) inst_mem_inst (
-`endif
-        .clk_i       (clk            ),
-        .rst_i       (wb_rst         ),
-        .cyc_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_cyc : 1'b1), 
-        .stb_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_stb : 1'b1),
-`ifdef USE_SRAM
-        .adr_i       (imem_addr[14:2]),
-`elsif PD_BUILD
-        .adr_i       (imem_addr[14:2]),
-`else
-        .adr_i       (imem_addr),
-`endif
-        .we_i        ((sel_boot_rom | core_halted) & wb_m2s_imem_we),
-        .sel_i       (wb_m2s_imem_sel),
-        .dat_i       (wb_m2s_imem_dat),
-        .dat_o       (wb_s2m_imem_dat),
-        .ack_o       (wb_s2m_imem_ack)
-    );
+// `ifdef USE_SRAM
+//     sram_32k_wrapper inst_mem_inst (
+// `elsif PD_BUILD
+//     sram_32k_wrapper inst_mem_inst (
+// `else 
+//     data_mem #(
+//         .DEPTH(IMEM_DEPTH)
+//     ) inst_mem_inst (
+// `endif
+//         .clk_i       (clk            ),
+//         .rst_i       (wb_rst         ),
+//         .cyc_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_cyc : 1'b1), 
+//         .stb_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_stb : 1'b1),
+// `ifdef USE_SRAM
+//         .adr_i       (imem_addr[14:2]),
+// `elsif PD_BUILD
+//         .adr_i       (imem_addr[14:2]),
+// `else
+//         .adr_i       (imem_addr),
+// `endif
+//         .we_i        ((sel_boot_rom | core_halted) & wb_m2s_imem_we),
+//         .sel_i       (wb_m2s_imem_sel),
+//         .dat_i       (wb_m2s_imem_dat),
+//         .dat_o       (wb_s2m_imem_dat),
+//         .ack_o       (wb_s2m_imem_ack)
+//     );
 
     logic [31:0] imem_addr2_ff;
 

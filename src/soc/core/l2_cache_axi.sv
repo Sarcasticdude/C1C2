@@ -13,6 +13,7 @@ module cache_axi
     input  logic [31:0]  cpu_addr_i,
     input  logic [63:0]  cpu_wdata_i,
     input  logic         cpu_rd_i,
+    input  logic         SelHPTW,
     input  logic [7:0]   cpu_wr_i,
     output logic [63:0]  cpu_rdata_o,
     output logic         cpu_accept_o,
@@ -68,6 +69,7 @@ module cache_axi
         .dbg_mode_i(1'b0),
 
         // CPU <-> cache core
+        .SelHPTW (1'b1),
         .inport_addr_i(cpu_addr_i),
         .inport_data_wr_i(cpu_wdata_i),
         .inport_rd_i(cpu_rd_i),

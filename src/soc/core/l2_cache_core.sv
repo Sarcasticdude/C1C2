@@ -24,12 +24,15 @@ module l2_cache_core
     ,output [ 31:0]  outport_addr_o
     ,output [255:0]  outport_write_data_o
 );
-wire [255:0] data1_data_out_m_w;
-
 wire [255:0] data0_data_out_m_w;
+wire [255:0] data1_data_out_m_w;
+wire [255:0] data2_data_out_m_w;
+wire [255:0] data3_data_out_m_w;
 wire tag_hit_any_m_w;
-wire tag1_hit_m_w;
 wire tag0_hit_m_w;
+wire tag1_hit_m_w;
+wire tag2_hit_m_w;
+wire tag3_hit_m_w;
 //-----------------------------------------------------------------
 // This cache instance is 2 way set associative.
 // The total size is 128KB.
@@ -38,11 +41,11 @@ wire tag0_hit_m_w;
 // The cache is a write back cache, with allocate on read and write.
 //-----------------------------------------------------------------
 // Number of ways
-localparam L2_CACHE_NUM_WAYS           = 2;
+localparam L2_CACHE_NUM_WAYS           = 4;
 
 // Number of cache lines
-localparam L2_CACHE_NUM_LINES          = 2048;
-localparam L2_CACHE_LINE_ADDR_W        = 11;
+localparam L2_CACHE_NUM_LINES          = 128;
+localparam L2_CACHE_LINE_ADDR_W        = 7;
 
 // Line size (e.g. 32-bytes)
 localparam L2_CACHE_LINE_SIZE_W        = 5;
@@ -52,13 +55,13 @@ localparam L2_CACHE_LINE_WORDS         = 8;
 
 // Request -> tag address mapping
 localparam L2_CACHE_TAG_REQ_LINE_L     = 5;  // L2_CACHE_LINE_SIZE_W
-localparam L2_CACHE_TAG_REQ_LINE_H     = 15; // L2_CACHE_LINE_ADDR_W+L2_CACHE_LINE_SIZE_W-1
-localparam L2_CACHE_TAG_REQ_LINE_W     = 11;  // L2_CACHE_LINE_ADDR_W
+localparam L2_CACHE_TAG_REQ_LINE_H     = 11; // L2_CACHE_LINE_ADDR_W+L2_CACHE_LINE_SIZE_W-1
+localparam L2_CACHE_TAG_REQ_LINE_W     = 7;  // L2_CACHE_LINE_ADDR_W
 `define L2_CACHE_TAG_REQ_RNG          L2_CACHE_TAG_REQ_LINE_H:L2_CACHE_TAG_REQ_LINE_L
 
 // Tag fields
-`define L2_CACHE_TAG_ADDR_RNG          15:0
-localparam L2_CACHE_TAG_ADDR_BITS      = 16;
+`define L2_CACHE_TAG_ADDR_RNG          19:0
+localparam L2_CACHE_TAG_ADDR_BITS      = 20;
 localparam L2_CACHE_TAG_DIRTY_BIT      = L2_CACHE_TAG_ADDR_BITS + 0;
 localparam L2_CACHE_TAG_VALID_BIT      = L2_CACHE_TAG_ADDR_BITS + 1;
 localparam L2_CACHE_TAG_DATA_W         = L2_CACHE_TAG_ADDR_BITS + 2;
@@ -67,7 +70,7 @@ localparam L2_CACHE_TAG_DATA_W         = L2_CACHE_TAG_ADDR_BITS + 2;
 localparam L2_CACHE_TAG_CMP_ADDR_L     = L2_CACHE_TAG_REQ_LINE_H + 1;
 localparam L2_CACHE_TAG_CMP_ADDR_H     = 32-1;
 localparam L2_CACHE_TAG_CMP_ADDR_W     = L2_CACHE_TAG_CMP_ADDR_H - L2_CACHE_TAG_CMP_ADDR_L + 1;
-`define   L2_CACHE_TAG_CMP_ADDR_RNG   31:16
+`define   L2_CACHE_TAG_CMP_ADDR_RNG   31:12
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] flush_addr_q;
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_x_r;
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_m_r;
@@ -171,7 +174,7 @@ wire [L2_CACHE_TAG_CMP_ADDR_W-1:0] req_addr_tag_cmp_m_w = inport_addr_m_q[`L2_CA
 //-----------------------------------------------------------------
 // Registers / Wires
 //-----------------------------------------------------------------
-reg [0:0]  replace_way_q;
+reg [1:0]  replace_way_q;
 
 wire           pmem_wr_w;
 wire           pmem_rd_w;
@@ -381,19 +384,133 @@ wire [L2_CACHE_TAG_ADDR_BITS-1:0] tag1_addr_bits_m_w = tag1_data_out_m_w[`L2_CAC
 assign                           tag1_hit_m_w = tag1_valid_m_w ? (tag1_addr_bits_m_w == req_addr_tag_cmp_m_w) : 1'b0;
 
 
+// Tag RAM write enable (way 2)
+reg tag2_write_m_r;
+always @ *
+begin
+    tag2_write_m_r = 1'b0;
+
+    // Cache flush (reset)
+    if (state_q == STATE_RESET)
+        tag2_write_m_r = 1'b1;
+    // Cache flush
+    else if (state_q == STATE_FLUSH)
+        tag2_write_m_r = !tag_dirty_any_m_w;
+    // Write - hit, mark as dirty
+    else if (state_q == STATE_LOOKUP && (|inport_wr_m_q))
+        tag2_write_m_r = tag2_hit_m_w;
+    // Write - write after refill
+    else if (state_q == STATE_WRITE)
+        tag2_write_m_r = (replace_way_q == 2'd2);
+    // Write - mark entry as dirty
+    else if (state_q == STATE_EVICT_WAIT && pmem_ack_w)
+        tag2_write_m_r = (replace_way_q == 2'd2);
+    // Line refill
+    else if (state_q == STATE_REFILL)
+        tag2_write_m_r = pmem_ack_w && (replace_way_q == 2'd2);
+end
+
+wire [L2_CACHE_TAG_DATA_W-1:0] tag2_data_out_m_w;
+
+l2_cache_tag_ram
+u_tag2
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+
+  // Read
+  .addr0_i(tag_addr_x_r),
+  .data0_o(tag2_data_out_m_w),
+
+  // Write
+  .addr1_i(tag_addr_m_r),
+  .data1_i(tag_data_in_m_r),
+  .wr1_i(tag2_write_m_r)
+);
+
+wire                              tag2_valid_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
+wire                              tag2_dirty_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
+wire [L2_CACHE_TAG_ADDR_BITS-1:0] tag2_addr_bits_m_w = tag2_data_out_m_w[`L2_CACHE_TAG_ADDR_RNG];
+
+// Tag hit?
+assign                           tag2_hit_m_w = tag2_valid_m_w ? (tag2_addr_bits_m_w == req_addr_tag_cmp_m_w) : 1'b0;
+
+
+// Tag RAM write enable (way 3)
+reg tag3_write_m_r;
+always @ *
+begin
+    tag3_write_m_r = 1'b0;
+
+    // Cache flush (reset)
+    if (state_q == STATE_RESET)
+        tag3_write_m_r = 1'b1;
+    // Cache flush
+    else if (state_q == STATE_FLUSH)
+        tag3_write_m_r = !tag_dirty_any_m_w;
+    // Write - hit, mark as dirty
+    else if (state_q == STATE_LOOKUP && (|inport_wr_m_q))
+        tag3_write_m_r = tag3_hit_m_w;
+    // Write - write after refill
+    else if (state_q == STATE_WRITE)
+        tag3_write_m_r = (replace_way_q == 2'd3);
+    // Write - mark entry as dirty
+    else if (state_q == STATE_EVICT_WAIT && pmem_ack_w)
+        tag3_write_m_r = (replace_way_q == 2'd3);
+    // Line refill
+    else if (state_q == STATE_REFILL)
+        tag3_write_m_r = pmem_ack_w && (replace_way_q == 2'd3);
+end
+
+wire [L2_CACHE_TAG_DATA_W-1:0] tag3_data_out_m_w;
+
+l2_cache_tag_ram
+u_tag3
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+
+  // Read
+  .addr0_i(tag_addr_x_r),
+  .data0_o(tag3_data_out_m_w),
+
+  // Write
+  .addr1_i(tag_addr_m_r),
+  .data1_i(tag_data_in_m_r),
+  .wr1_i(tag3_write_m_r)
+);
+
+wire                              tag3_valid_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
+wire                              tag3_dirty_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
+wire [L2_CACHE_TAG_ADDR_BITS-1:0] tag3_addr_bits_m_w = tag3_data_out_m_w[`L2_CACHE_TAG_ADDR_RNG];
+
+// Tag hit?
+assign                           tag3_hit_m_w = tag3_valid_m_w ? (tag3_addr_bits_m_w == req_addr_tag_cmp_m_w) : 1'b0;
+
+
 assign tag_hit_any_m_w = 1'b0
                    | tag0_hit_m_w
                    | tag1_hit_m_w
+                   | tag2_hit_m_w
+                   | tag3_hit_m_w
                     ;
 
 assign tag_hit_and_dirty_m_w = 1'b0
                    | (tag0_hit_m_w & tag0_dirty_m_w)
                    | (tag1_hit_m_w & tag1_dirty_m_w)
+                   | (tag2_hit_m_w & tag2_dirty_m_w)
+                   | (tag3_hit_m_w & tag3_dirty_m_w)
                     ;
 
 assign tag_dirty_any_m_w = 1'b0
                    | (tag0_valid_m_w & tag0_dirty_m_w)
                    | (tag1_valid_m_w & tag1_dirty_m_w)
+                   | (tag2_valid_m_w & tag2_dirty_m_w)
+                   | (tag3_valid_m_w & tag3_dirty_m_w)
                     ;
 
 localparam EVICT_ADDR_W = 32 - L2_CACHE_LINE_SIZE_W;
@@ -408,19 +525,33 @@ begin
     evict_data_r = data0_data_out_m_w;
 
     case (replace_way_q)
-        1'd0:
+        2'd0:
         begin
             evict_way_r  = tag0_valid_m_w && tag0_dirty_m_w;
             evict_addr_r = flushing_q ? {tag0_addr_bits_m_w, flush_addr_q} :
                                         {tag0_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
             evict_data_r = data0_data_out_m_w;
         end
-        1'd1:
+        2'd1:
         begin
             evict_way_r  = tag1_valid_m_w && tag1_dirty_m_w;
             evict_addr_r = flushing_q ? {tag1_addr_bits_m_w, flush_addr_q} :
                                         {tag1_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
             evict_data_r = data1_data_out_m_w;
+        end
+        2'd2:
+        begin
+            evict_way_r  = tag2_valid_m_w && tag2_dirty_m_w;
+            evict_addr_r = flushing_q ? {tag2_addr_bits_m_w, flush_addr_q} :
+                                        {tag2_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+            evict_data_r = data2_data_out_m_w;
+        end
+        2'd3:
+        begin
+            evict_way_r  = tag3_valid_m_w && tag3_dirty_m_w;
+            evict_addr_r = flushing_q ? {tag3_addr_bits_m_w, flush_addr_q} :
+                                        {tag3_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+            evict_data_r = data3_data_out_m_w;
         end
     endcase
 end
@@ -738,6 +869,182 @@ endfunction
 `endif
 
 
+// Data RAM write enable (way 2)
+reg [31:0] data2_write_m_r;
+always @ *
+begin
+data2_write_m_r = 32'b0;
+
+if (state_q == STATE_REFILL)
+    data2_write_m_r = (pmem_ack_w && replace_way_q == 2'd2) ? 32'hFFFFFFFF : 32'b0;
+
+else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
+begin
+    case (inport_addr_m_q[4:3])
+        2'd0: data2_write_m_r[7:0]    = inport_wr_m_q & {8{tag2_hit_m_w}};
+        2'd1: data2_write_m_r[15:8]   = inport_wr_m_q & {8{tag2_hit_m_w}};
+        2'd2: data2_write_m_r[23:16]  = inport_wr_m_q & {8{tag2_hit_m_w}};
+        2'd3: data2_write_m_r[31:24]  = inport_wr_m_q & {8{tag2_hit_m_w}};
+        default: ;
+    endcase
+end
+end
+
+wire [255:0] data2_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{inport_data_m_q}};
+
+l2_cache_data_ram
+u_data2_0
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data2_data_out_m_w[63:0]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data2_data_in_m_w[63:0]),
+  .wr1_i(data2_write_m_r[7:0]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data2_1
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data2_data_out_m_w[127:64]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data2_data_in_m_w[127:64]),
+  .wr1_i(data2_write_m_r[15:8]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data2_2
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data2_data_out_m_w[191:128]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data2_data_in_m_w[191:128]),
+  .wr1_i(data2_write_m_r[23:16]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data2_3
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data2_data_out_m_w[255:192]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data2_data_in_m_w[255:192]),
+  .wr1_i(data2_write_m_r[31:24]),
+  .data1_o()
+);
+
+// Data RAM write enable (way 3)
+reg [31:0] data3_write_m_r;
+always @ *
+begin
+data3_write_m_r = 32'b0;
+
+if (state_q == STATE_REFILL)
+    data3_write_m_r = (pmem_ack_w && replace_way_q == 2'd3) ? 32'hFFFFFFFF : 32'b0;
+
+else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
+begin
+    case (inport_addr_m_q[4:3])
+        2'd0: data3_write_m_r[7:0]    = inport_wr_m_q & {8{tag3_hit_m_w}};
+        2'd1: data3_write_m_r[15:8]   = inport_wr_m_q & {8{tag3_hit_m_w}};
+        2'd2: data3_write_m_r[23:16]  = inport_wr_m_q & {8{tag3_hit_m_w}};
+        2'd3: data3_write_m_r[31:24]  = inport_wr_m_q & {8{tag3_hit_m_w}};
+        default: ;
+    endcase
+end
+end
+
+wire [255:0] data3_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{inport_data_m_q}};
+
+l2_cache_data_ram
+u_data3_0
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data3_data_out_m_w[63:0]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data3_data_in_m_w[63:0]),
+  .wr1_i(data3_write_m_r[7:0]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data3_1
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data3_data_out_m_w[127:64]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data3_data_in_m_w[127:64]),
+  .wr1_i(data3_write_m_r[15:8]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data3_2
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data3_data_out_m_w[191:128]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data3_data_in_m_w[191:128]),
+  .wr1_i(data3_write_m_r[23:16]),
+  .data1_o()
+);
+l2_cache_data_ram
+u_data3_3
+(
+  .clk0_i(clk_i),
+  .rst0_i(rst_i),
+  .clk1_i(clk_i),
+  .rst1_i(rst_i),
+  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .data0_i(64'b0),
+  .wr0_i(8'b0),
+  .data0_o(data3_data_out_m_w[255:192]),
+  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .data1_i(data3_data_in_m_w[255:192]),
+  .wr1_i(data3_write_m_r[31:24]),
+  .data1_o()
+);
+
 //-----------------------------------------------------------------
 // Flush counter
 //-----------------------------------------------------------------
@@ -810,6 +1117,8 @@ begin
     case (1'b1)
     tag0_hit_m_w: data_wide_r = data0_data_out_m_w;
     tag1_hit_m_w: data_wide_r = data1_data_out_m_w;
+    tag2_hit_m_w: data_wide_r = data2_data_out_m_w;
+    tag3_hit_m_w: data_wide_r = data3_data_out_m_w;
     endcase
 
     case (data_sel_q)

@@ -11,6 +11,7 @@ module pipeline_controller (
     input logic core_halted,
     input logic core_running,
     input logic dbg_ret,
+    input logic icache_stall,
     //input for sfencevmaM
     //input logic sfencevmaM,
 
@@ -32,10 +33,10 @@ module pipeline_controller (
     assign exe_mem_reg_clr =           core_halted | branch_hazard |                                        | trap | trap_ret | sfencevmaM;
     assign mem_wb_reg_clr  =           core_halted |                                                                | trap | trap_ret; 
 
-    assign if_id_reg_en   =  core_running & ~( div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall); // TODO. (core_halted) no need to disable enable when clearing
-    assign id_exe_reg_en  =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign exe_mem_reg_en =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign mem_wb_reg_en  =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall);
-    assign pc_reg_en      =  core_running & ~( div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall);
+    assign if_id_reg_en   =  core_running & ~( div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall | icache_stall); // TODO. (core_halted) no need to disable enable when clearing
+    assign id_exe_reg_en  =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall | icache_stall);
+    assign exe_mem_reg_en =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall | icache_stall);
+    assign mem_wb_reg_en  =  core_running & ~( div_busy   | stall_pipl |                                                 | atomic_unit_stall | icache_stall);
+    assign pc_reg_en      =  core_running & ~( div_busy   | stall_pipl | (load_hazard | mul_hazard) |                    | atomic_unit_stall | icache_stall);
 
 endmodule 
