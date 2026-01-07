@@ -69,16 +69,7 @@ def compare_trace_csv(csv1, csv2, name1, name2, log,
              fd.write("FATAL: Core trace is empty!\n")
              return "[FAILED]: Core trace empty\n"
 
-        # Check if Spike is significantly longer than Core
-        if len(instr_trace_1) > (len(instr_trace_2) + trace_len_margin):
-            msg = "FATAL: Significant trace length mismatch detected.\n"
-            msg += "{} (Spike): {} instructions\n".format(name1, len(instr_trace_1))
-            msg += "{} (Core) : {} instructions\n".format(name2, len(instr_trace_2))
-            msg += "The Core trace is shorter by >{} instructions, indicating a likely stall or timeout.\n".format(trace_len_margin)
-            
-            fd.write(msg)
-            if log: fd.close()
-            return "[FAILED]: Core trace truncated (Stall detected)\n"
+
         # =========================================================
 
         trace_1_index = 0
@@ -158,6 +149,20 @@ def compare_trace_csv(csv1, csv2, name1, name2, log,
                         mismatch_cnt += len(instr_trace_2) - trace_2_index
                         break
                     trace_2_index += 1
+
+
+        # Check if Spike is significantly longer than Core
+        if len(instr_trace_1) > (len(instr_trace_2) + trace_len_margin):
+            msg = "FATAL: Significant trace length mismatch detected.\n"
+            msg += "{} (Spike): {} instructions\n".format(name1, len(instr_trace_1))
+            msg += "{} (Core) : {} instructions\n".format(name2, len(instr_trace_2))
+            msg += "The Core trace is shorter by >{} instructions, indicating a likely stall or timeout.\n".format(trace_len_margin)
+            
+            fd.write(msg)
+            if log: fd.close()
+            return "[FAILED]: Core trace truncated (Stall detected)\n"
+
+
         else:
             pass
             # TODO: Enable out of order comparison
