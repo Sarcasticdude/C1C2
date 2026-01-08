@@ -647,7 +647,8 @@ data0_write_m_r = 32'b0;
 
 if (state_q == STATE_REFILL)
     data0_write_m_r = (pmem_ack_w && replace_way_q == 2'd0) ? 32'hFFFFFFFF : 32'b0;
-
+else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
+data0_write_m_r = 32'b0;
 else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
 begin
     case (inport_addr_m_q[4:2])
@@ -856,6 +857,8 @@ begin
 
     if (state_q == STATE_REFILL)
         data1_write_m_r = (pmem_ack_w && replace_way_q == 2'd1) ? 32'hFFFFFFFF : 32'b0;
+        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
+data1_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
         case (inport_addr_m_q[4:2])
@@ -1066,6 +1069,8 @@ begin
 
     if (state_q == STATE_REFILL)
         data2_write_m_r = (pmem_ack_w && replace_way_q == 2'd2) ? 32'hFFFFFFFF : 32'b0;
+        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
+data2_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
         case (inport_addr_m_q[4:2])
@@ -1254,6 +1259,8 @@ begin
 
     if (state_q == STATE_REFILL)
         data3_write_m_r = (pmem_ack_w && replace_way_q == 2'd3) ? 32'hFFFFFFFF : 32'b0;
+        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
+        data3_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
         case (inport_addr_m_q[4:2])
