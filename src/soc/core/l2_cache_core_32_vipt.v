@@ -6,8 +6,8 @@ module l2_cache_core_32_vipt
     ,input           rst_i
     ,input           flush_i
     ,input  [ 31:0]  inport_addr_i
-    ,input  [ 11:0]  NextSet                 // Added for VIPT
-    ,input           SelHPTW                 // Mux Select PAddr incase of HPTW
+    ,input  [ 31:0]  inport_paddr_i
+    ,input           SelHPTW
     ,input  [ 31:0]  inport_data_wr_i
     ,input           inport_rd_i
     ,input  [  3:0]  inport_wr_i
@@ -77,9 +77,19 @@ reg [L2_CACHE_TAG_REQ_LINE_W-1:0] flush_addr_q;
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_x_r;
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_m_r;
 
-// For vipt
-wire [L2_CACHE_TAG_REQ_LINE_W-1:0] vindex_w;
-assign vindex_w = NextSet[11:L2_CACHE_LINE_SIZE_W];
+//-----------------------------------------------------------------
+// Request buffer
+//-----------------------------------------------------------------
+reg [31:0]  inport_addr_m_q;
+reg [31:0]  inport_data_m_q;
+reg [3:0]   inport_wr_m_q;
+reg         inport_rd_m_q;
+reg [31:0]  inport_paddr_m_q;
+// Low bits for virtual/physical indexing
+wire [11:0] NextSet    = inport_addr_i[11:0];
+wire [11:0] PNextSet   = inport_paddr_i[11:0];
+wire [11:0] NextSet_m  = inport_addr_m_q[11:0];
+wire [11:0] PNextSet_m = inport_paddr_m_q[11:0];
 // Address mapping example:
 //  31          16 15 14 13 12 11 10 09 08 07 06 05 04 03 02 01 00
 // |--------------|  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
@@ -110,13 +120,7 @@ localparam STATE_EVICT_WAIT  = 4'd8;
 reg [STATE_W-1:0]           next_state_r;
 reg [STATE_W-1:0]           state_q;
 
-//-----------------------------------------------------------------
-// Request buffer
-//-----------------------------------------------------------------
-reg [31:0]  inport_addr_m_q;
-reg [31:0]  inport_data_m_q;
-reg [3:0]   inport_wr_m_q;
-reg         inport_rd_m_q;
+
 
 
 //chunk
@@ -124,8 +128,6 @@ reg [31:0] data0_write_m_r;
 reg [31:0] data1_write_m_r;
 reg [31:0] data2_write_m_r;
 reg [31:0] data3_write_m_r;
-reg [11:0]  NextSet_m_q;       // for VIPT
-reg SelHPTW_m_q;
 
 always @ (posedge clk_i )
 if (rst_i)
@@ -134,8 +136,7 @@ begin
     inport_data_m_q      <= 32'b0;
     inport_wr_m_q        <= 4'b0;
     inport_rd_m_q        <= 1'b0;
-    NextSet_m_q          <= 12'b0;     // for VIPT
-    SelHPTW_m_q          <= 1'b0;
+    inport_paddr_m_q     <= 32'b0;
 end
 else if (inport_accept_o)
 begin
@@ -143,8 +144,7 @@ begin
     inport_data_m_q      <= inport_data_wr_i;
     inport_wr_m_q        <= inport_wr_i;
     inport_rd_m_q        <= inport_rd_i;
-    NextSet_m_q          <= NextSet;        // for VIPT
-    SelHPTW_m_q          <= SelHPTW;
+    inport_paddr_m_q     <= inport_paddr_i;
 end
 else if (inport_ack_o)
 begin
@@ -152,8 +152,7 @@ begin
     inport_data_m_q      <= 32'b0;
     inport_wr_m_q        <= 4'b0;
     inport_rd_m_q        <= 1'b0;
-    NextSet_m_q          <= 12'b0;    // for VIPT
-    SelHPTW_m_q          <= 1'b0;
+    inport_paddr_m_q     <= 32'b0;
 end
 
 reg inport_accept_r;
@@ -179,13 +178,8 @@ assign inport_accept_o = inport_accept_r;
 
 
 
-// Tag comparison address
-wire [L2_CACHE_TAG_CMP_ADDR_W-1:0] req_addr_tag_cmp_m_w = inport_addr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
-
-// Mux logic for VIPT
-wire mux_sel_PI_VI;
-
-assign mux_sel_PI_VI = SelHPTW_m_q || (state_q == STATE_REFILL) || (state_q == STATE_EVICT) || (state_q == STATE_EVICT_WAIT) || (state_q == STATE_FLUSH);
+// Tag comparison address (use physical tag bits)
+wire [L2_CACHE_TAG_CMP_ADDR_W-1:0] req_addr_tag_cmp_m_w = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
 
 //-----------------------------------------------------------------
 // Registers / Wires
@@ -216,33 +210,29 @@ reg            flushing_q;
 // Tag RAM address
 always @ *
 begin
-    // VIPT chnages
-    // Read Port
-    if (flushing_q)
-       tag_addr_x_r = flush_addr_q;
-    else if (mux_sel_PI_VI)
-   // latched it for vipt
-       tag_addr_x_r = inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG];
-    else
-       tag_addr_x_r = vindex_w;
+    // Read Port - index uses virtual low-12 bits by default, physical when SelHPTW
+    tag_addr_x_r = SelHPTW ? PNextSet[`L2_CACHE_TAG_REQ_RNG] : NextSet[`L2_CACHE_TAG_REQ_RNG];
+
     // Lookup
- //   if (state_q == STATE_LOOKUP && next_state_r == STATE_LOOKUP)
- //       tag_addr_x_r = inport_addr_i[`L2_CACHE_TAG_REQ_RNG];
+    if (state_q == STATE_LOOKUP && next_state_r == STATE_LOOKUP)
+        tag_addr_x_r = SelHPTW ? PNextSet[`L2_CACHE_TAG_REQ_RNG] : NextSet[`L2_CACHE_TAG_REQ_RNG];
     // Cache flush
- //   else if (flushing_q)
- //       tag_addr_x_r = flush_addr_q;
- //   else
- //       tag_addr_x_r = inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG];  
+    else if (flushing_q)
+        tag_addr_x_r = flush_addr_q;
+    else
+        tag_addr_x_r = SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];        
+
     // Write Port
+    tag_addr_m_r = flush_addr_q;
+
     // Cache flush
     if (flushing_q || state_q == STATE_RESET)
         tag_addr_m_r = flush_addr_q;
-    else 
-        tag_addr_m_r = inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG];    
+    // Line refill / write
+    else
+        tag_addr_m_r = SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
 end
 
-
-// Tag RAM write data
 // Tag RAM write data
 reg [L2_CACHE_TAG_DATA_W-1:0] tag_data_in_m_r;
 always @ *
@@ -257,21 +247,21 @@ begin
     begin
         tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
         tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b0;
-        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_addr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
+        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
     end
     // Evict completion
     else if (state_q == STATE_EVICT_WAIT)
     begin
         tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
         tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b0;
-        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_addr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
+        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
     end
     // Write - mark entry as dirty
     else if (state_q == STATE_WRITE || (state_q == STATE_LOOKUP && (|inport_wr_m_q)))
     begin
         tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
         tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b1;
-        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_addr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
+        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
     end
 end
 
@@ -541,7 +531,7 @@ always @ *
 begin
     evict_way_r  = 1'b0;
     evict_addr_r = flushing_q ? {tag0_addr_bits_m_w, flush_addr_q} :
-                                {tag0_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+                                {tag0_addr_bits_m_w, (SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG])};
     evict_data_r = data0_data_out_m_w;
 
     case (replace_way_q)
@@ -549,28 +539,28 @@ begin
         begin
             evict_way_r  = tag0_valid_m_w && tag0_dirty_m_w;
             evict_addr_r = flushing_q ? {tag0_addr_bits_m_w, flush_addr_q} :
-                                        {tag0_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+                                        {tag0_addr_bits_m_w, (SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG])};
             evict_data_r = data0_data_out_m_w;
         end
         2'd1:
         begin
             evict_way_r  = tag1_valid_m_w && tag1_dirty_m_w;
             evict_addr_r = flushing_q ? {tag1_addr_bits_m_w, flush_addr_q} :
-                                        {tag1_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+                                        {tag1_addr_bits_m_w, (SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG])};
             evict_data_r = data1_data_out_m_w;
         end
         2'd2:
         begin
             evict_way_r  = tag2_valid_m_w && tag2_dirty_m_w;
             evict_addr_r = flushing_q ? {tag2_addr_bits_m_w, flush_addr_q} :
-                                        {tag2_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+                                        {tag2_addr_bits_m_w, (SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG])};
             evict_data_r = data2_data_out_m_w;
         end
         2'd3:
         begin
             evict_way_r  = tag3_valid_m_w && tag3_dirty_m_w;
             evict_addr_r = flushing_q ? {tag3_addr_bits_m_w, flush_addr_q} :
-                                        {tag3_addr_bits_m_w, inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG]};
+                                        {tag3_addr_bits_m_w, (SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG])};
             evict_data_r = data3_data_out_m_w;
         end
     endcase
@@ -606,8 +596,8 @@ else if (state_q == STATE_EVICT && pmem_accept_w)
 // Data RAM address
 always @ *
 begin
-    data_addr_x_r = {vindex_w,{(L2_CACHE_LINE_SIZE_W-2){1'b0}}};
-    data_addr_m_r = inport_addr_m_q[CACHE_DATA_ADDR_W+2-1:2];
+    data_addr_x_r = SelHPTW ? PNextSet[CACHE_DATA_ADDR_W+2-1:2] : NextSet[CACHE_DATA_ADDR_W+2-1:2];
+    data_addr_m_r = SelHPTW ? PNextSet_m[CACHE_DATA_ADDR_W+2-1:2] : NextSet_m[CACHE_DATA_ADDR_W+2-1:2];
 
     // Line refill / evict
     if (state_q == STATE_REFILL || state_q == STATE_EVICT)
@@ -622,20 +612,17 @@ begin
     end
     else if (state_q != STATE_EVICT && next_state_r == STATE_EVICT)
     begin
-        data_addr_x_r = {inport_addr_m_q[`L2_CACHE_TAG_REQ_RNG], {(L2_CACHE_LINE_SIZE_W-2){1'b0}}};
+        data_addr_x_r = {(SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG]), {(L2_CACHE_LINE_SIZE_W-2){1'b0}}};
         data_addr_m_r = data_addr_x_r;
     end
     // Lookup post refill
     else if (state_q == STATE_READ)
     begin
-        data_addr_x_r = inport_addr_m_q[CACHE_DATA_ADDR_W+2-1:2];
+        data_addr_x_r = SelHPTW ? PNextSet_m[CACHE_DATA_ADDR_W+2-1:2] : NextSet_m[CACHE_DATA_ADDR_W+2-1:2];
     end
     // Possible line update on write
-    else if (mux_sel_PI_VI)
-    begin
-        data_addr_x_r = inport_addr_m_q[CACHE_DATA_ADDR_W+2-1:2];
-        data_addr_m_r = inport_addr_m_q[CACHE_DATA_ADDR_W+2-1:2];
-    end
+    else
+        data_addr_m_r = SelHPTW ? PNextSet_m[CACHE_DATA_ADDR_W+2-1:2] : NextSet_m[CACHE_DATA_ADDR_W+2-1:2];
 end
 
 
@@ -647,11 +634,10 @@ data0_write_m_r = 32'b0;
 
 if (state_q == STATE_REFILL)
     data0_write_m_r = (pmem_ack_w && replace_way_q == 2'd0) ? 32'hFFFFFFFF : 32'b0;
-else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
-data0_write_m_r = 32'b0;
+
 else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
 begin
-    case (inport_addr_m_q[4:2])
+    case (SelHPTW ? inport_paddr_m_q[4:2] : inport_addr_m_q[4:2])
         3'd0: data0_write_m_r[3:0]    = inport_wr_m_q & {4{tag0_hit_m_w}};
         3'd1: data0_write_m_r[7:4]    = inport_wr_m_q & {4{tag0_hit_m_w}};
         3'd2: data0_write_m_r[11:8]   = inport_wr_m_q & {4{tag0_hit_m_w}};
@@ -857,11 +843,9 @@ begin
 
     if (state_q == STATE_REFILL)
         data1_write_m_r = (pmem_ack_w && replace_way_q == 2'd1) ? 32'hFFFFFFFF : 32'b0;
-        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
-data1_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
-        case (inport_addr_m_q[4:2])
+        case (SelHPTW ? inport_paddr_m_q[4:2] : inport_addr_m_q[4:2])
         3'd0: data1_write_m_r[3:0] = inport_wr_m_q & {4{tag1_hit_m_w}};
         3'd1: data1_write_m_r[7:4] = inport_wr_m_q & {4{tag1_hit_m_w}};
         3'd2: data1_write_m_r[11:8] = inport_wr_m_q & {4{tag1_hit_m_w}};
@@ -1069,11 +1053,9 @@ begin
 
     if (state_q == STATE_REFILL)
         data2_write_m_r = (pmem_ack_w && replace_way_q == 2'd2) ? 32'hFFFFFFFF : 32'b0;
-        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
-data2_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
-        case (inport_addr_m_q[4:2])
+        case (SelHPTW ? inport_paddr_m_q[4:2] : inport_addr_m_q[4:2])
         3'd0: data2_write_m_r[3:0] = inport_wr_m_q & {4{tag2_hit_m_w}};
         3'd1: data2_write_m_r[7:4] = inport_wr_m_q & {4{tag2_hit_m_w}};
         3'd2: data2_write_m_r[11:8] = inport_wr_m_q & {4{tag2_hit_m_w}};
@@ -1259,11 +1241,9 @@ begin
 
     if (state_q == STATE_REFILL)
         data3_write_m_r = (pmem_ack_w && replace_way_q == 2'd3) ? 32'hFFFFFFFF : 32'b0;
-        else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && (next_state_r == STATE_REFILL || next_state_r == STATE_EVICT))
-        data3_write_m_r = 32'b0;
     else if (state_q == STATE_WRITE || state_q == STATE_LOOKUP)
     begin
-        case (inport_addr_m_q[4:2])
+        case (SelHPTW ? inport_paddr_m_q[4:2] : inport_addr_m_q[4:2])
         3'd0: data3_write_m_r[3:0] = inport_wr_m_q & {4{tag3_hit_m_w}};
         3'd1: data3_write_m_r[7:4] = inport_wr_m_q & {4{tag3_hit_m_w}};
         3'd2: data3_write_m_r[11:8] = inport_wr_m_q & {4{tag3_hit_m_w}};
@@ -1824,5 +1804,4 @@ else if (state_q != STATE_LOOKUP)
 
 
 endmodule
-
 

@@ -91,7 +91,7 @@ u_core
 
     // Core inport - now hooked to top-level ports (driven by CPU)
     ,.SelHPTW (1'b1)
-    ,.NextSet (inport_addr_i [11:0])
+    ,.inport_paddr_i (inport_addr_i)
     ,.inport_addr_i(inport_addr_i)
     ,.inport_data_wr_i(inport_data_wr_i)
     ,.inport_rd_i(inport_rd_i)

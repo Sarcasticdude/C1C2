@@ -15,6 +15,7 @@ module l2_cache_32
     ,input           rst_i
     ,input           dbg_mode_i
     ,input           SelHPTW
+    
     // --- CORE INPORT (now exposed so CPU/Wishbone drives core directly)
     ,input  [ 31:0]  inport_addr_i
     ,input  [ 31:0]  inport_data_wr_i
@@ -92,7 +93,7 @@ u_core
     ,.SelHPTW (1'b1)
     // Core inport - now hooked to top-level ports (driven by CPU)
     ,.inport_addr_i(inport_addr_i)
-    ,.NextSet (inport_addr_i [11:0])
+    ,.inport_paddr_i (inport_addr_i)
     ,.inport_data_wr_i(inport_data_wr_i)
     ,.inport_rd_i(inport_rd_i)
     ,.inport_wr_i(inport_wr_i)
