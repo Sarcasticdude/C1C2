@@ -225,7 +225,7 @@
                 wait(`DATA_PATH.exe_mem_bus_o_ecall_)
 
         	`else
-		        wait(`DATA_PATH.ecall_mem)
+		        wait(`DATA_PATH.commit_exception_code == 5'd11)
 	    	`endif
                     @(posedge CLK_PAD);
                 end

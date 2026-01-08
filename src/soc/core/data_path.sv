@@ -1451,7 +1451,7 @@ module data_path #(
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
         
-        .complete_wb    (inst_valid_wb  ),
+        .complete_wb    (inst_valid_wb & ~mem_to_reg_wb),
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
 

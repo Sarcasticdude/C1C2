@@ -32,7 +32,7 @@ RD_RE = re.compile(
     r"\((?P<bin>.*?)\)\s+(?P<reg>[xf]\s*\d*?)\s+0x(?P<val>[a-f0-9]+)" \
     r"(\s+(?P<csr>\S+)\s+0x(?P<csr_val>[a-f0-9]+))?")
 CORE_RE = re.compile(
-    r"core\s+\d+:\s+0x(?P<addr>[a-f0-9]+?)\s+\(0x(?P<bin>.*?)\)\s+(?P<instr>.*?)$")
+    r"core\s+\d+:\s+(0x)?(?P<addr>[a-f0-9]+?)\s+\((0x)?(?P<bin>.*?)\)\s+(?P<instr>.*?)$")
 ADDR_RE = re.compile(
     r"(?P<rd>[a-z0-9]+?),(?P<imm>[\-0-9]+?)\((?P<rs1>[a-z0-9]+)\)")
 ILLE_RE = re.compile(r"trap_illegal_instruction")
@@ -176,11 +176,16 @@ def read_spike_trace(path, full_trace):
             commit_match = RD_RE.match(line)
             if commit_match:
                 groups = commit_match.groupdict()
-                instr.gpr.append(gpr_to_abi(groups["reg"].replace(' ', '')) +
-                                 ":" + groups["val"])
+                reg_name = groups["reg"].replace(' ', '')
+                
+                # Filter: Only append to GPR if it's not a memory update
+                if not reg_name.startswith("mem"):
+                    instr.gpr.append(gpr_to_abi(reg_name) + ":" + groups["val"])
 
                 if groups["csr"] and groups["csr_val"]:
-                    instr.csr.append(groups["csr"] + ":" + groups["csr_val"])
+                    # Also apply filter to CSR if necessary
+                    if not groups["csr"].startswith("mem"):
+                        instr.csr.append(groups["csr"] + ":" + groups["csr_val"])
 
                 instr.mode = commit_match.group('pri')
 
