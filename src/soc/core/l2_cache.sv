@@ -90,7 +90,7 @@ u_core
     ,.flush_i(flush_w)
 
     // Core inport - now hooked to top-level ports (driven by CPU)
-    ,.SelHPTW (1'b1)
+    ,.SelHPTW (SelHPTW)
     ,.inport_paddr_i (inport_addr_i)
     ,.inport_addr_i(inport_addr_i)
     ,.inport_data_wr_i(inport_data_wr_i)

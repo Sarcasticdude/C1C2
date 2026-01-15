@@ -69,7 +69,7 @@ module cache_axi_32
         .dbg_mode_i(1'b0),
 
         // CPU <-> cache core
-        .SelHPTW (1'b1),
+        .SelHPTW (SelHPTW),
         .inport_addr_i(cpu_addr_i),
         .inport_data_wr_i(cpu_wdata_i),
         .inport_rd_i(cpu_rd_i),

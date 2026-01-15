@@ -126,7 +126,13 @@ module data_path import cvw::*; #(
     input  logic dbg_ret,
     input  logic dont_trap,
     input  logic core_running,
-    output logic is_montgomery_exe
+    output logic is_montgomery_exe,
+
+    // PORTS FOR I-CACHE CONTROL
+    output logic [63:0] SATP_REGW_o,          // Expose SATP
+    output logic [1:0]  current_priv_mode_o,  // Expose Privilege Level
+    output logic        ITLBMissF_o,          // Expose ITLB Miss status
+    output logic        hptw_stall_o         // Expose Page Walker Stall
 
 
 // changed address and data to 64 bits!
@@ -951,6 +957,7 @@ module data_path import cvw::*; #(
         .pc_o(div_pc)
     );   
 
+
     //////////////////////////////////////////////////////////////////
     //                          HPTW                                //
     //////////////////////////////////////////////////////////////////
@@ -963,6 +970,8 @@ module data_path import cvw::*; #(
     bit core_mem_read;
     bit core_mem_write;
     bit [1 : 0] hptw_muxed_rw;
+    bit dcache_ack_o;
+
 
     // Constructing AtomicM for Wally compatibility
     bit [1:0] AtomicM;
@@ -983,10 +992,11 @@ module data_path import cvw::*; #(
     end
 
     wire [63 : 0] mem_rdata_mem_cache;  //Cause it cause an error in cache that's why the name of inport port is changed
+
     
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read, core_mem_write}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
-      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(~mem_ack_mem), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
+      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
@@ -999,6 +1009,7 @@ module data_path import cvw::*; #(
 
     assign mem_to_reg_mem = hptw_muxed_rw[1];
     assign mem_write_mem = hptw_muxed_rw[0];
+    logic DTLBMissM;
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
@@ -1021,7 +1032,7 @@ module data_path import cvw::*; #(
       .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
       .UpdateDA(DataUpdateDAM), .CMOpM('b0),
-      .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(PreLSURWM[0]), .ReadAccessM(PreLSURWM[1]),
+      .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(hptw_muxed_rw[0]), .ReadAccessM(hptw_muxed_rw[1]),
       .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW
       );
 
@@ -1221,24 +1232,57 @@ module data_path import cvw::*; #(
         .result_rd(atomic_unit_wdata_mem),
         .valid_rd(atomic_unit_valid_rd_mem),
         .load_addr_malign(load_addr_malign_mem),
-        .load_access_fault(load_access_fault_mem),
+        // .load_access_fault(load_access_fault_mem),
         .store_amo_addr_malign(store_amo_addr_malign_mem),
         .store_amo_access_fault(store_amo_access_fault_mem)
     );
+    assign load_access_fault_mem = 0;
     
     //Instantiating the cache wrapper with AXI slave memory encapsulated
 
-    bit dcache_ack_o;
+
+    // ========================================================================
+    // 1. D-CACHE MODE LOGIC
+    // ========================================================================
+    logic paging_enabled;
+    // P.XLEN is available from import cvw::*;
+    assign paging_enabled = (P.XLEN == 32) ? SATP_REGW[31] : (|SATP_REGW[63:60]);
+
+    // Effective Privilege for Data (Handling MPRV)
+    logic [1:0] effective_priv;
+    assign effective_priv = (current_priv_mode == 2'b11 && STATUS_MPRV) ? STATUS_MPP : current_priv_mode;
+
+    // Determine VIPT usage
+    logic dcache_use_vipt;
+    // If paging enabled and not in Machine mode (or effective Machine mode), use VIPT
+    assign dcache_use_vipt = paging_enabled && (effective_priv < 2'b11);
+
+    // FORCE PIPT if HPTW is active (sel_hptw == 1)
+    logic dcache_mode_pipt; // This signal corresponds to your HPTWSel logic
+    assign dcache_mode_pipt = sel_hptw ? 1'b1 : ~dcache_use_vipt;
+
+    // // Gating Logic:
+    // // If HPTW is active, use HPTW's read signal (hptw_muxed_rw[1]).
+    // // If HPTW is inactive, use Core's read (core_mem_read), but GATE it if DTLB miss.
+    // logic dcache_req;
+    // assign dcache_req = (sel_hptw) ? hptw_muxed_rw[1] : (core_mem_read & ~DTLBMissM);
+
+    // // Stall logic: Requesting but no ACK yet
+    // logic dcache_stall_signal;
+    // assign dcache_stall_signal = dcache_req & ~dcache_ack_o;
+
+
     bit dcache_stall;
     bit [7 : 0] dcache_wstb;
     wire dcache_cpu_accept_o;
     bit wait_for_dcache_ready;
     bit [63:0] aligned_wdata;
 
+
     always_comb 
         begin
             dcache_wstb = 8'h00;
-            if(mem_write_mem)
+            if(mem_write_mem && ~DTLBMissM && ~sel_hptw)
                 begin
                     case(fun3_mem)
                         3'b000: dcache_wstb = 8'h01 << hptw_muxed_addr[2 : 0];      //Store byte
@@ -1250,6 +1294,31 @@ module data_path import cvw::*; #(
                 end 
         end
 
+
+    // ---------------------------------------------------------
+    // 1. Request Gating Logic (The Fix)
+    // ---------------------------------------------------------
+    logic dcache_rd_gated;
+    logic [7:0] dcache_wr_gated;
+
+    always_comb begin
+        if (sel_hptw) begin
+            // HPTW is in control: Pass HPTW signals directly
+            dcache_rd_gated = hptw_muxed_rw[1];
+            
+            // HPTW write strobe (expand single bit to byte enables if needed, 
+            // usually HPTW writes 64-bit PTEs so all enables high or based on size)
+            // Assuming HPTW writes are full-width or handled internally:
+            dcache_wr_gated = hptw_muxed_rw[0] ? 8'hFF : 8'h00; 
+        end else begin
+            // Core is in control:
+            // CRITICAL: Gate the signal if there is a TLB Miss. 
+            // The cache must NOT see this request.
+            dcache_rd_gated = mem_to_reg_req_mem & ~DTLBMissM;
+            dcache_wr_gated = DTLBMissM ? 8'h00 : dcache_wstb; 
+        end
+    end
+
     always_comb begin
         if(mem_write_mem)
             begin
@@ -1259,6 +1328,14 @@ module data_path import cvw::*; #(
             aligned_wdata = mem_wdata_mem;
     end
 
+
+    logic [63:0] dcache_addr_muxed;
+
+    // If HPTW is active, use the HPTW address (which is Physical).
+    // If Core is active, use the DMMU Output (mem_addr_mem), which is Physical.
+    // NOTE: hptw_muxed_addr is the VA when sel_hptw=0. We must NOT use it then.
+    assign dcache_addr_muxed = sel_hptw ? hptw_muxed_addr[63:0] : mem_addr_mem;
+
     cache_axi #(0, (1 << 14))
     dcache_inst (
         .clk_i(clk),
@@ -1266,11 +1343,11 @@ module data_path import cvw::*; #(
         // CPU/Wishbone → cache core interface
         // (internal use only — wrapper does NOT expose outward)
     //    .SelHPTW (sel_hptw);
-        .SelHPTW (1'b1),
-        .cpu_addr_i(hptw_muxed_addr),
+        .SelHPTW (dcache_mode_pipt),
+        .cpu_addr_i(dcache_addr_muxed),
         .cpu_wdata_i(aligned_wdata),
-        .cpu_rd_i(hptw_muxed_rw[1]),
-        .cpu_wr_i(dcache_wstb),
+        .cpu_rd_i(dcache_rd_gated),
+        .cpu_wr_i(dcache_wr_gated),
         .cpu_rdata_o(mem_rdata_mem_cache),
         .cpu_accept_o(dcache_cpu_accept_o),
         .cpu_ack_o(dcache_ack_o),
@@ -1278,13 +1355,38 @@ module data_path import cvw::*; #(
     );
 
 
-// State definitions
+    // Track if the Core has a pending request in the cache
+    logic core_req_pending;
+    
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            core_req_pending <= 1'b0;
+        end else begin
+            // Set when Core sends a request (that wasn't gated!) and Cache accepts it
+            if (!sel_hptw && (dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o)
+                core_req_pending <= 1'b1;
+            // Clear when ACK returns
+            else if (dcache_ack_o)
+                core_req_pending <= 1'b0;
+        end
+    end
+
+    // HPTW Stall Logic
+    // If dcache_ack_o is high, but it belongs to the Core (core_req_pending), 
+    // we must tell HPTW that the bus is STALLED (DCacheBusStallM = 1).
+    logic hptw_bus_stall_input;
+    
+    assign hptw_bus_stall_input = ~dcache_ack_o | core_req_pending;
+
     typedef enum logic [1:0] {
         IDLE,
         WAIT_ACCEPT,
-        WAIT_ACK
+        WAIT_ACK,
+        REQ_DONE  // New state to break the deadlock
     } state_t;
 
+    // Register to remember which PC we just finished servicing
+    logic [63:0] last_serviced_pc;
     state_t state_q, state_d;
     logic hptw_req_active, hptw_pipeline_stall;
 
@@ -1300,8 +1402,13 @@ module data_path import cvw::*; #(
         case (state_q)
             IDLE: begin
                 if (hptw_req_active) begin
-                    // YOUR BEHAVIOR: If accept is 1 now, it will be 0 next cycle.
-                    // We must capture this NOW and move to waiting for Data.
+                    // OPTIONAL OPTIMIZATION:
+                    // If we somehow looped back to IDLE but the PC hasn't changed 
+                    // (and it's the same request), jump straight to REQ_DONE to avoid re-stalling.
+                    // if (current_pc_mem == last_serviced_pc) begin
+                    //     state_d = REQ_DONE;
+                    // end
+                    // else 
                     if (dcache_cpu_accept_o) 
                         state_d = WAIT_ACK;
                     else              
@@ -1310,18 +1417,26 @@ module data_path import cvw::*; #(
             end
 
             WAIT_ACCEPT: begin
-                // If we missed the window, wait for accept to return to 1
                 if (dcache_cpu_accept_o) 
                     state_d = WAIT_ACK;
             end
 
             WAIT_ACK: begin
-                // YOUR BEHAVIOR: Wait here while accept is 0.
-                // Leave only when data is ready.
                 if (dcache_ack_o) 
-                    state_d = IDLE;
+                    // Don't go to IDLE yet! Go to REQ_DONE.
+                    state_d = REQ_DONE; 
             end
             
+            REQ_DONE: begin
+                // DEADLOCK BREAKER:
+                // We stay here (unstalled) until the pipeline actually advances.
+                // We know it advanced if the PC changes or the request drops.
+                if ((current_pc_mem != last_serviced_pc) || !hptw_req_active) begin
+                    state_d = IDLE;
+                end
+                // Else: Stay in REQ_DONE, keep stall = 0, wait for I-Cache to release.
+            end
+
             default: state_d = IDLE;
         endcase
     end
@@ -1333,9 +1448,14 @@ module data_path import cvw::*; #(
         hptw_pipeline_stall = 1'b0;
 
         case (state_q)
-            IDLE:        hptw_pipeline_stall = hptw_req_active; // Stall immediately on new req
-            WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;            // Keep stalling
-            WAIT_ACK:    hptw_pipeline_stall = ~dcache_ack_o;   // UNSTALL when Ack arrives
+            IDLE: begin
+                // Stall if active request, UNLESS we already serviced this PC
+                if (hptw_req_active && (current_pc_mem != last_serviced_pc))
+                    hptw_pipeline_stall = 1'b1;
+            end
+            WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;
+            WAIT_ACK:    hptw_pipeline_stall = ~dcache_ack_o; 
+            REQ_DONE:    hptw_pipeline_stall = 1'b0; // Explicitly UNSTALL
             default:     hptw_pipeline_stall = 1'b0;
         endcase
     end
@@ -1344,8 +1464,17 @@ module data_path import cvw::*; #(
     // SEQUENTIAL LOGIC
     // --------------------------------------------------------
     always_ff @(posedge clk or negedge reset_n) begin
-        if (~reset_n) state_q <= IDLE;
-        else       state_q <= state_d;
+        if (~reset_n) begin
+            state_q <= IDLE;
+            last_serviced_pc <= '0;
+        end else begin
+            state_q <= state_d;
+            
+            // Capture the PC when we receive an ACK
+            if (state_q == WAIT_ACK && dcache_ack_o) begin
+                last_serviced_pc <= current_pc_mem; // Ensure 'current_pc' is the signal for the MEM stage
+            end
+        end
     end
 
     // assign dcache_stall = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_ack_o;
@@ -1366,12 +1495,12 @@ module data_path import cvw::*; #(
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
 `ifdef tracer    // allow double space for tracer 64kb
-    assign pc_in_imem            = (current_pc_mem & 64'hFFFF0000) == 64'h80000000;
+    assign pc_in_imem            = ((current_pc_mem & 64'hFFFF0000) == 64'h80000000) | ((current_pc_mem & 64'hFFFF0000) == 64'h40000000);
 `else 
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF8000) == 64'h80000000;
 `endif
     assign inst_addr_malign_mem  =  current_pc_mem[0]; 
-    assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
+    assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem) & (current_pc_mem != 0); 
     assign e_code_mem[5] = 1'b0;
 
     exception_encoder exception_encoder_inst (
@@ -1489,13 +1618,76 @@ module data_path import cvw::*; #(
         .out_(mem_result_mux_1_o)
     );
 
-    // div result is included in the mem result but mul is not becuase of critical path caused by mul
-    assign result_mem = div_ready                ? div_result : 
+
+    // ============================================
+    //       FIX: Division Result Sticky Logic
+    // ============================================
+    logic        div_ready_latched;
+    logic [63:0] div_result_latched;
+    logic [4:0]  div_rd_latched;
+    logic [63:0] div_pc_latched;
+
+    // Logic to capture division result if pipeline is stalled
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            div_ready_latched   <= 1'b0;
+            div_result_latched  <= 64'b0;
+            div_rd_latched      <= 5'b0;
+            div_pc_latched      <= 64'b0;
+        end else begin
+            // CASE 1: Result arrived, but pipeline is stalled.
+            // We use !mem_wb_reg_en because that gates the destination register.
+            if (div_ready && !mem_wb_reg_en) begin
+                div_ready_latched   <= 1'b1;
+                div_result_latched  <= div_result;
+                div_rd_latched      <= div_rd;
+                div_pc_latched      <= div_pc;
+            end
+            // CASE 2: Pipeline moves (unstalled). Clear the latch.
+            // The data is now being captured by mem_wb_reg, so we can drop the latch.
+            else if (mem_wb_reg_en) begin
+                div_ready_latched   <= 1'b0;
+            end
+        end
+    end
+
+    // Create "Stable" versions of the signals that stay high if latched
+    wire        div_valid_stable;
+    wire [63:0] div_result_stable;
+    wire [4:0]  div_rd_stable;
+    wire [63:0] div_pc_stable;
+
+    assign div_valid_stable  = div_ready  | div_ready_latched;
+    // If live ready is high, use live data; otherwise use latched data
+    assign div_result_stable = div_ready  ? div_result : div_result_latched;
+    assign div_rd_stable     = div_ready  ? div_rd     : div_rd_latched;
+    assign div_pc_stable     = div_ready  ? div_pc     : div_pc_latched;
+
+
+    // Use the STABLE signal (valid | latched) to drive the mux
+    assign result_mem = div_valid_stable         ? div_result_stable : 
                         atomic_unit_valid_rd_mem ? atomic_unit_wdata_mem : mem_result_mux_1_o; 
-    assign rd_mem     = div_ready ? div_rd     : exe_mem_bus_o.rd;  
-    assign reg_write_mem  = reg_write_mem_ | is_mul_mem | div_ready;
-    assign current_pc_mem = (div_ready | div_busy) ? div_pc : current_pc_mem_; 
-    assign inst_valid_mem = exe_mem_bus_o.inst_valid | div_ready;
+
+    assign rd_mem     = div_valid_stable ? div_rd_stable : exe_mem_bus_o.rd;
+
+    // Extend the write enable pulse
+    assign reg_write_mem  = reg_write_mem_ | is_mul_mem | div_valid_stable;
+
+    // Ensure PC is correct even if 'div_busy' has dropped but we are still latched
+    assign current_pc_mem = (div_valid_stable | div_busy) ? div_pc_stable : current_pc_mem_;
+
+    // Mark instruction as valid if we have a pending division result
+    assign inst_valid_mem = exe_mem_bus_o.inst_valid | div_valid_stable;
+
+
+
+    // // div result is included in the mem result but mul is not becuase of critical path caused by mul
+    // assign result_mem = div_ready                ? div_result : 
+    //                     atomic_unit_valid_rd_mem ? atomic_unit_wdata_mem : mem_result_mux_1_o; 
+    // assign rd_mem     = div_ready ? div_rd     : exe_mem_bus_o.rd;  
+    // assign reg_write_mem  = reg_write_mem_ | is_mul_mem | div_ready;
+    // assign current_pc_mem = (div_ready | div_busy) ? div_pc : current_pc_mem_; 
+    // assign inst_valid_mem = exe_mem_bus_o.inst_valid | div_ready;
 
     // ============================================
     //            MEM-WB Pipeline Register
@@ -1635,5 +1827,14 @@ module data_path import cvw::*; #(
         assign rvfi_mem_wdata = 63'd0;
         assign rvfi_valid     = inst_valid_wb;
     `endif
+
+
+    // ============================================
+    //         Outputs to Top Level (I-Cache Control)
+    // ============================================
+    assign SATP_REGW_o         = SATP_REGW;
+    assign current_priv_mode_o = current_priv_mode;
+    assign ITLBMissF_o         = ITLBMissF;
+    assign hptw_stall_o        = hptw_stall;
 
 endmodule

@@ -37,8 +37,10 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
 );
 
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
-  localparam logic [63 : 0] DMEM_MASK = P.DMEM_END_ADDRESS - P.DMEM_BASE_ADDRESS;
-  localparam logic [63 : 0] IMEM_MASK = P.IMEM_END_ADDRESS - P.IMEM_BASE_ADDRESS;
+  // localparam logic [63 : 0] DMEM_MASK = P.DMEM_END_ADDRESS - P.DMEM_BASE_ADDRESS;
+  // localparam logic [63 : 0] IMEM_MASK = P.IMEM_END_ADDRESS - P.IMEM_BASE_ADDRESS;
+  localparam logic [63 : 0] DMEM_MASK = 'h00003fff;
+  localparam logic [63 : 0] IMEM_MASK = 'h00007fff;
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
   // adrdec #(P.PA_BITS) iromdec(PhysicalAddress, P.IROM_BASE[P.PA_BITS-1:0], P.IROM_RANGE[P.PA_BITS-1:0], P.IROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[2]);

@@ -88,19 +88,33 @@ module axi_mem_slave #(
     logic [7:0]  awlen_q;
     logic [1:0]  awburst_q;
 
+    // Latch W channel data when it arrives
+    logic have_w_q;
+    logic [255:0] wdata_q;
+    logic [31:0]  wstrb_q;
+    logic         wlast_q;
+
     // ==========================================================
     // WRITE CHANNEL
     // ==========================================================
+    // Handle AW and W arriving on the same cycle or different cycles
     always @(posedge clk) begin
         if (rst) begin
-            awready   <= 0;
-            wready    <= 0;
+            awready   <= 1;  // Ready immediately after reset
+            wready    <= 1;  // Ready immediately after reset
             bvalid    <= 0;
             have_aw_q <= 0;
+            have_w_q  <= 0;
+            awaddr_q  <= 32'b0;
+            wdata_q   <= 256'b0;
+            wstrb_q   <= 32'b0;
+            wlast_q   <= 1'b0;
         end else begin
-            awready <= 1;
-            wready  <= 1;
+            // Default ready unless we have pending data
+            awready <= !have_aw_q || (have_aw_q && have_w_q);
+            wready  <= !have_w_q  || (have_aw_q && have_w_q);
 
+            // Latch AW channel
             if (awvalid && awready) begin
                 awaddr_q  <= awaddr;
                 awlen_q   <= awlen;
@@ -109,10 +123,19 @@ module axi_mem_slave #(
                 have_aw_q <= 1;
             end
 
-            if (wvalid && wready && have_aw_q) begin
+            // Latch W channel
+            if (wvalid && wready) begin
+                wdata_q  <= wdata;
+                wstrb_q  <= wstrb;
+                wlast_q  <= wlast;
+                have_w_q <= 1;
+            end
+
+            // Process write when we have both AW and W
+            if (have_aw_q && have_w_q) begin
                 for (int b = 0; b < 32; b++) begin
-                    if (wstrb[b] && ((awaddr_q + b) < MEM_BYTES)) begin
-                        mem[awaddr_q + b] = wdata[b*8 +:8];
+                    if (wstrb_q[b] && ((awaddr_q + b) < MEM_BYTES)) begin
+                        mem[awaddr_q + b] = wdata_q[b*8 +:8];
                         written_mask[awaddr_q + b] = 1;
                     end
                 end
@@ -120,10 +143,10 @@ module axi_mem_slave #(
                 bvalid <= 1;
                 bresp  <= 2'b00;
 
-                if (wlast)
-                    have_aw_q <= 0;
+                have_aw_q <= 0;
+                have_w_q  <= 0;
             end
-            else if (bvalid) begin
+            else if (bvalid && bready) begin
                 bvalid <= 0;
             end
         end
@@ -132,38 +155,55 @@ module axi_mem_slave #(
     // ==========================================================
     // READ CHANNEL
     // ==========================================================
-    byte val;
-    logic [31:0] ar_line_addr;
-    logic [31:0] tmp_addr;
-    logic [255:0] line;
+    // State for tracking pending read
+    logic read_pending_q;
+    logic [31:0] araddr_q;
+    logic [3:0]  arid_q;
 
-
-    
     always @(posedge clk) begin
         if (rst) begin
-            arready <= 0;
-            rvalid  <= 0;
-            rlast   <= 0;
+            arready        <= 1;  // Ready immediately after reset
+            rvalid         <= 0;
+            rlast          <= 0;
+            read_pending_q <= 0;
         end else begin
-            arready <= 1;
+            // Default: always ready to accept new read address unless we have one pending
+            arready <= !read_pending_q || (rvalid && rready);
 
+            // Accept new read address
             if (arvalid && arready) begin
+                araddr_q       <= araddr;
+                arid_q         <= arid;
+                read_pending_q <= 1;
+            end
 
-                ar_line_addr = araddr & 32'hFFFF_FFE0;
+            // Process pending read and generate response
+            if (read_pending_q && (!rvalid || rready)) begin
+                // Compute line-aligned address and read 32 bytes
+                automatic logic [31:0] ar_line_addr_local;
+                automatic logic [31:0] tmp_addr_local;
+                automatic logic [255:0] line_local;
+                automatic byte val_local;
+
+                ar_line_addr_local = araddr_q & 32'hFFFF_FFE0;
 
                 for (int b = 0; b < 32; b++) begin
-                    tmp_addr = (ar_line_addr + b) & (MEM_BYTES - 1);
-                    val = mem[tmp_addr];
-                    line[b*8 +: 8] = val;
+                    tmp_addr_local = (ar_line_addr_local + b) & (MEM_BYTES - 1);
+                    val_local = mem[tmp_addr_local];
+                    line_local[b*8 +: 8] = val_local;
                 end
 
-                rdata  <= line;
-                rid    <= arid;
+                rdata  <= line_local;
+                rid    <= arid_q;
                 rresp  <= 2'b00;
                 rvalid <= 1;
                 rlast  <= 1;
-            end else if (rvalid && rready) begin
+                read_pending_q <= 0;
+            end
+            else if (rvalid && rready) begin
+                // Response accepted, deassert rvalid
                 rvalid <= 0;
+                rlast  <= 0;
             end
         end
     end

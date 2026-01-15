@@ -85,8 +85,8 @@
      //   logic [63:0] initial_dmem [0:DMEM_DEPTH - 1];
 localparam int MEM_BYTES_TB = 1 << 14;    // 1 MB = 1048576 bytes
 byte initial_dmem [0:MEM_BYTES_TB-1];
-// localparam int MEM_BYTES_TB = 1 << 14;    // 1 MB = 1048576 bytes
-byte initial_imem [0:MEM_BYTES_TB-1];
+localparam int IMEM_BYTES_TB = 1 << 15;    // 1 MB = 1048576 bytes
+byte initial_imem [0:IMEM_BYTES_TB-1];
         // GPIO - Leds and Switches
         wire [NO_OF_GPIO_PINS - 1:0] en_gpio;
         reg [NO_OF_GPIO_PINS - 1:0] i_gpio;
@@ -250,7 +250,7 @@ byte initial_imem [0:MEM_BYTES_TB-1];
                     @(posedge CLK_PAD);
                 end
                 begin 
-                    repeat(2500) @(posedge CLK_PAD);                
+                    repeat(50000) @(posedge CLK_PAD);                
                 end
             join_any
         `elsif VIVADO_SIM

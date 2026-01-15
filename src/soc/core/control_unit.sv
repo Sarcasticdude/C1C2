@@ -77,7 +77,9 @@ module control_unit(
     input logic core_halted,
     input logic core_running,
     input logic dbg_ret,
-    input logic icache_stall
+    input logic icache_stall,
+    input logic icache_stall_pc,
+    output branch_hazard
 );
 
     decode_control dec_ctrl_inst (
