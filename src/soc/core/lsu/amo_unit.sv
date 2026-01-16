@@ -1,0 +1,143 @@
+module amo_unit #(
+    parameter DATA_WIDTH = 64
+)(
+    input  logic                   clk,
+    input  logic                   rst_n,
+
+    // Interface with LSU
+    input  logic                   enable_i,       // Trigger calculation (load complete)
+    input  logic [4:0]             amo_op_i,       // AMO funct5
+    input  logic [2:0]             amo_funct3_i,   // AMO funct3 (width)
+    input  logic [DATA_WIDTH-1:0]  rdata_i,        // Data read from memory
+    input  logic [DATA_WIDTH-1:0]  rs2_data_i,     // Operand from RS2
+    
+    input  logic                   mem_ack_i,      // Acknowledge from memory for the WRITE phase
+
+    output logic [DATA_WIDTH-1:0]  wdata_o,        // Data to write back
+    output logic                   write_req_o,    // Request write operation
+    output logic [DATA_WIDTH-1:0]  result_o,       // Original value (to be returned to ROB)
+    output logic                   done_o          // AMO operation complete
+);
+
+    // AMO Operation Encoding
+    localparam AMO_LR   = 5'b00010;
+    localparam AMO_SC   = 5'b00011;
+    localparam AMO_SWAP = 5'b00001;
+    localparam AMO_ADD  = 5'b00000;
+    localparam AMO_XOR  = 5'b00100;
+    localparam AMO_AND  = 5'b01100;
+    localparam AMO_OR   = 5'b01000;
+    localparam AMO_MIN  = 5'b10000;
+    localparam AMO_MAX  = 5'b10100;
+    localparam AMO_MINU = 5'b11000;
+    localparam AMO_MAXU = 5'b11100;
+
+    typedef enum logic [1:0] {
+        IDLE,
+        EXECUTE, // Calculate result
+        WRITE    // Wait for write completion
+    } state_t;
+
+    state_t state, next_state;
+
+    logic [DATA_WIDTH-1:0] computed_val;
+    logic [31:0]           result32;
+    logic [31:0]           read_val_w, rs2_val_w;
+    
+    logic [DATA_WIDTH-1:0] stored_rdata; // Latch read data
+
+    assign read_val_w = stored_rdata[31:0];
+    assign rs2_val_w  = rs2_data_i[31:0];
+
+    assign result_o = stored_rdata;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            state <= IDLE;
+            stored_rdata <= '0;
+            wdata_o <= '0;
+        end else begin
+            state <= next_state;
+            
+            if (state == IDLE && enable_i) begin
+                stored_rdata <= rdata_i;
+            end
+            
+            if (state == EXECUTE) begin
+                wdata_o <= computed_val;
+            end
+        end
+    end
+
+    // ALU Logic
+    always_comb begin
+        computed_val = stored_rdata; // Default
+        result32 = read_val_w;
+
+        if (amo_funct3_i == 3'b010) begin // 32-bit
+            case (amo_op_i)
+                AMO_ADD:  result32 = read_val_w + rs2_val_w;
+                AMO_XOR:  result32 = read_val_w ^ rs2_val_w;
+                AMO_OR:   result32 = read_val_w | rs2_val_w;
+                AMO_AND:  result32 = read_val_w & rs2_val_w;
+                AMO_MIN:  result32 = ($signed(read_val_w) < $signed(rs2_val_w)) ? read_val_w : rs2_val_w;
+                AMO_MAX:  result32 = ($signed(read_val_w) > $signed(rs2_val_w)) ? read_val_w : rs2_val_w;
+                AMO_MINU: result32 = (read_val_w < rs2_val_w) ? read_val_w : rs2_val_w;
+                AMO_MAXU: result32 = (read_val_w > rs2_val_w) ? read_val_w : rs2_val_w;
+                AMO_SWAP: result32 = rs2_val_w;
+                default:  result32 = read_val_w;
+            endcase
+            computed_val = {{32{result32[31]}}, result32}; // Sign-extend
+        end else if (amo_funct3_i == 3'b011) begin // 64-bit
+            case (amo_op_i)
+                AMO_ADD:  computed_val = stored_rdata + rs2_data_i;
+                AMO_XOR:  computed_val = stored_rdata ^ rs2_data_i;
+                AMO_OR:   computed_val = stored_rdata | rs2_data_i;
+                AMO_AND:  computed_val = stored_rdata & rs2_data_i;
+                AMO_MIN:  computed_val = ($signed(stored_rdata) < $signed(rs2_data_i)) ? stored_rdata : rs2_data_i;
+                AMO_MAX:  computed_val = ($signed(stored_rdata) > $signed(rs2_data_i)) ? stored_rdata : rs2_data_i;
+                AMO_MINU: computed_val = (stored_rdata < rs2_data_i) ? stored_rdata : rs2_data_i;
+                AMO_MAXU: computed_val = (stored_rdata > rs2_data_i) ? stored_rdata : rs2_data_i;
+                AMO_SWAP: computed_val = rs2_data_i;
+                default:  computed_val = stored_rdata;
+            endcase
+        end
+    end
+
+    // FSM Logic
+    always_comb begin
+        next_state = state;
+        write_req_o = 1'b0;
+        done_o = 1'b0;
+
+        case (state)
+            IDLE: begin
+                if (enable_i) begin
+                    if (amo_op_i == AMO_LR) begin
+                        // LR is Load-only, essentially done after read. 
+                        // But we might need to set reservation? 
+                        // For now, treat as done.
+                         done_o = 1'b1;
+                        // next_state = IDLE; 
+                    end else begin
+                        next_state = EXECUTE;
+                    end
+                end
+            end
+
+            EXECUTE: begin
+                // One cycle to latch data and calculate
+                next_state = WRITE;
+            end
+
+            WRITE: begin
+                write_req_o = 1'b1;
+                if (mem_ack_i) begin
+                    done_o = 1'b1;
+                    next_state = IDLE;
+                end
+            end
+        endcase
+    end
+
+endmodule

@@ -333,6 +333,7 @@ package riscv_types;
             logic [6:0]  fun7;
             logic [4:0]  fun5;
             logic [4:0]  sha_sel;
+            logic [4:0]  amo_op; // Added for AMOs
             logic [6:0]  opcode;
             logic [63:0] reg_rdata1;
             logic [63:0] reg_rdata2;
@@ -372,6 +373,7 @@ package riscv_types;
         logic [4:0]  rs2;
         logic [4:0]  rd; 
         logic [2:0]  fun3;
+        logic [4:0]  amo_op; // Added for AMOs
         logic [63:0] rdata2_frw;
         logic [63:0] imm;
         logic [63:0] crypto_alu_result;

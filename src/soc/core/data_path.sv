@@ -515,6 +515,8 @@ module data_path #(
     // sha selector has been added 
     logic [4:0] sha_sel_id;
 
+    // AMO Operation
+    logic [4:0] amo_op_id, amo_op_exe, amo_op_mem;
 
     assign rs1_id      = inst_id[19:15];
     assign rs2_id      = inst_id[24:20];
@@ -529,6 +531,7 @@ module data_path #(
     assign func5_id    = inst_id[29:25];
     // sha selector has been extracted 
     assign sha_sel_id  = rs2_id;
+    assign amo_op_id   = fun7_id[6:2]; // Extract AMO funct5
 
 
     assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
@@ -659,6 +662,7 @@ module data_path #(
         fun7_id, 
         func5_id,
         sha_sel_id,
+        amo_op_id, // Added
         opcode_id,
         reg_rdata1_id,
         reg_rdata2_id,
@@ -713,6 +717,7 @@ module data_path #(
     // additional signals are being added for AES 
     assign func5_exe       = id_exe_bus_o.fun5;
     assign sha_sel_exe     = id_exe_bus_o.sha_sel;
+    assign amo_op_exe      = id_exe_bus_o.amo_op; // Added
     assign opcode_exe      = id_exe_bus_o.opcode;    
 
     assign reg_rdata1_exe  = id_exe_bus_o.reg_rdata1;
@@ -986,6 +991,7 @@ module data_path #(
     rs2_exe,
     rd_exe, 
     fun3_exe,
+    amo_op_exe, // Added
     rdata2_frw_exe,
     imm_exe,
     result_exe,
@@ -1032,6 +1038,7 @@ module data_path #(
     assign pc_jump_mem     = exe_mem_bus_o.pc_jump;
     assign rs2_mem         = exe_mem_bus_o.rs2;
     assign fun3_mem        = exe_mem_bus_o.fun3;
+    assign amo_op_mem      = exe_mem_bus_o.amo_op; // Added
     assign rdata2_frw_mem  = exe_mem_bus_o.rdata2_frw;
     assign imm_mem         = exe_mem_bus_o.imm;
     assign alu_result_mem  = exe_mem_bus_o.crypto_alu_result;
@@ -1159,6 +1166,10 @@ module data_path #(
         .mem_read_i(mem_to_reg_req_mem),
         .mem_write_i(mem_write_req_mem),
         .mem_rob_id_mem_i(rob_id_mem),
+
+        // AMO support
+        .is_amo_mem_i(is_atomic_mem),
+        .amo_op_mem_i(amo_op_mem),
 
         // interface to memory system 
         .mem_addr_mem_o     (mem_addr_mem),
