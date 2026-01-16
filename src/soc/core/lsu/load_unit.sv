@@ -16,11 +16,14 @@ module load_unit #(
     // Enqueue interface (from MEM stage)
     // -----------------------------
     input  logic                 ld_valid_i,   // this cycle we have a load to enqueue
+    input  logic                 is_atomic_i,
     output logic                 ld_ready_o,   // load_unit can accept it (not full)
 
     input  logic [ROB_BITS-1:0]  ld_rob_id_i,  // ROB id for this load
     input  logic [XLEN-1:0]      ld_addr_i,    // effective address
+    input  logic [XLEN-1:0]      ld_wdata_i,
     input  logic [2:0]           ld_funct3_i,  // size / sign info (funct3)
+    input  logic [4:0]           ld_funct5_i,  // size / sign info (funct3)
     input  logic [4:0]           ld_rd_i,      // destination register  
     input  logic [7:0]           st_fwd_bsel_i,    // byte select for this load
     input  logic [XLEN-1:0]      st_fwd_data_i,   // store data for load-store forwarding
@@ -37,7 +40,9 @@ module load_unit #(
     // Current head entry (combinational view)
     output logic [ROB_BITS-1:0]  ld_rob_id_o,
     output logic [XLEN-1:0]      ld_addr_o,
+    output logic [XLEN-1:0]      ld_wdata_o,
     output logic [2:0]           ld_funct3_o,
+    output logic [4:0]           ld_funct5_o,  // size / sign info (funct3)
     output logic [7:0]           ld_bsel_o,
     output logic [XLEN-1:0]      fwd_data_o,
     // Hazard detection forwarding interface
@@ -58,10 +63,13 @@ module load_unit #(
         logic [ROB_BITS-1:0] rob_id;
         logic [4:0]          rd;
         logic [XLEN-1:0]     addr;
+        logic [XLEN-1:0]     wdata;
         logic [2:0]          funct3;
+        logic [4:0]          funct5; // used in case of atomic inst
         logic [7:0]          bsel; // indicate which of the bytes are already forwarded if any
         logic [XLEN-1:0]     data; // data pre forwarded from store unit
         logic              valid;
+        logic               is_atomic;
     } ld_entry_t;
 
     // -----------------------------
@@ -72,7 +80,7 @@ module load_unit #(
     logic [$clog2(DEPTH)-1:0] head_ptr;
     logic [$clog2(DEPTH)-1:0] tail_ptr;
     logic [$clog2(DEPTH):0]   count;  // can count up to DEPTH
-    
+    logic atomic_in_queue;
 
     logic [4:0]          ld_rd_o;
 
@@ -83,6 +91,13 @@ module load_unit #(
     assign full_o         = (count == DEPTH);
     assign ld_ready_o     = !full_o;
     assign ld_has_entry_o = !empty_o;
+    always_comb begin
+        atomic_in_queue = 1'b0;
+        for (int i = 0; i < DEPTH; i++) begin
+            if (ld_q[i].valid && ld_q[i].is_atomic)
+                atomic_in_queue = 1'b1;
+        end
+    end
 
     // TODO: need to check why vivado behave stupidly with assign and work with always_comb
     // assign ld_rob_id_o    = ld_q[head_ptr].rob_id;
@@ -91,10 +106,13 @@ module load_unit #(
     always_comb begin
         ld_rob_id_o  = ld_q[head_ptr].rob_id;
         ld_addr_o    = ld_q[head_ptr].addr;
+        ld_wdata_o   = ld_q[head_ptr].wdata;
         ld_funct3_o  = ld_q[head_ptr].funct3;
+        ld_funct5_o  = ld_q[head_ptr].funct5;
         ld_bsel_o    = ld_q[head_ptr].bsel;
         fwd_data_o   = ld_q[head_ptr].data;
         ld_rd_o      = ld_q[head_ptr].rd;
+        is_atomic_o  = ld_q[head_ptr].is_atomic;
     end
 
     // -----------------------------
@@ -131,11 +149,13 @@ module load_unit #(
                         rob_id : ld_rob_id_i,
                         rd     : ld_rd_i,
                         addr   : ld_addr_i,
+                        wdata  : ld_wdata_i,
                         funct3 : ld_funct3_i,
+                        funct5 : ld_funct5_i,
                         bsel   : st_fwd_bsel_i,
                         data   : st_fwd_data_i,
-                        valid  : 1'b1
-
+                        valid  : 1'b1,
+                        is_atomic : is_atomic_i
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     count    <= count + 1'b1;
@@ -155,10 +175,13 @@ module load_unit #(
                         rob_id : ld_rob_id_i,
                         rd     : ld_rd_i,
                         addr   : ld_addr_i,
+                        wdata  : ld_wdata_i,
                         funct3 : ld_funct3_i,
+                        funct5 : ld_funct5_i,
                         bsel   : st_fwd_bsel_i,
                         data   : st_fwd_data_i,
-                        valid  : 1'b1
+                        valid  : 1'b1,
+                        is_atomic : is_atomic_i
                     };
                     tail_ptr <= tail_ptr + 1'b1;
                     head_ptr <= head_ptr + 1'b1;
@@ -216,20 +239,26 @@ module load_unit #(
     // dumping for debugging 
     genvar n;
     generate 
-        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
+        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_LOAD
            logic [ROB_BITS-1:0] ld_q_rob_id;
            logic [XLEN-1:0]     ld_q_addr;
+           logic [XLEN-1:0]     ld_q_wdata;
            logic [2:0]          ld_q_funct3;
+           logic [4:0]          ld_q_funct5;
            logic [7:0]          ld_q_bsel;
            logic [XLEN-1:0]     ld_q_data;
            logic                ld_q_valid;
+           logic                ld_q_is_atomic;
            
-           assign ld_q_rob_id  = ld_q[n].rob_id;
-           assign ld_q_addr    = ld_q[n].addr;
-           assign ld_q_funct3  = ld_q[n].funct3;
-           assign ld_q_bsel    = ld_q[n].bsel;
-           assign ld_q_data    = ld_q[n].data;
-           assign ld_q_valid   = ld_q[n].valid;
+           assign ld_q_rob_id       = ld_q[n].rob_id;
+           assign ld_q_addr         = ld_q[n].addr;
+           assign ld_q_wdata        = ld_q[n].wdata;
+           assign ld_q_funct3       = ld_q[n].funct3;
+           assign ld_q_funct5       = ld_q[n].funct5;
+           assign ld_q_bsel         = ld_q[n].bsel;
+           assign ld_q_data         = ld_q[n].data;
+           assign ld_q_valid        = ld_q[n].valid;
+           assign ld_q_is_atomic    = ld_q[n].is_atomic;
         end
     endgenerate
 endmodule

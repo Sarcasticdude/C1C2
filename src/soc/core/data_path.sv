@@ -165,7 +165,7 @@ module data_path #(
 );
     
     // 2 bits are being added for selection between SHA instructions 
-    logic [4:0]  func5_exe;
+    logic [4:0]  fun5_exe;
     logic [4:0]  sha_sel_exe;
     logic [6:0]  opcode_exe;
     logic        no_jump;
@@ -511,7 +511,7 @@ module data_path #(
     logic [11:0] fun12_id;
 
     // additional signal has been added trap_ret
-    logic [4:0] func5_id;
+    logic [4:0] fun5_id;
     // sha selector has been added 
     logic [4:0] sha_sel_id;
 
@@ -526,7 +526,7 @@ module data_path #(
     assign fun12_id    = inst_id[31:20];
 
     // these additional assignments are for AES 
-    assign func5_id    = inst_id[29:25];
+    assign fun5_id    = inst_id[29:25];
     // sha selector has been extracted 
     assign sha_sel_id  = rs2_id;
 
@@ -657,7 +657,7 @@ module data_path #(
         rd_id, 
         fun3_id,
         fun7_id, 
-        func5_id,
+        fun5_id,
         sha_sel_id,
         opcode_id,
         reg_rdata1_id,
@@ -711,7 +711,7 @@ module data_path #(
     assign fun3_exe        = id_exe_bus_o.fun3;
     assign fun7_exe        = id_exe_bus_o.fun7;
     // additional signals are being added for AES 
-    assign func5_exe       = id_exe_bus_o.fun5;
+    assign fun5_exe       = id_exe_bus_o.fun5;
     assign sha_sel_exe     = id_exe_bus_o.sha_sel;
     assign opcode_exe      = id_exe_bus_o.opcode;    
 
@@ -1146,14 +1146,19 @@ module data_path #(
     logic lsu_rob_complete_mem;
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
     logic [63:0] lsu_rob_data_mem;
+    logic        lsu_rob_atomic_ld_mem;
     logic        lsu_rob_stall;
 
     lsu lsu_inst (
         .clk(clk),
         .reset_n(reset_n),
 
+        .is_atomic_mem_i(is_atomic_mem),
+        .core_halted_i(core_halted),
+
         .mem_addr_mem_i(mem_addr), 
         .mem_wdata_mem_i(mem_wdata_frw_mem),
+        .mem_fun5_mem_i(fun5_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
         .mem_read_i(mem_to_reg_req_mem),
@@ -1171,6 +1176,7 @@ module data_path #(
         .mem_ack_mem_i      (mem_ack_mem),
         .mem_err_mem_i      (mem_err_mem),
 
+        .lsu_rob_atomic_ld_o(lsu_rob_atomic_ld_mem), // this signal tells rob to capture data but don't commit yet (commit is done after store)
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_rob_id_o       (lsu_rob_id_mem),
         .lsu_rob_data_o     (lsu_rob_data_mem),
@@ -1433,7 +1439,7 @@ module data_path #(
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
-        .is_store_id    (mem_write_id   ),
+        .is_store_id    (mem_write_id | (is_atomic_id & ~(fun5_id[1:0] == 2'b10))), // mem_write execpt lr
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer 
         .inst_id        (inst_id        ),
@@ -1455,6 +1461,7 @@ module data_path #(
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
 
+        .lsu_is_atomic_id(lsu_rob_atomic_ld_mem),
         .lsu_complete   (lsu_rob_complete_mem),
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_rd_data    (lsu_rob_data_mem ),

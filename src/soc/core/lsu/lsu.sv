@@ -9,10 +9,14 @@ module lsu #(
     input logic clk,
     input logic reset_n,
     
+    input logic is_atomic_mem_i,
+    input logic core_halted_i,
+
     // interface to MEM stage for loads/stores
     input logic [ADDR_WIDTH-1:0] mem_addr_mem_i,
     input logic [DATA_WIDTH-1:0] mem_wdata_mem_i,
     input logic [2:0]            mem_fun3_mem_i,
+    input logic [4:0]            mem_fun5_mem_i,
     input logic [4:0]            mem_rd_mem_i,
     input logic                  mem_read_i,
     input logic                  mem_write_i,
@@ -100,15 +104,9 @@ module lsu #(
     );
 
 
-    store_aligner store_alignment_unit(
-        .wdata(mem_wdata_mem_i),
-        .store_type(store_t'(mem_fun3_mem_i)),
-        .addr(mem_addr_mem_i[2:0]),
-        .mem_write(mem_write_i),
-        .wsel(st_bsel),
-        .aligned_data(mem_wdata_aligned)
-    );
-
+    logic at_in_q_o;
+    logic is_atomic_o;
+    logic [4:0] ld_funct5_o;
 
     // Instantiate load unit
     load_unit #(
@@ -118,18 +116,25 @@ module lsu #(
     ) load_unit_inst (
         .clk(clk),
         .rst_n(reset_n),
-        .ld_valid_i(mem_read_i),
+        .ld_valid_i(mem_read_i | (is_atomic_mem_i & ~(&mem_fun5_mem_i[1:0]))), // don't add in queue incase of sc inst
         .ld_ready_o(ld_ready),
+        .is_atomic_i(is_atomic_mem_i),
+        
         .ld_rob_id_i(mem_rob_id_mem_i),
         .ld_addr_i(mem_addr_mem_i),
+        .ld_wdata_i(mem_wdata_mem_i), // for atomic operand; this needs to be added to lead queue
         .ld_funct3_i(mem_fun3_mem_i),
+        .ld_funct5_i(mem_fun5_mem_i),
         .st_fwd_bsel_i(fwd_bsel),
         .st_fwd_data_i(st_fwd_data),
         .ld_has_entry_o(ld_has_entry), 
         .ld_unqueue_i(ld_unqueue | st_fwd_hit), // unqueue on load ack or store forward hit
         .ld_rob_id_o(ld_rob_id_o),
         .ld_addr_o(ld_addr_o),
+        .ld_wdata_o(ld_wdata_o),
         .ld_funct3_o(ld_funct3_o),
+        .ld_funct5_o(ld_funct5_o),
+        .is_atomic_mem_o(is_atomic_mem_o),
         .ld_rd_i(rd_mem_i),
         .ld_rs1_i(rs1_id_i),
         .ld_rs2_i(rs2_id_i),
@@ -137,9 +142,21 @@ module lsu #(
         .empty_o(),
         .full_o(),
         .ld_bsel_o(st_fwd_bsel_o),
-        .fwd_data_o(st_fwd_data_o)
+        .fwd_data_o(st_fwd_data_o),
+        .is_atomic_o(is_atomic_o),
+
+        .atomic_in_queue(at_in_q_o)
+
     );
 
+    store_aligner store_alignment_unit(
+        .wdata(mem_wdata_mem_i),
+        .store_type(store_t'(mem_fun3_mem_i)), // store_t is 2 bits, mem_fun3_mem_i is 3 bits, msb is sign/unsigned so ignore?
+        .addr(amo_valid_o ? amo_to_str_addr[2:0] : mem_addr_mem_i[2:0]),
+        .mem_write(mem_write_i),
+        .wsel(st_bsel),
+        .aligned_data(mem_wdata_aligned)
+    );
 
     // Instantiate store unit
     store_unit #(
@@ -153,12 +170,12 @@ module lsu #(
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
         
-        .st_valid_i(mem_write_i),
+        .st_valid_i(mem_write_i | (amo_valid_o & amo_to_str_write_req)),
         .st_ready_o(st_ready),
 
         .st_rob_id_i(mem_rob_id_mem_i),
-        .st_addr_i(mem_addr_mem_i),
-        .st_data_i(mem_wdata_aligned),
+        .st_addr_i(amo_valid_o ? amo_to_str_addr : mem_addr_mem_i),
+        .st_data_i(amo_valid_o ? amo_to_str_data : mem_wdata_aligned),
         .st_bsel_i(st_bsel),
 
         .commit_valid_i(rob_commit_valid_i),
@@ -182,33 +199,11 @@ module lsu #(
         .st_rob_stall_o (lsu_rob_stall_o)
     );
 
-
-    // Instantiate LSU controller
-    lsu_controller lsu_controller_inst (
-        .clk(clk),
-        .reset_n(reset_n),
-        .ld_has_entry_i(ld_has_entry),
-        .ld_ready_i(ld_ready),
-        .st_has_entry_i(st_has_entry),
-        .st_ready_i(st_ready),
-        .mem_read_i(mem_read_i),
-        .mem_write_i(mem_write_i),
-        .mem_ack_i(mem_ack_mem_i),
-        .mem_err_i(mem_err_mem_i),
-        .ld_unqueue_o(ld_unqueue),
-        .st_unqueue_o(st_unqueue),
-        .lsu_stall_o(lsu_stall_o),
-        .sel_ld_trans_o(sel_ld_o),
-        .sel_st_trans_o(sel_st_o),
-        .st_fwd_hit(st_fwd_hit)
-    );
-
-
     // Mux load/store signals to memory system
     always_comb begin
         if (sel_ld_o) begin
             mem_addr_mem_o   = ld_addr_o;
-            mem_wdata_mem_o  = '0; // loads do not write data
+            mem_wdata_mem_o  = '0; // loads do not write data to mem
             mem_fun3_mem_o   = ld_funct3_o;
             mem_read_mem_o   = 1'b1;
             mem_write_mem_o  = 1'b0;
@@ -246,6 +241,59 @@ module lsu #(
         .fun3(ld_funct3_o),
         .rdata(lsu_rob_data),
         .aligned_data(lsu_rob_data_o)
+    );
+    
+    // Instantiate LSU controller
+    lsu_controller lsu_controller_inst (
+        .clk(clk),
+        .reset_n(reset_n),
+        .ld_has_entry_i(ld_has_entry),
+        .ld_ready_i(ld_ready),
+        .st_has_entry_i(st_has_entry),
+        .st_ready_i(st_ready & ~(amo_busy | amo_valid_o | at_in_q_o)), // stall store until amo load is in queue // to keep stores in program order
+        .mem_read_i(mem_read_i),
+        .mem_write_i(mem_write_i),
+        .mem_ack_i(mem_ack_mem_i),
+        .mem_err_i(mem_err_mem_i),
+        // .amo_busy_i(amo_busy),
+        .ld_unqueue_o(ld_unqueue),
+        .st_unqueue_o(st_unqueue),
+        .lsu_stall_o(lsu_stall_o),
+        .sel_ld_trans_o(sel_ld_o),
+        .sel_st_trans_o(sel_st_o),
+        .st_fwd_hit(st_fwd_hit)
+    );
+
+    amo_unit amo_unit_inst (
+        .clk(clk),
+        .rst(~reset_n),
+
+        .is_atomic_mem_i(is_atomic_o),
+        .core_halted_i(core_halted_i),
+
+        .amo_funct5_mem_i(ld_funct5_o), // from load queue
+        .amo_funct3_mem_i(ld_funct3_o), // from load queue
+        // .mem_read_req_i(ld_unqueue), // read mem data from load queue
+        // .mem_write_req_i(st_unqueue), // 
+        .mem_addr_req_i(ld_addr_o), // from load queue
+        .mem_wdata_req_i(ld_wdata_o),
+        
+        // .mem_read(amo_to_ld_read_req),
+        .mem_write(amo_to_str_write_req),
+        .mem_addr(amo_to_str_addr),
+        .mem_wdata(amo_to_str_data),
+        .mem_rdata_i(lsu_rob_data_o), // from load queue
+        // .mem_ack_i(mem_ack_mem),
+        // .mem_err_i(mem_err_mem),
+
+        .amo_busy(amo_busy),
+        .result_rd(amo_data_o),
+        .valid_rd(amo_valid_o),
+
+        // .load_addr_malign_o(load_addr_malign_mem),
+        // .load_access_fault_o(load_access_fault_mem),
+        // .store_amo_addr_malign_o(store_amo_addr_malign_mem),
+        // .store_amo_access_fault_o(store_amo_access_fault_mem)
     );
 
 

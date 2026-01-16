@@ -18,6 +18,8 @@ module lsu_controller (
     // from the memory system 
     input logic mem_ack_i,
     input logic mem_err_i,
+
+    // input logic amo_busy, // for amo stall // TODO: Check if is really needed
     
     // control signals to load/store units & pipeline controller 
     output logic ld_unqueue_o,
@@ -76,8 +78,8 @@ module lsu_controller (
     end
 
     // Stall LSU if there is a valid memory operation but neither load nor store unit is ready
-    assign lsu_stall_o = (mem_read_i  && !ld_ready_i) ||
-                         (mem_write_i && !st_ready_i);
+    assign lsu_stall_o = (mem_read_i  && !ld_ready_i) || (amo_busy && mem_write_i) ||
+                         (amo_busy | mem_write_i && !st_ready_i);
 
 
 
