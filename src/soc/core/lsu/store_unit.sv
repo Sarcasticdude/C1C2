@@ -31,6 +31,7 @@ module store_unit #(
     input  logic [XLEN-1:0]      st_addr_i,
     input  logic [XLEN-1:0]      st_data_i,      // aligned store data
     input  logic [7:0]           st_bsel_i,      // byte select mask
+    input  logic [2:0]           st_funct3_i,    // Added funct3 input
 
     // =================================================
     // 2) Commit interface (from ROB)
@@ -53,6 +54,7 @@ module store_unit #(
     output logic [XLEN-1:0]      st_addr_o,
     output logic [XLEN-1:0]      st_data_o,
     output logic [7:0]           st_bsel_o,
+    output logic [2:0]           st_funct3_o,    // Added funct3 output
     output logic                 st_has_entry_o, // committed_q not empty
 
     // =================================================
@@ -85,6 +87,7 @@ module store_unit #(
         logic [XLEN-1:0]     addr;       // full address (for matching)
         logic [XLEN-1:0]     data;       // aligned/shifted store data
         logic [7:0]          bsel;       // byte select - which bytes are valid
+        logic [2:0]          funct3;     // funct3
         logic                valid;
     } st_entry_t;
 
@@ -137,6 +140,7 @@ module store_unit #(
         st_addr_o      = comm_q[comm_head_ptr].addr;
         st_data_o      = comm_q[comm_head_ptr].data;
         st_bsel_o      = comm_q[comm_head_ptr].bsel;
+        st_funct3_o    = comm_q[comm_head_ptr].funct3;
         st_has_entry_o = !comm_empty;
     end
 
@@ -164,6 +168,7 @@ module store_unit #(
     assign comm_q_in.addr   = comp_empty ? st_addr_i   : comp_q[comp_head_ptr].addr  ;
     assign comm_q_in.data   = comp_empty ? st_data_i   : comp_q[comp_head_ptr].data  ;
     assign comm_q_in.bsel   = comp_empty ? st_bsel_i   : comp_q[comp_head_ptr].bsel  ;
+    assign comm_q_in.funct3 = comp_empty ? st_funct3_i : comp_q[comp_head_ptr].funct3;
     assign comm_q_in.valid  = 1'b1;
 
     // -----------------------------
@@ -189,6 +194,7 @@ module store_unit #(
                     addr  : '0,
                     data  : '0,
                     bsel  : '0,
+                    funct3: '0,
                     valid : '0
                 
                 };
@@ -197,6 +203,7 @@ module store_unit #(
                     addr  : '0,
                     data  : '0,
                     bsel  : '0,
+                    funct3: '0,
                     valid : '0
 
                 };
@@ -228,6 +235,7 @@ module store_unit #(
                 addr  : st_addr_i,
                 data  : st_data_i,
                 bsel  : st_bsel_i,
+                funct3: st_funct3_i,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
@@ -251,6 +259,7 @@ module store_unit #(
                 addr  : st_addr_i,
                 data  : st_data_i,
                 bsel  : st_bsel_i,
+                funct3: st_funct3_i,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;

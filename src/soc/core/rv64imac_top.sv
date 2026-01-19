@@ -121,6 +121,7 @@ module rv64imac_top #(
     wire        rst_rs1_valid;
     wire        rst_rs2_valid;
     wire        mem_to_reg_wb;
+    wire        is_atomic_wb;
 
 
     // controller(forwarding unit) to the data path 

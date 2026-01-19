@@ -49,6 +49,7 @@ module control_unit(
     input wire reg_write_mem,
     input wire reg_write_wb,
     input wire mem_to_reg_wb, // Added input
+    input wire is_atomic_wb, // Added input
     input wire rst_rs1_valid,
     input wire rst_rs2_valid,
 

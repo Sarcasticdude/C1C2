@@ -143,11 +143,12 @@ module data_path #(
         input  logic dbg_ret,
         input  logic dont_trap,
         input  logic core_running,
-        output logic is_montgomery_exe,
-        output logic rob_stall_id,
-        output logic mem_to_reg_wb
-    
-    // changed address and data to 64 bits!
+    output logic is_montgomery_exe,
+    output logic rob_stall_id,
+    output logic mem_to_reg_wb,
+    output logic is_atomic_wb
+
+// changed address and data to 64 bits!
     `ifdef tracer
         ,output logic [31:0] rvfi_insn,
         output logic [4:0]  rvfi_rs1_addr,
@@ -1327,7 +1328,7 @@ module data_path #(
     );
 
     // mul_result now writes directly to ROB, no longer goes through MEM stage
-    assign result_mem     = is_atomic_mem   ? atomic_unit_wdata_mem : mem_result_mux_1_o;
+    assign result_mem     = is_atomic_mem   ? 64'b0 : mem_result_mux_1_o; // tied to 0 for AMOs
     assign rd_mem         = exe_mem_bus_o.rd;
     assign reg_write_mem  = reg_write_mem_;
     
@@ -1357,6 +1358,7 @@ module data_path #(
     reg_write_mem,
     mem_to_reg_req_mem,
     inst_valid_mem,  // mul_ready no longer goes through WB stage
+    is_atomic_mem, // Added is_atomic_mem
     mul_rd
 
     `ifdef tracer 
@@ -1398,6 +1400,7 @@ module data_path #(
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
     assign inst_valid_wb            = mem_wb_bus_o.inst_valid;
+    assign is_atomic_wb             = mem_wb_bus_o.is_atomic; // Added
     assign mul_rd_wb                = mem_wb_bus_o.mul_rd;
     assign rob_id_wb                = mem_wb_bus_o.rob_id;
 
@@ -1514,6 +1517,10 @@ module data_path #(
         .flush_reg_id   (flush_reg_id   ),
         .flush_rst      (flush_rst      )
     );
+
+    // exceptions signals can be added here TODO:
+    // .rob_flush_rob_id_i(6'b0), // tied to 0 as it's unused
+    // lsu_inst instantiation...
 
 // data and pc changed to 64 bits
     `ifdef tracer

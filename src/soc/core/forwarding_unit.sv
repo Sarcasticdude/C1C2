@@ -13,6 +13,7 @@ module forwarding_unit (
     input wire reg_write_mem,
     input wire reg_write_wb,
     input wire mem_to_reg_wb, // Added input
+    input wire is_atomic_wb, // Added input
     input wire rst_rs1_valid,
     input wire rst_rs2_valid,
     input wire mul_hazard,
@@ -35,7 +36,7 @@ module forwarding_unit (
             forward_rd1_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
         end else if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
             forward_rd1_id = 3'b010;  // Forward from MEM stage
-        end else if (reg_write_wb & ~mem_to_reg_wb & (rs1_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads
+        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs1_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
             forward_rd1_id = 3'b011;  // Forward from WB stage
         end else if (!rst_rs1_valid & (rs1_id != 0)) begin
             forward_rd1_id = 3'b100;  // Forward from ROB (data not yet in register file)
@@ -50,7 +51,7 @@ module forwarding_unit (
             forward_rd2_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
         end else if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
             forward_rd2_id = 3'b010;  // Forward from MEM stage
-        end else if (reg_write_wb & ~mem_to_reg_wb & (rs2_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads
+        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs2_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
             forward_rd2_id = 3'b011;  // Forward from WB stage
         end else if (!rst_rs2_valid & (rs2_id != 0)) begin
             forward_rd2_id = 3'b100;  // Forward from ROB (data not yet in register file)

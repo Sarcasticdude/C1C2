@@ -206,6 +206,7 @@ module lsu #(
         .st_addr_i(mem_addr_mem_i),
         .st_data_i(mem_wdata_aligned),
         .st_bsel_i(st_bsel),
+        .st_funct3_i(mem_fun3_mem_i), // Connected funct3 input
 
         .commit_valid_i(rob_commit_valid_i),
         .commit_rob_id_i(rob_commit_rob_id_i),
@@ -215,6 +216,7 @@ module lsu #(
         .st_addr_o(st_addr_o),
         .st_data_o(st_data_o),
         .st_bsel_o(mem_wsel_mem_o),
+        .st_funct3_o(st_funct3_o),    // Connected funct3 output
         .st_unqueue_i(st_unqueue),
         .empty_o(),
         .full_o(),
