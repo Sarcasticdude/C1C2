@@ -148,7 +148,9 @@ module cache_axi
         .arready(l2_arready),
         .araddr(l2_araddr),
         .arid(l2_arid),
-
+        .arlen(l2_arlen),
+        .arburst(l2_arburst),
+        
         // AXI READ DATA
         .rvalid(l2_rvalid),
         .rready(l2_rready),
