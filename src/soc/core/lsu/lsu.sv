@@ -152,7 +152,7 @@ module lsu #(
     ) load_unit_inst (
         .clk(clk),
         .rst_n(reset_n),
-        .ld_valid_i(mem_read_i),
+        .ld_valid_i(mem_read_i | (is_amo_mem_i & ~(&amo_op_mem_i[1:0]))),
         .ld_ready_o(ld_ready),
         .ld_rob_id_i(mem_rob_id_mem_i),
         .ld_addr_i(mem_addr_mem_i),
