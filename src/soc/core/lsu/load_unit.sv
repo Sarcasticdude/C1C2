@@ -258,6 +258,9 @@ module load_unit #(
            logic [7:0]          ld_q_bsel;
            logic [XLEN-1:0]     ld_q_data;
            logic                ld_q_valid;
+           logic                ld_q_is_amo;
+           logic [4:0]          ld_q_amo_op;
+           logic [XLEN-1:0]     ld_q_amo_data;
            
            assign ld_q_rob_id  = ld_q[n].rob_id;
            assign ld_q_addr    = ld_q[n].addr;
@@ -265,6 +268,9 @@ module load_unit #(
            assign ld_q_bsel    = ld_q[n].bsel;
            assign ld_q_data    = ld_q[n].data;
            assign ld_q_valid   = ld_q[n].valid;
+           assign ld_q_is_amo  = ld_q[n].is_amo;
+           assign ld_q_amo_op  = ld_q[n].amo_op;
+           assign ld_q_amo_data= ld_q[n].amo_data;
         end
     endgenerate
 endmodule
