@@ -1,4 +1,10 @@
 `timescale 1ns/1ps
+//-----------------------------------------------------------------------------
+// AXI4 Slave Memory
+// - Supports single-beat transactions (awlen=0, arlen=0)
+// - Proper AXI4 handshake compliance
+// - 256-bit data bus (32 bytes per beat)
+//-----------------------------------------------------------------------------
 module axi_mem_slave #(
     parameter MEM_BYTES = 1 << 14
 )(
@@ -6,7 +12,7 @@ module axi_mem_slave #(
     input  logic rst,
 
     // -----------------------------
-    // AXI WRITE ADDRESS
+    // AXI WRITE ADDRESS CHANNEL
     // -----------------------------
     input  logic         awvalid,
     output logic         awready,
@@ -16,7 +22,7 @@ module axi_mem_slave #(
     input  logic  [1:0]  awburst,
 
     // -----------------------------
-    // AXI WRITE DATA
+    // AXI WRITE DATA CHANNEL
     // -----------------------------
     input  logic         wvalid,
     output logic         wready,
@@ -25,7 +31,7 @@ module axi_mem_slave #(
     input  logic         wlast,
 
     // -----------------------------
-    // AXI WRITE RESPONSE
+    // AXI WRITE RESPONSE CHANNEL
     // -----------------------------
     output logic         bvalid,
     input  logic         bready,
@@ -33,15 +39,17 @@ module axi_mem_slave #(
     output logic [3:0]   bid,
 
     // -----------------------------
-    // AXI READ ADDRESS
+    // AXI READ ADDRESS CHANNEL
     // -----------------------------
     input  logic         arvalid,
     output logic         arready,
     input  logic [31:0]  araddr,
     input  logic [3:0]   arid,
+    input  logic [7:0]   arlen,
+    input  logic [1:0]   arburst,
 
     // -----------------------------
-    // AXI READ DATA
+    // AXI READ DATA CHANNEL
     // -----------------------------
     output logic         rvalid,
     input  logic         rready,
@@ -68,160 +76,228 @@ module axi_mem_slave #(
     endfunction
 
     // ==========================================================
-    // INITIALIZE MEMORY
+    // WRITE CHANNEL STATE MACHINE
     // ==========================================================
-    // TODO: commented by qamar on Dec 8, as we are initializing in the tb
-    // initial begin
-    //     for (int i = 0; i < MEM_BYTES; i++) begin
-    //         mem[i] = (i[7:0] ^ 8'hA5);
-    //         written_mask[i] = 0;
-    //     end
+    typedef enum logic [1:0] {
+        WR_IDLE,
+        WR_WAIT_W,
+        WR_WAIT_AW,
+        WR_RESP
+    } wr_state_t;
 
-    //     $display("[axi_mem_slave] Memory initialized.");
-    // end
+    wr_state_t wr_state_q, wr_state_next;
 
-    // ==========================================================
-    // INTERNAL STATE
-    // ==========================================================
-    logic have_aw_q;
+    // Latched write address channel
     logic [31:0] awaddr_q;
+    logic [3:0]  awid_q;
     logic [7:0]  awlen_q;
     logic [1:0]  awburst_q;
 
-    // Latch W channel data when it arrives
-    logic have_w_q;
+    // Latched write data channel
     logic [255:0] wdata_q;
     logic [31:0]  wstrb_q;
-    logic         wlast_q;
 
-    // ==========================================================
-    // WRITE CHANNEL
-    // ==========================================================
-    // Handle AW and W arriving on the same cycle or different cycles
-    always @(posedge clk) begin
+    // Write state machine - sequential
+    always_ff @(posedge clk) begin
         if (rst) begin
-            awready   <= 1;  // Ready immediately after reset
-            wready    <= 1;  // Ready immediately after reset
-            bvalid    <= 0;
-            have_aw_q <= 0;
-            have_w_q  <= 0;
-            awaddr_q  <= 32'b0;
-            wdata_q   <= 256'b0;
-            wstrb_q   <= 32'b0;
-            wlast_q   <= 1'b0;
+            wr_state_q <= WR_IDLE;
+            awaddr_q   <= '0;
+            awid_q     <= '0;
+            awlen_q    <= '0;
+            awburst_q  <= '0;
+            wdata_q    <= '0;
+            wstrb_q    <= '0;
         end else begin
-            // Default ready unless we have pending data
-            awready <= !have_aw_q || (have_aw_q && have_w_q);
-            wready  <= !have_w_q  || (have_aw_q && have_w_q);
+            wr_state_q <= wr_state_next;
 
-            // Latch AW channel
+            // Latch AW channel when handshake occurs
             if (awvalid && awready) begin
                 awaddr_q  <= awaddr;
+                awid_q    <= awid;
                 awlen_q   <= awlen;
                 awburst_q <= awburst;
-                bid       <= awid;
-                have_aw_q <= 1;
             end
 
-            // Latch W channel
+            // Latch W channel when handshake occurs
             if (wvalid && wready) begin
-                wdata_q  <= wdata;
-                wstrb_q  <= wstrb;
-                wlast_q  <= wlast;
-                have_w_q <= 1;
+                wdata_q <= wdata;
+                wstrb_q <= wstrb;
             end
+        end
+    end
 
-            // Process write when we have both AW and W
-            if (have_aw_q && have_w_q) begin
-                for (int b = 0; b < 32; b++) begin
-                    if (wstrb_q[b] && ((awaddr_q + b) < MEM_BYTES)) begin
-                        mem[awaddr_q + b] = wdata_q[b*8 +:8];
-                        written_mask[awaddr_q + b] = 1;
-                    end
+    // Write state machine - combinational next state
+    always_comb begin
+        wr_state_next = wr_state_q;
+
+        case (wr_state_q)
+            WR_IDLE: begin
+                if (awvalid && wvalid) begin
+                    // Both arrive same cycle - go directly to response
+                    wr_state_next = WR_RESP;
+                end else if (awvalid) begin
+                    // Only AW arrived - wait for W
+                    wr_state_next = WR_WAIT_W;
+                end else if (wvalid) begin
+                    // Only W arrived - wait for AW
+                    wr_state_next = WR_WAIT_AW;
                 end
-
-                bvalid <= 1;
-                bresp  <= 2'b00;
-
-                have_aw_q <= 0;
-                have_w_q  <= 0;
             end
-            else if (bvalid && bready) begin
-                bvalid <= 0;
+
+            WR_WAIT_W: begin
+                if (wvalid) begin
+                    wr_state_next = WR_RESP;
+                end
+            end
+
+            WR_WAIT_AW: begin
+                if (awvalid) begin
+                    wr_state_next = WR_RESP;
+                end
+            end
+
+            WR_RESP: begin
+                if (bvalid && bready) begin
+                    wr_state_next = WR_IDLE;
+                end
+            end
+        endcase
+    end
+
+    // AW ready - accept when idle or waiting for AW
+    assign awready = (wr_state_q == WR_IDLE) || (wr_state_q == WR_WAIT_AW);
+
+    // W ready - accept when idle or waiting for W
+    assign wready = (wr_state_q == WR_IDLE) || (wr_state_q == WR_WAIT_W);
+
+    // Determine write address and data sources
+    wire [31:0]  wr_addr_w  = (wr_state_q == WR_IDLE || wr_state_q == WR_WAIT_AW) ? awaddr  : awaddr_q;
+    wire [3:0]   wr_id_w    = (wr_state_q == WR_IDLE || wr_state_q == WR_WAIT_AW) ? awid    : awid_q;
+    wire [255:0] wr_data_w  = (wr_state_q == WR_IDLE || wr_state_q == WR_WAIT_W)  ? wdata   : wdata_q;
+    wire [31:0]  wr_strb_w  = (wr_state_q == WR_IDLE || wr_state_q == WR_WAIT_W)  ? wstrb   : wstrb_q;
+
+    // Perform memory write when transitioning to WR_RESP
+    wire do_write_w = (wr_state_next == WR_RESP) && (wr_state_q != WR_RESP);
+
+    always_ff @(posedge clk) begin
+        if (do_write_w) begin
+            for (int b = 0; b < 32; b++) begin
+                if (wr_strb_w[b]) begin
+                    mem[(wr_addr_w + b) & (MEM_BYTES - 1)] <= wr_data_w[b*8 +: 8];
+                    written_mask[(wr_addr_w + b) & (MEM_BYTES - 1)] <= 1;
+                end
+            end
+        end
+    end
+
+    // Write response channel
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            bvalid <= 1'b0;
+            bresp  <= 2'b00;
+            bid    <= '0;
+        end else begin
+            if (do_write_w) begin
+                bvalid <= 1'b1;
+                bresp  <= 2'b00;  // OKAY
+                bid    <= wr_id_w;
+            end else if (bvalid && bready) begin
+                bvalid <= 1'b0;
             end
         end
     end
 
     // ==========================================================
-    // READ CHANNEL
+    // READ CHANNEL STATE MACHINE
     // ==========================================================
-    // State for tracking pending read
-    logic read_pending_q;
+    typedef enum logic [1:0] {
+        RD_IDLE,
+        RD_DATA
+    } rd_state_t;
+
+    rd_state_t rd_state_q;
+
     logic [31:0] araddr_q;
     logic [3:0]  arid_q;
 
-    always @(posedge clk) begin
-        if (rst) begin
-            arready        <= 1;  // Ready immediately after reset
-            rvalid         <= 0;
-            rlast          <= 0;
-            read_pending_q <= 0;
-        end else begin
-            // Default: always ready to accept new read address unless we have one pending
-            arready <= !read_pending_q || (rvalid && rready);
+    // Compute read data combinationally
+    logic [31:0]  rd_line_addr;
+    logic [255:0] rd_line_data;
 
-            // Accept new read address
-            if (arvalid && arready) begin
-                araddr_q       <= araddr;
-                arid_q         <= arid;
-                read_pending_q <= 1;
-            end
-
-            // Process pending read and generate response
-            if (read_pending_q && (!rvalid || rready)) begin
-                // Compute line-aligned address and read 32 bytes
-                automatic logic [31:0] ar_line_addr_local;
-                automatic logic [31:0] tmp_addr_local;
-                automatic logic [255:0] line_local;
-                automatic byte val_local;
-
-                ar_line_addr_local = araddr_q & 32'hFFFF_FFE0;
-
-                for (int b = 0; b < 32; b++) begin
-                    tmp_addr_local = (ar_line_addr_local + b) & (MEM_BYTES - 1);
-                    val_local = mem[tmp_addr_local];
-                    line_local[b*8 +: 8] = val_local;
-                end
-
-                rdata  <= line_local;
-                rid    <= arid_q;
-                rresp  <= 2'b00;
-                rvalid <= 1;
-                rlast  <= 1;
-                read_pending_q <= 0;
-            end
-            else if (rvalid && rready) begin
-                // Response accepted, deassert rvalid
-                rvalid <= 0;
-                rlast  <= 0;
-            end
+    always_comb begin
+        rd_line_addr = araddr & 32'hFFFF_FFE0;
+        for (int b = 0; b < 32; b++) begin
+            rd_line_data[b*8 +: 8] = mem[(rd_line_addr + b) & (MEM_BYTES - 1)];
         end
     end
-always @(posedge clk)
-    if (rvalid && !rready)
-        $display("[MEM] WARNING: DUT not asserting rready! Deadlock risk.");
 
+    // Read state machine
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            rd_state_q <= RD_IDLE;
+            araddr_q   <= '0;
+            arid_q     <= '0;
+            rvalid     <= 1'b0;
+            rdata      <= '0;
+            rid        <= '0;
+            rlast      <= 1'b0;
+            rresp      <= 2'b00;
+        end else begin
+            case (rd_state_q)
+                RD_IDLE: begin
+                    if (arvalid && arready) begin
+                        // Accept read address and prepare response
+                        araddr_q   <= araddr;
+                        arid_q     <= arid;
+                        rd_state_q <= RD_DATA;
 
+                        // Capture read data
+                        rdata  <= rd_line_data;
+                        rid    <= arid;
+                        rresp  <= 2'b00;  // OKAY
+                        rvalid <= 1'b1;
+                        rlast  <= 1'b1;   // Single beat, always last
+                    end
+                end
 
-     // TODO: DUMPING FOR DEBUGGING
-     genvar n;
+                RD_DATA: begin
+                    if (rvalid && rready) begin
+                        rvalid     <= 1'b0;
+                        rlast      <= 1'b0;
+                        rd_state_q <= RD_IDLE;
+                    end
+                end
+            endcase
+        end
+    end
 
-     generate
-         for (n = 0; n < MEM_BYTES; n++) begin: dump_mem
+    // AR ready - only accept when idle
+    assign arready = (rd_state_q == RD_IDLE);
+
+    // ==========================================================
+    // DEBUG MONITORING
+    // ==========================================================
+    // synthesis translate_off
+    always @(posedge clk) begin
+        if (rvalid && !rready) begin
+            $display("[%0t][axi_mem_slave] WARNING: rvalid high but rready low - potential stall", $time);
+        end
+        if (bvalid && !bready) begin
+            $display("[%0t][axi_mem_slave] WARNING: bvalid high but bready low - potential stall", $time);
+        end
+    end
+    // synthesis translate_on
+
+    // ==========================================================
+    // DEBUG MEMORY DUMP (for waveform viewing)
+    // ==========================================================
+    genvar n;
+    generate
+        for (n = 0; n < MEM_BYTES; n++) begin: dump_mem
             wire [7:0] mem_;
             assign mem_ = mem[n];
-         end
-     endgenerate
+        end
+    endgenerate
 
 endmodule
 
