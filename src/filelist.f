@@ -35,6 +35,7 @@ soc/core/hazard_controller.sv
 soc/core/pipeline_controller.sv
 soc/core/decompressor.sv
 soc/core/iadu.sv
+soc/core/lsu/amo_unit.sv
 soc/core/lsu/load_bsel_decoder.sv
 soc/core/lsu/amo_unit.sv
 soc/core/lsu/load_unit.sv

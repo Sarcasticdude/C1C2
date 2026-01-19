@@ -43,6 +43,9 @@ module rob #(
     input logic [63:0]               rd_data_wb,
 
     // signals from the lsu for load/store completion
+    input logic                      lsu_is_atomic_ld, // TODO: not needed (to capture data)
+    input logic                      lsu_is_atomic_st, // to commit store and reg
+    input logic                      lsu_amo_complete, // TODO: not needed
     input logic                      lsu_complete,
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
@@ -181,8 +184,12 @@ module rob #(
 
       // Completion logic from lsu TODO: exception info should also come from the lsu
       if(lsu_complete) begin
-        rob_entries[lsu_rob_id].complete      <= 1'b1;
-        rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data;
+        rob_entries[lsu_rob_id].complete      <= ~rob_entries[lsu_rob_id].is_store; // don't complete incase of atomic (amo op or store pending)
+        rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data; // only save old mem data (incase of atomic)
+      end
+
+      if(lsu_is_atomic_st) begin
+        rob_entries[lsu_rob_id].complete      <= 1'b1; // complete after amo_op to mem write
       end
 
       // Completion logic from multiply unit
@@ -241,8 +248,8 @@ module rob #(
 
   // Combinational logic for commit outputs
   always_comb begin
-      // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin
+      // Commit logic // (rob_entries[head].is_store & ~rob_entries[head].reg_write) in case of atomic??
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store & ~rob_entries[head].reg_write))) begin
 
         // Commit to register file
         commit_reg            = rob_entries[head].reg_write;

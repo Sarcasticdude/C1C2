@@ -136,6 +136,7 @@ module lsu #(
         .amo_funct3_i(ld_funct3_o), // Use funct3 from load queue entry
         .rdata_i(mem_rdata_mem_i),
         .rs2_data_i(amo_rs2_data_head),
+        .addr_i(ld_addr_o),
         .mem_ack_i(mem_ack_mem_i), // Wait for ACK on write
         .wdata_o(amo_wdata),
         .write_req_o(amo_write_req),
@@ -264,7 +265,7 @@ module lsu #(
             mem_write_mem_o  = 1'b1;
         end else if (sel_ld_o) begin
             mem_addr_mem_o   = ld_addr_o;
-            mem_wdata_mem_o  = '0; // loads do not write data
+            mem_wdata_mem_o  = '0; // loads do not write data to mem
             mem_fun3_mem_o   = ld_funct3_o;
             mem_read_mem_o   = 1'b1;
             mem_write_mem_o  = 1'b0;

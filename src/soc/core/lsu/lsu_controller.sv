@@ -93,7 +93,7 @@ module lsu_controller (
     end
 
     // Stall LSU if there is a valid memory operation but neither load nor store unit is ready
-    assign lsu_stall_o = (mem_read_i  && !ld_ready_i) ||
-                         (mem_write_i && !st_ready_i);
+    // Note: amo_busy is not needed here as lsu.sv handles store gating via st_ready_i
+    assign lsu_stall_o = (mem_read_i && !ld_ready_i) || (mem_write_i && !st_ready_i);
 
-endmodule 
+endmodule

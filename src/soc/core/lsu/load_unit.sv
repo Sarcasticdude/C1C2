@@ -251,10 +251,12 @@ module load_unit #(
     // dumping for debugging 
     genvar n;
     generate 
-        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
+        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_LOAD
            logic [ROB_BITS-1:0] ld_q_rob_id;
            logic [XLEN-1:0]     ld_q_addr;
+           logic [XLEN-1:0]     ld_q_wdata;
            logic [2:0]          ld_q_funct3;
+           logic [4:0]          ld_q_funct5;
            logic [7:0]          ld_q_bsel;
            logic [XLEN-1:0]     ld_q_data;
            logic                ld_q_valid;

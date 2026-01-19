@@ -10,6 +10,7 @@ module amo_unit #(
     input  logic [2:0]             amo_funct3_i,   // AMO funct3 (width)
     input  logic [DATA_WIDTH-1:0]  rdata_i,        // Data read from memory
     input  logic [DATA_WIDTH-1:0]  rs2_data_i,     // Operand from RS2
+    input  logic [DATA_WIDTH-1:0]  addr_i,         // Address (needed for LR/SC)
     
     input  logic                   mem_ack_i,      // Acknowledge from memory for the WRITE phase
 
@@ -45,22 +46,45 @@ module amo_unit #(
     logic [31:0]           read_val_w, rs2_val_w;
     
     logic [DATA_WIDTH-1:0] stored_rdata; // Latch read data
+    logic [DATA_WIDTH-1:0] stored_addr;  // Latch address
+
+    // Reservation for LR/SC
+    logic                  reservation_valid;
+    logic [DATA_WIDTH-1:0] reservation_addr;
 
     assign read_val_w = stored_rdata[31:0];
     assign rs2_val_w  = rs2_data_i[31:0];
 
-    assign result_o = stored_rdata;
+    // For AMOs, the result returned to ROB is the *original* memory value.
+    // For SC, it is 0 on success, 1 on failure.
+    assign result_o = (amo_op_i == AMO_SC) ? (reservation_valid && (reservation_addr == stored_addr) ? 64'd0 : 64'd1) 
+                                           : stored_rdata;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= IDLE;
             stored_rdata <= '0;
+            stored_addr <= '0;
             wdata_o <= '0;
+            reservation_valid <= 1'b0;
+            reservation_addr <= '0;
         end else begin
             state <= next_state;
             
             if (state == IDLE && enable_i) begin
                 stored_rdata <= rdata_i;
+                stored_addr  <= addr_i;
+                
+                // Update reservation on LR
+                if (amo_op_i == AMO_LR) begin
+                    reservation_valid <= 1'b1;
+                    reservation_addr  <= addr_i;
+                end 
+                // Invalidate reservation if SC (regardless of success/fail, standard says so usually, or on any write?)
+                // Standard: "An SC instruction invalidates the reservation... regardless of success or failure."
+                else if (amo_op_i == AMO_SC) begin
+                    reservation_valid <= 1'b0;
+                end
             end
             
             if (state == EXECUTE) begin
@@ -74,7 +98,14 @@ module amo_unit #(
         computed_val = stored_rdata; // Default
         result32 = read_val_w;
 
-        if (amo_funct3_i == 3'b010) begin // 32-bit
+        // For SC, we write the data from rs2 (rs2_data_i) if successful. 
+        // Logic handled in FSM/Output generation? 
+        // If SC success: write rs2_data_i to memory.
+        // If SC fail: don't write (or write existing value? usually don't write).
+        
+        if (amo_op_i == AMO_SC) begin
+             computed_val = rs2_data_i;
+        end else if (amo_funct3_i == 3'b010) begin // 32-bit
             case (amo_op_i)
                 AMO_ADD:  result32 = read_val_w + rs2_val_w;
                 AMO_XOR:  result32 = read_val_w ^ rs2_val_w;
@@ -114,10 +145,8 @@ module amo_unit #(
             IDLE: begin
                 if (enable_i) begin
                     if (amo_op_i == AMO_LR) begin
-                        // LR is Load-only, essentially done after read. 
-                        // But we might need to set reservation? 
-                        // For now, treat as done.
-                         done_o = 1'b1;
+                        // LR is Load-only, done after read (which happened to trigger enable_i)
+                        done_o = 1'b1;
                         // next_state = IDLE; 
                     end else begin
                         next_state = EXECUTE;
@@ -127,7 +156,23 @@ module amo_unit #(
 
             EXECUTE: begin
                 // One cycle to latch data and calculate
-                next_state = WRITE;
+                // Check SC condition here
+                if (amo_op_i == AMO_SC) begin
+                    // Check if reservation is valid and matches
+                    // Note: We used stored_addr and stored_rdata which were latched at IDLE->EXECUTE transition (if synchronous)
+                    // But here enable_i was high in IDLE, so we are in EXECUTE now.
+                    // The reservation check logic:
+                    if (reservation_valid && (reservation_addr == stored_addr)) begin
+                        // Valid SC: proceed to write
+                        next_state = WRITE;
+                    end else begin
+                        // Invalid SC: fail, do not write
+                        done_o = 1'b1; // Done (returned failure code via result_o)
+                        next_state = IDLE;
+                    end
+                end else begin
+                    next_state = WRITE;
+                end
             end
 
             WRITE: begin
