@@ -139,561 +139,567 @@ module data_path #(
     output logic inst_valid_wb,
     // pcs changed to 64 bits!
     output logic [63:0] cinst_pc,
-    input  logic [63:0] dpc,
-    input  logic dbg_ret,
-    input  logic dont_trap,
-    input  logic core_running,
-    output logic is_montgomery_exe,
-    output logic rob_stall_id
-
-// changed address and data to 64 bits!
-`ifdef tracer
-    ,output logic [31:0] rvfi_insn,
-    output logic [4:0]  rvfi_rs1_addr,
-    output logic [4:0]  rvfi_rs2_addr,
-    output logic [63:0] rvfi_rs1_rdata,
-    output logic [63:0] rvfi_rs2_rdata,
-    output logic [4:0]  rvfi_rd_addr,
-    output logic [63:0] rvfi_rd_wdata,
-    output logic [63:0] rvfi_pc_rdata,
-    output logic [63:0] rvfi_pc_wdata,
-    output logic [63:0] rvfi_mem_addr,
-    output logic [63:0] rvfi_mem_wdata,
-    output logic [63:0] rvfi_mem_rdata,
-    output logic        rvfi_valid
-`endif
-);
+        input  logic [63:0] dpc,
+        input  logic dbg_ret,
+        input  logic dont_trap,
+        input  logic core_running,
+        output logic is_montgomery_exe,
+        output logic rob_stall_id,
+        output logic mem_to_reg_wb
     
-    // 2 bits are being added for selection between SHA instructions 
-    logic [4:0]  func5_exe;
-    logic [4:0]  sha_sel_exe;
-    logic [6:0]  opcode_exe;
-    logic        no_jump;
-    logic [63:0] current_pc_id;         // pc changed to 64 bits!
-    logic        prv_fetch_busy;
-    logic [31:0] inst_id, inst_exe, inst_mem;
-    logic [63:0] current_pc_exe, current_pc_mem, current_pc_mem_;      // pc changed to 64 bits!
-    // all regs are now 64 bits wide!
-    logic [63:0] reg_rdata1_id, reg_rdata1_exe, reg_rdata1_mem;
-    logic [63:0] reg_rdata2_id, reg_rdata2_exe;
-    logic [63:0] reg_wdata_wb;
-    // all imms are now 64 bits wide!
-    logic [63:0] imm_id,imm_exe, imm_mem, imm_wb;
-    // all pcs are now 64 bit wide!
-    logic [63:0] pc_plus_4_if1, pc_plus_4_id, pc_plus_4_exe, pc_plus_4_mem,pc_plus_4_wb;
-    logic [63:0] pc_minus_2_if1;
-    logic [63:0] corrected_pc_if1, corrected_pc_if2;
-    logic [63:0] pc_jump_exe, pc_jump_mem;
-    logic [63:0] result_wb;                                     // also should be 64 bits!
-    logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
-    logic [63:0] trap_pc_tmp;
-    logic [5:0]  trap_cause;
-    logic        trap_ret_id, trap_ret_exe;
-    logic        trap_ret;
-
-
-    logic        reg_write_id_, reg_write_exe;
-    logic        alu_src_exe;
-    logic        mem_write_exe;
-    logic        branch_exe;
-    logic        jump_exe, jump_wb;
-    logic        lui_exe, lui_mem, lui_wb;
-    logic        auipc_exe, auipc_mem, auipc_wb;
-    logic        jal_exe, jal_mem, jal_wb;
-    logic        zero_exe;
-    logic        csr_en_id, csr_en_exe, csr_en_mem;
-    logic        csr_inst_id, csr_inst_exe, csr_inst_mem;  
-    logic        mret_inst_id; 
-    logic        wfi_inst_id;  
-    logic        pc_sel_wb; // used in the trap logic 
-    logic        is_comp_if2;
-    logic        is_word_exe;
-
-
-    // atomic extension (_data go to 64 bits!)
-    logic        is_atomic_exe;
-    logic [4:0]  fun5_mem;
-    logic        mem_write_req_mem;
-    logic        mem_to_reg_req_mem;
-    logic [63:0] mem_wdata_frw_mem;
-    logic [63:0] atomic_unit_wdata_mem;
-    logic        atomic_unit_valid_rd_mem;
-    logic [63:0] mem_rdata_wb;
-
-    /// additional signal for crypto result (signals now 64 bits wide!)
-    logic [63:0] result_exe;
-    logic [63:0] crypto_result_exe;                     
-    logic [63:0] alu_result_exe, alu_result_mem;
-    logic [63:0] result_mem;
-    logic [63:0] rdata2_frw_mem;
-    logic [63:0] current_pc_if1;
-    logic [63:0] current_pc_if2, pc_plus_2_if2, pc_plus_4_if2;
-    logic [31:0] inst_if2;
-    logic [11:0] csr_addr_id, csr_addr_exe, csr_addr_mem;                       // addr to reg file?
-    logic [31:0] inst_if2_uncomp;
-
-    logic        is_mul_id;
-    logic        is_div_id;
-    logic [63:0] mul_result_mem;                                 // now 64 bits wide
-    logic [63:0] div_result;                                                    // now 64 bits wide
-    // logic [4:0]  mul_rd;
-`ifdef tracer
-    logic [63:0] div_pc;                                                        // now 64 bits wide
-    logic [31:0] div_inst;
-`endif
-    logic [$clog2(ROB_DEPTH)-1:0] div_rob_id;
-
-    logic        reg_write_mem_;
-
-
-    // exeptions support (5 exceptions supported yet)
-    logic        ecall_inst_id, ecall_exe, ecall_mem; 
-    logic        inst_addr_malign_mem;
-    logic        inst_access_fault_mem;
-    logic        load_addr_malign_mem;
-    logic        load_access_fault_mem;
-    logic        illegal_inst_exe, illegal_inst_mem;
-    logic        store_amo_addr_malign_mem;
-    logic        store_amo_access_fault_mem;
-    logic        ebreak_inst_id, ebreak_inst_exe;
-
-
-    logic inst_valid_if2, inst_valid_id, inst_valid_exe;
-
-    logic is_montgomery_mem, is_montgomery_wb;
-
-
-    // ROB signals 
-    logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
-    logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem, rob_id_wb;
-    logic [$clog2(ROB_DEPTH)-1:0] flush_reg_id;
-    logic flush_rst;
-    logic rob_stall;
-    logic rob_empty;
-    logic commit_store;
-    logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
-    logic [63:0] commit_data;
-
-    logic commit_pc_select;
-    logic commit_trap_ret;
-    logic [63:0] commit_next_pc;
-    logic commit_exception;
-    logic [5:0] commit_exception_code;
-    logic [63:0] rob_rs1_data;
-    logic [63:0] rob_rs2_data;
-
-
-    // RST signals
-    logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
-    logic rst_rs1_valid, rst_rs2_valid;
-
-    logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
-
-
-    logic [31:0] mem_write_mem; 
-    logic [2:0]  mem_op_mem;
-    logic [63:0] mem_addr_mem;
-    logic [63:0] mem_wdata_mem;
-
-
-
-
-    // turned data and pc to 64 bits!
-    `ifdef tracer 
-        logic [31:0] inst_wb;
-        logic [4:0]  rs1_mem;
-        logic [4:0]  rs1_wb, rs2_wb;
-        logic [63:0] reg_rdata1_wb, reg_rdata2_wb;
-        logic [63:0] current_pc_wb;
-        logic [63:0] mem_wdata_wb, mem_addr_wb;
+    // changed address and data to 64 bits!
+    `ifdef tracer
+        ,output logic [31:0] rvfi_insn,
+        output logic [4:0]  rvfi_rs1_addr,
+        output logic [4:0]  rvfi_rs2_addr,
+        output logic [63:0] rvfi_rs1_rdata,
+        output logic [63:0] rvfi_rs2_rdata,
+        output logic [4:0]  rvfi_rd_addr,
+        output logic [63:0] rvfi_rd_wdata,
+        output logic [63:0] rvfi_pc_rdata,
+        output logic [63:0] rvfi_pc_wdata,
+        output logic [63:0] rvfi_mem_addr,
+        output logic [63:0] rvfi_mem_wdata,
+        output logic [63:0] rvfi_mem_rdata,
+        output logic        rvfi_valid
     `endif
-
-    // ============================================   
-    //                Fetch Stage 1 
-    // ============================================  
- 
-    // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
-    logic increment_pc_by_2;
-    logic hold_pc;
-    assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
-    assign pc_minus_2_if1 = current_pc_if1 - 2;
-    assign trap_base_pc = { tvec[63:2], 2'b00 };
-    assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
-    assign trap_pc      = trap_pc_tmp[63:0];
-
-    // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
-    assign no_jump = ~(trap | (trap_ret_mem & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
-
-    always_comb begin 
-        if      (dbg_ret)          next_pc_if1 = dpc;
-        else if (trap)             next_pc_if1 = trap_pc;
-        else if (trap_ret_mem)     next_pc_if1 = trap_return_pc;
-        else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
-        else                       next_pc_if1 = pc_plus_4_if1;
-    end
-
-    // ============================================
-    //               Program Counter
-    // ============================================
-
-    // changed to 64 bits!
-
-    n_bit_reg #( // TODO might need a register with clear
-        .n(64),
-        `ifdef BOOT
-		.RESET_VALUE(64'hfffff000)
-	`elsif VCS_SIM
-		`ifdef tracer
-                     .RESET_VALUE(64'h80000000)
-                        // .RESET_VALUE(64'h10000000)
-		`else 
-	             .RESET_VALUE(64'h80000000)
-		`endif
-            //.RESET_VALUE(64'hFFFFF000)
-    `elsif VIVADO_SIM
-            .RESET_VALUE(64'h80000000)
-	`elsif tracer
-            .RESET_VALUE(64'h80000000)
-    `else
-            .RESET_VALUE(64'hfffff000)
+    );
+        
+        // 2 bits are being added for selection between SHA instructions 
+        logic [4:0]  func5_exe;
+        logic [4:0]  sha_sel_exe;
+        logic [6:0]  opcode_exe;
+        logic        no_jump;
+        logic [63:0] current_pc_id;         // pc changed to 64 bits!
+        logic        prv_fetch_busy;
+        logic [31:0] inst_id, inst_exe, inst_mem;
+        logic [63:0] current_pc_exe, current_pc_mem, current_pc_mem_;      // pc changed to 64 bits!
+        // all regs are now 64 bits wide!
+        logic [63:0] reg_rdata1_id, reg_rdata1_exe, reg_rdata1_mem;
+        logic [63:0] reg_rdata2_id, reg_rdata2_exe;
+        logic [63:0] reg_wdata_wb;
+        // all imms are now 64 bits wide!
+        logic [63:0] imm_id,imm_exe, imm_mem, imm_wb;
+        // all pcs are now 64 bit wide!
+        logic [63:0] pc_plus_4_if1, pc_plus_4_id, pc_plus_4_exe, pc_plus_4_mem,pc_plus_4_wb;
+        logic [63:0] pc_minus_2_if1;
+        logic [63:0] corrected_pc_if1, corrected_pc_if2;
+        logic [63:0] pc_jump_exe, pc_jump_mem;
+        logic [63:0] result_wb;                                     // also should be 64 bits!
+        logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
+        logic [63:0] trap_pc_tmp;
+        logic [5:0]  trap_cause;
+        logic        trap_ret_id, trap_ret_exe;
+        logic        trap_ret;
+    
+    
+        logic        reg_write_id_, reg_write_exe;
+        logic        alu_src_exe;
+        logic        mem_write_exe;
+        logic        branch_exe;
+        logic        jump_exe, jump_wb;
+        logic        lui_exe, lui_mem, lui_wb;
+        logic        auipc_exe, auipc_mem, auipc_wb;
+        logic        jal_exe, jal_mem, jal_wb;
+        logic        zero_exe;
+        logic        csr_en_id, csr_en_exe, csr_en_mem;
+        logic        csr_inst_id, csr_inst_exe, csr_inst_mem;  
+        logic        mret_inst_id; 
+        logic        wfi_inst_id;  
+        logic        pc_sel_wb; // used in the trap logic 
+        logic        is_comp_if2;
+        logic        is_word_exe;
+    
+    
+        // atomic extension (_data go to 64 bits!)
+        logic        is_atomic_exe;
+        logic [4:0]  fun5_mem;
+        logic        mem_write_req_mem;
+        logic        mem_to_reg_req_mem;
+        logic [63:0] mem_wdata_frw_mem;
+        logic [63:0] atomic_unit_wdata_mem;
+        logic        atomic_unit_valid_rd_mem;
+        logic [63:0] mem_rdata_wb;
+    
+        /// additional signal for crypto result (signals now 64 bits wide!)
+        logic [63:0] result_exe;
+        logic [63:0] crypto_result_exe;                     
+        logic [63:0] alu_result_exe, alu_result_mem;
+        logic [63:0] result_mem;
+        logic [63:0] rdata2_frw_mem;
+        logic [63:0] current_pc_if1;
+        logic [63:0] current_pc_if2, pc_plus_2_if2, pc_plus_4_if2;
+        logic [31:0] inst_if2;
+        logic [11:0] csr_addr_id, csr_addr_exe, csr_addr_mem;                       // addr to reg file?
+        logic [31:0] inst_if2_uncomp;
+    
+        logic        is_mul_id;
+        logic        is_div_id;
+        logic [63:0] mul_result_mem;                                 // now 64 bits wide
+        logic [63:0] div_result;                                                    // now 64 bits wide
+        // logic [4:0]  mul_rd;
+    `ifdef tracer
+        logic [63:0] div_pc;                                                        // now 64 bits wide
+        logic [31:0] div_inst;
     `endif
-
-    ) PC_inst (
-        .clk(clk),
-        .reset_n(reset_n),
-        .wen(pc_reg_en | ~no_jump),
-        .data_i(next_pc_if1),
-        .data_o(current_pc_if1)
-    );
-    assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1); 
-    assign current_pc_if    = corrected_pc_if1;
-
-    // ============================================
-    //              IF1-IF2 Pipeline Register
-    // ============================================
+        logic [$clog2(ROB_DEPTH)-1:0] div_rob_id;
     
-    logic if_id_reg_en_ff;
-    logic if_id_reg_clr_ff;
-    n_bit_reg_wo_en #(
-        .n(1)
-    ) if_id_reg_en_ff_inst (
-        .*,
-        .data_i(if_id_reg_en),
-        .data_o(if_id_reg_en_ff)
-    );
-    n_bit_reg_wo_en #(
-        .n(1)
-    ) if_id_reg_clr_ff_inst (
-        .*,
-        .data_i(if_id_reg_clr),
-        .data_o(if_id_reg_clr_ff)
-    );
-
-
-    if1_if2_reg_t if1_if2_bus_i, if1_if2_bus_o;
-
-    assign if1_if2_bus_i = {
-        corrected_pc_if1
-    };
-
-    n_bit_reg_wclr #(
-        .n($bits(if1_if2_reg_t)) // Automatically sets width
-    ) if1_if2_reg (
-        .clk(clk),
-        .reset_n(reset_n),
-        .clear(if_id_reg_clr),
-        .wen(if_id_reg_en),
-        .data_i(if1_if2_bus_i),
-        .data_o(if1_if2_bus_o)
-    );
-
-    assign current_pc_if2  = if1_if2_bus_o.current_pc;
-
-
-    // ============================================   
-    //                Fetch Stage 2 
-    // ============================================   
-    logic [31:0] inst_if_ff;
-
-    n_bit_reg_wclr #(
-        .n(32),
-        .CLR_VALUE(32'h00000013)
-    ) if2_reg (
-        .*,
-        .data_i(inst_if),
-        .data_o(inst_if_ff),
-        .wen(if_id_reg_en_ff),
-        .clear(if_id_reg_clr)
-    );
-    assign inst_if2 = if_id_reg_en_ff ? inst_if : inst_if_ff;
-
-
-
-    // ============================================
-    //     Instruction Align and Decompress Unit
-    // ============================================
+        logic        reg_write_mem_;
     
-    iadu iadu_inst (
-        .clk(clk),
-        .reset_n(reset_n),
-        .i_misa(misa_csr_reg),
-        .i_inst(inst_if2),
-        .i_pc(current_pc_if2),
-        .i_pc_if1(current_pc_if1),
-        .i_decode_busy(~if_id_reg_en),
-        .o_inst(inst_if2_uncomp),
-        .o_is_comp(is_comp_if2),
-        .o_hold(hold_pc),
-        .o_pc_corrected(corrected_pc_if2),
-        .o_increment_pc_by_2(increment_pc_by_2),
-        .o_fetch_busy(prv_fetch_busy)
-    );
-
-    assign pc_plus_2_if2  = corrected_pc_if2 + 2;
-    assign pc_plus_4_if2  = corrected_pc_if2 + 4;
-    assign inst_valid_if2 =  |inst_if2_uncomp; // valid if not zero
-
-    // ============================================
-    //              IF2-ID Pipeline Register
-    // ============================================
     
-    if2_id_reg_t if2_id_bus_i, if2_id_bus_o;
-
-    assign if2_id_bus_i = {
-        corrected_pc_if2,
-        is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
-        inst_if2_uncomp,
-        inst_valid_if2
-    };
-
-    n_bit_reg_wclr #(
-        .n($bits(if2_id_reg_t)) // Automatically sets width
-    ) if_id_reg (
-        .clk(clk),
-        .reset_n(reset_n),
-        .clear(if_id_reg_clr | if_id_reg_clr_ff),
-        .wen(if_id_reg_en),
-        .data_i(if2_id_bus_i),
-        .data_o(if2_id_bus_o)
-    );
-
-
-    assign current_pc_id  = if2_id_bus_o.current_pc;
-    assign pc_plus_4_id   = if2_id_bus_o.pc_plus_4;
-    assign inst_id        = if2_id_bus_o.inst;
-    assign inst_valid_id  = if2_id_bus_o.inst_valid;
-
-    // // Track if instruction is fresh (just loaded) or stale (held from stall)
-    // // This prevents re-allocating the same instruction to ROB multiple times
-    // logic if_id_reg_en_prev;
-    // logic inst_is_fresh_id;
-
-    // always_ff @(posedge clk, negedge reset_n) begin
-    //     if (~reset_n) begin
-    //         if_id_reg_en_prev <= 1'b0;
-    //     end else begin
-    //         if_id_reg_en_prev <= if_id_reg_en;
-    //     end
-    // end
-
-    // // Instruction is fresh if IF-ID register was enabled in previous cycle
-    // // This means a new instruction was loaded, not held
-    // assign inst_is_fresh_id = if_id_reg_en_prev | if_id_reg_clr | if_id_reg_clr_ff;
-
-    // ============================================
-    //                Decode Stage
-    // ============================================
-
-    // Giving descriptive names to field of instructions 
-    logic [4:0]  rd_id;
-    logic [6:0]  fun7_id;
-    logic [2:0]  fun3_id;
-    logic [11:0] fun12_id;
-
-    // additional signal has been added trap_ret
-    logic [4:0] func5_id;
-    // sha selector has been added 
-    logic [4:0] sha_sel_id;
-
-    // AMO Operation
-    logic [4:0] amo_op_id, amo_op_exe, amo_op_mem;
-
-    assign rs1_id      = inst_id[19:15];
-    assign rs2_id      = inst_id[24:20];
-    assign rd_id       = inst_id[11:7] ;
-    assign fun3_id     = inst_id[14:12];
-    assign fun7_id     = inst_id[31:25];
-    assign opcode_id   = inst_id[6:0];
-    assign csr_addr_id = inst_id[31:20];
-    assign fun12_id    = inst_id[31:20];
-
-    // these additional assignments are for AES 
-    assign func5_id    = inst_id[29:25];
-    // sha selector has been extracted 
-    assign sha_sel_id  = rs2_id;
-    assign amo_op_id   = fun7_id[6:2]; // Extract AMO funct5
-
-
-    assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
-    assign csr_en_id      = csr_inst_id & ~((fun3_id[1] & rs1_id  == 0) | (fun3_id[2] & fun3_id[1] & imm_id==0));
-    assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
-    assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
-    assign mret_inst_id   = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h302);
-    assign wfi_inst_id    = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h105);
-    assign trap_ret_id    = mret_inst_id;
-    assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
-    assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
-
-    assign reg_write_id_  = sys_inst_id ? csr_inst_id : reg_write_id; 
-
-    logic [63:0] reg_rdata1, reg_rdata2;            // changed to 64 bits!
-    logic [63:0] rf_rdata1, rf_rdata2;              
-    assign dbg_gpr_rdata = reg_rdata1;
-
-    logic dbg_gpr_write;
-    assign dbg_gpr_write = dbg_ar_en & dbg_ar_wr & 
-                           (dbg_ar_ad>= 32'h1000 && dbg_ar_ad <= 32'h101f);
-
-
-    // regsiter status table (decode stage)
-    rst #(
-        .ROB_DEPTH(ROB_DEPTH)
-    )   rst_inst (
-        .clk(clk),
-        .reset_n(reset_n),
-        .rs1_id(rs1_id),
-        .rs2_id(rs2_id),
-        // .rd_id(rd_id),
-        // .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
-        // .reg_write_id(reg_write_id_),
-        // .rob_id_id(next_rob_id),
-        .rd_exe(rd_exe),
-        .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & exe_mem_reg_en), 
-        .reg_write_exe(reg_write_exe),
-        .rob_id_exe(rob_id_exe),
-
-        .commit_reg(commit_reg),
-        .commit_rd(commit_rd),
-        .commit_rob_id  (commit_rob_id  ),
-        .flush_rst(flush_rst),
-        .flush_reg_id(flush_reg_id),
-        .rs1_rob_id(rs1_rob_id),
-        .rs2_rob_id(rs2_rob_id),
-        .rs1_valid(rst_rs1_valid),
-        .rs2_valid(rst_rs2_valid)
-    );
-
-    // register file (decode stage)
-    reg_file reg_file_inst (
-        .clk         (clk        ),
-        .reset_n     (reset_n    ),
-        .reg_write   (core_halted? dbg_gpr_write  : commit_reg),
-        .raddr1      (core_halted? dbg_ar_ad[4:0] : rs1_id),
-        .raddr2      (rs2_id),
-        .waddr       (core_halted? dbg_ar_ad[4:0] : commit_rd),
-        .wdata       (core_halted? dbg_ar_do      : commit_data),
-        .rdata1      (rf_rdata1),
-        .rdata2      (rf_rdata2)
-    );
-
-    // TODO: final rs1 rs2 data after considering RST (decode stage)
-    assign reg_rdata1 = rst_rs1_valid ? rf_rdata1 : rob_rs1_data;
-    assign reg_rdata2 = rst_rs2_valid ? rf_rdata2 : rob_rs2_data;
-
-    // Immediate unit (decode stage_)
-    imm_gen imm_gen_inst (
-        .inst(inst_id[31:7]),
-        .j_type(jal_id),
-        .b_type(branch_id),
-        .s_type(mem_write_id),
-        .lui(lui_id),
-        .auipc(auipc_id),
-        .csr_inst(csr_inst_id),
-        .imm(imm_id)
-    );
-
-   // changed to 64 bits wide!
-
-   // Forwarding mux for rd1 (decode stage) - 5-way mux using always_comb
-   // Selects from: register file, EXE result, MEM result, WB result, ROB data
-   // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
-    always_comb begin
-        case (forward_rd1_id)
-            3'b000: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
-            3'b001: reg_rdata1_id = result_exe;           // Forward from EXE stage (just computed)
-            3'b010: reg_rdata1_id = result_mem;  // Forward from MEM stage
-            3'b011: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
-            3'b100: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
-            default: reg_rdata1_id = reg_rdata1;
-        endcase
-    end
-
-    // Forwarding mux for rd2 (decode stage) - 5-way mux using always_comb
-    // Selects from: register file, EXE result, MEM result, WB result, ROB data
-    // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
-    always_comb begin
-        case (forward_rd2_id)
-            3'b000: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
-            3'b001: reg_rdata2_id = result_exe;           // Forward from EXE stage (just computed)
-            3'b010: reg_rdata2_id = result_mem;  // Forward from MEM stage
-            3'b011: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
-            3'b100: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
-            default: reg_rdata2_id = reg_rdata2;
-        endcase
-    end
-
-
-    assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty);
-    assign rob_id_id   = next_rob_id;
-    // ============================================
-    //             ID-EXE Pipeline Register
-    // ============================================
+        // exeptions support (5 exceptions supported yet)
+        logic        ecall_inst_id, ecall_exe, ecall_mem; 
+        logic        inst_addr_malign_mem;
+        logic        inst_access_fault_mem;
+        logic        load_addr_malign_mem;
+        logic        load_access_fault_mem;
+        logic        illegal_inst_exe, illegal_inst_mem;
+        logic        store_amo_addr_malign_mem;
+        logic        store_amo_access_fault_mem;
+        logic        ebreak_inst_id, ebreak_inst_exe;
     
-    id_exe_reg_t id_exe_bus_i, id_exe_bus_o;
-
-    assign id_exe_bus_i = {
-        // data signals 
-        current_pc_id, // 64
-        pc_plus_4_id,  // 64
-        rs1_id,        // 64
-        rs2_id,
-        rd_id, 
-        fun3_id,
-        fun7_id, 
-        func5_id,
-        sha_sel_id,
-        amo_op_id, // Added
-        opcode_id,
-        reg_rdata1_id,
-        reg_rdata2_id,
-        imm_id,
-        csr_addr_id,
-        rob_id_id,
-        // control signals
-        reg_write_id_,
-        mem_write_id,
-        mem_to_reg_id, 
-        branch_id,
-        alu_src_id,
-        jump_id,
-        lui_id,
-        auipc_id,
-        jal_id,
-        alu_op_id,
-        csr_inst_id,
-        csr_en_id,
-        trap_ret_id,
-        is_atomic_id,
-        is_mul_id, 
-        is_div_id,
-        ecall_inst_id,
-        illegal_inst_id,
-        inst_valid_id,
-        ebreak_inst_id,
-        is_montgomery_id,
-        is_word_id,
-        inst_id
-    };
+    
+        logic inst_valid_if2, inst_valid_id, inst_valid_exe;
+    
+        logic is_montgomery_mem, is_montgomery_wb;
+    
+    
+        // ROB signals 
+        logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
+        logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem, rob_id_wb;
+        logic [$clog2(ROB_DEPTH)-1:0] flush_reg_id;
+        logic flush_rst;
+        logic rob_stall;
+        logic rob_empty;
+        logic commit_store;
+        logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
+        logic [63:0] commit_data;
+    
+        logic commit_pc_select;
+        logic commit_trap_ret;
+        logic [63:0] commit_next_pc;
+        logic commit_exception;
+        logic [5:0] commit_exception_code;
+        logic [63:0] rob_rs1_data;
+        logic [63:0] rob_rs2_data;
+        logic        rob_rs1_ready;
+        logic        rob_rs2_ready;
+    
+    
+        // RST signals
+        logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
+        logic rst_rs1_valid, rst_rs2_valid;
+    
+        logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
+    
+    
+        logic [31:0] mem_write_mem; 
+        logic [2:0]  mem_op_mem;
+        logic [63:0] mem_addr_mem;
+        logic [63:0] mem_wdata_mem;
+    
+    
+    
+    
+        // turned data and pc to 64 bits!
+        `ifdef tracer 
+            logic [31:0] inst_wb;
+            logic [4:0]  rs1_mem;
+            logic [4:0]  rs1_wb, rs2_wb;
+            logic [63:0] reg_rdata1_wb, reg_rdata2_wb;
+            logic [63:0] current_pc_wb;
+            logic [63:0] mem_wdata_wb, mem_addr_wb;
+        `endif
+    
+        // ============================================   
+        //                Fetch Stage 1 
+        // ============================================  
+     
+        // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
+        logic increment_pc_by_2;
+        logic hold_pc;
+        assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
+        assign pc_minus_2_if1 = current_pc_if1 - 2;
+        assign trap_base_pc = { tvec[63:2], 2'b00 };
+        assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+        assign trap_pc      = trap_pc_tmp[63:0];
+    
+        // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
+        assign no_jump = ~(trap | (trap_ret_mem & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
+    
+        always_comb begin 
+            if      (dbg_ret)          next_pc_if1 = dpc;
+            else if (trap)             next_pc_if1 = trap_pc;
+            else if (trap_ret_mem)     next_pc_if1 = trap_return_pc;
+            else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
+            else                       next_pc_if1 = pc_plus_4_if1;
+        end
+    
+        // ============================================
+        //               Program Counter
+        // ============================================
+    
+        // changed to 64 bits!
+    
+        n_bit_reg #( // TODO might need a register with clear
+            .n(64),
+            `ifdef BOOT
+    		.RESET_VALUE(64'hfffff000)
+    	`elsif VCS_SIM
+    		`ifdef tracer
+                         .RESET_VALUE(64'h80000000)
+                            // .RESET_VALUE(64'h10000000)
+    		`else 
+    	             .RESET_VALUE(64'h80000000)
+    		`endif
+                //.RESET_VALUE(64'hFFFFF000)
+        `elsif VIVADO_SIM
+                .RESET_VALUE(64'h80000000)
+    	`elsif tracer
+                .RESET_VALUE(64'h80000000)
+        `else
+                .RESET_VALUE(64'hfffff000)
+        `endif
+    
+        ) PC_inst (
+            .clk(clk),
+            .reset_n(reset_n),
+            .wen(pc_reg_en | ~no_jump),
+            .data_i(next_pc_if1),
+            .data_o(current_pc_if1)
+        );
+        assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1); 
+        assign current_pc_if    = corrected_pc_if1;
+    
+        // ============================================
+        //              IF1-IF2 Pipeline Register
+        // ============================================
+        
+        logic if_id_reg_en_ff;
+        logic if_id_reg_clr_ff;
+        n_bit_reg_wo_en #(
+            .n(1)
+        ) if_id_reg_en_ff_inst (
+            .*,
+            .data_i(if_id_reg_en),
+            .data_o(if_id_reg_en_ff)
+        );
+        n_bit_reg_wo_en #(
+            .n(1)
+        ) if_id_reg_clr_ff_inst (
+            .*,
+            .data_i(if_id_reg_clr),
+            .data_o(if_id_reg_clr_ff)
+        );
+    
+    
+        if1_if2_reg_t if1_if2_bus_i, if1_if2_bus_o;
+    
+        assign if1_if2_bus_i = {
+            corrected_pc_if1
+        };
+    
+        n_bit_reg_wclr #(
+            .n($bits(if1_if2_reg_t)) // Automatically sets width
+        ) if1_if2_reg (
+            .clk(clk),
+            .reset_n(reset_n),
+            .clear(if_id_reg_clr),
+            .wen(if_id_reg_en),
+            .data_i(if1_if2_bus_i),
+            .data_o(if1_if2_bus_o)
+        );
+    
+        assign current_pc_if2  = if1_if2_bus_o.current_pc;
+    
+    
+        // ============================================   
+        //                Fetch Stage 2 
+        // ============================================   
+        logic [31:0] inst_if_ff;
+    
+        n_bit_reg_wclr #(
+            .n(32),
+            .CLR_VALUE(32'h00000013)
+        ) if2_reg (
+            .*,
+            .data_i(inst_if),
+            .data_o(inst_if_ff),
+            .wen(if_id_reg_en_ff),
+            .clear(if_id_reg_clr)
+        );
+        assign inst_if2 = if_id_reg_en_ff ? inst_if : inst_if_ff;
+    
+    
+    
+        // ============================================
+        //     Instruction Align and Decompress Unit
+        // ============================================
+        
+        iadu iadu_inst (
+            .clk(clk),
+            .reset_n(reset_n),
+            .i_misa(misa_csr_reg),
+            .i_inst(inst_if2),
+            .i_pc(current_pc_if2),
+            .i_pc_if1(current_pc_if1),
+            .i_decode_busy(~if_id_reg_en),
+            .o_inst(inst_if2_uncomp),
+            .o_is_comp(is_comp_if2),
+            .o_hold(hold_pc),
+            .o_pc_corrected(corrected_pc_if2),
+            .o_increment_pc_by_2(increment_pc_by_2),
+            .o_fetch_busy(prv_fetch_busy)
+        );
+    
+        assign pc_plus_2_if2  = corrected_pc_if2 + 2;
+        assign pc_plus_4_if2  = corrected_pc_if2 + 4;
+        assign inst_valid_if2 =  |inst_if2_uncomp; // valid if not zero
+    
+        // ============================================
+        //              IF2-ID Pipeline Register
+        // ============================================
+        
+        if2_id_reg_t if2_id_bus_i, if2_id_bus_o;
+    
+        assign if2_id_bus_i = {
+            corrected_pc_if2,
+            is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
+            inst_if2_uncomp,
+            inst_valid_if2
+        };
+    
+        n_bit_reg_wclr #(
+            .n($bits(if2_id_reg_t)) // Automatically sets width
+        ) if_id_reg (
+            .clk(clk),
+            .reset_n(reset_n),
+            .clear(if_id_reg_clr | if_id_reg_clr_ff),
+            .wen(if_id_reg_en),
+            .data_i(if2_id_bus_i),
+            .data_o(if2_id_bus_o)
+        );
+    
+    
+        assign current_pc_id  = if2_id_bus_o.current_pc;
+        assign pc_plus_4_id   = if2_id_bus_o.pc_plus_4;
+        assign inst_id        = if2_id_bus_o.inst;
+        assign inst_valid_id  = if2_id_bus_o.inst_valid;
+    
+        // // Track if instruction is fresh (just loaded) or stale (held from stall)
+        // // This prevents re-allocating the same instruction to ROB multiple times
+        // logic if_id_reg_en_prev;
+        // logic inst_is_fresh_id;
+    
+        // always_ff @(posedge clk, negedge reset_n) begin
+        //     if (~reset_n) begin
+        //         if_id_reg_en_prev <= 1'b0;
+        //     end else begin
+        //         if_id_reg_en_prev <= if_id_reg_en;
+        //     end
+        // end
+    
+        // // Instruction is fresh if IF-ID register was enabled in previous cycle
+        // // This means a new instruction was loaded, not held
+        // assign inst_is_fresh_id = if_id_reg_en_prev | if_id_reg_clr | if_id_reg_clr_ff;
+    
+        // ============================================
+        //                Decode Stage
+        // ============================================
+    
+        // Giving descriptive names to field of instructions 
+        logic [4:0]  rd_id;
+        logic [6:0]  fun7_id;
+        logic [2:0]  fun3_id;
+        logic [11:0] fun12_id;
+    
+        // additional signal has been added trap_ret
+        logic [4:0] func5_id;
+        // sha selector has been added 
+        logic [4:0] sha_sel_id;
+    
+        // AMO Operation
+        logic [4:0] amo_op_id, amo_op_exe, amo_op_mem;
+    
+        assign rs1_id      = inst_id[19:15];
+        assign rs2_id      = inst_id[24:20];
+        assign rd_id       = inst_id[11:7] ;
+        assign fun3_id     = inst_id[14:12];
+        assign fun7_id     = inst_id[31:25];
+        assign opcode_id   = inst_id[6:0];
+        assign csr_addr_id = inst_id[31:20];
+        assign fun12_id    = inst_id[31:20];
+    
+        // these additional assignments are for AES 
+        assign func5_id    = inst_id[29:25];
+        // sha selector has been extracted 
+        assign sha_sel_id  = rs2_id;
+        assign amo_op_id   = fun7_id[6:2]; // Extract AMO funct5
+    
+    
+        assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
+        assign csr_en_id      = csr_inst_id & ~((fun3_id[1] & rs1_id  == 0) | (fun3_id[2] & fun3_id[1] & imm_id==0));
+        assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
+        assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
+        assign mret_inst_id   = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h302);
+        assign wfi_inst_id    = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h105);
+        assign trap_ret_id    = mret_inst_id;
+        assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
+        assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
+    
+        assign reg_write_id_  = sys_inst_id ? csr_inst_id : reg_write_id; 
+    
+        logic [63:0] reg_rdata1, reg_rdata2;            // changed to 64 bits!
+        logic [63:0] rf_rdata1, rf_rdata2;              
+        assign dbg_gpr_rdata = reg_rdata1;
+    
+        logic dbg_gpr_write;
+        assign dbg_gpr_write = dbg_ar_en & dbg_ar_wr & 
+                               (dbg_ar_ad>= 32'h1000 && dbg_ar_ad <= 32'h101f);
+    
+    
+        // regsiter status table (decode stage)
+        rst #(
+            .ROB_DEPTH(ROB_DEPTH)
+        )   rst_inst (
+            .clk(clk),
+            .reset_n(reset_n),
+            .rs1_id(rs1_id),
+            .rs2_id(rs2_id),
+            // .rd_id(rd_id),
+            // .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
+            // .reg_write_id(reg_write_id_),
+            // .rob_id_id(next_rob_id),
+            .rd_exe(rd_exe),
+            .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & exe_mem_reg_en), 
+            .reg_write_exe(reg_write_exe),
+            .rob_id_exe(rob_id_exe),
+    
+            .commit_reg(commit_reg),
+            .commit_rd(commit_rd),
+            .commit_rob_id  (commit_rob_id  ),
+            .flush_rst(flush_rst),
+            .flush_reg_id(flush_reg_id),
+            .rs1_rob_id(rs1_rob_id),
+            .rs2_rob_id(rs2_rob_id),
+            .rs1_valid(rst_rs1_valid),
+            .rs2_valid(rst_rs2_valid)
+        );
+    
+        // register file (decode stage)
+        reg_file reg_file_inst (
+            .clk         (clk        ),
+            .reset_n     (reset_n    ),
+            .reg_write   (core_halted? dbg_gpr_write  : commit_reg),
+            .raddr1      (core_halted? dbg_ar_ad[4:0] : rs1_id),
+            .raddr2      (rs2_id),
+            .waddr       (core_halted? dbg_ar_ad[4:0] : commit_rd),
+            .wdata       (core_halted? dbg_ar_do      : commit_data),
+            .rdata1      (rf_rdata1),
+            .rdata2      (rf_rdata2)
+        );
+    
+        // TODO: final rs1 rs2 data after considering RST (decode stage)
+        assign reg_rdata1 = rst_rs1_valid ? rf_rdata1 : rob_rs1_data;
+        assign reg_rdata2 = rst_rs2_valid ? rf_rdata2 : rob_rs2_data;
+    
+        // Immediate unit (decode stage_)
+        imm_gen imm_gen_inst (
+            .inst(inst_id[31:7]),
+            .j_type(jal_id),
+            .b_type(branch_id),
+            .s_type(mem_write_id),
+            .lui(lui_id),
+            .auipc(auipc_id),
+            .csr_inst(csr_inst_id),
+            .imm(imm_id)
+        );
+    
+       // changed to 64 bits wide!
+    
+       // Forwarding mux for rd1 (decode stage) - 5-way mux using always_comb
+       // Selects from: register file, EXE result, MEM result, WB result, ROB data
+       // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
+        always_comb begin
+            case (forward_rd1_id)
+                3'b000: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
+                3'b001: reg_rdata1_id = result_exe;           // Forward from EXE stage (just computed)
+                3'b010: reg_rdata1_id = result_mem;  // Forward from MEM stage
+                3'b011: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
+                3'b100: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
+                default: reg_rdata1_id = reg_rdata1;
+            endcase
+        end
+    
+        // Forwarding mux for rd2 (decode stage) - 5-way mux using always_comb
+        // Selects from: register file, EXE result, MEM result, WB result, ROB data
+        // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
+        always_comb begin
+            case (forward_rd2_id)
+                3'b000: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
+                3'b001: reg_rdata2_id = result_exe;           // Forward from EXE stage (just computed)
+                3'b010: reg_rdata2_id = result_mem;  // Forward from MEM stage
+                3'b011: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
+                3'b100: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
+                default: reg_rdata2_id = reg_rdata2;
+            endcase
+        end
+    
+        logic rob_read_stall;
+        assign rob_read_stall = (forward_rd1_id == 3'b100 && !rob_rs1_ready) | 
+                                (forward_rd2_id == 3'b100 && !rob_rs2_ready);
+    
+        assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall;
+        assign rob_id_id   = next_rob_id;
+        // ============================================
+        //             ID-EXE Pipeline Register
+        // ============================================
+        
+        id_exe_reg_t id_exe_bus_i, id_exe_bus_o;
+    
+        assign id_exe_bus_i = {
+            // data signals 
+            current_pc_id, // 64
+            pc_plus_4_id,  // 64
+            rs1_id,        // 64
+            rs2_id,
+            rd_id, 
+            fun3_id,
+            fun7_id, 
+            func5_id,
+            sha_sel_id,
+            amo_op_id, // Added
+            opcode_id,
+            reg_rdata1_id,
+            reg_rdata2_id,
+            imm_id,
+            csr_addr_id,
+            rob_id_id,
+            // control signals
+            reg_write_id_,
+            mem_write_id,
+            mem_to_reg_id, 
+            branch_id,
+            alu_src_id,
+            jump_id,
+            lui_id,
+            auipc_id,
+            jal_id,
+            alu_op_id,
+            csr_inst_id,
+            csr_en_id,
+            trap_ret_id,
+            is_atomic_id,
+            is_mul_id, 
+            is_div_id,
+            ecall_inst_id,
+            illegal_inst_id,
+            inst_valid_id,
+            ebreak_inst_id,
+            is_montgomery_id,
+            is_word_id,
+            inst_id
+        };
 
     n_bit_reg_wclr #(
         .n($bits(id_exe_reg_t))

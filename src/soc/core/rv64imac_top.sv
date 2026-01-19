@@ -120,6 +120,7 @@ module rv64imac_top #(
     wire        reg_write_exe;
     wire        rst_rs1_valid;
     wire        rst_rs2_valid;
+    wire        mem_to_reg_wb;
 
 
     // controller(forwarding unit) to the data path 
