@@ -6,7 +6,7 @@
  * for single-core RISC-V pipelines with memory-mapped interfaces such as Wishbone.
  */
 
- module atomic_access_controller (
+ module amo_unit (
     input         clk,
     input         rst,
 
@@ -76,7 +76,7 @@
     logic signed [31:0] read_val_w;
     logic signed [31:0] rs2_val_w;
     logic [31:0] result32;
-    logic [2:0]  mem_op_mem_i,
+    logic [2:0]  mem_op_mem_i;
 
     assign mem_op_mem_i = amo_funct3_mem_i;
     assign read_val_w   = read_val[31:0];
@@ -120,7 +120,7 @@
         valid_rd   = 'd0;
         computed_val = 'd0;
 
-        if(core_halted) begin 
+        if(core_halted_i) begin 
             next_state = IDLE;
         end else begin 
             case (state)

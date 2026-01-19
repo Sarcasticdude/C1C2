@@ -1176,7 +1176,8 @@ module data_path #(
         .mem_ack_mem_i      (mem_ack_mem),
         .mem_err_mem_i      (mem_err_mem),
 
-        .lsu_rob_atomic_ld_o(lsu_rob_atomic_ld_mem), // this signal tells rob to capture data but don't commit yet (commit is done after store)
+        // TODO: Check if needed
+        // .lsu_rob_atomic_ld_o(lsu_rob_atomic_ld_mem), // this signal tells rob to capture data but don't commit yet (commit is done after store)
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_rob_id_o       (lsu_rob_id_mem),
         .lsu_rob_data_o     (lsu_rob_data_mem),
@@ -1461,7 +1462,7 @@ module data_path #(
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
 
-        .lsu_is_atomic_id(lsu_rob_atomic_ld_mem),
+        // .lsu_is_atomic_id(lsu_rob_atomic_ld_mem), // TODO: check if needed
         .lsu_complete   (lsu_rob_complete_mem),
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_rd_data    (lsu_rob_data_mem ),

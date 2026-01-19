@@ -134,7 +134,6 @@ module lsu #(
         .ld_wdata_o(ld_wdata_o),
         .ld_funct3_o(ld_funct3_o),
         .ld_funct5_o(ld_funct5_o),
-        .is_atomic_mem_o(is_atomic_mem_o),
         .ld_rd_i(rd_mem_i),
         .ld_rs1_i(rs1_id_i),
         .ld_rs2_i(rs2_id_i),
@@ -288,7 +287,7 @@ module lsu #(
 
         .amo_busy(amo_busy),
         .result_rd(amo_data_o),
-        .valid_rd(amo_valid_o),
+        .valid_rd(amo_valid_o)
 
         // .load_addr_malign_o(load_addr_malign_mem),
         // .load_access_fault_o(load_access_fault_mem),

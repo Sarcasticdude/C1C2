@@ -53,7 +53,10 @@ module load_unit #(
     // Status flags
     // -----------------------------
     output logic                 empty_o,      // queue is empty
-    output logic                 full_o        // queue is full (busy)
+    output logic                 full_o,        // queue is full (busy)
+    output logic                 atomic_in_queue,
+
+    output logic                 is_atomic_o
 );
 
     // -----------------------------
@@ -80,7 +83,6 @@ module load_unit #(
     logic [$clog2(DEPTH)-1:0] head_ptr;
     logic [$clog2(DEPTH)-1:0] tail_ptr;
     logic [$clog2(DEPTH):0]   count;  // can count up to DEPTH
-    logic atomic_in_queue;
 
     logic [4:0]          ld_rd_o;
 

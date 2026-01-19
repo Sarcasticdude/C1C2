@@ -19,7 +19,7 @@ module lsu_controller (
     input logic mem_ack_i,
     input logic mem_err_i,
 
-    // input logic amo_busy, // for amo stall // TODO: Check if is really needed
+    input logic amo_busy, // for amo stall // TODO: Check if is really needed
     
     // control signals to load/store units & pipeline controller 
     output logic ld_unqueue_o,
