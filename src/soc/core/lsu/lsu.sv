@@ -200,6 +200,7 @@ module lsu #(
         .flush_rob_id_i(rob_flush_rob_id_i),
         
         .st_valid_i(mem_write_i | (is_amo_head & amo_write_en)),
+        .st_is_atomic_i(is_amo_head & amo_write_en),
         .st_ready_o(st_ready),
 
         .st_rob_id_i(mem_rob_id_mem_i),
