@@ -12,12 +12,9 @@ module amo_unit #(
     input  logic [DATA_WIDTH-1:0]  rs2_data_i,     // Operand from RS2
     input  logic [DATA_WIDTH-1:0]  addr_i,         // Address (needed for LR/SC)
     
-    input  logic                   mem_ack_i,      // Acknowledge from memory for the WRITE phase
-
     output logic [DATA_WIDTH-1:0]  wdata_o,        // Data to write back
-    output logic                   write_req_o,    // Request write operation
     output logic [DATA_WIDTH-1:0]  result_o,       // Original value (to be returned to ROB)
-    output logic                   done_o          // AMO operation complete
+    output logic                   done_o          // AMO calculation complete
 );
 
     // AMO Operation Encoding
@@ -35,8 +32,7 @@ module amo_unit #(
 
     typedef enum logic [1:0] {
         IDLE,
-        EXECUTE, // Calculate result
-        WRITE    // Wait for write completion
+        EXECUTE // Calculate result
     } state_t;
 
     state_t state, next_state;
@@ -138,7 +134,6 @@ module amo_unit #(
     // FSM Logic
     always_comb begin
         next_state = state;
-        write_req_o = 1'b0;
         done_o = 1'b0;
 
         case (state)
@@ -147,7 +142,6 @@ module amo_unit #(
                     if (amo_op_i == AMO_LR) begin
                         // LR is Load-only, done after read (which happened to trigger enable_i)
                         done_o = 1'b1;
-                        // next_state = IDLE; 
                     end else begin
                         next_state = EXECUTE;
                     end
@@ -163,21 +157,16 @@ module amo_unit #(
                     // But here enable_i was high in IDLE, so we are in EXECUTE now.
                     // The reservation check logic:
                     if (reservation_valid && (reservation_addr == stored_addr)) begin
-                        // Valid SC: proceed to write
-                        next_state = WRITE;
+                        // Valid SC: proceed to write (which is signaled by done_o for the controller to handle)
+                        done_o = 1'b1;
+                        next_state = IDLE;
                     end else begin
                         // Invalid SC: fail, do not write
                         done_o = 1'b1; // Done (returned failure code via result_o)
                         next_state = IDLE;
                     end
                 end else begin
-                    next_state = WRITE;
-                end
-            end
-
-            WRITE: begin
-                write_req_o = 1'b1;
-                if (mem_ack_i) begin
+                    // Regular AMO
                     done_o = 1'b1;
                     next_state = IDLE;
                 end

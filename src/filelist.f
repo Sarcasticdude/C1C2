@@ -37,7 +37,6 @@ soc/core/decompressor.sv
 soc/core/iadu.sv
 soc/core/lsu/amo_unit.sv
 soc/core/lsu/load_bsel_decoder.sv
-soc/core/lsu/amo_unit.sv
 soc/core/lsu/load_unit.sv
 soc/core/lsu/store_unit.sv
 soc/core/lsu/lsu_controller.sv

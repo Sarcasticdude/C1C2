@@ -99,7 +99,7 @@ module lsu #(
     logic [DATA_WIDTH-1:0] amo_rs2_data_head;
     logic any_amo_active;
     logic amo_done;
-    logic amo_write_req;
+    logic amo_write_en;
     logic [DATA_WIDTH-1:0] amo_wdata;
     logic [DATA_WIDTH-1:0] amo_result_data;
     logic amo_enable;
@@ -124,7 +124,8 @@ module lsu #(
 
     // AMO Logic
     assign amo_enable = ld_unqueue_ctrl & is_amo_head;
-    assign ld_unqueue_real = (ld_unqueue_ctrl & !is_amo_head) | amo_done;
+    // Unqueue only if it's a normal load OR if it's an AMO completing its Write phase
+    assign ld_unqueue_real = ld_unqueue_ctrl & (!is_amo_head | (is_amo_head & sel_amo_o));
 
     amo_unit #(
         .DATA_WIDTH(DATA_WIDTH)
@@ -137,9 +138,7 @@ module lsu #(
         .rdata_i(mem_rdata_mem_i),
         .rs2_data_i(amo_rs2_data_head),
         .addr_i(ld_addr_o),
-        .mem_ack_i(mem_ack_mem_i), // Wait for ACK on write
         .wdata_o(amo_wdata),
-        .write_req_o(amo_write_req),
         .result_o(amo_result_data),
         .done_o(amo_done)
     );
@@ -200,7 +199,7 @@ module lsu #(
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
         
-        .st_valid_i(mem_write_i),
+        .st_valid_i(mem_write_i | (is_amo_head & amo_write_en)),
         .st_ready_o(st_ready),
 
         .st_rob_id_i(mem_rob_id_mem_i),
@@ -244,7 +243,9 @@ module lsu #(
         .mem_write_i(mem_write_i),
         .mem_ack_i(mem_ack_mem_i),
         .mem_err_i(mem_err_mem_i),
-        .amo_write_req_i(amo_write_req),
+        .amo_calc_done_i(amo_done),
+        .amo_write_req_i(amo_done), // Use amo_done to trigger write request in controller
+        .amo_write_en_o(amo_write_en),
         .ld_unqueue_o(ld_unqueue_ctrl), // Controller output, masked for real logic
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),
@@ -265,7 +266,7 @@ module lsu #(
             mem_write_mem_o  = 1'b1;
         end else if (sel_ld_o) begin
             mem_addr_mem_o   = ld_addr_o;
-            mem_wdata_mem_o  = '0; // loads do not write data to mem
+            mem_wdata_mem_o  = '0; // loads do not write data
             mem_fun3_mem_o   = ld_funct3_o;
             mem_read_mem_o   = 1'b1;
             mem_write_mem_o  = 1'b0;
@@ -289,7 +290,7 @@ module lsu #(
     assign st_fwd_hit = (&st_fwd_bsel_o) & ld_has_entry;
     
     // ROB Complete: Load done (ACK & Read) OR Store Forward Hit OR AMO Done
-    assign lsu_rob_complete_o      =  (mem_ack_mem_i & mem_read_mem_o & !is_amo_head) | st_fwd_hit | amo_done;
+    assign lsu_rob_complete_o      =  (mem_ack_mem_i & mem_read_mem_o & !is_amo_head) | st_fwd_hit | (sel_amo_o & mem_ack_mem_i);
     
     assign lsu_rob_id_o            = (sel_ld_o | st_fwd_hit | is_amo_head) ? ld_rob_id_o : st_rob_id_o;
     
@@ -319,6 +320,3 @@ module lsu #(
         .rdata(lsu_rob_data),
         .aligned_data(lsu_rob_data_o)
     );
-
-
-endmodule
