@@ -1454,6 +1454,7 @@ module data_path #(
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
         .is_store_id    (mem_write_id   ),
+        .is_atomic_id   (is_atomic_id   ),
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer 
         .inst_id        (inst_id        ),

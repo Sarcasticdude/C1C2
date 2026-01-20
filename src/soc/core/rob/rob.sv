@@ -11,6 +11,7 @@ module rob #(
     input logic [63:0] pc_id,
     input logic        reg_write_id, 
     input logic        is_store_id,
+    input logic        is_atomic_id,
 `ifdef tracer 
     input logic [31:0] inst_id,
     input logic [63:0] reg_rdata1_wb,
@@ -43,9 +44,9 @@ module rob #(
     input logic [63:0]               rd_data_wb,
 
     // signals from the lsu for load/store completion
-    input logic                      lsu_is_atomic_ld, // TODO: not needed (to capture data)
-    input logic                      lsu_is_atomic_st, // to commit store and reg
-    input logic                      lsu_amo_complete, // TODO: not needed
+    // input logic                      lsu_is_atomic_ld, // TODO: not needed (to capture data)
+    // input logic                      lsu_is_atomic_st, // to commit store and reg
+    // input logic                      lsu_amo_complete, // TODO: not needed
     input logic                      lsu_complete,
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
@@ -69,6 +70,7 @@ module rob #(
 
     // signals to the lsu for store commit
     output logic                      commit_store,
+    output logic                      commit_is_atomic,
 
     // signal to the fetch stage for branch/exception handling
     output logic                      commit_pc_select,
@@ -110,6 +112,7 @@ module rob #(
     logic          trap_ret;
     logic [5:0]    exception_code;    // 6-bit exception code
     logic          is_store;          // is this a store instruction?`
+    logic          is_atomic;          // is this an amo instruction?`
     logic          reg_write;         // does this instruction write to a register?
   `ifdef tracer 
     logic [31:0]   inst;              // instruction (for tracing/debugging)
@@ -159,6 +162,7 @@ module rob #(
         rob_entries[tail].pc_select <= 1'b0;
         rob_entries[tail].exception <= 1'b0;
         rob_entries[tail].is_store  <= is_store_id;
+        rob_entries[tail].is_atomic <= is_atomic_id;
       `ifdef tracer
         rob_entries[tail].inst <= inst_id;
       `endif
@@ -182,15 +186,18 @@ module rob #(
         rob_entries[rob_id_wb].rd_data         <= rd_data_wb;
       end
 
+      // Atomic intructions will be left to store only after execution, so their status is changed from atomic to store
       // Completion logic from lsu TODO: exception info should also come from the lsu
       if(lsu_complete) begin
-        rob_entries[lsu_rob_id].complete      <= ~rob_entries[lsu_rob_id].is_store; // don't complete incase of atomic (amo op or store pending)
+        rob_entries[lsu_rob_id].complete      <= ~rob_entries[lsu_rob_id].is_atomic; // don't complete incase of atomic (amo op or store pending)
+        rob_entries[lsu_rob_id].is_atomic     <= 1'b0;
+        rob_entries[lsu_rob_id].is_store      <= rob_entries[lsu_rob_id].is_atomic;
         rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data; // only save old mem data (incase of atomic)
       end
 
-      if(lsu_is_atomic_st) begin
-        rob_entries[lsu_rob_id].complete      <= 1'b1; // complete after amo_op to mem write
-      end
+      // if(lsu_is_atomic_st) begin
+      //   rob_entries[lsu_rob_id].complete      <= 1'b1; // complete after amo_op to mem write
+      // end
 
       // Completion logic from multiply unit
       if(mul_complete) begin
@@ -249,7 +256,7 @@ module rob #(
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic // (rob_entries[head].is_store & ~rob_entries[head].reg_write) in case of atomic??
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store & ~rob_entries[head].reg_write))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store & ~rob_entries[head].is_atomic))) begin
 
         // Commit to register file
         commit_reg            = rob_entries[head].reg_write;
@@ -272,6 +279,7 @@ module rob #(
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_store          = rob_entries[head].is_store;
+        commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin
         commit_reg            = 'b0;
@@ -293,6 +301,7 @@ module rob #(
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
         commit_store          = 1'b0;
+        commit_is_atomic      = 1'b0;
       end
 
   end
@@ -314,6 +323,7 @@ module rob #(
           wire trap_ret_;
           wire [5:0] exception_code_;
           wire is_store_;
+          wire is_atomic_;
           wire reg_write_;
           wire [31:0] inst_;  
           wire [63:0] reg_rdata1_;
@@ -331,6 +341,7 @@ module rob #(
           assign trap_ret_      = rob_entries[i].trap_ret;
           assign exception_code_= rob_entries[i].exception_code;
           assign is_store_      = rob_entries[i].is_store;
+          assign is_atomic_     = rob_entries[i].is_atomic;
           assign reg_write_     = rob_entries[i].reg_write;
           assign inst_          = rob_entries[i].inst;
           assign reg_rdata1_    = rob_entries[i].reg_rdata1;

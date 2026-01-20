@@ -150,26 +150,8 @@ module amo_unit #(
 
             EXECUTE: begin
                 // One cycle to latch data and calculate
-                // Check SC condition here
-                if (amo_op_i == AMO_SC) begin
-                    // Check if reservation is valid and matches
-                    // Note: We used stored_addr and stored_rdata which were latched at IDLE->EXECUTE transition (if synchronous)
-                    // But here enable_i was high in IDLE, so we are in EXECUTE now.
-                    // The reservation check logic:
-                    if (reservation_valid && (reservation_addr == stored_addr)) begin
-                        // Valid SC: proceed to write (which is signaled by done_o for the controller to handle)
-                        done_o = 1'b1;
-                        next_state = IDLE;
-                    end else begin
-                        // Invalid SC: fail, do not write
-                        done_o = 1'b1; // Done (returned failure code via result_o)
-                        next_state = IDLE;
-                    end
-                end else begin
-                    // Regular AMO
-                    done_o = 1'b1;
-                    next_state = IDLE;
-                end
+                done_o = 1'b1;
+                next_state = IDLE;
             end
         endcase
     end
