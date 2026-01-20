@@ -320,3 +320,4 @@ module lsu #(
         .rdata(lsu_rob_data),
         .aligned_data(lsu_rob_data_o)
     );
+endmodule
