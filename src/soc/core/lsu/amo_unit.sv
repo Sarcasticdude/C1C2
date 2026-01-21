@@ -11,7 +11,10 @@ module amo_unit #(
     input  logic [DATA_WIDTH-1:0]  rdata_i,        // Data read from memory
     input  logic [DATA_WIDTH-1:0]  rs2_data_i,     // Operand from RS2
     input  logic [DATA_WIDTH-1:0]  addr_i,         // Address (needed for LR/SC)
-    
+
+    output logic                   is_word_o,
+    output logic [DATA_WIDTH-1:0]  addr_o,         // Address (needed for LR/SC)
+    output logic                   mem_write_req_o,
     output logic [DATA_WIDTH-1:0]  wdata_o,        // Data to write back
     output logic [DATA_WIDTH-1:0]  result_o,       // Original value (to be returned to ROB)
     output logic                   done_o          // AMO calculation complete
@@ -38,39 +41,43 @@ module amo_unit #(
     state_t state, next_state;
 
     logic [DATA_WIDTH-1:0] computed_val;
+    logic [DATA_WIDTH-1:0] computed_val_ff;
     logic [31:0]           result32;
     logic [31:0]           read_val_w, rs2_val_w;
     
-    logic [DATA_WIDTH-1:0] stored_rdata; // Latch read data
     logic [DATA_WIDTH-1:0] stored_addr;  // Latch address
 
     // Reservation for LR/SC
     logic                  reservation_valid;
     logic [DATA_WIDTH-1:0] reservation_addr;
 
-    assign read_val_w = stored_rdata[31:0];
+    logic [2:0]             amo_funct3_ff;
+
+    assign read_val_w = rdata_i[31:0];
     assign rs2_val_w  = rs2_data_i[31:0];
+
+    assign addr_o = stored_addr;
 
     // For AMOs, the result returned to ROB is the *original* memory value.
     // For SC, it is 0 on success, 1 on failure.
     assign result_o = (amo_op_i == AMO_SC) ? (reservation_valid && (reservation_addr == stored_addr) ? 64'd0 : 64'd1) 
-                                           : stored_rdata;
+                                           : rdata_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= IDLE;
-            stored_rdata <= '0;
             stored_addr <= '0;
-            wdata_o <= '0;
+            amo_funct3_ff <= '0;
             reservation_valid <= 1'b0;
             reservation_addr <= '0;
         end else begin
             state <= next_state;
-            
+            amo_funct3_ff <= amo_funct3_i;
+
             if (state == IDLE && enable_i) begin
-                stored_rdata <= rdata_i;
                 stored_addr  <= addr_i;
-                
+                computed_val_ff <= computed_val;
+
                 // Update reservation on LR
                 if (amo_op_i == AMO_LR) begin
                     reservation_valid <= 1'b1;
@@ -83,15 +90,13 @@ module amo_unit #(
                 end
             end
             
-            if (state == EXECUTE) begin
-                wdata_o <= computed_val;
-            end
+            
         end
     end
 
     // ALU Logic
     always_comb begin
-        computed_val = stored_rdata; // Default
+        computed_val = rdata_i; // Default
         result32 = read_val_w;
 
         // For SC, we write the data from rs2 (rs2_data_i) if successful. 
@@ -117,32 +122,46 @@ module amo_unit #(
             computed_val = {{32{result32[31]}}, result32}; // Sign-extend
         end else if (amo_funct3_i == 3'b011) begin // 64-bit
             case (amo_op_i)
-                AMO_ADD:  computed_val = stored_rdata + rs2_data_i;
-                AMO_XOR:  computed_val = stored_rdata ^ rs2_data_i;
-                AMO_OR:   computed_val = stored_rdata | rs2_data_i;
-                AMO_AND:  computed_val = stored_rdata & rs2_data_i;
-                AMO_MIN:  computed_val = ($signed(stored_rdata) < $signed(rs2_data_i)) ? stored_rdata : rs2_data_i;
-                AMO_MAX:  computed_val = ($signed(stored_rdata) > $signed(rs2_data_i)) ? stored_rdata : rs2_data_i;
-                AMO_MINU: computed_val = (stored_rdata < rs2_data_i) ? stored_rdata : rs2_data_i;
-                AMO_MAXU: computed_val = (stored_rdata > rs2_data_i) ? stored_rdata : rs2_data_i;
+                AMO_ADD:  computed_val = rdata_i + rs2_data_i;
+                AMO_XOR:  computed_val = rdata_i ^ rs2_data_i;
+                AMO_OR:   computed_val = rdata_i | rs2_data_i;
+                AMO_AND:  computed_val = rdata_i & rs2_data_i;
+                AMO_MIN:  computed_val = ($signed(rdata_i) < $signed(rs2_data_i)) ? rdata_i : rs2_data_i;
+                AMO_MAX:  computed_val = ($signed(rdata_i) > $signed(rs2_data_i)) ? rdata_i : rs2_data_i;
+                AMO_MINU: computed_val = (rdata_i < rs2_data_i) ? rdata_i : rs2_data_i;
+                AMO_MAXU: computed_val = (rdata_i > rs2_data_i) ? rdata_i : rs2_data_i;
                 AMO_SWAP: computed_val = rs2_data_i;
-                default:  computed_val = stored_rdata;
+                default:  computed_val = rdata_i;
             endcase
         end
     end
 
     // FSM Logic
     always_comb begin
+        wdata_o = '0;
+        is_word_o = 1'b0;
         next_state = state;
         done_o = 1'b0;
-
+        mem_write_req_o = 1'b0;
         case (state)
             IDLE: begin
                 if (enable_i) begin
+                is_word_o = ~amo_funct3_i[0];
                     if (amo_op_i == AMO_LR) begin
                         // LR is Load-only, done after read (which happened to trigger enable_i)
+                        mem_write_req_o = 1'b0;
                         done_o = 1'b1;
-                    end else begin
+                    end else if (amo_op_i == AMO_SC) begin
+                        if (reservation_valid && (reservation_addr == stored_addr)) begin
+                            wdata_o = computed_val;
+                            mem_write_req_o = 1'b1;
+                            done_o = 1'b1;
+                        end else begin // don't write in mem incase of failed SC
+                            mem_write_req_o = 1'b0;
+                            done_o = 1'b1;
+                        end
+                    end
+                        else begin
                         next_state = EXECUTE;
                     end
                 end
@@ -150,6 +169,9 @@ module amo_unit #(
 
             EXECUTE: begin
                 // One cycle to latch data and calculate
+                wdata_o = computed_val_ff;
+                is_word_o = ~amo_funct3_ff[0];
+                mem_write_req_o = 1'b1;
                 done_o = 1'b1;
                 next_state = IDLE;
             end

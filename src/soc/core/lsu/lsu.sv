@@ -68,6 +68,8 @@ module lsu #(
     logic ld_unqueue_ctrl, ld_unqueue_real;
     logic [ROB_BITS-1:0]  ld_rob_id_o;
     logic [ADDR_WIDTH-1:0] ld_addr_o;
+    logic                  amo_str_is_word;
+    logic [ADDR_WIDTH-1:0] amo_str_addr;
     logic [2:0]            ld_funct3_o;
 
     logic st_has_entry;
@@ -99,7 +101,8 @@ module lsu #(
     logic [DATA_WIDTH-1:0] amo_rs2_data_head;
     logic any_amo_active;
     logic amo_done;
-    logic amo_write_en;
+    // logic amo_write_en;
+    logic amo_str_write_req;
     logic [DATA_WIDTH-1:0] amo_wdata;
     logic [DATA_WIDTH-1:0] amo_result_data;
     logic amo_enable;
@@ -114,10 +117,10 @@ module lsu #(
 
 
     store_aligner store_alignment_unit(
-        .wdata(mem_wdata_mem_i),
-        .store_type(store_t'(mem_fun3_mem_i)),
-        .addr(mem_addr_mem_i[2:0]),
-        .mem_write(mem_write_i),
+        .wdata(amo_str_write_req ? amo_wdata : mem_wdata_mem_i),
+        .store_type(amo_str_write_req ? {1'b1, ~amo_str_is_word} : store_t'(mem_fun3_mem_i)),
+        .addr(amo_str_write_req ? amo_str_addr[2:0] : mem_addr_mem_i[2:0]),
+        .mem_write(amo_str_write_req | mem_write_i),
         .wsel(st_bsel),
         .aligned_data(mem_wdata_aligned)
     );
@@ -138,6 +141,9 @@ module lsu #(
         .rdata_i(mem_rdata_mem_i),
         .rs2_data_i(amo_rs2_data_head),
         .addr_i(ld_addr_o),
+        .is_word_o(amo_str_is_word),
+        .addr_o(amo_str_addr),
+        .mem_write_req_o(amo_str_write_req),
         .wdata_o(amo_wdata),
         .result_o(amo_result_data),
         .done_o(amo_done)
@@ -199,15 +205,15 @@ module lsu #(
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
         
-        .st_valid_i(mem_write_i | (is_amo_head & amo_write_en)),
-        .st_is_atomic_i(is_amo_head & amo_write_en),
+        .st_valid_i(mem_write_i | amo_str_write_req),
+        .st_is_atomic_i(amo_str_write_req),
         .st_ready_o(st_ready),
 
         .st_rob_id_i(mem_rob_id_mem_i),
-        .st_addr_i(mem_addr_mem_i),
+        .st_addr_i(amo_str_write_req ? amo_str_addr : mem_addr_mem_i),
         .st_data_i(mem_wdata_aligned),
         .st_bsel_i(st_bsel),
-        .st_funct3_i(mem_fun3_mem_i), // Connected funct3 input
+        .st_funct3_i(amo_str_write_req ? {2'b01, ~amo_str_is_word} : mem_fun3_mem_i), // Connected funct3 input
 
         .commit_valid_i(rob_commit_valid_i),
         .commit_rob_id_i(rob_commit_rob_id_i),
@@ -245,8 +251,8 @@ module lsu #(
         .mem_ack_i(mem_ack_mem_i),
         .mem_err_i(mem_err_mem_i),
         .amo_calc_done_i(amo_done),
-        .amo_write_req_i(amo_done), // Use amo_done to trigger write request in controller
-        .amo_write_en_o(amo_write_en),
+        .amo_write_req_i(amo_str_write_req), // Use amo_done to trigger write request in controller
+        // .amo_write_en_o(amo_write_en),
         .ld_unqueue_o(ld_unqueue_ctrl), // Controller output, masked for real logic
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),

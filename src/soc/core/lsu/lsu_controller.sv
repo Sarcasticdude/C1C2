@@ -22,7 +22,7 @@ module lsu_controller (
     // AMO interface
     input logic amo_calc_done_i, // AMO calculation done (from amo_unit)
     input logic amo_write_req_i, // Controller sees this as a request to start write phase
-    output logic amo_write_en_o, // Tell top-level to enable write phase signals
+    // output logic amo_write_en_o, // Tell top-level to enable write phase signals
     
     // control signals to load/store units & pipeline controller 
     output logic ld_unqueue_o,
@@ -88,7 +88,7 @@ module lsu_controller (
         sel_st_trans_o  = store_in_progress;
     end
     
-    assign amo_write_en_o = amo_write_in_progress; // Enable write signals in top level
+    // assign amo_write_en_o = amo_write_in_progress; // Enable write signals in top level
 
     // Logic to unqueue load/store operations
     always_comb begin
