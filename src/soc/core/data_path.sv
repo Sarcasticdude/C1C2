@@ -118,6 +118,7 @@ module data_path #(
     // timer interrupt from the clint
     input logic timer_irq,
     input logic external_irq,
+    input logic msip_out,
 
     output logic trap,
     output logic trap_ret_mem,
@@ -190,8 +191,12 @@ module data_path #(
         logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
         logic [63:0] trap_pc_tmp;
         logic [5:0]  trap_cause;
-        logic        trap_ret_id, trap_ret_exe;
-        logic        trap_ret;
+        logic        trap_ret_mem;
+        logic        trap_mret_id, trap_mret_exe, trap_mret_mem;
+        logic        trap_sret_id, trap_sret_exe, trap_sret_mem;
+        logic        trap_mret;
+        logic        trap_sret;
+        // logic        trap_ret_id, trap_ret_exe;
     
     
         logic        reg_write_id_, reg_write_exe;
@@ -205,6 +210,7 @@ module data_path #(
         logic        zero_exe;
         logic        csr_en_id, csr_en_exe, csr_en_mem;
         logic        csr_inst_id, csr_inst_exe, csr_inst_mem;  
+        logic        sret_inst_id; 
         logic        mret_inst_id; 
         logic        wfi_inst_id;  
         logic        pc_sel_wb; // used in the trap logic 
@@ -255,6 +261,7 @@ module data_path #(
         logic        load_addr_malign_mem;
         logic        load_access_fault_mem;
         logic        illegal_inst_exe, illegal_inst_mem;
+        logic        csr_illegal_access;
         logic        store_amo_addr_malign_mem;
         logic        store_amo_access_fault_mem;
         logic        ebreak_inst_id, ebreak_inst_exe;
@@ -277,7 +284,8 @@ module data_path #(
         logic [63:0] commit_data;
     
         logic commit_pc_select;
-        logic commit_trap_ret;
+        logic commit_trap_mret;
+        logic commit_trap_sret;
         logic [63:0] commit_next_pc;
         logic commit_exception;
         logic [5:0] commit_exception_code;
@@ -319,19 +327,24 @@ module data_path #(
         // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
         logic increment_pc_by_2;
         logic hold_pc;
+        logic exception_mem;
+
         assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
         assign pc_minus_2_if1 = current_pc_if1 - 2;
         assign trap_base_pc = { tvec[63:2], 2'b00 };
-        assign trap_pc_tmp  = (tvec[1:0] == 2'b01) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+         // Asynchronous interrupts set pc to BASE+4×cause (ref: c3.1 pg40)
+        assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~exception_mem) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
         assign trap_pc      = trap_pc_tmp[63:0];
     
         // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
         assign no_jump = ~(trap | (trap_ret_mem & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
     
+        assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
+
         always_comb begin 
             if      (dbg_ret)          next_pc_if1 = dpc;
             else if (trap)             next_pc_if1 = trap_pc;
-            else if (trap_ret_mem)     next_pc_if1 = trap_return_pc;
+            else if (trap_mret | trap_sret)     next_pc_if1 = trap_return_pc; // signal from from rob_commit
             else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
             else                       next_pc_if1 = pc_plus_4_if1;
         end
@@ -543,8 +556,10 @@ module data_path #(
         assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
         assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
         assign mret_inst_id   = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h302);
+        assign sret_inst_id   = sys_inst_id & (fun3_id == 0) & (fun12_id == 12'h102);
         assign wfi_inst_id    = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h105);
-        assign trap_ret_id    = mret_inst_id;
+        assign trap_mret_id    = mret_inst_id;
+        assign trap_sret_id    = sret_inst_id;
         assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
         assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
     
@@ -689,7 +704,8 @@ module data_path #(
             alu_op_id,
             csr_inst_id,
             csr_en_id,
-            trap_ret_id,
+            trap_mret_id,
+            trap_sret_id,
             is_atomic_id,
             is_mul_id, 
             is_div_id,
@@ -745,7 +761,8 @@ module data_path #(
     assign alu_op_exe        = id_exe_bus_o.alu_op;
     assign csr_inst_exe      = id_exe_bus_o.csr_inst;
     assign csr_en_exe        = id_exe_bus_o.csr_en;
-    assign trap_ret_exe      = id_exe_bus_o.trap_ret;
+    assign trap_mret_exe     = id_exe_bus_o.trap_mret;
+    assign trap_sret_exe     = id_exe_bus_o.trap_sret;
     assign is_atomic_exe     = id_exe_bus_o.is_atomic;
     assign is_mul_exe        = id_exe_bus_o.is_mul;
     assign is_div_exe        = id_exe_bus_o.is_div;
@@ -1016,7 +1033,8 @@ module data_path #(
     zero_exe,
     csr_inst_exe,
     csr_en_exe,
-    trap_ret_exe,
+    trap_mret_exe,
+    trap_sret_exe,
     is_atomic_exe,
     ecall_exe,
     illegal_inst_exe,
@@ -1063,10 +1081,11 @@ module data_path #(
     assign zero_mem            = exe_mem_bus_o.zero;
     assign csr_inst_mem        = exe_mem_bus_o.csr_inst;
     assign csr_en_mem          = exe_mem_bus_o.csr_en;
-    assign trap_ret_mem        = exe_mem_bus_o.trap_ret;
+    assign trap_mret_mem        = exe_mem_bus_o.trap_mret;
+    assign trap_sret_mem        = exe_mem_bus_o.trap_sret;
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
     assign ecall_mem           = exe_mem_bus_o.ecall;
-    assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst;
+    assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst | csr_illegal_access;
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
@@ -1225,10 +1244,11 @@ module data_path #(
     //               Exception Encoder
     // ============================================
     logic [5:0] e_code_mem;
-    logic exception_mem;
     logic pc_in_boot_rom;
     logic pc_in_imem;
-    
+    logic [63:0] mtval;
+    logic [63:0] stval;
+    logic [1:0] current_priv_mode;
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
 `ifdef tracer    // allow double space for tracer 64kb
@@ -1245,17 +1265,24 @@ module data_path #(
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
         .inst_addr_malign        (inst_addr_malign_mem),
-        .inst_access_fault       (inst_access_fault_mem),
+        .inst_access_fault       (inst_access_fault_mem), // | instr_af_mem),
         .load_addr_malign        (load_addr_malign_mem),
-        .load_access_fault       (load_access_fault_mem),
+        .load_access_fault       (load_access_fault_mem), // | LSULoadAccessFaultM),
         .store_amo_addr_malign   (store_amo_addr_malign_mem),
-        .store_amo_access_fault  (store_amo_access_fault_mem),
+        .store_amo_access_fault  (store_amo_access_fault_mem), // | LSUStoreAmoAccessFaultM),
         .illegal_inst            (illegal_inst_mem),
         .faulting_inst_addr      (current_pc_mem),
         .faulting_lsu_addr       (mem_addr_mem),
         .faulting_instr          (inst_mem),
         .exception_o             (exception_mem),
-        .exception_code_o        (e_code_mem[4:0])
+        .exception_code_o        (e_code_mem[4:0]),
+        .mtval_value_o           (mtval), // why mtval and stval? they are same ... change to tval?
+        .stval_value_o           (stval),
+        .current_priv_mode       (current_priv_mode)
+        // TO BE ADDED with MMU ------------------
+        ,.instr_page_fault        (1'b0), //instr_pf_mem),
+        .load_page_fault         (1'b0), //(LSULoadPageFaultM),
+        .store_amo_page_fault    (1'b0) //(LSUStoreAmoPageFaultM)
     );
 
 
@@ -1270,7 +1297,8 @@ module data_path #(
     // logic [63:0] cinst_pc;
     assign csr_cmd_mem = fun3_mem[1:0];
     assign csr_wdata_mem = fun3_mem[2] ? imm_mem : reg_rdata1_mem; 
-    assign trap_ret = commit_trap_ret;
+    assign trap_mret = commit_trap_mret;
+    assign trap_sret = commit_trap_sret;
 
     always_comb begin 
         if(inst_valid_mem)                          cinst_pc = current_pc_mem;
@@ -1284,6 +1312,31 @@ module data_path #(
     assign dbg_csr_write = dbg_ar_en & dbg_ar_wr & 
                            (dbg_ar_ad< 32'h1000);
 
+    // csr_file csr_file_inst (
+    //     .clk             (clk           ),
+    //     .reset_n         (reset_n       ),
+    //     .exe_mem_reg_en  (exe_mem_reg_en),
+    //     .exe_mem_reg_clr (exe_mem_reg_clr),
+    //     .dont_trap       (dont_trap     ),
+    //     .csr_en          (core_halted ? dbg_csr_write   : csr_en_mem    ),
+    //     .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
+    //     .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
+    //     .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
+    //     .csr_rdata       (csr_rdata_mem ),
+    //     .cinst_pc        (commit_exception_pc),
+    //     .exception_i     (commit_exception),
+    //     .e_code          (commit_exception_code),
+    //     .timer_irq       (timer_irq     ),
+    //     .external_irq    (external_irq  ), 
+    //     .trap            (trap          ),
+    //     .mtvec           (tvec          ),
+    //     .mepc            (trap_return_pc),
+    //     .misa            (misa_csr_reg),
+    //     .trap_cause      (trap_cause    ),
+    //     .trap_ret        (trap_ret & ~dont_trap)
+    // );
+
+    // trap_ret should now be trap_mret and trap_sret (or OR of trap_mret and trap_sret)
     csr_file csr_file_inst (
         .clk             (clk           ),
         .reset_n         (reset_n       ),
@@ -1295,17 +1348,34 @@ module data_path #(
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
         .csr_rdata       (csr_rdata_mem ),
-        .cinst_pc        (commit_exception_pc),
-        .exception_i     (commit_exception),
-        .e_code          (commit_exception_code),
-        .timer_irq       (timer_irq     ),
-        .external_irq    (external_irq  ), 
+        .cinst_pc        (commit_exception_pc      ),
+        .exception_i     (commit_exception         ),
+        .e_code          (commit_exception_code    ),
+        .irq_timer       (timer_irq),
+        .irq_mode_vec    (external_irq),
+        .priv_lvl        (current_priv_mode),
         .trap            (trap          ),
-        .mtvec           (tvec          ),
-        .mepc            (trap_return_pc),
-        .misa            (misa_csr_reg),
+        .tvec            (tvec          ),
+        .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),
-        .trap_ret        (trap_ret & ~dont_trap)
+        .trap_mret       (trap_mret & ~dont_trap),
+        .trap_sret       (trap_sret & ~dont_trap), 
+        .mtval_i         (mtval),
+        .stval_i         (stval),
+        .illegal_access  (csr_illegal_access),
+        .msip_out        (msip_out),
+        .csr_inst        (csr_inst_mem),
+        .misa            (misa_csr_reg)
+        // TO BE ADDED with MMU --------------------
+        // ,.SATP_REGW       (SATP_REGW), 
+        // .STATUS_MXR      (STATUS_MXR), 
+        // .STATUS_SUM      (STATUS_SUM),
+        // .STATUS_MPRV     (STATUS_MPRV),  
+        // .STATUS_MPP      (STATUS_MPP), 
+        // .ENVCFG_PBMTE    (ENVCFG_PBMTE),   
+        // .ENVCFG_ADUE     (ENVCFG_ADUE),
+        // .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW), 
+        // .PMPADDR_ARRAY_REGW(PMPADDR_ARRAY_REGW)
     );
 
     assign dbg_csr_result = csr_rdata_mem;
@@ -1466,9 +1536,10 @@ module data_path #(
         .rob_stall      (rob_stall      ),
         .rob_empty      (rob_empty      ),
         .pc_sel_mem     (pc_sel_mem     ),
-        .trap_ret_mem   (trap_ret_mem   ),
+        .trap_mret_mem  (trap_mret_mem  ),
+        .trap_sret_mem  (trap_sret_mem  ),
         .rob_id_mem     (rob_id_mem     ),
-        .next_pc_mem    (pc_jump_mem    ), // TODO: not needed 
+        .next_pc_mem    (pc_jump_mem    ), // TODO: not needed? 
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
         
@@ -1504,7 +1575,8 @@ module data_path #(
 
 `endif
         .commit_pc_select(commit_pc_select), // TODO: not needed 
-        .commit_trap_ret (commit_trap_ret ),
+        .commit_trap_mret(commit_trap_mret),
+        .commit_trap_sret(commit_trap_sret),
         .commit_next_pc (commit_next_pc ),   // TODO: needed for exceptions 
         .commit_exception(commit_exception),
         .commit_exception_code(commit_exception_code),
@@ -1537,7 +1609,7 @@ module data_path #(
         assign rvfi_mem_addr  = 63'd0;
         assign rvfi_mem_rdata = 63'd0;
         assign rvfi_mem_wdata = 63'd0;
-        assign rvfi_valid     = commit_reg & ~commit_trap_ret;
+        assign rvfi_valid     = commit_reg & ~commit_trap_mret & ~commit_trap_sret;
     `endif
 
 endmodule

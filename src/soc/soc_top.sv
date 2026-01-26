@@ -822,6 +822,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     //                 CLINT INSTANCE
     // ============================================
 
+    logic msip_out;
     clint_top clint_inst (
         .clk_i       (clk            ),
         .rst_i       (wb_rst),
@@ -834,6 +835,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .dat_o       (wb_s2m_clint_dat),
         .ack_o       (wb_s2m_clint_ack),
         .halt        (core_halted),
+        .msip_out    (msip_out),
         .timer_irq   (timer_irq)
     );
 

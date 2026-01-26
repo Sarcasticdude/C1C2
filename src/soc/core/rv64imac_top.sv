@@ -33,6 +33,7 @@ module rv64imac_top #(
     // timer interrupt from the clint
     input logic timer_irq,
     input logic external_irq,
+    input logic msip_out,
 
     // Debug Signals 
     output logic core_resumeack,

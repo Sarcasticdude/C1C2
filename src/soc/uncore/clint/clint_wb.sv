@@ -3,7 +3,8 @@ module clint_wb #(
   parameter MTIMECMP_LOW_ADDR  = 32'h20000c00,
   parameter MTIMECMP_HIGH_ADDR = 32'h20000c04,
   parameter MTIME_LOW_ADDR     = 32'h20000c08,
-  parameter MTIME_HIGH_ADDR    = 32'h20000c0c
+  parameter MTIME_HIGH_ADDR    = 32'h20000c0c,
+  parameter MSIP               = 32'h20000c10  // For Software Interrupts
 )(
   // Core (Wishbone) interface using core clock clk_i
   input  wire        clk_i,    // Core clock
@@ -19,7 +20,8 @@ module clint_wb #(
 
   input wire         halt,
   // Timer interrupt output: asserted when mtime >= mtimecmp
-  output wire        timer_irq
+  output wire        timer_irq,
+  output wire        msip_out
 );
 
   // 64-bit mtime registers (split into two 32-bit registers)
@@ -30,6 +32,7 @@ module clint_wb #(
   reg [31:0] mtimecmp_lo;
   reg [31:0] mtimecmp_hi;
   wire mtime_tick;
+  reg [31:0] msip;    // Software interruts reg
 
   // //-------------------------------------------------------------------------
   // // Synchronize clk_mtime into the core clock domain and detect a rising edge.
@@ -63,6 +66,7 @@ module clint_wb #(
       mtime_hi    <= 32'd0;
       mtimecmp_lo <= 32'd0;
       mtimecmp_hi <= 32'd0;
+      msip        <= 32'd0;
     end else begin
       // Process Wishbone write accesses.
       // When a write is enabled (cyc_i, stb_i, we_i) the corresponding register
@@ -93,6 +97,12 @@ module clint_wb #(
             if (sel_i[2]) mtime_hi[23:16] <= dat_i[23:16];
             if (sel_i[3]) mtime_hi[31:24] <= dat_i[31:24];
           end
+          MSIP: begin
+            if (sel_i[0]) msip[7:0]   <= dat_i[7:0];
+            if (sel_i[1]) msip[15:8]  <= dat_i[15:8];
+            if (sel_i[2]) msip[23:16] <= dat_i[23:16];
+            if (sel_i[3]) msip[31:24] <= dat_i[31:24];
+          end
         endcase
       end else begin 
 
@@ -120,6 +130,7 @@ module clint_wb #(
       MTIMECMP_HIGH_ADDR: dat_o = mtimecmp_hi;
       MTIME_LOW_ADDR:     dat_o = mtime_lo;
       MTIME_HIGH_ADDR:    dat_o = mtime_hi;
+      MSIP :              dat_o = msip;
       default:            dat_o = 32'd0;
     endcase
   end
@@ -135,6 +146,7 @@ module clint_wb #(
   // Combine the 32-bit registers into a 64-bit value for comparison.
   wire [63:0] mtime_val    = {mtime_hi, mtime_lo};
   wire [63:0] mtimecmp_val = {mtimecmp_hi, mtimecmp_lo};
+  assign msip_out = msip[0];
 
   // The timer interrupt is asserted when mtime is greater than or equal to mtimecmp.
   assign timer_irq = (mtime_val >= mtimecmp_val);
