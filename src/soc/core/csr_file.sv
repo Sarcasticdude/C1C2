@@ -33,6 +33,10 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         trap_mret,
     input  logic         trap_sret,
 
+    // MEM-stage signals for EPC mux (PC redirect happens at MEM stage)
+    input  logic         trap_mret_mem,
+    input  logic         trap_sret_mem,
+
     input  logic         dont_trap,
 
     output priv_lvl_t    priv_lvl, // Current privilege level of the processeor
@@ -818,7 +822,7 @@ assign trap_cause = exception_i         ? e_code :
 
 
     // REG READ LOGIC
-    assign epc = trap_mret ? mepc_reg : sepc_reg;
+    assign epc = trap_mret_mem ? mepc_reg : sepc_reg; // use MEM-stage signal for EPC selection (PC redirect at MEM stage)
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
 
     logic non_existent;

@@ -141,8 +141,10 @@ module rob #(
 
 
   logic commit;
-  assign commit = num_entries > 0 
-                  && rob_entries[head].valid 
+  logic flush_active;
+  assign flush_active = pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem;
+  assign commit = num_entries > 0
+                  && rob_entries[head].valid
                   && (rob_entries[head].complete | rob_entries[head].is_store & ~rob_entries[head].is_atomic)
                   && ~lsu_rob_stall;
   // ---------------- ROB Logic ----------------
@@ -155,8 +157,8 @@ module rob #(
         rob_entries[i] <= '0;
       end
     end else begin
-      // Insertion logic 
-      if (valid_id && !rob_full) begin
+      // Insertion logic (block allocation during flush — the instruction at ID is being flushed from the pipeline)
+      if (valid_id && !rob_full && !flush_active) begin
         rob_entries[tail].valid <= 1'b1;
         rob_entries[tail].complete <= 1'b0;
         rob_entries[tail].rd <= rd_id;
@@ -170,19 +172,27 @@ module rob #(
         rob_entries[tail].inst <= inst_id;
       `endif
         tail <= (tail + 1) % DEPTH;
-      end 
-      // Update from memory stage
-      if (pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem) begin
+      end
+      // Update from memory stage — flush all entries after the triggering instruction
+      if (flush_active) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
         rob_entries[rob_id_mem].trap_mret      <= trap_mret_mem;
         rob_entries[rob_id_mem].trap_sret      <= trap_sret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
-        // logic to flush the instructions from rob_id_mem onwards till tail
-        rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
+        // Flush ALL entries from rob_id_mem+1 to tail (circular range)
+        for (int i = 0; i < DEPTH; i++) begin
+          // Check if index i is in the circular range [flush_start, tail)
+          if (((rob_id_mem + 1) % DEPTH <= tail) ?
+              (i[PTR_WIDTH-1:0] >= (rob_id_mem + 1) % DEPTH && i[PTR_WIDTH-1:0] < tail) :
+              (i[PTR_WIDTH-1:0] >= (rob_id_mem + 1) % DEPTH || i[PTR_WIDTH-1:0] < tail))
+            rob_entries[i] <= '0;
+        end
+        // Reset tail to just after the triggering entry (last-write-wins over allocation)
+        tail <= (rob_id_mem + 1) % DEPTH;
       end
-        
+
 
       // Completion logic from writeback stage
       if (complete_wb) begin
@@ -219,24 +229,31 @@ module rob #(
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
       end else begin
-        if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
-          head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full  (it should directly move to the next valid instruction)
+        if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed instruction, should move onwards
+          head <= (head + 1) % DEPTH;
         end
       end
 
     end
 
-    // count logic 
-    if(commit) begin 
+    // count logic
+    if (flush_active) begin
+      // On flush: recalculate num_entries = entries from effective head to rob_id_mem (inclusive)
+      // If commit or head-skip also fires this cycle, head advances by 1
+      if (commit || (num_entries != 0 && ~rob_entries[head].valid))
+        num_entries <= ((rob_id_mem - head) + DEPTH) % DEPTH;       // (head+1) to rob_id_mem inclusive
+      else
+        num_entries <= ((rob_id_mem - head) + DEPTH) % DEPTH + 1;   // head to rob_id_mem inclusive
+    end else if(commit) begin
       if(~valid_id | rob_full) begin
         num_entries <= num_entries - 1; // one out
-      end      
+      end
     end else begin
-      if(num_entries !=0 && ~rob_entries[head].valid) begin 
+      if(num_entries !=0 && ~rob_entries[head].valid) begin
         if(~valid_id | rob_full) begin
           num_entries <= num_entries - 1; // one out
-        end 
-      end else begin 
+        end
+      end else begin
         if(valid_id && !rob_full) begin
           num_entries <= num_entries + 1; // one in
         end // else no change

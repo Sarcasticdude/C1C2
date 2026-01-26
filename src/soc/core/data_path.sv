@@ -336,15 +336,15 @@ module data_path #(
         assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~exception_mem) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
         assign trap_pc      = trap_pc_tmp[63:0];
     
-        // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select); 
-        assign no_jump = ~(trap | (trap_ret_mem & dont_trap) | pc_sel_mem); // don't wait for commit, it will be flushed later on if required to from rob
-    
+        // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select);
+        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem); // redirect PC at MEM stage for trap returns, branches, and traps
+
         assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
 
-        always_comb begin 
+        always_comb begin
             if      (dbg_ret)          next_pc_if1 = dpc;
             else if (trap)             next_pc_if1 = trap_pc;
-            else if (trap_mret | trap_sret)     next_pc_if1 = trap_return_pc; // signal from from rob_commit
+            else if (trap_ret_mem)     next_pc_if1 = trap_return_pc; // redirect at MEM stage, not commit
             else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
             else                       next_pc_if1 = pc_plus_4_if1;
         end
@@ -1359,7 +1359,9 @@ module data_path #(
         .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),
         .trap_mret       (trap_mret & ~dont_trap),
-        .trap_sret       (trap_sret & ~dont_trap), 
+        .trap_sret       (trap_sret & ~dont_trap),
+        .trap_mret_mem   (trap_mret_mem),
+        .trap_sret_mem   (trap_sret_mem),
         .mtval_i         (mtval),
         .stval_i         (stval),
         .illegal_access  (csr_illegal_access),
