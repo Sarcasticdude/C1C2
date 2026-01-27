@@ -142,11 +142,13 @@ module rob #(
 
   logic commit;
   logic flush_active;
-  assign flush_active = pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem;
+  logic commit_exception_flush; // flush ROB on exception commit
+  assign flush_active = pc_sel_mem | trap_mret_mem | trap_sret_mem; // exceptions handled at commit, not MEM stage
   assign commit = num_entries > 0
                   && rob_entries[head].valid
                   && (rob_entries[head].complete | rob_entries[head].is_store & ~rob_entries[head].is_atomic)
                   && ~lsu_rob_stall;
+  assign commit_exception_flush = commit && rob_entries[head].exception;
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
@@ -157,8 +159,8 @@ module rob #(
         rob_entries[i] <= '0;
       end
     end else begin
-      // Insertion logic (block allocation during flush — the instruction at ID is being flushed from the pipeline)
-      if (valid_id && !rob_full && !flush_active) begin
+      // Insertion logic (block allocation during flush or exception commit)
+      if (valid_id && !rob_full && !flush_active && !commit_exception_flush) begin
         rob_entries[tail].valid <= 1'b1;
         rob_entries[tail].complete <= 1'b0;
         rob_entries[tail].rd <= rd_id;
@@ -173,23 +175,26 @@ module rob #(
       `endif
         tail <= (tail + 1) % DEPTH;
       end
-      // Update from memory stage — flush all entries after the triggering instruction
-      if (flush_active) begin
+
+      // Update ROB entry from memory stage (record flags for all cases)
+      if (pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
         rob_entries[rob_id_mem].trap_mret      <= trap_mret_mem;
         rob_entries[rob_id_mem].trap_sret      <= trap_sret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
+      end
+
+      // MEM-stage flush: only for branches and trap returns (pipeline is also flushed by pipeline_controller)
+      if (flush_active) begin
         // Flush ALL entries from rob_id_mem+1 to tail (circular range)
         for (int i = 0; i < DEPTH; i++) begin
-          // Check if index i is in the circular range [flush_start, tail)
           if (((rob_id_mem + 1) % DEPTH <= tail) ?
               (i[PTR_WIDTH-1:0] >= (rob_id_mem + 1) % DEPTH && i[PTR_WIDTH-1:0] < tail) :
               (i[PTR_WIDTH-1:0] >= (rob_id_mem + 1) % DEPTH || i[PTR_WIDTH-1:0] < tail))
             rob_entries[i] <= '0;
         end
-        // Reset tail to just after the triggering entry (last-write-wins over allocation)
         tail <= (rob_id_mem + 1) % DEPTH;
       end
 
@@ -228,6 +233,17 @@ module rob #(
       if (commit) begin
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
+
+        // Exception commit: flush all subsequent ROB entries (trap signal from CSR flushes the pipeline)
+        if (rob_entries[head].exception) begin
+          for (int i = 0; i < DEPTH; i++) begin
+            if (((head + 1) % DEPTH <= tail) ?
+                (i[PTR_WIDTH-1:0] >= (head + 1) % DEPTH && i[PTR_WIDTH-1:0] < tail) :
+                (i[PTR_WIDTH-1:0] >= (head + 1) % DEPTH || i[PTR_WIDTH-1:0] < tail))
+              rob_entries[i] <= '0;
+          end
+          tail <= (head + 1) % DEPTH;
+        end
       end else begin
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed instruction, should move onwards
           head <= (head + 1) % DEPTH;
@@ -237,8 +253,11 @@ module rob #(
     end
 
     // count logic
-    if (flush_active) begin
-      // On flush: recalculate num_entries = entries from effective head to rob_id_mem (inclusive)
+    if (commit_exception_flush) begin
+      // Exception commit: everything after head is flushed, head itself is committed
+      num_entries <= 0;
+    end else if (flush_active) begin
+      // MEM-stage flush: recalculate num_entries = entries from effective head to rob_id_mem (inclusive)
       // If commit or head-skip also fires this cycle, head advances by 1
       if (commit || (num_entries != 0 && ~rob_entries[head].valid))
         num_entries <= ((rob_id_mem - head) + DEPTH) % DEPTH;       // (head+1) to rob_id_mem inclusive
