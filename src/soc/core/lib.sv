@@ -319,6 +319,8 @@ package riscv_types;
         logic [63:0] pc_plus_4;
         logic [31:0] inst;
         logic        inst_valid;
+        logic        final_instr_pf;
+        logic        final_instr_af;
     } if2_id_reg_t;
 
     // ID/EX Register Structure
@@ -365,6 +367,8 @@ package riscv_types;
             logic        is_montgomery;
             logic        is_word;
             logic [31:0] inst;
+            logic final_instr_pf;
+            logic final_instr_af;
         } id_exe_reg_t;
     // EX/MEM Register Structure
     typedef struct packed {
@@ -402,6 +406,9 @@ package riscv_types;
         logic        ebreak_inst;
         logic        is_montgomery;
         logic [31:0] inst;
+        logic [6 : 0] fun7;
+        logic final_instr_pf;
+        logic final_instr_af;
         `ifdef tracer 
             logic [4:0]  rs1;
         `endif

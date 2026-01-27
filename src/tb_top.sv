@@ -31,6 +31,12 @@
     `define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
 
     
+    import cvw::*;
+
+    `include "soc/core/shared/BranchPredictorType.vh"
+    `include "soc/core/rv64gc/config.vh"
+    `include "soc/core/shared/config-shared.vh"
+    `include "soc/core/shared/parameter-defs.vh"
 
     module tb_top;
 
@@ -98,6 +104,7 @@
 
     `ifdef VIVADO_SIM
         soc_top #(
+            .P(P),
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT (
@@ -115,6 +122,7 @@
         );
     `else
         soc_pad_top #(
+            .P(P),
             .DMEM_DEPTH(DMEM_DEPTH),
             .IMEM_DEPTH(IMEM_DEPTH)
         ) DUT(

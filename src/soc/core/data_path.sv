@@ -1,6 +1,7 @@
 import riscv_types::*;
 
-module data_path #(
+module data_path import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024,
     parameter ROB_DEPTH = 64
@@ -271,6 +272,18 @@ module data_path #(
     
         logic is_montgomery_mem, is_montgomery_wb;
     
+        //Virtual Memory
+        bit [63 : 0] PTE;
+        bit [1 : 0] PageType;
+        bit [ 1 : 0] PreLSURWM, LSUAtomicM;
+        bit DTLBWriteM, ITLBWriteF;
+
+        bit DTLBMissOrUpdateDAM;
+        bit [63 : 0] mem_addr_mem_virt;
+        bit LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;
+        bit LSULoadPageFaultM, LSUStoreAmoPageFaultM;
+        bit [63:0] atomic_unit_wdata_intermediate; // Intermediate signal
+        bit [6 : 0] fun7_mem;
     
         // ROB signals 
         logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
@@ -383,8 +396,79 @@ module data_path #(
             .data_o(current_pc_if1)
         );
         assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1); 
-        assign current_pc_if    = corrected_pc_if1;
-    
+        // assign current_pc_if    = corrected_pc_if1;
+
+
+        //==============================================
+        //              IMMU
+        //==============================================
+
+        //csr_file signals
+        bit [63 : 0] SATP_REGW;
+        bit STATUS_MXR;
+        bit STATUS_SUM;
+        bit STATUS_MPRV;  
+        bit [1 : 0] STATUS_MPP; 
+        bit ENVCFG_PBMTE;   
+        bit ENVCFG_ADUE;
+        bit TLBFlush;
+        bit Exec_to_mem_prev;
+        bit ITLBMissOrUpdateAF;
+        bit ITLBMissF;
+        bit InstrUpdateAF;
+        var bit [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
+        var bit [53 : 0] PMPADDR_ARRAY_REGW [63:0];
+        logic [1:0] current_priv_mode;
+
+        bit hptw_instr_page_fault;
+        bit hptw_instr_access_fault;
+        bit instr_page_fault_if;
+        bit instr_access_fault_if;
+        bit final_instr_pf_if;
+        bit final_instr_af_if;
+
+        //Flop to capture the enable signal of execute to memory from previous stage
+        always_ff@(posedge clk or negedge reset_n)
+            begin
+                if(!reset_n)
+                    Exec_to_mem_prev <= 1'b0;
+                else 
+                    Exec_to_mem_prev <= exe_mem_reg_en; //Storing previous stage
+            end
+
+        bit sfencevmaM;
+        assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;   //TLBFlush pulse
+
+
+        mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
+    //These are defined inside CSR
+        immu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
+            .PrivilegeModeW(current_priv_mode), .DisableTranslation(1'b0),
+            .VAdr({2'b00, corrected_pc_if1}),
+            .Size(2'b10),
+            .PTE(PTE),  //From hptw
+            .PageTypeWriteVal(PageType),    //From hptw
+            .TLBWrite(ITLBWriteF),  //From hptw
+            .TLBFlush(TLBFlush),    
+            .PhysicalAddress(current_pc_if),
+            .TLBMiss(ITLBMissF),
+            .Cacheable(), .Idempotent(), .SelTIM(),
+            .InstrAccessFaultF(instr_access_fault_if), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
+            .InstrPageFaultF(instr_page_fault_if), .LoadPageFaultM(), .StoreAmoPageFaultM(),
+            .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
+            .UpdateDA(), .CMOpM(4'b0),
+            .AtomicAccessM(1'b0),.ExecuteAccessF(1'b1), .WriteAccessM(1'b0), .ReadAccessM(1'b0),
+            .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW);
+        
+        
+            assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
+            assign final_instr_pf_if = instr_page_fault_if | hptw_instr_page_fault;
+            assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault;
+
+
+
+
+
         // ============================================
         //              IF1-IF2 Pipeline Register
         // ============================================
@@ -480,7 +564,9 @@ module data_path #(
             corrected_pc_if2,
             is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
             inst_if2_uncomp,
-            inst_valid_if2
+            inst_valid_if2,
+            final_instr_pf_if,
+            final_instr_af_if
         };
     
         n_bit_reg_wclr #(
@@ -494,7 +580,11 @@ module data_path #(
             .data_o(if2_id_bus_o)
         );
     
-    
+        bit instr_pf_id;
+        bit instr_af_id;
+       
+        assign instr_af_id    = if2_id_bus_o.final_instr_af;
+        assign instr_pf_id    = if2_id_bus_o.final_instr_pf; 
         assign current_pc_id  = if2_id_bus_o.current_pc;
         assign pc_plus_4_id   = if2_id_bus_o.pc_plus_4;
         assign inst_id        = if2_id_bus_o.inst;
@@ -715,7 +805,9 @@ module data_path #(
             ebreak_inst_id,
             is_montgomery_id,
             is_word_id,
-            inst_id
+            inst_id,
+            instr_pf_id,
+            instr_af_id
         };
 
     n_bit_reg_wclr #(
@@ -729,6 +821,10 @@ module data_path #(
         .data_o(id_exe_bus_o)
     );
 
+    bit instr_pf_exe;
+    bit instr_af_exe;
+    assign instr_pf_exe = id_exe_bus_o.final_instr_pf;
+    assign instr_af_exe = id_exe_bus_o.final_instr_af;
     // data signals 
     assign current_pc_exe  = id_exe_bus_o.current_pc; // 64
     assign pc_plus_4_exe   = id_exe_bus_o.pc_plus_4;  // 64
@@ -1041,7 +1137,10 @@ module data_path #(
     inst_valid_exe,
     ebreak_inst_exe,
     is_montgomery_exe,
-    inst_exe
+    inst_exe,
+    fun7_exe,
+    instr_pf_exe,
+    instr_af_exe
     `ifdef tracer 
         ,rs1_exe
     `endif
@@ -1058,6 +1157,12 @@ module data_path #(
         .data_o(exe_mem_bus_o)
     );
 
+
+    logic instr_pf_mem;
+    logic instr_af_mem;
+    assign instr_pf_mem         = exe_mem_bus_o.final_instr_pf;
+    assign instr_af_mem         = exe_mem_bus_o.final_instr_af;
+
     // data signals 
     assign pc_plus_4_mem   = exe_mem_bus_o.pc_plus_4;  // 64
     assign pc_jump_mem     = exe_mem_bus_o.pc_jump;
@@ -1070,7 +1175,8 @@ module data_path #(
     assign reg_rdata1_mem  = exe_mem_bus_o.reg_rdata1;
     assign csr_addr_mem    = exe_mem_bus_o.csr_addr;
     assign current_pc_mem_ = exe_mem_bus_o.current_pc;
-    
+    assign fun7_mem             = exe_mem_bus_o.fun7;
+
     // control signals
     assign reg_write_mem_      = exe_mem_bus_o.reg_write;
     assign mem_write_req_mem   = exe_mem_bus_o.mem_write;
@@ -1248,7 +1354,6 @@ module data_path #(
     logic pc_in_imem;
     logic [63:0] mtval;
     logic [63:0] stval;
-    logic [1:0] current_priv_mode;
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
 `ifdef tracer    // allow double space for tracer 64kb
@@ -1265,7 +1370,7 @@ module data_path #(
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
         .inst_addr_malign        (inst_addr_malign_mem),
-        .inst_access_fault       (inst_access_fault_mem), // | instr_af_mem),
+        .inst_access_fault       (inst_access_fault_mem | instr_af_mem), // | instr_af_mem),
         .load_addr_malign        (load_addr_malign_mem),
         .load_access_fault       (load_access_fault_mem), // | LSULoadAccessFaultM),
         .store_amo_addr_malign   (store_amo_addr_malign_mem),
@@ -1280,7 +1385,7 @@ module data_path #(
         .stval_value_o           (stval),
         .current_priv_mode       (current_priv_mode)
         // TO BE ADDED with MMU ------------------
-        ,.instr_page_fault        (1'b0), //instr_pf_mem),
+        ,.instr_page_fault        (instr_pf_mem), //instr_pf_mem),
         .load_page_fault         (1'b0), //(LSULoadPageFaultM),
         .store_amo_page_fault    (1'b0) //(LSUStoreAmoPageFaultM)
     );
@@ -1369,15 +1474,15 @@ module data_path #(
         .csr_inst        (csr_inst_mem),
         .misa            (misa_csr_reg)
         // TO BE ADDED with MMU --------------------
-        // ,.SATP_REGW       (SATP_REGW), 
-        // .STATUS_MXR      (STATUS_MXR), 
-        // .STATUS_SUM      (STATUS_SUM),
-        // .STATUS_MPRV     (STATUS_MPRV),  
-        // .STATUS_MPP      (STATUS_MPP), 
-        // .ENVCFG_PBMTE    (ENVCFG_PBMTE),   
-        // .ENVCFG_ADUE     (ENVCFG_ADUE),
-        // .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW), 
-        // .PMPADDR_ARRAY_REGW(PMPADDR_ARRAY_REGW)
+        ,.SATP_REGW       (SATP_REGW), 
+        .STATUS_MXR      (STATUS_MXR), 
+        .STATUS_SUM      (STATUS_SUM),
+        .STATUS_MPRV     (STATUS_MPRV),  
+        .STATUS_MPP      (STATUS_MPP), 
+        .ENVCFG_PBMTE    (ENVCFG_PBMTE),   
+        .ENVCFG_ADUE     (ENVCFG_ADUE),
+        .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW), 
+        .PMPADDR_ARRAY_REGW(PMPADDR_ARRAY_REGW)
     );
 
     assign dbg_csr_result = csr_rdata_mem;

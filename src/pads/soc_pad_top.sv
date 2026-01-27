@@ -1,4 +1,5 @@
-module soc_pad_top #(
+module soc_pad_top import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 2*8*256,
     parameter IMEM_DEPTH = 2*32*256 
 )(
@@ -121,6 +122,7 @@ module soc_pad_top #(
   // The internal nets from the pads are connected to the chip instance.
   
   soc_top #(
+        .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
   ) soc_inst (

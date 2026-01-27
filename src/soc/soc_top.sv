@@ -12,7 +12,8 @@
 
 
 // Added a comment
-module soc_top #(
+module soc_top import cvw::*; #(
+    parameter cvw_t P,
     parameter DMEM_DEPTH = 8*256,
     parameter IMEM_DEPTH = 32*256,  
     parameter NO_OF_GPIO_PINS = 32,
@@ -191,6 +192,7 @@ module soc_top #(
     //              RISC-V Processor Core
     // ============================================ 
     rv64imac_top #(
+        .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) rv64imac_core_inst (

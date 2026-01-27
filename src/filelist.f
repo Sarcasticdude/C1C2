@@ -17,6 +17,52 @@
 # lib that many module accesses should be compiled first
 soc/core/lib.sv
 soc/debug/debug_pkg.sv
+soc/core/cvw.sv
+
+#Supporting fils for MMU
+soc/core/generic/adder.sv
+soc/core/generic/aplusbeq0.sv
+soc/core/generic/arrs.sv
+soc/core/generic/binencoder.sv
+soc/core/generic/counter.sv
+soc/core/generic/csa.sv
+soc/core/generic/decoder.sv
+soc/core/generic/lzc.sv
+soc/core/generic/mux.sv
+soc/core/generic/neg.sv
+soc/core/generic/onehotdecoder.sv
+soc/core/generic/or_rows.sv
+soc/core/generic/priorityonehot.sv 
+soc/core/generic/prioritythermometer.sv
+
+#flop modules for MMU
+soc/core/generic/flop/flop.sv
+soc/core/generic/flop/flopen.sv
+soc/core/generic/flop/flopenl.sv
+soc/core/generic/flop/flopenr.sv
+soc/core/generic/flop/flopenrc.sv
+soc/core/generic/flop/flopr.sv
+soc/core/generic/flop/synchronizer.sv
+
+#TLB files
+soc/core/mmu/tlb/tlb.sv
+soc/core/mmu/tlb/tlbcam.sv
+soc/core/mmu/tlb/tlbcamline.sv
+soc/core/mmu/tlb/tlbcontrol.sv
+soc/core/mmu/tlb/tlblru.sv
+soc/core/mmu/tlb/tlbmixer.sv
+soc/core/mmu/tlb/tlbram.sv
+soc/core/mmu/tlb/tlbramline.sv 
+soc/core/mmu/tlb/vm64check.sv
+
+# MMU files
+soc/core/mmu/adrdec.sv
+soc/core/mmu/adrdecs.sv
+// soc/core/mmu/hptw.sv
+soc/core/mmu/mmu.sv
+soc/core/mmu/pmachecker.sv
+soc/core/mmu/pmpadrdec.sv
+soc/core/mmu/pmpchecker.sv
 
 # Core files
 soc/core/alignment_units.sv

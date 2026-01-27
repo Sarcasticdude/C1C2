@@ -15,9 +15,9 @@ module exception_encoder (
     input  logic [31:0] faulting_instr,     // illegal instruction / ebreak instruction
 
     //Faults from hptw
-    logic instr_page_fault,
-    logic load_page_fault,
-    logic store_amo_page_fault,
+    input  logic instr_page_fault,
+    input  logic load_page_fault,
+    input  logic store_amo_page_fault,
 
     output logic exception_o,
     output logic [4:0] exception_code_o,
