@@ -177,8 +177,10 @@ module store_unit #(
     // -----------------------------
     // Sequential logic
     // -----------------------------
-    integer i;
-
+    integer i;            
+    `ifdef tracer
+    logic assert_fail_dbg;
+    `endif
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             // Reset pointers and counts
@@ -189,7 +191,9 @@ module store_unit #(
             comm_head_ptr <= '0;
             comm_tail_ptr <= '0;
             comm_count    <= '0;
-
+            `ifdef tracer
+            assert_fail_dbg <= 1'b0;
+            `endif
             // Optional: clear contents for debug sanity
             for (i = 0; i < DEPTH; i++) begin
                 comp_q[i] <= '{
@@ -223,7 +227,9 @@ module store_unit #(
         //     // comm_tail_ptr <= '0;
         //     // comm_count    <= '0;
         end else begin
-
+            `ifdef tracer
+                assert_fail_dbg <= 1'b0;
+            `endif
             // =========================================
             // 1) completed_q: enqueue + pop-on-commit
             //    controlled by (do_commit_move, do_enq)
@@ -298,9 +304,16 @@ module store_unit #(
 
             // 10: only push new committed entry
             2'b10: begin
-                // Optional: assert ROB id matches completed_q head
-                // assert(commit_rob_id_i == comp_q[comp_head_ptr].rob_id);
-
+                `ifdef tracer
+                    // Assert ROB id matches completed_q head
+                    assert(commit_rob_id_i == comp_q[comp_head_ptr].rob_id) 
+                        assert_fail_dbg <= 1'b0;
+                    else begin
+                        assert_fail_dbg <= 1'b1;
+                        $error("assertion got triggered at time = %t", $time);
+                        // Optional: $fatal(1); // Stop simulation immediately if you want
+                    end
+                    `endif
                 if (!comm_q_in.is_atomic) begin
                     comm_q[comm_tail_ptr] <= comm_q_in;
                     comm_tail_ptr         <= comm_tail_ptr + 1'b1;
@@ -413,36 +426,38 @@ module store_unit #(
 
 
     // dumping for debugging 
+    `ifdef tracer
     genvar n;
-    generate 
-        for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
-           logic [ROB_BITS-1:0] comp_rob_id;
-           logic [XLEN-1:0]     comp_addr;       // full address (for matching)
-           logic [XLEN-1:0]     comp_data;       // aligned/shifted store data
-           logic [7:0]          comp_bsel;       // byte select - which bytes are valid
-           logic                comp_valid;
-           logic [ROB_BITS-1:0] comm_rob_id;
-           logic [XLEN-1:0]     comm_addr;       // full address (for matching)
-           logic [XLEN-1:0]     comm_data;       // aligned/shifted store data
-           logic [7:0]          comm_bsel;       // byte select - which bytes are valid
-           logic                comm_valid;
-           wire compq_match, commq_match;
-           
-           assign compq_match = comp_addr_match[n];
-           assign commq_match = comm_addr_match[n];
-           assign comp_addr    = comp_q[n].addr;
-           assign comp_data    = comp_q[n].data;
-           assign comp_bsel    = comp_q[n].bsel;
-           assign comp_rob_id  = comp_q[n].rob_id;
-           assign comp_valid   = comp_q[n].valid;
+        generate 
+            for(n = 0; n < DEPTH; n = n + 1) begin : GEN_DUMP_STORE
+            logic [ROB_BITS-1:0] comp_rob_id;
+            logic [XLEN-1:0]     comp_addr;       // full address (for matching)
+            logic [XLEN-1:0]     comp_data;       // aligned/shifted store data
+            logic [7:0]          comp_bsel;       // byte select - which bytes are valid
+            logic                comp_valid;
+            logic [ROB_BITS-1:0] comm_rob_id;
+            logic [XLEN-1:0]     comm_addr;       // full address (for matching)
+            logic [XLEN-1:0]     comm_data;       // aligned/shifted store data
+            logic [7:0]          comm_bsel;       // byte select - which bytes are valid
+            logic                comm_valid;
+            wire compq_match, commq_match;
+            
+            assign compq_match = comp_addr_match[n];
+            assign commq_match = comm_addr_match[n];
+            assign comp_addr    = comp_q[n].addr;
+            assign comp_data    = comp_q[n].data;
+            assign comp_bsel    = comp_q[n].bsel;
+            assign comp_rob_id  = comp_q[n].rob_id;
+            assign comp_valid   = comp_q[n].valid;
 
-           assign comm_addr    = comm_q[n].addr;
-           assign comm_data    = comm_q[n].data;
-           assign comm_bsel    = comm_q[n].bsel;
-           assign comm_rob_id  = comm_q[n].rob_id;
-           assign comm_valid   = comm_q[n].valid;
-        end
-    endgenerate
+            assign comm_addr    = comm_q[n].addr;
+            assign comm_data    = comm_q[n].data;
+            assign comm_bsel    = comm_q[n].bsel;
+            assign comm_rob_id  = comm_q[n].rob_id;
+            assign comm_valid   = comm_q[n].valid;
+            end
+        endgenerate
+    `endif
 
 endmodule
 
