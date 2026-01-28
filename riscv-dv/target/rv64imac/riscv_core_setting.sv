@@ -43,7 +43,8 @@ riscv_instr_name_t unsupported_instr[$];
 // };
 
 // ISA supported by the processor
-riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
+// riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
+riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV64I, RV64M};
 
 // Interrupt mode support
 mtvec_mode_t supported_interrupt_mode[$] = {DIRECT, VECTORED};
