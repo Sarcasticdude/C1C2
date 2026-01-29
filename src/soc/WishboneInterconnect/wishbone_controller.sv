@@ -47,16 +47,48 @@ module wishbone_controller (  // combinational controller, not state based
     wire [63:0] core_wb_dat_i;   
     wire        core_wb_ack_i;   
 
+
+    // [MODIFICATION] Define the internal memory range you want to trap
+    logic is_internal_mem;
+    assign is_internal_mem = (proc_addr >= 32'h80040000 && proc_addr <= 32'h80043FFF);
+    //  | (proc_addr >= 32'h80000000 && proc_addr <= 32'h80007FFF));
+
     always_comb begin 
-        core_wb_adr_o = proc_addr;
-        core_wb_cyc_o = proc_write | proc_read;
-        core_wb_stb_o = proc_write | proc_read;
-        core_wb_we_o = proc_write;
-        if(proc_write | proc_read) begin 
-            proc_stall_pipl = (~core_wb_ack_i) & ~wb_err_i;
-        end else proc_stall_pipl = 0;
-        proc_ack = core_wb_ack_i | wb_err_i; 
-    end
+            core_wb_adr_o = proc_addr;
+            
+            // [MODIFICATION] Block bus access if address is internal
+            core_wb_cyc_o = (proc_write | proc_read) && !is_internal_mem;
+            core_wb_stb_o = (proc_write | proc_read) && !is_internal_mem;
+            core_wb_we_o  = proc_write;
+
+            if (is_internal_mem) begin
+                // [MODIFICATION] Fake a successful response for internal memory
+                // This prevents the pipeline from stalling or seeing an error
+                proc_stall_pipl = 1'b0;   
+                proc_ack        = 1'b1;   
+                proc_ack        = (proc_write | proc_read); // Only ack if there is a request
+            end 
+            else if(proc_write | proc_read) begin 
+                // Normal Wishbone behavior for external addresses
+                proc_stall_pipl = (~core_wb_ack_i) & ~wb_err_i;
+                proc_ack        = core_wb_ack_i | wb_err_i; 
+            end 
+            else begin
+                proc_stall_pipl = 0;
+                proc_ack        = 0;
+            end
+        end
+
+    // always_comb begin 
+    //     core_wb_adr_o = proc_addr;
+    //     core_wb_cyc_o = proc_write | proc_read;
+    //     core_wb_stb_o = proc_write | proc_read;
+    //     core_wb_we_o = proc_write;
+    //     if(proc_write | proc_read) begin 
+    //         proc_stall_pipl = (~core_wb_ack_i) & ~wb_err_i;
+    //     end else proc_stall_pipl = 0;
+    //     proc_ack = core_wb_ack_i | wb_err_i; 
+    // end
 
 
 

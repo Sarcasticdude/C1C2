@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_amo_test
+TEST_LIST       :=  riscv_mmu_stress_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -25,6 +25,7 @@ ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
 GCC ?= riscv64-unknown-elf-gcc
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
+#CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
 CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
 CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
@@ -125,7 +126,7 @@ sim: build_simv
 	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
 	      $(OUT_DIR)/data.hex; \
 	    $(CONVERT_HEX) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
-	    $(CONVERT_HEX) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
+	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
 	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
 	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
 	    cd $(SIM_DIR) && ./simv > /dev/null; \
@@ -197,7 +198,7 @@ run_hex: build_simv
 
 	@# 4. Copy to Simulation Directory
 	cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex
-	cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
+	cp $(CONVERT_HEX_BYTE)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
 
 	@# 5. Run VCS
 	@echo "▶ Executing simv..."
