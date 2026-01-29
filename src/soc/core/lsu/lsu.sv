@@ -2,8 +2,8 @@ module lsu #(
     parameter ADDR_WIDTH = 64,
     parameter DATA_WIDTH = 64, 
     parameter ROB_BITS    = 6,
-    parameter LOAD_QUEUE_DEPTH  = 8,
-    parameter STORE_QUEUE_DEPTH = 8
+    parameter LOAD_QUEUE_DEPTH  = 32,
+    parameter STORE_QUEUE_DEPTH = 32
 
 ) (
     input logic clk,
@@ -250,7 +250,7 @@ module lsu #(
         .mem_write_i(mem_write_i),
         .mem_ack_i(mem_ack_mem_i),
         .mem_err_i(mem_err_mem_i),
-        .amo_calc_done_i(amo_done),
+        // .amo_calc_done_i(amo_done),
         .amo_write_req_i(amo_str_write_req), // Use amo_done to trigger write request in controller
         // .amo_write_en_o(amo_write_en),
         .ld_unqueue_o(ld_unqueue_ctrl), // Controller output, masked for real logic

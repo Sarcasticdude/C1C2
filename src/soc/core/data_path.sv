@@ -1150,7 +1150,7 @@ module data_path import cvw::*; #(
 
     assign mem_to_reg_mem = hptw_muxed_rw[1];
     assign mem_write_mem = hptw_muxed_rw[0];
-    assign mem_rdata_mem_cache = mem_rdata_mem;
+    // assign mem_rdata_mem_cache = mem_rdata_mem;
     // assign atomic_unit_wdata_intermediate = mem_wdata_mem_o;
     logic DTLBMissM;
 
