@@ -231,7 +231,7 @@ module lsu #(
 
     // fwd
     assign st_fwd_hit = (&st_fwd_bsel_o) & ld_has_entry;
-    assign lsu_rob_complete_o      =  (mem_ack_mem_i & mem_read_mem_o) | st_fwd_hit;
+    assign lsu_rob_complete_o      =  (mem_ack_mem_i & sel_ld_o) | st_fwd_hit;
     assign lsu_rob_id_o            = (sel_ld_o | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
