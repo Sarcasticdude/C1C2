@@ -315,7 +315,7 @@ module data_path import cvw::*; #(
         logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
     
     
-        logic [31:0] mem_write_mem; 
+        logic        mem_write_mem; 
         logic [2:0]  mem_op_mem;
         logic [63:0] mem_addr_mem;
         logic [63:0] mem_wdata_mem;
@@ -1140,7 +1140,7 @@ module data_path import cvw::*; #(
       .FlushW(mem_wb_reg_clr), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
-      .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(fun3_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
+      .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
       .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
@@ -1372,6 +1372,7 @@ module data_path import cvw::*; #(
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
     logic [63:0] lsu_rob_data_mem;
     logic        lsu_rob_stall;
+    logic [7:0] st_bsel;
 
     lsu lsu_inst (
         .clk(clk),
@@ -1386,8 +1387,8 @@ module data_path import cvw::*; #(
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
-        .is_amo_mem_i(is_atomic_mem),
-        .amo_op_mem_i(amo_op_mem),
+        // .is_amo_mem_i(is_atomic_mem),
+        // .amo_op_mem_i(amo_op_mem),
 
         // interface to memory system 
         .mem_addr_mem_o     (mem_addr_mem_virt),
@@ -1476,13 +1477,14 @@ module data_path import cvw::*; #(
             dcache_wstb = 8'h00;
             if(mem_write_mem && ~DTLBMissM && ~sel_hptw)
                 begin
-                    case(fun3_mem)
-                        3'b000: dcache_wstb = 8'h01 << hptw_muxed_addr[2 : 0];      //Store byte
-                        3'b001: dcache_wstb = 8'h03 << hptw_muxed_addr[2 : 0];      //Store half word
-                        3'b010: dcache_wstb = 8'h0F << hptw_muxed_addr[2 : 0];      //Store word
-                        3'b011: dcache_wstb = 8'hFF;                                //Store double word
-                        default: dcache_wstb = 8'h00;
-                    endcase
+                   dcache_wstb = mem_wsel_mem;
+                    // case(fun3_mem)
+                    //     3'b000: dcache_wstb = 8'h01 << hptw_muxed_addr[2 : 0];      //Store byte
+                    //     3'b001: dcache_wstb = 8'h03 << hptw_muxed_addr[2 : 0];      //Store half word
+                    //     3'b010: dcache_wstb = 8'h0F << hptw_muxed_addr[2 : 0];      //Store word
+                    //     3'b011: dcache_wstb = 8'hFF;                                //Store double word
+                    //     default: dcache_wstb = 8'h00;
+                    // endcase
                 end 
         end
 
@@ -1963,7 +1965,7 @@ module data_path import cvw::*; #(
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
         .is_store_id    (mem_write_id   ),
-        .is_atomic_id   (is_atomic_id   ),
+        // .is_atomic_id   (is_atomic_id   ),
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer 
         .inst_id        (inst_id        ),

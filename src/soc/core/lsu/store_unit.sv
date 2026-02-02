@@ -32,7 +32,7 @@ module store_unit #(
     input  logic [XLEN-1:0]      st_data_i,      // aligned store data
     input  logic [7:0]           st_bsel_i,      // byte select mask
     input  logic [2:0]           st_funct3_i,    // Added funct3 input
-    input  logic                 st_is_atomic_i, // Atomic store (should not go to memory)
+    // input  logic                 st_is_atomic_i, // Atomic store (should not go to memory)
 
     // =================================================
     // 2) Commit interface (from ROB)
@@ -89,7 +89,7 @@ module store_unit #(
         logic [XLEN-1:0]     data;       // aligned/shifted store data
         logic [7:0]          bsel;       // byte select - which bytes are valid
         logic [2:0]          funct3;     // funct3
-        logic                is_atomic;  // is this an atomic store?
+        // logic                is_atomic;  // is this an atomic store?
         logic                valid;
     } st_entry_t;
 
@@ -171,7 +171,7 @@ module store_unit #(
     assign comm_q_in.data   = comp_empty ? st_data_i   : comp_q[comp_head_ptr].data  ;
     assign comm_q_in.bsel   = comp_empty ? st_bsel_i   : comp_q[comp_head_ptr].bsel  ;
     assign comm_q_in.funct3 = comp_empty ? st_funct3_i : comp_q[comp_head_ptr].funct3;
-    assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
+    // assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
     assign comm_q_in.valid  = 1'b1;
 
     // -----------------------------
@@ -202,7 +202,7 @@ module store_unit #(
                     data  : '0,
                     bsel  : '0,
                     funct3: '0,
-                    is_atomic: '0,
+                    // is_atomic: '0,
                     valid : '0
                 
                 };
@@ -212,7 +212,7 @@ module store_unit #(
                     data  : '0,
                     bsel  : '0,
                     funct3: '0,
-                    is_atomic: '0,
+                    // is_atomic: '0,
                     valid : '0
 
                 };
@@ -227,9 +227,7 @@ module store_unit #(
         //     // comm_tail_ptr <= '0;
         //     // comm_count    <= '0;
         end else begin
-            `ifdef tracer
-                assert_fail_dbg <= 1'b0;
-            `endif
+
             // =========================================
             // 1) completed_q: enqueue + pop-on-commit
             //    controlled by (do_commit_move, do_enq)
@@ -247,7 +245,7 @@ module store_unit #(
                 data  : st_data_i,
                 bsel  : st_bsel_i,
                 funct3: st_funct3_i,
-                is_atomic: st_is_atomic_i,
+                // is_atomic: st_is_atomic_i,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
@@ -272,7 +270,7 @@ module store_unit #(
                 data  : st_data_i,
                 bsel  : st_bsel_i,
                 funct3: st_funct3_i,
-                is_atomic: st_is_atomic_i,
+                // is_atomic: st_is_atomic_i,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
@@ -314,28 +312,30 @@ module store_unit #(
                         // Optional: $fatal(1); // Stop simulation immediately if you want
                     end
                     `endif
-                if (!comm_q_in.is_atomic) begin
+                // if (!comm_q_in.is_atomic) begin
                     comm_q[comm_tail_ptr] <= comm_q_in;
                     comm_tail_ptr         <= comm_tail_ptr + 1'b1;
                     comm_count            <= comm_count + 1'b1;
-                end
+                // end
             end
 
             // 11: commit + issue same cycle -> depth unchanged
             2'b11: begin
-                if (!comm_q_in.is_atomic) begin
+                // if (!comm_q_in.is_atomic) begin
                     // push new committed entry at tail
                     comm_q[comm_tail_ptr] <= comm_q_in;
                     comm_tail_ptr         <= comm_tail_ptr + 1'b1;
                     // comm_count unchanged (push 1, pop 1)
-                end else begin
+                // end else begin
                     // atomic: no push, only issue (pop)
-                    comm_count            <= comm_count - 1'b1;
-                end
+                    // comm_count            <= comm_count - 1'b1;
+                // end
 
                 // issue from head
                 comm_head_ptr               <= comm_head_ptr + 1'b1;
                 comm_q[comm_head_ptr].valid <= 1'b0;
+
+                // comm_count unchanged
             end
 
             endcase

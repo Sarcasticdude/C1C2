@@ -26,9 +26,9 @@ module load_unit #(
         input  logic [XLEN-1:0]      st_fwd_data_i,   // store data for load-store forwarding
         
         // AMO support
-        input  logic                 is_amo_i,
-        input  logic [4:0]           amo_op_i,
-        input  logic [XLEN-1:0]      rs2_data_i,
+        // input  logic                 is_amo_i,
+        // input  logic [4:0]           amo_op_i,
+        // input  logic [XLEN-1:0]      rs2_data_i,
     
         // -----------------------------
         // Dequeue / issue interface (to LSU controller)
@@ -47,11 +47,11 @@ module load_unit #(
         output logic [7:0]           ld_bsel_o,
         output logic [XLEN-1:0]      fwd_data_o,
     
-        // AMO head output
-        output logic                 is_amo_o,
-        output logic [4:0]           amo_op_o,
-        output logic [XLEN-1:0]      amo_data_o,
-        output logic                 any_amo_active_o,
+        // // AMO head output
+        // output logic                 is_amo_o,
+        // output logic [4:0]           amo_op_o,
+        // output logic [XLEN-1:0]      amo_data_o,
+        // output logic                 any_amo_active_o,
     
         // Hazard detection forwarding interface
         input logic  [4:0]           ld_rs1_i,
@@ -75,9 +75,9 @@ module load_unit #(
             logic [7:0]          bsel; // indicate which of the bytes are already forwarded if any
             logic [XLEN-1:0]     data; // data pre forwarded from store unit
             logic                valid;
-            logic                is_amo;
-            logic [4:0]          amo_op;
-            logic [XLEN-1:0]     amo_data; // rs2 data for AMOs
+            // logic                is_amo;
+            // logic [4:0]          amo_op;
+            // logic [XLEN-1:0]     amo_data; // rs2 data for AMOs
         } ld_entry_t;
     
         // -----------------------------
@@ -111,20 +111,20 @@ module load_unit #(
             ld_bsel_o    = ld_q[head_ptr].bsel;
             fwd_data_o   = ld_q[head_ptr].data;
             ld_rd_o      = ld_q[head_ptr].rd;
-            is_amo_o     = ld_q[head_ptr].is_amo;
-            amo_op_o     = ld_q[head_ptr].amo_op;
-            amo_data_o   = ld_q[head_ptr].amo_data;
+            // is_amo_o     = ld_q[head_ptr].is_amo;
+            // amo_op_o     = ld_q[head_ptr].amo_op;
+            // amo_data_o   = ld_q[head_ptr].amo_data;
         end
     
-        // Check if any valid entry in the queue is an AMO
-        always_comb begin
-            any_amo_active_o = 1'b0;
-            for (int k = 0; k < DEPTH; k++) begin
-                if (ld_q[k].valid && ld_q[k].is_amo) begin
-                    any_amo_active_o = 1'b1;
-                end
-            end
-        end
+        // // Check if any valid entry in the queue is an AMO
+        // always_comb begin
+        //     any_amo_active_o = 1'b0;
+        //     for (int k = 0; k < DEPTH; k++) begin
+        //         if (ld_q[k].valid && ld_q[k].is_amo) begin
+        //             any_amo_active_o = 1'b1;
+        //         end
+        //     end
+        // end
     
         // -----------------------------
         // Enqueue + Dequeue conditions
@@ -163,10 +163,10 @@ module load_unit #(
                             funct3 : ld_funct3_i,
                             bsel   : st_fwd_bsel_i,
                             data   : st_fwd_data_i,
-                            valid  : 1'b1,
-                            is_amo : is_amo_i,
-                            amo_op : amo_op_i,
-                            amo_data : rs2_data_i
+                            valid  : 1'b1
+                            // ,is_amo : is_amo_i,
+                            // amo_op : amo_op_i,
+                            // amo_data : rs2_data_i
     
                         };
                         tail_ptr <= tail_ptr + 1'b1;
@@ -190,10 +190,10 @@ module load_unit #(
                             funct3 : ld_funct3_i,
                             bsel   : st_fwd_bsel_i,
                             data   : st_fwd_data_i,
-                            valid  : 1'b1,
-                            is_amo : is_amo_i,
-                            amo_op : amo_op_i,
-                            amo_data : rs2_data_i
+                            valid  : 1'b1
+                            // ,is_amo : is_amo_i,
+                            // amo_op : amo_op_i,
+                            // amo_data : rs2_data_i
                         };
                         tail_ptr <= tail_ptr + 1'b1;
                         head_ptr <= head_ptr + 1'b1;
@@ -258,9 +258,9 @@ module load_unit #(
            logic [7:0]          ld_q_bsel;
            logic [XLEN-1:0]     ld_q_data;
            logic                ld_q_valid;
-           logic                ld_q_is_amo;
-           logic [4:0]          ld_q_amo_op;
-           logic [XLEN-1:0]     ld_q_amo_data;
+        //    logic                ld_q_is_amo;
+        //    logic [4:0]          ld_q_amo_op;
+        //    logic [XLEN-1:0]     ld_q_amo_data;
            
            assign ld_q_rob_id  = ld_q[n].rob_id;
            assign ld_q_addr    = ld_q[n].addr;
@@ -268,9 +268,9 @@ module load_unit #(
            assign ld_q_bsel    = ld_q[n].bsel;
            assign ld_q_data    = ld_q[n].data;
            assign ld_q_valid   = ld_q[n].valid;
-           assign ld_q_is_amo  = ld_q[n].is_amo;
-           assign ld_q_amo_op  = ld_q[n].amo_op;
-           assign ld_q_amo_data= ld_q[n].amo_data;
+        //    assign ld_q_is_amo  = ld_q[n].is_amo;
+        //    assign ld_q_amo_op  = ld_q[n].amo_op;
+        //    assign ld_q_amo_data= ld_q[n].amo_data;
         end
     endgenerate
 endmodule
