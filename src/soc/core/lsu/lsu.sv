@@ -76,6 +76,8 @@ module lsu #(
 
     logic sel_ld_o;
     logic sel_st_o;
+    logic load_in_progress;
+    logic store_in_progress;
 
     // Forwarding from store_unit
     wire                  st_fwd_hit;
@@ -201,6 +203,8 @@ module lsu #(
         .lsu_stall_o(lsu_stall_o),
         .sel_ld_trans_o(sel_ld_o),
         .sel_st_trans_o(sel_st_o),
+        .load_in_progress_o(load_in_progress),
+        .store_in_progress_o(store_in_progress),
         .st_fwd_hit(st_fwd_hit)
     );
 
@@ -231,8 +235,10 @@ module lsu #(
 
     // fwd
     assign st_fwd_hit = (&st_fwd_bsel_o) & ld_has_entry;
-    assign lsu_rob_complete_o      =  (mem_ack_mem_i & sel_ld_o) | st_fwd_hit;
-    assign lsu_rob_id_o            = (sel_ld_o | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
+    // Use registered load_in_progress for completion (not combinational sel_ld_o)
+    // to ensure correct completion when ACK arrives
+    assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress) | st_fwd_hit;
+    assign lsu_rob_id_o            = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
     assign lsu_rob_data[23:16]     =  st_fwd_bsel_o[2] ? st_fwd_data_o[23:16] : mem_rdata_mem_i[23:16];

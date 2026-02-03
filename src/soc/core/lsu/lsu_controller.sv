@@ -24,9 +24,13 @@ module lsu_controller (
     output logic st_unqueue_o,
     output logic lsu_stall_o,
 
-    // control signal to the mux 
-    output logic sel_ld_trans_o, 
+    // control signal to the mux
+    output logic sel_ld_trans_o,
     output logic sel_st_trans_o,
+
+    // registered signals for completion tracking
+    output logic load_in_progress_o,
+    output logic store_in_progress_o,
 
     input logic st_fwd_hit
 );
@@ -60,6 +64,10 @@ module lsu_controller (
     end
 
     assign transaction_in_progress = load_in_progress | store_in_progress;
+
+    // Expose registered progress signals for completion tracking
+    assign load_in_progress_o  = load_in_progress;
+    assign store_in_progress_o = store_in_progress;
 
     // Logic to unqueue load/store operations
     always_comb begin
