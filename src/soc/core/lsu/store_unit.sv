@@ -152,7 +152,15 @@ module store_unit #(
     // Enqueue to completed_q
     logic do_enq;
     logic do_commit_move;
-    assign do_enq = st_valid_i && !comp_full && !(comp_empty & do_commit_move);
+
+    // Track last enqueued ROB ID to prevent duplicate enqueues
+    // when pipeline stalls but st_valid_i remains high
+    logic [ROB_BITS-1:0] last_enq_rob_id;
+    logic                last_enq_valid;
+    logic                is_duplicate;
+
+    assign is_duplicate = last_enq_valid && (st_rob_id_i == last_enq_rob_id);
+    assign do_enq = st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate;
 
 
     // Move from completed_q head -> committed_q tail on commit
@@ -193,6 +201,10 @@ module store_unit #(
             comm_head_ptr <= '0;
             comm_tail_ptr <= '0;
             comm_count    <= '0;
+
+            // Reset duplicate tracking
+            last_enq_rob_id <= '0;
+            last_enq_valid  <= 1'b0;
             `ifdef tracer
             assert_fail_dbg <= 1'b0;
             `endif
@@ -229,6 +241,20 @@ module store_unit #(
         //     // comm_tail_ptr <= '0;
         //     // comm_count    <= '0;
         end else begin
+
+            // =========================================
+            // Update duplicate tracking
+            // =========================================
+            if (flush_i) begin
+                last_enq_valid <= 1'b0;
+            end else if (do_enq) begin
+                // Store just enqueued, remember its ROB ID
+                last_enq_rob_id <= st_rob_id_i;
+                last_enq_valid  <= 1'b1;
+            end else if (st_valid_i && (st_rob_id_i != last_enq_rob_id)) begin
+                // New store arrived (different ROB ID), allow it to enqueue
+                last_enq_valid <= 1'b0;
+            end
 
             // =========================================
             // 1) completed_q: enqueue + pop-on-commit
