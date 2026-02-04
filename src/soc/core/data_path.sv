@@ -148,7 +148,9 @@ module data_path import cvw::*; #(
     output logic is_montgomery_exe,
     output logic rob_stall_id,
     output logic mem_to_reg_wb,
-    output logic is_atomic_wb
+    output logic is_atomic_wb,
+    output logic rst_rs1_valid,
+    output logic rst_rs2_valid
 
 // changed address and data to 64 bits!
     `ifdef tracer
@@ -310,7 +312,6 @@ module data_path import cvw::*; #(
     
         // RST signals
         logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
-        logic rst_rs1_valid, rst_rs2_valid;
     
         logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
     
