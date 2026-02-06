@@ -1,0 +1,192 @@
+[*]
+[*] GTKWave Analyzer v3.3.118 (w)1999-2023 BSI
+[*] Wed Feb  4 18:41:08 2026
+[*]
+[dumpfile] "/home/icdesign/Concordia-2/Concordia-2/src/waveform.vcd"
+[dumpfile_mtime] "Wed Feb  4 18:17:02 2026"
+[dumpfile_size] 154386536
+[savefile] "/home/icdesign/Concordia-2/Concordia-2/src/deb.gtkw"
+[timestart] 17418000
+[size] 2558 1096
+[pos] -1 -1
+*-20.000000 21305000 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+[treeopen] tb_top.
+[treeopen] tb_top.DUT.
+[treeopen] tb_top.DUT.soc_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.
+[sst_width] 371
+[signals_width] 474
+[sst_expanded] 1
+[sst_vpaned_height] 331
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.mem_write_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.st_ready_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_full
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comm_full
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comm_count[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.mem_write_req_mem
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_mem[31:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.rob_stall_id
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_read_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.forward_rd1_id[2:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_rs1_ready
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.forward_rd2_id[2:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_conflict
+@800200
+-reg_en
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.pc_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_en
+@1000200
+-reg_en
+@800200
+-hazard
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.atomic_unit_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.branch_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_id
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mul_hazard
+@1000200
+-hazard
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if1[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if2[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_id[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_exe[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_mem[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_wb[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.tail[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[7].inst_[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[7].pc_[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_rob_id_mem_i[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_addr_mem_i[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_wdata_mem_i[63:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_write_i
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_rdata_mem_i[63:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_read_i
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.st_data_i[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.\GEN_DUMP_STORE[9].comp_rob_id[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.\GEN_DUMP_STORE[9].comp_data[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.\GEN_DUMP_STORE[11].comm_rob_id[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.\GEN_DUMP_STORE[11].comp_rob_id[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.\GEN_DUMP_STORE[11].comp_data[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[7].inst_[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[7].pc_[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.head[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[29].is_store_
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[29].inst_[31:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[29].complete_
+@29
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.rob_rs1_ready
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_rob_id_o[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.assert_fail_dbg
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_q_head_rob_id[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_stall_o
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_tail_ptr[4:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_tail_ptr[4:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_count[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.do_commit_move
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.commit_valid_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_empty
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.st_valid_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.atomic_unit_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.commit_store
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.load_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.core_mem_write
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.mem_write_mem_o
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.commit_store
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_addr_muxed[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.aligned_wdata[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.mem_rdata_mem_cache[63:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_rd_gated
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_wr_gated[7:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_cpu_accept_o
+[color] 3
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_ack_o
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.state_d[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.core_mem_write
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.core_mem_read
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.hptw_muxed_rw[1:0]
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.st_bsel[7:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.load_unit_inst.head_ptr[4:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comm_head_ptr[4:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_head_ptr[4:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.st_has_entry
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.st_addr_o[63:0]
+@24
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.st_rob_id_o[5:0]
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[37].pc_[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_inst.\rob_dump[37].inst_[31:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_write_mem_o
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_wsel_mem_o[7:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_ack_o
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.mem_ack_mem_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dcache_rd_gated
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_count[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comm_count[5:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comp_full
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.comm_full
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.do_commit_move
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.store_unit_inst.do_issue
+@800200
+-lsu_cntrl
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.transaction_in_progress
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.sel_ld_o
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.core_mem_read
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.sel_st_o
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.ld_has_entry_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.load_in_progress
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.ld_ready_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.mem_ack_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.mem_err_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.mem_read_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.mem_write_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.st_has_entry_i
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.lsu_inst.lsu_controller_inst.st_ready_i
+@1000200
+-lsu_cntrl
+[pattern_trace] 1
+[pattern_trace] 0

@@ -1374,6 +1374,7 @@ module data_path import cvw::*; #(
     logic [63:0] lsu_rob_data_mem;
     logic        lsu_rob_stall;
     logic [7:0] st_bsel;
+    bit dummy_ack;
 
     lsu lsu_inst (
         .clk(clk),
@@ -1399,7 +1400,7 @@ module data_path import cvw::*; #(
         .mem_write_mem_o    (core_mem_write),
         .mem_wsel_mem_o     (mem_wsel_mem),
         .mem_rdata_mem_i    (mem_rdata_mem_cache),
-        .mem_ack_mem_i      (dcache_ack_o & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
+        .mem_ack_mem_i      (dummy_ack & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
         .mem_err_mem_i      (mem_err_mem),
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
@@ -1431,7 +1432,7 @@ module data_path import cvw::*; #(
 
     assign mem_write_mem_o = mem_write_mem; // connect with lsu
     assign mem_addr_mem_o  = mem_addr_mem;   // connect with lsu
-    assign mem_wdata_mem_o = mem_wdata_mem;  // connect with lsu
+    // assign mem_wdata_mem_o = mem_wdata_mem;  // connect with lsu
     assign mem_op_mem_o    = mem_op_mem;     // connect with lsu
 
 
@@ -1515,11 +1516,11 @@ module data_path import cvw::*; #(
     end
 
     always_comb begin
-        if(mem_write_mem)
-            begin
-                aligned_wdata = mem_wdata_mem << (hptw_muxed_addr[2:0] * 8);
-            end
-        else
+        // if(mem_write_mem)
+        //     begin
+        //         aligned_wdata = mem_wdata_mem << (hptw_muxed_addr[2:0] * 8);
+        //     end
+        // else
             aligned_wdata = mem_wdata_mem;
     end
 
@@ -1541,8 +1542,8 @@ module data_path import cvw::*; #(
         .SelHPTW (dcache_mode_pipt),
         .cpu_addr_i(dcache_addr_muxed),
         .cpu_wdata_i(aligned_wdata),
-        .cpu_rd_i(dcache_rd_gated),
-        .cpu_wr_i(dcache_wr_gated),
+        .cpu_rd_i(dcache_rd_gated && ~dummy_ack),
+        .cpu_wr_i(dcache_wr_gated && ~dummy_ack),
         .cpu_rdata_o(mem_rdata_mem_cache),
         .cpu_accept_o(dcache_cpu_accept_o),
         .cpu_ack_o(dcache_ack_o),
@@ -1581,7 +1582,7 @@ module data_path import cvw::*; #(
     } state_t;
 
     // Register to remember which PC we just finished servicing
-    logic [63:0] last_serviced_pc;
+    logic [5:0] last_serviced_pc;
     state_t state_q, state_d;
     logic hptw_req_active, hptw_pipeline_stall;
 
@@ -1597,6 +1598,7 @@ module data_path import cvw::*; #(
         case (state_q)
             IDLE: begin
                 if (hptw_req_active) begin
+                    dummy_ack = 0;
                     // OPTIONAL OPTIMIZATION:
                     // If we somehow looped back to IDLE but the PC hasn't changed 
                     // (and it's the same request), jump straight to REQ_DONE to avoid re-stalling.
@@ -1617,16 +1619,19 @@ module data_path import cvw::*; #(
             end
 
             WAIT_ACK: begin
-                if (dcache_ack_o) 
+                if (dcache_ack_o) begin
                     // Don't go to IDLE yet! Go to REQ_DONE.
                     state_d = REQ_DONE; 
+                    dummy_ack = 1;
+                end
             end
             
             REQ_DONE: begin
+                dummy_ack = 0;
                 // DEADLOCK BREAKER:
                 // We stay here (unstalled) until the pipeline actually advances.
                 // We know it advanced if the PC changes or the request drops.
-                if ((current_pc_mem != last_serviced_pc) || !hptw_req_active) begin
+                if ((lsu_rob_id_mem != last_serviced_pc) || !hptw_req_active) begin
                     state_d = IDLE;
                 end
                 // Else: Stay in REQ_DONE, keep stall = 0, wait for I-Cache to release.
@@ -1651,7 +1656,7 @@ module data_path import cvw::*; #(
                     hptw_pipeline_stall = 1'b0;
             end
             WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;
-            WAIT_ACK:    hptw_pipeline_stall = ~dcache_ack_o; 
+            WAIT_ACK:    hptw_pipeline_stall = ~dummy_ack; 
             REQ_DONE:    hptw_pipeline_stall = 1'b0; // Explicitly UNSTALL
             default:     hptw_pipeline_stall = 1'b0;
         endcase
@@ -1661,15 +1666,15 @@ module data_path import cvw::*; #(
     // SEQUENTIAL LOGIC
     // --------------------------------------------------------
     always_ff @(posedge clk or negedge reset_n) begin
-        if (~reset_n) begin
-            state_q <= IDLE;
-            last_serviced_pc <= '0;
-        end else begin
+    if (~reset_n) begin
+        state_q <= IDLE;
+        last_serviced_pc <= '0; // Set to all 1s (invalid ID)
+    end else begin
             state_q <= state_d;
             
             // Capture the PC when we receive an ACK
             if (state_q == WAIT_ACK && dcache_ack_o) begin
-                last_serviced_pc <= current_pc_mem; // Ensure 'current_pc' is the signal for the MEM stage
+                last_serviced_pc <= lsu_rob_id_mem; // Ensure 'current_pc' is the signal for the MEM stage
             end
         end
     end

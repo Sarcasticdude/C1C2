@@ -483,6 +483,18 @@ module store_unit #(
             assign comm_bsel    = comm_q[n].bsel;
             assign comm_rob_id  = comm_q[n].rob_id;
             assign comm_valid   = comm_q[n].valid;
+
+            logic [ROB_BITS-1:0] comm_q_in_rob_id;
+            logic [XLEN-1:0]     comm_q_in_addr;       // full address (for matching)
+            logic [XLEN-1:0]     comm_q_in_data;       // aligned/shifted store data
+            logic [7:0]          comm_q_in_bsel;       // byte select - which bytes are valid
+            logic                comm_q_in_valid;
+
+            assign comm_q_in_rob_id    = comm_q_in.addr;
+            assign comm_q_in_addr    = comm_q_in.data;
+            assign comm_q_in_data    = comm_q_in.bsel;
+            assign comm_q_in_bsel  = comm_q_in.rob_id;
+            assign comm_q_in_valid   = comm_q_in.valid;
             end
         endgenerate
     `endif
