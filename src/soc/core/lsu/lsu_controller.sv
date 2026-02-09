@@ -71,12 +71,12 @@ module lsu_controller (
 
     // Logic to unqueue load/store operations
     always_comb begin
-        if(load_in_progress) begin
-            ld_unqueue_o    = mem_ack_i | mem_err_i;
-            st_unqueue_o    = 1'b0;
-        end else if (store_in_progress) begin
+        if(store_in_progress) begin
             ld_unqueue_o    = 1'b0;
             st_unqueue_o    = mem_ack_i | mem_err_i;
+        end else if (load_in_progress) begin
+            ld_unqueue_o    = mem_ack_i | mem_err_i;
+            st_unqueue_o    = 1'b0;
         end else begin
             ld_unqueue_o    = 1'b0;
             st_unqueue_o    = 1'b0;

@@ -158,7 +158,7 @@ module lsu #(
         .st_valid_i(mem_write_i),
         .st_ready_o(st_ready),
 
-        .st_funct3_i(st_funct3_i),
+        .st_funct3_i(mem_fun3_mem_i),
         .st_rob_id_i(mem_rob_id_mem_i),
         .st_addr_i(mem_addr_mem_i),
         .st_data_i(mem_wdata_aligned),
