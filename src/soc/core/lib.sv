@@ -428,6 +428,7 @@ package riscv_types;
         // Control signals
         logic        reg_write;
         logic        mem_to_reg;
+        logic        mem_write;
         logic        inst_valid;
         logic        is_atomic; // Added
         logic  [4:0] mul_rd;

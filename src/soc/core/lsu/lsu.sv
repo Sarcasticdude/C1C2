@@ -41,6 +41,7 @@ module lsu #(
     // interface to ROB for completion 
     output logic                  lsu_rob_complete_o,
     output logic [ROB_BITS-1:0]   lsu_rob_id_o,
+    output logic [ROB_BITS-1:0]   lsu_comm_rob_id_o,
     output logic [DATA_WIDTH-1:0] lsu_rob_data_o,
 
     // exception to ROB (TODO: ignore for now)
@@ -70,6 +71,7 @@ module lsu #(
     logic st_ready;
     logic st_unqueue;
     logic [ROB_BITS-1:0]  st_rob_id_o;
+    logic [ROB_BITS-1:0]  st_comm_rob_id_o;
     logic [ADDR_WIDTH-1:0] st_addr_o;
     logic [ADDR_WIDTH-1:0] st_data_o;
     logic [2:0]            st_funct3_o;
@@ -169,6 +171,7 @@ module lsu #(
         
         .st_funct3_o(st_funct3_o),
         .st_has_entry_o(st_has_entry),
+        .st_comm_rob_id_o(st_comm_rob_id_o),
         .st_rob_id_o(st_rob_id_o),
         .st_addr_o(st_addr_o),
         .st_data_o(st_data_o),
@@ -239,6 +242,7 @@ module lsu #(
     // Use registered load_in_progress for completion (not combinational sel_ld_o)
     // to ensure correct completion when ACK arrives
     assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress) | st_fwd_hit;
+    assign lsu_comm_rob_id_o       = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_comm_rob_id_o;
     assign lsu_rob_id_o            = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;

@@ -143,7 +143,7 @@ module rob #(
   logic commit;
   assign commit = num_entries > 0 
                   && rob_entries[head].valid 
-                  && (rob_entries[head].complete | rob_entries[head].is_store)
+                  && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head))
                   && ~lsu_rob_stall;
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin

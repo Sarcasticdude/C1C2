@@ -52,6 +52,7 @@ module store_unit #(
 
     // Current head of committed_q (combinational)
     output logic [ROB_BITS-1:0]  st_rob_id_o,
+    output logic [ROB_BITS-1:0]  st_comm_rob_id_o,
     output logic [XLEN-1:0]      st_addr_o,
     output logic [XLEN-1:0]      st_data_o,
     output logic [7:0]           st_bsel_o,
@@ -138,7 +139,8 @@ module store_unit #(
     // assign st_has_entry_o = !comm_empty;
 
     always_comb begin
-        st_rob_id_o    = comm_q[comm_head_ptr].rob_id;
+        st_rob_id_o    = comp_q[comp_head_ptr].rob_id; // changed to comp_q head, comm_q head is not needed for stores
+        st_comm_rob_id_o    = comm_q[comm_head_ptr].rob_id;
         st_addr_o      = comm_q[comm_head_ptr].addr;
         st_data_o      = comm_q[comm_head_ptr].data;
         st_bsel_o      = comm_q[comm_head_ptr].bsel;

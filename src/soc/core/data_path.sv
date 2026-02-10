@@ -1371,6 +1371,7 @@ module data_path import cvw::*; #(
 
     logic lsu_rob_complete_mem;
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
+    logic [$clog2(ROB_DEPTH)-1:0] st_comm_rob_id_o;
     logic [63:0] lsu_rob_data_mem;
     logic        lsu_rob_stall;
     logic [7:0] st_bsel;
@@ -1404,6 +1405,7 @@ module data_path import cvw::*; #(
         .mem_err_mem_i      (mem_err_mem),
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
+        .lsu_comm_rob_id_o  (st_comm_rob_id_o),
         .lsu_rob_id_o       (lsu_rob_id_mem),
         .lsu_rob_data_o     (lsu_rob_data_mem),
 
@@ -1631,7 +1633,7 @@ module data_path import cvw::*; #(
                 // DEADLOCK BREAKER:
                 // We stay here (unstalled) until the pipeline actually advances.
                 // We know it advanced if the PC changes or the request drops.
-                if ((lsu_rob_id_mem != last_serviced_pc) || !hptw_req_active) begin
+                if ((st_comm_rob_id_o != last_serviced_pc) || !hptw_req_active) begin
                     state_d = IDLE;
                 end
                 // Else: Stay in REQ_DONE, keep stall = 0, wait for I-Cache to release.
@@ -1674,7 +1676,7 @@ module data_path import cvw::*; #(
             
             // Capture the PC when we receive an ACK
             if (state_q == WAIT_ACK && dcache_ack_o) begin
-                last_serviced_pc <= lsu_rob_id_mem; // Ensure 'current_pc' is the signal for the MEM stage
+                last_serviced_pc <= st_comm_rob_id_o; // Ensure 'current_pc' is the signal for the MEM stage
             end
         end
     end
@@ -1860,6 +1862,7 @@ module data_path import cvw::*; #(
     mem_wb_reg_t mem_wb_bus_i, mem_wb_bus_o;
     logic [63:0] alu_mem_result_wb;
     logic mem_to_reg_wb;
+    logic mem_write_wb;
 
     assign mem_wb_bus_i = {
     // data signals 
@@ -1874,6 +1877,7 @@ module data_path import cvw::*; #(
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
+    mem_write_req_mem,
     inst_valid_mem,  // mul_ready no longer goes through WB stage
     is_atomic_mem, // Added is_atomic_mem
     mul_rd
@@ -1916,6 +1920,7 @@ module data_path import cvw::*; #(
     // control signals
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
     assign mem_to_reg_wb            = mem_wb_bus_o.mem_to_reg;
+    assign mem_write_wb             = mem_wb_bus_o.mem_write;
     assign inst_valid_wb            = mem_wb_bus_o.inst_valid;
     assign is_atomic_wb             = mem_wb_bus_o.is_atomic; // Added
     assign mul_rd_wb                = mem_wb_bus_o.mul_rd;
@@ -1990,7 +1995,7 @@ module data_path import cvw::*; #(
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
         
-        .complete_wb    (inst_valid_wb & ~mem_to_reg_wb & ~is_atomic_wb),
+        .complete_wb    (inst_valid_wb & ~mem_to_reg_wb & ~mem_write_wb & ~is_atomic_wb),
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
 
