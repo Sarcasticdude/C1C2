@@ -233,6 +233,25 @@ module rv32i_soc import cvw::*; #(
     wire   [1:0] dcache_axi_rresp_i;
 
     // ============================================
+    //       I-Cache AXI Signals (from rv32i_top)
+    // ============================================
+    // Read Address Channel
+    wire         icache_axi_arvalid_o;
+    wire         icache_axi_arready_i;
+    wire  [31:0] icache_axi_araddr_o;
+    wire   [3:0] icache_axi_arid_o;
+    wire   [7:0] icache_axi_arlen_o;
+    wire   [1:0] icache_axi_arburst_o;
+    
+    // Read Data Channel
+    wire         icache_axi_rvalid_i;
+    wire         icache_axi_rready_o;
+    wire  [63:0] icache_axi_rdata_i;
+    wire   [1:0] icache_axi_rresp_i;
+    wire   [3:0] icache_axi_rid_i;
+    wire         icache_axi_rlast_i;
+
+    // ============================================
     //              RISC-V Processor Core
     // ============================================ 
     rv32i_top #(
@@ -302,10 +321,38 @@ module rv32i_soc import cvw::*; #(
     assign dcache_axi_rresp_i  = lsu_rresp;
 
     // ============================================
-    //         AXI Memory Slave (RAM port)
+    //  Connect I-Cache AXI to IFU master port
     // ============================================
+    // Read Address Channel (4-bit arid from l2_cache_32 → 3-bit ifu_arid, truncate MSB)
+    assign ifu_arvalid  = icache_axi_arvalid_o;
+    assign icache_axi_arready_i = ifu_arready;
+    assign ifu_araddr   = icache_axi_araddr_o;
+    assign ifu_arid     = icache_axi_arid_o[2:0];  // truncate 4→3 bits
+    assign ifu_arlen    = icache_axi_arlen_o;
+    assign ifu_arsize   = 3'b011;                   // 8 bytes (64-bit AXI data width)
+    assign ifu_arburst  = icache_axi_arburst_o;
+    assign ifu_arlock   = 1'b0;
+    assign ifu_arcache  = 4'b0;
+    assign ifu_arprot   = 3'b0;
+    assign ifu_arregion = 4'b0;
+    assign ifu_arqos    = 4'b0;
+    
+    // Read Data Channel (3-bit ifu_rid → 4-bit icache rid, pad with 0)
+    assign icache_axi_rvalid_i = ifu_rvalid;
+    assign ifu_rready   = icache_axi_rready_o;
+    assign icache_axi_rdata_i  = ifu_rdata;
+    assign icache_axi_rid_i    = {1'b0, ifu_rid};   // pad 3→4 bits
+    assign icache_axi_rlast_i  = ifu_rlast;
+    assign icache_axi_rresp_i  = ifu_rresp;
+
+    // ============================================
+    //    AXI Memory Slave (unified IMEM + DMEM)
+    // ============================================
+    // 64KB (1<<16) contiguous memory, addr masking gives:
+    //   IMEM 0x80000000 & 0xFFFF = offset 0x0000
+    //   DMEM 0x80008000 & 0xFFFF = offset 0x8000
     axi_mem_slave #(
-        .MEM_BYTES(DMEM_DEPTH * 8)  // Convert word depth to bytes (64-bit words)
+        .MEM_BYTES(1 << 16)  // 64KB unified memory
     ) axi_mem_slave_inst (
         .clk        (clk),
         .rst        (~reset_n | dbg_ndmreset),

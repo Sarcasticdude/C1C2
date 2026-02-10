@@ -287,10 +287,12 @@ module axi_mem_slave #(
 
     // ==========================================================
     // DEBUG MEMORY DUMP (for waveform viewing)
+    // Cap at 1024 bytes to avoid huge generate unroll with large MEM_BYTES
     // ==========================================================
+    localparam int DUMP_LIMIT = (MEM_BYTES < 1024) ? MEM_BYTES : 1024;
     genvar n;
     generate
-        for (n = 0; n < MEM_BYTES; n++) begin: dump_mem
+        for (n = 0; n < DUMP_LIMIT; n++) begin: dump_mem
             wire [7:0] mem_;
             assign mem_ = mem[n];
         end

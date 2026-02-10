@@ -23,7 +23,6 @@ riscv-dv/scripts/lib.pyc
 .vscode/
 .idea/
 **/*.key
-**/*.hex
 **/*.vcd
 **/simv*
 **/csrc*

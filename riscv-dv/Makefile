@@ -5,7 +5,7 @@ SIM_DIR         := ../src
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_csr_test
+TEST_LIST       := riscv_mmu_stress_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
 ITER            := 1
 SEED            := 564205861
@@ -106,7 +106,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -f filelist-synth.f -o simv -l compile.log
 else
 
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -l compile.log
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top rv32i_soc_tb  -l compile.log
 endif
 
 #-------------------------------------------------------------------
@@ -117,16 +117,16 @@ sim: build_simv
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    echo "Running $$test iteration $$i…"; \
-	    $(OBJCOPY) -O verilog -j .text \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/inst.hex; \
-	    $(OBJCOPY) -O verilog -j .data \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/data.hex; \
-	    $(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
-	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
-	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
-	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
+	#    $(OBJCOPY) -O verilog -j .text \
+	   #   $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
+	#      $(OUT_DIR)/inst.hex; \
+	#    $(OBJCOPY) -O verilog -j .data \
+	#      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
+	 #     $(OUT_DIR)/data.hex; \
+	 #   $(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
+	#    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
+	#    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
+	#    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
 	    cd $(SIM_DIR) && ./simv > /dev/null; \
 	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
 	  done \

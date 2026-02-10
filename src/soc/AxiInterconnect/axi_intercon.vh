@@ -176,21 +176,9 @@ wire        ram_rvalid;
 wire        ram_rready;
 
 // ============================================
-// Tie-off unused IFU master port (read-only)
-// IFU has direct connection to memory, not through interconnect
+// IFU master port — now driven by I-Cache AXI
+// in rv32i_soc.sv (no longer tied off)
 // ============================================
-assign ifu_arid     = 3'd0;
-assign ifu_araddr   = 32'd0;
-assign ifu_arlen    = 8'd0;
-assign ifu_arsize   = 3'd0;
-assign ifu_arburst  = 2'd0;
-assign ifu_arlock   = 1'b0;
-assign ifu_arcache  = 4'd0;
-assign ifu_arprot   = 3'd0;
-assign ifu_arregion = 4'd0;
-assign ifu_arqos    = 4'd0;
-assign ifu_arvalid  = 1'b0;  // No transactions
-assign ifu_rready   = 1'b1;  // Always ready to accept (shouldn't happen)
 
 // ============================================
 // Tie-off unused SB (System Bus) master port

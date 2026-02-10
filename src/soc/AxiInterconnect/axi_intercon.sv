@@ -206,7 +206,7 @@ module axi_intercon
     AxiIdUsedSlvPorts:  AxiIdUsed,
     AxiAddrWidth:       AxiAddrWidth,
     AxiDataWidth:       AxiDataWidth,
-    NoAddrRules:        32'd1  // Only DMEM address rule
+    NoAddrRules:        32'd1 // IMEM + DMEM address rules
   };
 
   typedef logic [AxiIdWidthMasters-1:0] id_mst_t;
@@ -234,11 +234,11 @@ module axi_intercon
   `AXI_TYPEDEF_RESP_T(mst_resp_t, b_chan_slv_t, r_chan_slv_t)
 
   // Address Map (end_addr is EXCLUSIVE in PULP AXI)
-  // idx 0 = io slave, idx 1 = ram slave (where AXI slave memory is connected)
-  // Only DMEM goes through AXI - IMEM is internal to core via L2 cache
-  // DMEM: 0x80040000 - 0x80043FFF (16KB) -> ram slave
+  // idx 0 = io slave, idx 1 = ram slave (unified memory 64KB)
+  // IMEM+DMEM contiguous: 0x80000000 - 0x8000BFFF (48KB) -> ram slave
+  // Single rule covers the entire contiguous region
   localparam rule_t [0:0] AddrMap = '{
-    '{idx: 32'd1, start_addr: 32'h80040000, end_addr: 32'h80044000}}; // DMEM -> ram slave
+    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h8000C000}}; // IMEM+DMEM -> ram slave
    slv_req_t  [2:0] masters_req;
    slv_resp_t [2:0] masters_resp;
    mst_req_t  [1:0] slaves_req;
