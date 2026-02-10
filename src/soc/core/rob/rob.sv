@@ -253,7 +253,7 @@ module rob #(
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].is_store)) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head))) begin
 
         // Commit to register file
         commit_reg            = rob_entries[head].reg_write;
@@ -276,7 +276,7 @@ module rob #(
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
-        commit_store          = rob_entries[head].is_store;
+        commit_store          = rob_entries[head].is_store && (lsu_rob_id == head);
         // commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin
