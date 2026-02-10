@@ -34,8 +34,8 @@ module l2_cache_32
     ,output [  7:0]  outport_awlen_o
     ,output [  1:0]  outport_awburst_o
     ,output          outport_wvalid_o
-    ,output [255:0]  outport_wdata_o
-    ,output [ 31:0]  outport_wstrb_o
+    ,output [ 63:0]  outport_wdata_o
+    ,output [  7:0]  outport_wstrb_o
     ,output          outport_wlast_o
     ,output          outport_bready_o
     ,output          outport_arvalid_o
@@ -52,7 +52,7 @@ module l2_cache_32
     ,input  [  3:0]  outport_bid_i
     ,input           outport_arready_i
     ,input           outport_rvalid_i
-    ,input  [255:0]  outport_rdata_i
+    ,input  [ 63:0]  outport_rdata_i
     ,input  [  1:0]  outport_rresp_i
     ,input  [  3:0]  outport_rid_i
     ,input           outport_rlast_i

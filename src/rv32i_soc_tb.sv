@@ -83,7 +83,7 @@
         
         // logic [63:0] initial_imem [0:IMEM_DEPTH - 1];
      //   logic [63:0] initial_dmem [0:DMEM_DEPTH - 1];
-localparam int MEM_BYTES_TB = 1 << 14;    // 1 MB = 1048576 bytes
+localparam int MEM_BYTES_TB = DMEM_DEPTH * 8;    // bytes in AXI RAM
 byte initial_dmem [0:MEM_BYTES_TB-1];
 localparam int IMEM_BYTES_TB = 1 << 15;    // 1 MB = 1048576 bytes
 byte initial_imem [0:IMEM_BYTES_TB-1];
@@ -209,7 +209,7 @@ byte initial_imem [0:IMEM_BYTES_TB-1];
                 $readmemh("tb/inst_formatted.hex", initial_imem);
                 $readmemh("tb/data_formatted.hex", initial_dmem);
                 force `DUT_PATH.rv32i_core_inst.u_icache.u_mem.mem = initial_imem;
-                force `DUT_PATH.rv32i_core_inst.data_path_inst.dcache_inst.u_mem.mem = initial_dmem;
+                force `DUT_PATH.axi_mem_slave_inst.mem = initial_dmem;
              //    force `DUT_PATH.data_mem_inst.dmem = initial_dmem;
                for(int a = 0; a < 55; a++)
                 begin
@@ -222,7 +222,7 @@ byte initial_imem [0:IMEM_BYTES_TB-1];
                 $readmemh("tb/inst_formatted.hex", initial_imem);
                 $readmemh("tb/data_formatted.hex", initial_dmem);
                 force `DUT_PATH.rv32i_core_inst.u_icache.u_mem.mem = initial_imem;
-                force `DUT_PATH.rv32i_core_inst.data_path_inst.dcache_inst.u_mem.mem = initial_dmem;
+                force `DUT_PATH.axi_mem_slave_inst.mem = initial_dmem;
               //  force `DUT_PATH.data_mem_inst.dmem = initial_dmem;
               for(int a = 0; a < 55; a++)
                 begin
@@ -230,7 +230,7 @@ byte initial_imem [0:IMEM_BYTES_TB-1];
                 end
                 #1; 
                 release `DUT_PATH.rv32i_core_inst.u_icache.u_mem.mem;
-                release `DUT_PATH.rv32i_core_inst.data_path_inst.dcache_inst.u_mem.mem;  
+                release `DUT_PATH.axi_mem_slave_inst.mem;  
               //  release `DUT_PATH.data_mem_inst.mem;
             `endif
     end 
@@ -263,7 +263,7 @@ byte initial_imem [0:IMEM_BYTES_TB-1];
                     $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.tsmc_8k_inst.u0.mem_core_array[i], `DUT_PATH.inst_mem_inst.tsmc_32k_inst.u0.mem_core_array[i], i);
                 `else 
                  
-                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.rv32i_core_inst.data_path_inst.dcache_inst.u_mem.mem[i], `DUT_PATH.rv32i_core_inst.u_icache.u_mem.mem[i], i);
+                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.axi_mem_slave_inst.mem[i], `DUT_PATH.rv32i_core_inst.u_icache.u_mem.mem[i], i);
                    //   $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.dmem[i], `DUT_PATH.inst_mem_inst.dmem[i], i);
                 `endif
         end
@@ -551,3 +551,4 @@ endtask
 
 
 `endif
+

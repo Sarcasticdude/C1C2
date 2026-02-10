@@ -49,7 +49,43 @@ module rv32i_top import cvw::*; #(
     input  logic [15:0] dbg_ar_ad,
     output logic [63:0] dbg_ar_di,
     output logic        dbg_ar_done,
-    input  logic [63:0] dbg_ar_do
+    input  logic [63:0] dbg_ar_do,
+
+    // --------------------------------------------------------
+    // D-CACHE AXI MASTER INTERFACE (passed through to SoC)
+    // --------------------------------------------------------
+    // AXI Write Address Channel
+    output logic         dcache_axi_awvalid_o,
+    input  logic         dcache_axi_awready_i,
+    output logic [31:0]  dcache_axi_awaddr_o,
+    output logic [3:0]   dcache_axi_awid_o,
+    output logic [7:0]   dcache_axi_awlen_o,
+    output logic [1:0]   dcache_axi_awburst_o,
+    // AXI Write Data Channel
+    output logic         dcache_axi_wvalid_o,
+    input  logic         dcache_axi_wready_i,
+    output logic [63:0]  dcache_axi_wdata_o,
+    output logic [7:0]   dcache_axi_wstrb_o,
+    output logic         dcache_axi_wlast_o,
+    // AXI Write Response Channel
+    input  logic         dcache_axi_bvalid_i,
+    output logic         dcache_axi_bready_o,
+    input  logic [1:0]   dcache_axi_bresp_i,
+    input  logic [3:0]   dcache_axi_bid_i,
+    // AXI Read Address Channel
+    output logic         dcache_axi_arvalid_o,
+    input  logic         dcache_axi_arready_i,
+    output logic [31:0]  dcache_axi_araddr_o,
+    output logic [3:0]   dcache_axi_arid_o,
+    output logic [7:0]   dcache_axi_arlen_o,
+    output logic [1:0]   dcache_axi_arburst_o,
+    // AXI Read Data Channel
+    input  logic         dcache_axi_rvalid_i,
+    output logic         dcache_axi_rready_o,
+    input  logic [63:0]  dcache_axi_rdata_i,
+    input  logic [1:0]   dcache_axi_rresp_i,
+    input  logic [3:0]   dcache_axi_rid_i,
+    input  logic         dcache_axi_rlast_i
 );
 
 
@@ -463,3 +499,4 @@ module rv32i_top import cvw::*; #(
     assign dbg_ar_done = dbg_ar_en;
 
 endmodule   
+

@@ -184,7 +184,53 @@ module rv32i_soc import cvw::*; #(
     logic uart2_irq;
     logic gpio_irq;
 
-
+    // ============================================
+    //         D-Cache AXI Signals (from rv32i_top)
+    // ============================================
+    // Write Address Channel
+    wire         dcache_axi_awvalid_o;
+    wire         dcache_axi_awready_i;
+    wire  [31:0] dcache_axi_awaddr_o;
+    wire   [3:0] dcache_axi_awid_o;
+    wire   [7:0] dcache_axi_awlen_o;
+    wire   [2:0] dcache_axi_awsize_o;
+    wire   [1:0] dcache_axi_awburst_o;
+    wire         dcache_axi_awlock_o;
+    wire   [3:0] dcache_axi_awcache_o;
+    wire   [2:0] dcache_axi_awprot_o;
+    
+    // Write Data Channel
+    wire         dcache_axi_wvalid_o;
+    wire         dcache_axi_wready_i;
+    wire  [63:0] dcache_axi_wdata_o;
+    wire   [7:0] dcache_axi_wstrb_o;
+    wire         dcache_axi_wlast_o;
+    
+    // Write Response Channel
+    wire         dcache_axi_bvalid_i;
+    wire         dcache_axi_bready_o;
+    wire   [1:0] dcache_axi_bresp_i;
+    wire   [3:0] dcache_axi_bid_i;
+    
+    // Read Address Channel
+    wire         dcache_axi_arvalid_o;
+    wire         dcache_axi_arready_i;
+    wire  [31:0] dcache_axi_araddr_o;
+    wire   [3:0] dcache_axi_arid_o;
+    wire   [7:0] dcache_axi_arlen_o;
+    wire   [2:0] dcache_axi_arsize_o;
+    wire   [1:0] dcache_axi_arburst_o;
+    wire         dcache_axi_arlock_o;
+    wire   [3:0] dcache_axi_arcache_o;
+    wire   [2:0] dcache_axi_arprot_o;
+    
+    // Read Data Channel
+    wire         dcache_axi_rvalid_i;
+    wire         dcache_axi_rready_o;
+    wire  [63:0] dcache_axi_rdata_i;
+    wire   [3:0] dcache_axi_rid_i;
+    wire         dcache_axi_rlast_i;
+    wire   [1:0] dcache_axi_rresp_i;
 
     // ============================================
     //              RISC-V Processor Core
@@ -196,6 +242,110 @@ module rv32i_soc import cvw::*; #(
     ) rv32i_core_inst (
         .reset_n(reset_n & ~dbg_ndmreset),
         .*
+    );
+
+    // ============================================
+    //         AXI Interconnect for D-Cache
+    // ============================================
+
+    // Include AXI interconnect wire declarations and crossbar instantiation
+    `include "soc/AxiInterconnect/axi_intercon.vh"
+
+    // Connect D-Cache AXI master signals to LSU master port of axi_intercon
+    // Write Address Channel
+    assign lsu_awvalid  = dcache_axi_awvalid_o;
+    assign dcache_axi_awready_i = lsu_awready;
+    assign lsu_awaddr   = dcache_axi_awaddr_o;
+    assign lsu_awid     = dcache_axi_awid_o;
+    assign lsu_awlen    = dcache_axi_awlen_o;
+    assign lsu_awsize   = dcache_axi_awsize_o;
+    assign lsu_awburst  = dcache_axi_awburst_o;
+    assign lsu_awlock   = dcache_axi_awlock_o;
+    assign lsu_awcache  = dcache_axi_awcache_o;
+    assign lsu_awprot   = dcache_axi_awprot_o;
+    assign lsu_awregion = 4'b0;
+    assign lsu_awqos    = 4'b0;
+    
+    // Write Data Channel
+    assign lsu_wvalid   = dcache_axi_wvalid_o;
+    assign dcache_axi_wready_i = lsu_wready;
+    assign lsu_wdata    = dcache_axi_wdata_o;
+    assign lsu_wstrb    = dcache_axi_wstrb_o;
+    assign lsu_wlast    = dcache_axi_wlast_o;
+    
+    // Write Response Channel
+    assign dcache_axi_bvalid_i = lsu_bvalid;
+    assign lsu_bready   = dcache_axi_bready_o;
+    assign dcache_axi_bresp_i  = lsu_bresp;
+    assign dcache_axi_bid_i    = lsu_bid;
+    
+    // Read Address Channel
+    assign lsu_arvalid  = dcache_axi_arvalid_o;
+    assign dcache_axi_arready_i = lsu_arready;
+    assign lsu_araddr   = dcache_axi_araddr_o;
+    assign lsu_arid     = dcache_axi_arid_o;
+    assign lsu_arlen    = dcache_axi_arlen_o;
+    assign lsu_arsize   = dcache_axi_arsize_o;
+    assign lsu_arburst  = dcache_axi_arburst_o;
+    assign lsu_arlock   = dcache_axi_arlock_o;
+    assign lsu_arcache  = dcache_axi_arcache_o;
+    assign lsu_arprot   = dcache_axi_arprot_o;
+    assign lsu_arregion = 4'b0;
+    assign lsu_arqos    = 4'b0;
+    
+    // Read Data Channel
+    assign dcache_axi_rvalid_i = lsu_rvalid;
+    assign lsu_rready   = dcache_axi_rready_o;
+    assign dcache_axi_rdata_i  = lsu_rdata;
+    assign dcache_axi_rid_i    = lsu_rid;
+    assign dcache_axi_rlast_i  = lsu_rlast;
+    assign dcache_axi_rresp_i  = lsu_rresp;
+
+    // ============================================
+    //         AXI Memory Slave (RAM port)
+    // ============================================
+    axi_mem_slave #(
+        .MEM_BYTES(DMEM_DEPTH * 8)  // Convert word depth to bytes (64-bit words)
+    ) axi_mem_slave_inst (
+        .clk        (clk),
+        .rst        (~reset_n | dbg_ndmreset),
+
+        // Write Address Channel
+        .awvalid    (ram_awvalid),
+        .awready    (ram_awready),
+        .awaddr     (ram_awaddr),
+        .awid       (ram_awid),
+        .awlen      (ram_awlen),
+        .awburst    (ram_awburst),
+
+        // Write Data Channel
+        .wvalid     (ram_wvalid),
+        .wready     (ram_wready),
+        .wdata      (ram_wdata),
+        .wstrb      (ram_wstrb),
+        .wlast      (ram_wlast),
+
+        // Write Response Channel
+        .bvalid     (ram_bvalid),
+        .bready     (ram_bready),
+        .bresp      (ram_bresp),
+        .bid        (ram_bid),
+
+        // Read Address Channel
+        .arvalid    (ram_arvalid),
+        .arready    (ram_arready),
+        .araddr     (ram_araddr),
+        .arid       (ram_arid),
+        .arlen      (ram_arlen),
+        .arburst    (ram_arburst),
+
+        // Read Data Channel
+        .rvalid     (ram_rvalid),
+        .rready     (ram_rready),
+        .rdata      (ram_rdata),
+        .rid        (ram_rid),
+        .rlast      (ram_rlast),
+        .rresp      (ram_rresp)
     );
 
     // ============================================
@@ -1004,3 +1154,4 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     );
     
 endmodule : rv32i_soc
+

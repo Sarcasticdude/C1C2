@@ -132,7 +132,43 @@ module data_path import cvw::*; #(
     output logic [63:0] SATP_REGW_o,          // Expose SATP
     output logic [1:0]  current_priv_mode_o,  // Expose Privilege Level
     output logic        ITLBMissF_o,          // Expose ITLB Miss status
-    output logic        hptw_stall_o         // Expose Page Walker Stall
+    output logic        hptw_stall_o,         // Expose Page Walker Stall
+
+    // --------------------------------------------------------
+    // D-CACHE AXI MASTER INTERFACE (exposed to SoC level)
+    // --------------------------------------------------------
+    // AXI Write Address Channel
+    output logic         dcache_axi_awvalid_o,
+    input  logic         dcache_axi_awready_i,
+    output logic [31:0]  dcache_axi_awaddr_o,
+    output logic [3:0]   dcache_axi_awid_o,
+    output logic [7:0]   dcache_axi_awlen_o,
+    output logic [1:0]   dcache_axi_awburst_o,
+    // AXI Write Data Channel
+    output logic         dcache_axi_wvalid_o,
+    input  logic         dcache_axi_wready_i,
+    output logic [63:0]  dcache_axi_wdata_o,
+    output logic [7:0]   dcache_axi_wstrb_o,
+    output logic         dcache_axi_wlast_o,
+    // AXI Write Response Channel
+    input  logic         dcache_axi_bvalid_i,
+    output logic         dcache_axi_bready_o,
+    input  logic [1:0]   dcache_axi_bresp_i,
+    input  logic [3:0]   dcache_axi_bid_i,
+    // AXI Read Address Channel
+    output logic         dcache_axi_arvalid_o,
+    input  logic         dcache_axi_arready_i,
+    output logic [31:0]  dcache_axi_araddr_o,
+    output logic [3:0]   dcache_axi_arid_o,
+    output logic [7:0]   dcache_axi_arlen_o,
+    output logic [1:0]   dcache_axi_arburst_o,
+    // AXI Read Data Channel
+    input  logic         dcache_axi_rvalid_i,
+    output logic         dcache_axi_rready_o,
+    input  logic [63:0]  dcache_axi_rdata_i,
+    input  logic [1:0]   dcache_axi_rresp_i,
+    input  logic [3:0]   dcache_axi_rid_i,
+    input  logic         dcache_axi_rlast_i
 
 
 // changed address and data to 64 bits!
@@ -1336,22 +1372,58 @@ module data_path import cvw::*; #(
     // NOTE: hptw_muxed_addr is the VA when sel_hptw=0. We must NOT use it then.
     assign dcache_addr_muxed = sel_hptw ? hptw_muxed_addr[63:0] : mem_addr_mem;
 
-    cache_axi #(0, (1 << 14))
+    // --------------------------------------------------------
+    // D-CACHE: Direct l2_cache instantiation with AXI exposed
+    // --------------------------------------------------------
+    l2_cache #(
+        .AXI_ID(0)
+    )
     dcache_inst (
         .clk_i(clk),
         .rst_i(~reset_n),
-        // CPU/Wishbone → cache core interface
-        // (internal use only — wrapper does NOT expose outward)
-    //    .SelHPTW (sel_hptw);
-        .SelHPTW (dcache_mode_pipt),
-        .cpu_addr_i(dcache_addr_muxed),
-        .cpu_wdata_i(aligned_wdata),
-        .cpu_rd_i(dcache_rd_gated),
-        .cpu_wr_i(dcache_wr_gated),
-        .cpu_rdata_o(mem_rdata_mem_cache),
-        .cpu_accept_o(dcache_cpu_accept_o),
-        .cpu_ack_o(dcache_ack_o),
-        .cpu_error_o()
+        .dbg_mode_i(1'b0),
+
+        // CPU <-> cache core
+        .SelHPTW(dcache_mode_pipt),
+        .inport_addr_i(dcache_addr_muxed[31:0]),
+        .inport_data_wr_i(aligned_wdata),
+        .inport_rd_i(dcache_rd_gated),
+        .inport_wr_i(dcache_wr_gated),
+        .inport_data_rd_o(mem_rdata_mem_cache),
+        .inport_accept_o(dcache_cpu_accept_o),
+        .inport_ack_o(dcache_ack_o),
+        .inport_error_o(),
+
+        // AXI master out (cache → interconnect)
+        .outport_awvalid_o(dcache_axi_awvalid_o),
+        .outport_awaddr_o(dcache_axi_awaddr_o),
+        .outport_awid_o(dcache_axi_awid_o),
+        .outport_awlen_o(dcache_axi_awlen_o),
+        .outport_awburst_o(dcache_axi_awburst_o),
+        .outport_wvalid_o(dcache_axi_wvalid_o),
+        .outport_wdata_o(dcache_axi_wdata_o),
+        .outport_wstrb_o(dcache_axi_wstrb_o),
+        .outport_wlast_o(dcache_axi_wlast_o),
+        .outport_bready_o(dcache_axi_bready_o),
+        .outport_arvalid_o(dcache_axi_arvalid_o),
+        .outport_araddr_o(dcache_axi_araddr_o),
+        .outport_arid_o(dcache_axi_arid_o),
+        .outport_arlen_o(dcache_axi_arlen_o),
+        .outport_arburst_o(dcache_axi_arburst_o),
+        .outport_rready_o(dcache_axi_rready_o),
+
+        // AXI master in (interconnect → cache)
+        .outport_awready_i(dcache_axi_awready_i),
+        .outport_wready_i(dcache_axi_wready_i),
+        .outport_bvalid_i(dcache_axi_bvalid_i),
+        .outport_bresp_i(dcache_axi_bresp_i),
+        .outport_bid_i(dcache_axi_bid_i),
+        .outport_arready_i(dcache_axi_arready_i),
+        .outport_rvalid_i(dcache_axi_rvalid_i),
+        .outport_rdata_i(dcache_axi_rdata_i),
+        .outport_rresp_i(dcache_axi_rresp_i),
+        .outport_rid_i(dcache_axi_rid_i),
+        .outport_rlast_i(dcache_axi_rlast_i)
     );
 
 
