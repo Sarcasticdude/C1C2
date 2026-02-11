@@ -18,6 +18,8 @@ module forwarding_unit (
     input wire rst_rs2_valid,
     input wire mul_hazard,
     input wire mul_ready,
+    input wire exe_use_rs1_id,  // Instruction uses rs1 (0 for LUI, AUIPC)
+    input wire exe_use_rs2_id,  // Instruction uses rs2
 
     output logic [2:0] forward_rd1_id,
     output logic [2:0] forward_rd2_id,
@@ -32,7 +34,9 @@ module forwarding_unit (
 
     // Forwarding for rs1 at ID stage
     always_comb begin
-        if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
+        if (!exe_use_rs1_id) begin
+            forward_rd1_id = 3'b000;  // Instruction doesn't use rs1 (LUI, AUIPC)
+        end else if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
             forward_rd1_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
         end else if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
             forward_rd1_id = 3'b010;  // Forward from MEM stage
@@ -47,7 +51,9 @@ module forwarding_unit (
 
     // Forwarding for rs2 at ID stage
     always_comb begin
-        if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
+        if (!exe_use_rs2_id) begin
+            forward_rd2_id = 3'b000;  // Instruction doesn't use rs2
+        end else if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
             forward_rd2_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
         end else if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
             forward_rd2_id = 3'b010;  // Forward from MEM stage
