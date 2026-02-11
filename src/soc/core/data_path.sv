@@ -665,6 +665,16 @@ module data_path import cvw::*; #(
                                (dbg_ar_ad>= 32'h1000 && dbg_ar_ad <= 32'h101f);
     
     
+        // Delayed id_exe_reg_en to detect when instruction first arrives at EXE
+        // This prevents repeated RST inserts when instruction is stuck at EXE due to stalls
+        logic id_exe_reg_en_q;
+        always_ff @(posedge clk or negedge reset_n) begin
+            if (!reset_n)
+                id_exe_reg_en_q <= 1'b0;
+            else
+                id_exe_reg_en_q <= id_exe_reg_en;
+        end
+
         // regsiter status table (decode stage)
         rst #(
             .ROB_DEPTH(ROB_DEPTH)
@@ -674,11 +684,11 @@ module data_path import cvw::*; #(
             .rs1_id(rs1_id),
             .rs2_id(rs2_id),
             // .rd_id(rd_id),
-            // .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), 
+            // .valid_id(inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en),
             // .reg_write_id(reg_write_id_),
             // .rob_id_id(next_rob_id),
             .rd_exe(rd_exe),
-            .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & exe_mem_reg_en), 
+            .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & id_exe_reg_en_q),
             .reg_write_exe(reg_write_exe),
             .rob_id_exe(rob_id_exe),
     
