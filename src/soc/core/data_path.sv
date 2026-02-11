@@ -665,14 +665,22 @@ module data_path import cvw::*; #(
                                (dbg_ar_ad>= 32'h1000 && dbg_ar_ad <= 32'h101f);
     
     
-        // Delayed id_exe_reg_en to detect when instruction first arrives at EXE
-        // This prevents repeated RST inserts when instruction is stuck at EXE due to stalls
-        logic id_exe_reg_en_q;
+        // Track whether current EXE instruction has been inserted into RST
+        // This ensures we insert exactly once per instruction, handling both:
+        // - Load hazard: exe_mem_reg_en oscillates, but we only insert once
+        // - Div conflict: stalled for many cycles, insert when conflict clears
+        logic exe_inserted;
+        logic valid_exe_to_rst;
+
+        assign valid_exe_to_rst = inst_valid_exe & ~exe_mem_reg_clr & exe_mem_reg_en & ~exe_inserted;
+
         always_ff @(posedge clk or negedge reset_n) begin
             if (!reset_n)
-                id_exe_reg_en_q <= 1'b0;
-            else
-                id_exe_reg_en_q <= id_exe_reg_en;
+                exe_inserted <= 1'b0;
+            else if (id_exe_reg_en)
+                exe_inserted <= 1'b0;  // New instruction arriving at EXE, reset flag
+            else if (valid_exe_to_rst)
+                exe_inserted <= 1'b1;  // We inserted it, set flag
         end
 
         // regsiter status table (decode stage)
@@ -688,7 +696,7 @@ module data_path import cvw::*; #(
             // .reg_write_id(reg_write_id_),
             // .rob_id_id(next_rob_id),
             .rd_exe(rd_exe),
-            .valid_exe(inst_valid_exe & ~exe_mem_reg_clr & id_exe_reg_en_q),
+            .valid_exe(valid_exe_to_rst),
             .reg_write_exe(reg_write_exe),
             .rob_id_exe(rob_id_exe),
     
