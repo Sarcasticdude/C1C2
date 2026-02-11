@@ -2,8 +2,8 @@ module lsu #(
     parameter ADDR_WIDTH = 64,
     parameter DATA_WIDTH = 64, 
     parameter ROB_BITS    = 6,
-    parameter LOAD_QUEUE_DEPTH  = 32,
-    parameter STORE_QUEUE_DEPTH = 32
+    parameter LOAD_QUEUE_DEPTH  = 8,
+    parameter STORE_QUEUE_DEPTH = 8
 
 ) (
     input logic clk,
@@ -101,6 +101,14 @@ module lsu #(
         .funct3(mem_fun3_mem_i),
         .addr(mem_addr_mem_i[2:0]),
         .bsel(ld_bsel)
+    );
+      // Byte select for load queue HEAD (for forwarding hit detection)
+    wire [7:0] head_ld_bsel;
+
+    load_bsel_decoder head_bsel_decoder_inst (
+        .funct3(ld_funct3_o),    // from load queue head
+        .addr(ld_addr_o[2:0]),   // from load queue head
+        .bsel(head_ld_bsel)
     );
 
 
@@ -238,7 +246,7 @@ module lsu #(
 
 
     // fwd
-    assign st_fwd_hit = (&st_fwd_bsel_o) & ld_has_entry;
+    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry;
     // Use registered load_in_progress for completion (not combinational sel_ld_o)
     // to ensure correct completion when ACK arrives
     assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress) | st_fwd_hit;

@@ -451,7 +451,7 @@ module store_unit #(
                                 {8{comm_addr_match[7]}} & comm_q[7].bsel ;
     assign fwd_bsel_o      = (fwd_bsel_comp | fwd_bsel_comm);
     assign fwd_hit_o       = |fwd_bsel_o;
-    assign fwd_comp_o      = &fwd_bsel_o;
+    assign fwd_comp_o      = ((fwd_bsel_comp | fwd_bsel_comm) & fwd_ld_bsel_i) == fwd_ld_bsel_i;
 
 
 
@@ -486,20 +486,22 @@ module store_unit #(
             assign comm_rob_id  = comm_q[n].rob_id;
             assign comm_valid   = comm_q[n].valid;
 
-            logic [ROB_BITS-1:0] comm_q_in_rob_id;
-            logic [XLEN-1:0]     comm_q_in_addr;       // full address (for matching)
-            logic [XLEN-1:0]     comm_q_in_data;       // aligned/shifted store data
-            logic [7:0]          comm_q_in_bsel;       // byte select - which bytes are valid
-            logic                comm_q_in_valid;
 
-            assign comm_q_in_rob_id    = comm_q_in.addr;
-            assign comm_q_in_addr    = comm_q_in.data;
-            assign comm_q_in_data    = comm_q_in.bsel;
-            assign comm_q_in_bsel  = comm_q_in.rob_id;
-            assign comm_q_in_valid   = comm_q_in.valid;
             end
         endgenerate
+        logic [ROB_BITS-1:0] comm_q_in_rob_id;
+        logic [XLEN-1:0]     comm_q_in_addr;       // full address (for matching)
+        logic [XLEN-1:0]     comm_q_in_data;       // aligned/shifted store data
+        logic [7:0]          comm_q_in_bsel;       // byte select - which bytes are valid
+        logic                comm_q_in_valid;
+
+        assign comm_q_in_rob_id    = comm_q_in.addr;
+        assign comm_q_in_addr    = comm_q_in.data;
+        assign comm_q_in_data    = comm_q_in.bsel;
+        assign comm_q_in_bsel  = comm_q_in.rob_id;
+        assign comm_q_in_valid   = comm_q_in.valid;
     `endif
+        
 
 endmodule
 
