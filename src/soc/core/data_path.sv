@@ -502,7 +502,7 @@ module data_path import cvw::*; #(
         // creates a phantom instruction that can enter the ROB when a stall
         // outlasts the 2-cycle delayed clear on IF2-ID. Only clear on
         // reset-like events; branch flushing is handled by IF2-ID clears.
-        wire if1_if2_clr = core_halted | trap | trap_ret | dbg_ret;
+        wire if1_if2_clr = core_halted | trap | trap_ret_mem | dbg_ret;
 
         n_bit_reg_wclr #(
             .n($bits(if1_if2_reg_t)) // Automatically sets width
