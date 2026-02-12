@@ -126,13 +126,18 @@ module load_unit #(
         //     end
         // end
     
-        // -----------------------------
-        // Enqueue + Dequeue conditions
-        // -----------------------------
-        // Enqueue when producer has a valid load and we are ready.
-        logic do_enq;
-        assign do_enq = ld_valid_i && ld_ready_o;
-    
+            // -----------------------------
+            // Enqueue + Dequeue conditions
+            // -----------------------------
+            // Enqueue when producer has a valid load and we are ready.
+            logic do_enq;
+            // Track last enqueued ROB ID to prevent duplicate enqueues
+            logic [ROB_BITS-1:0] last_enq_rob_id;
+            logic                last_enq_valid;
+            logic                is_duplicate;
+        
+            assign is_duplicate = last_enq_valid && (ld_rob_id_i == last_enq_rob_id);
+            assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate;    
         // Dequeue when:
         //  - controller selected us (ld_unqueue_i)
         //  - we are not empty
@@ -149,10 +154,19 @@ module load_unit #(
                 head_ptr <= '0;
                 tail_ptr <= '0;
                 count    <= '0;
+                last_enq_rob_id <= '0;
+                last_enq_valid  <= 1'b0;
                 for (i = 0; i < DEPTH; i++) begin
                     ld_q[i] <= '0;
                 end
             end else begin
+                if (do_enq) begin
+                    last_enq_rob_id <= ld_rob_id_i;
+                    last_enq_valid  <= 1'b1;
+                end else if (ld_valid_i && (ld_rob_id_i != last_enq_rob_id)) begin
+                     last_enq_valid <= 1'b0;
+                end
+                
                 unique case ({do_enq, do_deq})
                     2'b10: begin
                         // Enqueue only
