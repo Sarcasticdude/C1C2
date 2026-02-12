@@ -498,12 +498,18 @@ module data_path import cvw::*; #(
             corrected_pc_if1
         };
     
+        // IF1-IF2 must NOT be cleared on branch_hazard - clearing it to pc=0
+        // creates a phantom instruction that can enter the ROB when a stall
+        // outlasts the 2-cycle delayed clear on IF2-ID. Only clear on
+        // reset-like events; branch flushing is handled by IF2-ID clears.
+        wire if1_if2_clr = core_halted | trap | trap_ret | dbg_ret;
+
         n_bit_reg_wclr #(
             .n($bits(if1_if2_reg_t)) // Automatically sets width
         ) if1_if2_reg (
             .clk(clk),
             .reset_n(reset_n),
-            .clear(if_id_reg_clr),
+            .clear(if1_if2_clr),
             .wen(if_id_reg_en),
             .data_i(if1_if2_bus_i),
             .data_o(if1_if2_bus_o)
@@ -525,7 +531,7 @@ module data_path import cvw::*; #(
             .data_i(inst_if),
             .data_o(inst_if_ff),
             .wen(if_id_reg_en_ff),
-            .clear(if_id_reg_clr)
+            .clear(if1_if2_clr)
         );
         assign inst_if2 = if_id_reg_en_ff ? inst_if : inst_if_ff;
     
