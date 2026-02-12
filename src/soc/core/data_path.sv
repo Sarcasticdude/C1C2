@@ -2005,12 +2005,14 @@ module data_path import cvw::*; #(
         wire [63:0] commit_pc;
     `endif
 
+    logic rob_insert_id;// only valid AND fresh instructions are sent to the rob
+    assign rob_insert_id = inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en;
     rob #(
         .DEPTH(ROB_DEPTH)
     ) rob_inst (
         .clk            (clk            ),
         .reset_n        (reset_n        ),
-        .valid_id       (inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en), // only valid AND fresh instructions are sent to the rob),
+        .valid_id       (rob_insert_id  ), 
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
