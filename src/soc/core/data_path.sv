@@ -576,12 +576,27 @@ module data_path import cvw::*; #(
             final_instr_af_if
         };
     
+        // Persistent flush flag: keeps IF2-ID cleared until the pipeline
+        // actually advances (if_id_reg_en) after a flush event.  This handles
+        // the case where a stall (e.g. atomic_unit_stall) outlasts the 2-cycle
+        // delayed clear, which would otherwise let wrong-path instructions
+        // slip from IF2 into ID.
+        logic if2_id_flush_active;
+        always_ff @(posedge clk or negedge reset_n) begin
+            if (!reset_n)
+                if2_id_flush_active <= 1'b0;
+            else if (if_id_reg_clr)
+                if2_id_flush_active <= 1'b1;   // Flush event, start clearing
+            else if (if_id_reg_en)
+                if2_id_flush_active <= 1'b0;   // Pipeline advanced, done
+        end
+
         n_bit_reg_wclr #(
             .n($bits(if2_id_reg_t)) // Automatically sets width
         ) if_id_reg (
             .clk(clk),
             .reset_n(reset_n),
-            .clear(if_id_reg_clr | if_id_reg_clr_ff),
+            .clear(if_id_reg_clr | if_id_reg_clr_ff | if2_id_flush_active),
             .wen(if_id_reg_en),
             .data_i(if2_id_bus_i),
             .data_o(if2_id_bus_o)
