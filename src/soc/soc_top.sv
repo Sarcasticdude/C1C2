@@ -775,47 +775,47 @@ module soc_top import cvw::*; #(
 
 
 
-logic [31:0] imem_inst;
+// logic [31:0] imem_inst;
 
-// inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
-assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
+// // inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
+// assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
           
-`ifdef USE_SRAM
-    sram_32k_wrapper inst_mem_inst (
-`elsif PD_BUILD
-    sram_32k_wrapper inst_mem_inst (
-`else 
-    data_mem #(
-        .DEPTH(IMEM_DEPTH)
-    ) inst_mem_inst (
-`endif
-        .clk_i       (clk            ),
-        .rst_i       (wb_rst         ),
-        .cyc_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_cyc : 1'b1), 
-        .stb_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_stb : 1'b1),
-`ifdef USE_SRAM
-        .adr_i       (imem_addr[14:2]),
-`elsif PD_BUILD
-        .adr_i       (imem_addr[14:2]),
-`else
-        .adr_i       (imem_addr),
-`endif
-        .we_i        ((sel_boot_rom | core_halted) & wb_m2s_imem_we),
-        .sel_i       (wb_m2s_imem_sel),
-        .dat_i       (wb_m2s_imem_dat),
-        .dat_o       (wb_s2m_imem_dat),
-        .ack_o       (wb_s2m_imem_ack)
-    );
+// `ifdef USE_SRAM
+//     sram_32k_wrapper inst_mem_inst (
+// `elsif PD_BUILD
+//     sram_32k_wrapper inst_mem_inst (
+// `else 
+//     data_mem #(
+//         .DEPTH(IMEM_DEPTH)
+//     ) inst_mem_inst (
+// `endif
+//         .clk_i       (clk            ),
+//         .rst_i       (wb_rst         ),
+//         .cyc_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_cyc : 1'b1), 
+//         .stb_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_stb : 1'b1),
+// `ifdef USE_SRAM
+//         .adr_i       (imem_addr[14:2]),
+// `elsif PD_BUILD
+//         .adr_i       (imem_addr[14:2]),
+// `else
+//         .adr_i       (imem_addr),
+// `endif
+//         .we_i        ((sel_boot_rom | core_halted) & wb_m2s_imem_we),
+//         .sel_i       (wb_m2s_imem_sel),
+//         .dat_i       (wb_m2s_imem_dat),
+//         .dat_o       (wb_s2m_imem_dat),
+//         .ack_o       (wb_s2m_imem_ack)
+//     );
 
-    logic [31:0] imem_addr2_ff;
+//     logic [31:0] imem_addr2_ff;
 
-    always_ff @(posedge clk, negedge reset_n) begin 
-        if(~reset_n)
-            imem_addr2_ff <=  'b0;
-        else 
-            imem_addr2_ff <=  imem_addr[2];
-    end
-    assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
+//     always_ff @(posedge clk, negedge reset_n) begin 
+//         if(~reset_n)
+//             imem_addr2_ff <=  'b0;
+//         else 
+//             imem_addr2_ff <=  imem_addr[2];
+//     end
+//     assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
 
     // Modules would most likely need to be updated internally to accomodate 64 bit wide _dat signals!
 

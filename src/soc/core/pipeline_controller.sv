@@ -26,6 +26,9 @@ module pipeline_controller (
     input logic [1:0] forward_rd1_exe,
     input logic [1:0] forward_rd2_exe,
 
+    input logic icache_stall,
+    input logic icache_stall_pc,
+
     output logic if_id_reg_clr, 
     output logic id_exe_reg_clr,
     output logic exe_mem_reg_clr,
@@ -45,11 +48,11 @@ module pipeline_controller (
     assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard |                                                                | trap | trap_ret;
     assign mem_wb_reg_clr  =                 core_halted |                                                                                | trap; 
 
-    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall); // TODO. (core_halted) no need to disable enable when clearing
-    assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall);
-    assign exe_mem_reg_en =  core_running & ~(                div_conflict                |                            | lsu_stall  | atomic_unit_stall);
-    assign mem_wb_reg_en  =  core_running & ~(                                                                           lsu_stall  | atomic_unit_stall);
+    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall); // TODO. (core_halted) no need to disable enable when clearing
+    assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall);
+    assign exe_mem_reg_en =  core_running & ~(                div_conflict                |                            | lsu_stall  | atomic_unit_stall );
+    assign mem_wb_reg_en  =  core_running & ~(                                                                           lsu_stall  | atomic_unit_stall );
     // assign mem_wb_reg_en  =  core_running & ~( (~exe_mem_reg_en & (forward_rd1_exe[1]     | (div_ready & inst_valid_wb) |       forward_rd2_exe[1]))   |                            | lsu_stall  | atomic_unit_stall);
-    assign pc_reg_en      =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | (load_hazard_ | mul_hazard)| lsu_stall  | atomic_unit_stall);
+    assign pc_reg_en      =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | (load_hazard_ | mul_hazard)| lsu_stall  | atomic_unit_stall | icache_stall_pc);
 
 endmodule 

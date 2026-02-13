@@ -86,10 +86,10 @@
         
         localparam int MEM_BYTES_TB = 1 << 14;    // 1 MB = 1048576 bytes
         byte initial_dmem [0:MEM_BYTES_TB-1];
-        // localparam int IMEM_BYTES_TB = 1 << 15;    // 1 MB = 1048576 bytes
-        // byte initial_imem [0:IMEM_BYTES_TB-1];
+        localparam int IMEM_BYTES_TB = 1 << 15;    // 1 MB = 1048576 bytes
+        byte initial_imem [0:IMEM_BYTES_TB-1];
         
-        logic [63:0] initial_imem [0:IMEM_DEPTH - 1];
+        // logic [63:0] initial_imem [0:IMEM_DEPTH - 1];
         // logic [63:0] initial_dmem [0:DMEM_DEPTH - 1];
 
         // GPIO - Leds and Switches
@@ -207,15 +207,15 @@
 
     initial begin
             `ifdef USE_SRAM
-                $readmemh("tb/inst_formatted.hex", `DUT_PATH.inst_mem_inst.tsmc_32k_inst.u0.mem_core_array);
+                $readmemh("tb/inst_formatted.hex", `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem);
                 $readmemh("tb/data_formatted.hex", `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem);
             `elsif VCS_SIM
                 $readmemh("tb/inst_formatted.hex", initial_imem);
                 $readmemh("tb/data_formatted.hex", initial_dmem);
-                force `DUT_PATH.inst_mem_inst.dmem = initial_imem;
+                force `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem = initial_imem;
                 force `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem = initial_dmem;
                 #1; 
-                release `DUT_PATH.inst_mem_inst.dmem;
+                release `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem;
                 release `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem;          
             `else 
                 $readmemh("/home/qamar/Desktop/Concordia-2/src/tb/inst_formatted.hex", initial_imem);
@@ -255,7 +255,7 @@
                 `ifdef USE_SRAM
                     $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.tsmc_8k_inst.u0.mem_core_array[i], `DUT_PATH.inst_mem_inst.tsmc_32k_inst.u0.mem_core_array[i], i);
                 `else 
-                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem[i], `DUT_PATH.inst_mem_inst.dmem[i], i);
+                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem[i], `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem[i], i);
                 `endif
         end
             for(int i = 0; i<32; i = i+1) begin 

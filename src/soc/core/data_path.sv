@@ -150,7 +150,13 @@ module data_path import cvw::*; #(
     output logic mem_to_reg_wb,
     output logic is_atomic_wb,
     output logic rst_rs1_valid,
-    output logic rst_rs2_valid
+    output logic rst_rs2_valid,
+
+    // PORTS FOR I-CACHE CONTROL
+    output logic [63:0] SATP_REGW_o,          // Expose SATP
+    output logic [1:0]  current_priv_mode_o,  // Expose Privilege Level
+    output logic        ITLBMissF_o,          // Expose ITLB Miss status
+    output logic        hptw_stall_o         // Expose Page Walker Stall
 
 // changed address and data to 64 bits!
     `ifdef tracer
@@ -2104,5 +2110,13 @@ module data_path import cvw::*; #(
         assign rvfi_mem_wdata = 63'd0;
         assign rvfi_valid     = commit_reg & ~commit_trap_mret & ~commit_trap_sret;
     `endif
+
+    // ============================================
+    //         Outputs to Top Level (I-Cache Control)
+    // ============================================
+    assign SATP_REGW_o         = SATP_REGW;
+    assign current_priv_mode_o = current_priv_mode;
+    assign ITLBMissF_o         = ITLBMissF;
+    assign hptw_stall_o        = hptw_stall;
 
 endmodule

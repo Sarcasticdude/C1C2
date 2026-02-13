@@ -98,7 +98,9 @@ module control_unit(
     input logic inst_valid_mem,
     input logic inst_valid_wb,
     input logic [4:0] div_rd,
-    input logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd
+    input logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
+    input logic icache_stall,
+    input logic icache_stall_pc
 );
 
     decode_control dec_ctrl_inst (

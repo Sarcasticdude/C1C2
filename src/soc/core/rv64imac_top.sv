@@ -163,7 +163,7 @@ module rv64imac_top import cvw::*; #(
 
 
     assign current_pc = current_pc_if;
-    assign inst_if = inst;
+    // assign inst_if = inst;
 
     // dbg (all changed to 64)
     logic [63:0] dbg_gpr_rdata;
@@ -230,6 +230,224 @@ module rv64imac_top import cvw::*; #(
     );
 
     assign mem_read_mem = mem_to_reg_mem;
+
+
+    //Instruction cache
+
+    // Wires to connect data_path outputs for I-Cache logic
+    logic [63:0] SATP_REGW_o;          // Expose SATP
+    logic [1:0]  current_priv_mode_o;  // Expose Privilege Level
+    logic        ITLBMissF_o;          // Expose ITLB Miss status
+    logic        hptw_stall_o;         // Expose Page Walker Stall
+
+    // ========================================================================
+    // 2. CACHE MODE LOGIC (I-SIDE)
+    // ========================================================================
+    logic paging_enabled;
+    // Uses P.XLEN from parameters and satp_regw from data_path
+    assign paging_enabled = (P.XLEN == 32) ? SATP_REGW_o[31] : (|SATP_REGW_o[63:60]);
+
+    // I-Cache uses VIPT only if Paging is ON and we are NOT in Machine Mode
+    logic icache_use_vipt;
+    assign icache_use_vipt = paging_enabled && (current_priv_mode_o < 2'b11);
+    
+    // Signal: 1 = PIPT (Phys), 0 = VIPT (Virt)
+    logic icache_mode_pipt;
+    assign icache_mode_pipt = ~icache_use_vipt; 
+
+    // ========================================================================
+    // 3. I-CACHE INTEGRATION
+    // ========================================================================
+    logic icache_req_gated;
+
+    // I-Cache Interface Signals
+    logic        icache_accept;
+    logic        icache_ack;
+    logic [31:0] icache_rdata;   // 64-bit line from cache
+    logic [31:0] icache_inst;    // The final 32-bit instruction
+    logic        icache_req;     // Read request to cache
+    logic        icache_stall;   // Stall signal to pipeline
+    logic        imem_addr2_ff; //for selecting the 32 bits out of 64 bits instruction
+    logic        icache_stall_pc;   //Stall signal for the PC
+    logic branch_hazard;
+
+    // GATING LOGIC:
+    // icache_req comes from your FSM. We gate it here.
+    // If ITLB misses or Walker is walking, DO NOT Request Cache.
+    assign icache_req_gated = icache_req & ~ITLBMissF_o & ~hptw_stall_o;
+
+    // ============================================================
+    // I-Cache FSM (Instruction Fetch Handler)
+    // ============================================================
+    
+    // Track the address of the request currently being processed by the cache
+    logic [31:0] outstanding_addr_q;
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            outstanding_addr_q <= 32'b0;
+        end
+        // Update ONLY when a NEW request is accepted by the cache
+        else if (icache_req && icache_accept) begin
+            outstanding_addr_q <= current_pc[31:0];
+        end
+    end
+
+
+    typedef enum logic [1:0] {
+        IC_IDLE,
+        IC_WAIT_ACCEPT,
+        IC_WAIT_ACK
+    } ic_state_t;
+
+    ic_state_t ic_state_q, ic_state_d;
+
+    // Sequential Block
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) 
+            ic_state_q <= IC_IDLE;
+        else          
+            ic_state_q <= ic_state_d;
+    end
+
+    // Combinational Logic
+    always_comb begin
+        ic_state_d = ic_state_q;
+        icache_req = 1'b0;      // Default 0
+        icache_stall = 1'b0;    // Default 0
+
+        case (ic_state_q)
+            IC_IDLE: begin
+                // Always try to fetch instructions if core is running
+                if (core_running && !core_halted) begin
+                    icache_req = 1'b1;
+                    
+                    if (icache_accept) begin
+                        ic_state_d = IC_WAIT_ACK;
+                        // If accepted immediately, we still wait for ACK.
+                        // Stall if ACK doesn't come in the same cycle.
+                        icache_stall = ~icache_ack; 
+                    end else begin
+                        ic_state_d = IC_WAIT_ACCEPT;
+                        icache_stall = 1'b1;
+                    end
+                end
+            end
+
+            IC_WAIT_ACCEPT: begin
+                icache_req   = 1'b1; // Keep requesting
+                icache_stall = 1'b1; // Freeze pipeline
+                
+                if (icache_accept) begin
+                    ic_state_d = IC_WAIT_ACK;
+                end
+            end
+
+            IC_WAIT_ACK: begin
+                // 1. Allow the FSM to finish the stale transaction
+                // Even if the data is wrong, the cache hardware is done, so we must 
+                // go to IDLE to be ready for the *next* (correct) request.
+                if (icache_ack) begin
+                    ic_state_d = IC_IDLE;
+                end
+
+                // 2. CONTROL THE STALL (The Key Fix)
+                // We stall if:
+                //    a. The ACK hasn't arrived yet (~icache_ack)
+                //    b. OR The ACK arrived, but it belongs to an old address 
+                //       (outstanding_addr_q != current_pc)
+                if (icache_ack && (outstanding_addr_q != current_pc[31:0])) begin
+                    // STALE ACK DETECTED!
+                    // Force the pipeline to KEEP STALLING. 
+                    // This prevents the core from waking up and grabbing the wrong instruction.
+                    icache_stall = 1'b1; 
+                end else begin
+                    // Normal behavior: Unstall when valid ACK arrives
+                    icache_stall = ~icache_ack;
+                end
+            end
+            
+            default: ic_state_d = IC_IDLE;
+        endcase
+    end
+
+    //Stall for PC gen
+    always_comb begin
+           
+            // EXCEPTIONS (Overrides):
+            // Only force it to 0 if we MUST jump to resolve a deadlock.
+            // if (trap || trap_ret || branch_hazard) begin
+            //     icache_stall_pc = 1'b0;
+            // end
+            if (trap || trap_ret || branch_hazard) begin
+                icache_stall_pc = 1'b0;
+            end
+            else
+                icache_stall_pc = icache_stall;
+                // DEFAULT BEHAVIOR:
+                // "In cases other than trap_ret, I need to stall pc as well."
+                // This line does exactly that. If icache_stall is 1, icache_stall_pc becomes 1.
+
+    end
+
+    cache_axi_32 #(
+        .AXI_ID(0),         // Different ID from D-Cache
+        .MEM_BYTES(1 << 15) // 16KB I-Cache
+    ) u_icache (
+        .clk_i(clk),
+        .rst_i(~reset_n),
+        .SelHPTW (icache_mode_pipt),
+        .cpu_addr_i(current_pc[31:0]), // Current PC from Fetch Stage
+        .cpu_wdata_i(32'b0),           // I-Cache is Read Only
+        .cpu_rd_i(icache_req),         // Generated by FSM
+        .cpu_wr_i(3'b0),               // Never write
+        
+        .cpu_rdata_o(icache_rdata),    // Goes to Instruction Mux
+        .cpu_accept_o(icache_accept),  // Goes to FSM
+        .cpu_ack_o(icache_ack),        // Goes to FSM
+        .cpu_error_o()
+    );
+    // Select upper or lower 32-bits based on PC[2]
+    // If PC ends in 0 or 4, we align accordingly.
+    // always_ff @(posedge clk, negedge reset_n) begin 
+    // if(~reset_n)
+    //     imem_addr2_ff <=  'b0;
+    // else 
+    //     imem_addr2_ff <=  current_pc[2];
+    // end
+    // assign icache_inst = imem_addr2_ff ? icache_rdata[63:32] : icache_rdata[31:0];
+    
+    // NOTE: You must modify your inst instantiation!
+    // Change the line where you connect 'inst' to the decoder or pipeline register.
+    // Instead of the input 'inst', use 'icache_inst'.
+    // always@(posedge icache_ack) begin
+    //     inst_if = icache_rdata;
+    // end
+
+    // always_ff @(posedge clk) begin
+    //     // Only capture data if:
+    //     // 1. Cache has valid data (ACK)
+    //     // 2. The data arriving belongs to the address we are currently at (PC)
+    //     if (icache_ack && (outstanding_addr_q == current_pc[31:0])) begin
+    //         inst_if = icache_rdata;
+    //     end
+    // end
+
+
+    // USE THIS BLOCK
+    // We use a latch behavior (or plain combinatorial) to pass data immediately 
+    // when ACK is high.
+    always_comb begin
+        // Default value (NOP or 0) prevents X propagation during stalls
+        // inst_if = 32'b00000013; // NOP (addi x0, x0, 0)
+        
+        // If we have a valid ACK for the current address, pass the data through immediately
+        if (icache_ack && (outstanding_addr_q == current_pc[31:0])) begin
+            inst_if = icache_rdata;
+        end 
+        // Ideally, you should latch this if icache_ack drops but pipeline stalls, 
+        // but your FSM structure suggests the pipeline advances on ACK.
+    end
 
 
     // TODO

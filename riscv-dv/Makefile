@@ -63,7 +63,6 @@ dv_gen:
 	@for test in $(TEST_LIST); do \
 	  cd $(DV_DIR) && \
 	  python3 run.py \
-	    --seed 1920132510 \
 	    --test $$test \
 	    --simulator vcs \
 	    --target $(TARGET) \
@@ -126,7 +125,7 @@ sim: build_simv
 	    $(OBJCOPY) -O verilog -j .data \
 	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
 	      $(OUT_DIR)/data.hex; \
-	    $(CONVERT_HEX) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
+	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
 	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
 	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
 	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
@@ -164,7 +163,7 @@ asm_to_hex:
 		$(OUT_DIR)/data.hex
 
 	@# 4. Format Hex
-	$(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
+	$(CONVERT_HEX_BYTE)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
 	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
 	
 	@echo "✅ Done! Files generated in $(OUT_DIR):"
@@ -194,7 +193,7 @@ run_hex: build_simv
 	$(OBJCOPY) -O verilog -j .data $(OUT_DIR)/temp.elf $(OUT_DIR)/data.hex
 
 	@# 3. Format Hex for Testbench
-	$(CONVERT_HEX)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
+	$(CONVERT_HEX_BYTE)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
 	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
 
 	@# 4. Copy to Simulation Directory
