@@ -1419,6 +1419,7 @@ module data_path import cvw::*; #(
     logic [$clog2(ROB_DEPTH)-1:0] st_comm_rob_id_o;
     logic [63:0] lsu_rob_data_mem;
     logic        lsu_rob_stall;
+    logic        lsu_st_comp_valid;
     logic [7:0] st_bsel;
     bit dummy_ack;
 
@@ -1467,7 +1468,8 @@ module data_path import cvw::*; #(
         .rs1_id_i(rs1_id),
         .rs2_id_i(rs2_id),
         .load_hazard_o(load_hazard),
-        .lsu_rob_stall_o(lsu_rob_stall)
+        .lsu_rob_stall_o(lsu_rob_stall),
+        .lsu_st_comp_valid_o(lsu_st_comp_valid)
     );
     // hardcoding the exceptions to zero as of now
     assign store_amo_addr_malign_mem = 'b0;
@@ -2050,6 +2052,7 @@ module data_path import cvw::*; #(
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_rd_data    (lsu_rob_data_mem ),
         .lsu_rob_stall  (lsu_rob_stall),
+        .lsu_st_comp_valid(lsu_st_comp_valid),
 
         .mul_complete   (mul_ready      ),
         .mul_rob_id     (mul_rob_id     ),

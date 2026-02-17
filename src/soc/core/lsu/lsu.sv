@@ -55,9 +55,10 @@ module lsu #(
     // inteface from ROB for flush 
     input logic                  rob_flush_i,
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
-    // output to the pipeline controller to stall 
+    // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
-    output logic                 lsu_rob_stall_o
+    output logic                 lsu_rob_stall_o,
+    output logic                 lsu_st_comp_valid_o
 );
 
     logic ld_has_entry;
@@ -194,7 +195,8 @@ module lsu #(
         .fwd_ld_bsel_i  (ld_bsel),
         .fwd_data_o     (st_fwd_data),
         .fwd_bsel_o     (fwd_bsel),
-        .st_rob_stall_o (lsu_rob_stall_o)
+        .st_rob_stall_o (lsu_rob_stall_o),
+        .st_comp_has_entry_o(lsu_st_comp_valid_o)
     );
 
 

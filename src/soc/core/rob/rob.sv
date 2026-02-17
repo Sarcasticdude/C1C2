@@ -52,6 +52,7 @@ module rob #(
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
     input logic                      lsu_rob_stall,
+    input logic                      lsu_st_comp_valid,
 
     // signals from the multiply unit for direct completion
     input logic                      mul_complete,
@@ -141,9 +142,9 @@ module rob #(
 
 
   logic commit;
-  assign commit = num_entries > 0 
-                  && rob_entries[head].valid 
-                  && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head))
+  assign commit = num_entries > 0
+                  && rob_entries[head].valid
+                  && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))
                   && ~lsu_rob_stall;
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
@@ -253,7 +254,7 @@ module rob #(
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))) begin
 
         // Commit to register file
         commit_reg            = rob_entries[head].reg_write;
@@ -276,7 +277,7 @@ module rob #(
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
-        commit_store          = rob_entries[head].is_store && (lsu_rob_id == head);
+        commit_store          = rob_entries[head].is_store && (lsu_rob_id == head) && lsu_st_comp_valid;
         // commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin

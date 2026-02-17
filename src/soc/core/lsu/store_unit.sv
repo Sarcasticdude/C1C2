@@ -77,7 +77,8 @@ module store_unit #(
     output logic [7:0]           fwd_bsel_o,       // which bytes are being forwarded
     output logic [XLEN-1:0]      fwd_data_o,        // forwarded data (partial or complete)
 
-    output logic                 st_rob_stall_o
+    output logic                 st_rob_stall_o,
+    output logic                 st_comp_has_entry_o
 
 );
 
@@ -126,6 +127,7 @@ module store_unit #(
     assign empty_o   = comp_empty && comm_empty;
     assign full_o    = comp_full;       // cannot accept new stores when completed_q full
     assign st_ready_o = !comp_full;
+    assign st_comp_has_entry_o = !comp_empty;
 
     // -----------------------------
     // Issue interface (from committed_q head)
@@ -249,8 +251,9 @@ module store_unit #(
             // =========================================
             if (flush_i) begin
                 last_enq_valid <= 1'b0;
-            end else if (do_enq) begin
-                // Store just enqueued, remember its ROB ID
+            end else if (do_enq || (do_commit_move && comp_empty && st_valid_i)) begin
+                // Store enqueued to comp_q, OR bypassed comp_q via commit move.
+                // Either way, record the ROB ID to prevent duplicate enqueue.
                 last_enq_rob_id <= st_rob_id_i;
                 last_enq_valid  <= 1'b1;
             end else if (st_valid_i && (st_rob_id_i != last_enq_rob_id)) begin
