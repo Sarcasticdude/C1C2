@@ -26,7 +26,7 @@ SECTIONS
   /*.tohost : { *(.tohost) }*/
   . = ALIGN(0x1000);
   /*.page_table : { *(.page_table) }*/
-  . = 0x80040000;
+  . = 0x80008000;
   .data : 
     { 
       *(.data)

@@ -21,26 +21,31 @@
 parameter int XLEN = 64;
 
 // Parameter for SATP mode, set to BARE if address translation is not supported
-parameter satp_mode_t SATP_MODE = SV39; // was BARE
+parameter satp_mode_t SATP_MODE = BARE;
 
-// Supported Privileged mode // was MACHINE_MODE
-privileged_mode_t supported_privileged_mode[] = {USER_MODE,
-                                                 SUPERVISOR_MODE,
-                                                 MACHINE_MODE};
+// Supported Privileged mode
+privileged_mode_t supported_privileged_mode[] = {MACHINE_MODE};
+
 // Unsupported instructions
 riscv_instr_name_t unsupported_instr[$];
 
 // riscv_instr_name_t unsupported_instr[$] = {
-//     MULHSU, MULHU, MULH
+//     MULHSU, MULHU, MULH, MUL, MULW, DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
 // };
 
-// // Unsupported instructions
 // riscv_instr_name_t unsupported_instr[$] = {
-//     DIV, DIVU, REM, REMU
+//     MULHSU, MULHU, MULH, MUL, MULW
+// };
+
+// // // Unsupported instructionsswha
+// riscv_instr_name_t unsupported_instr[$] = {
+//     DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
 // };
 
 // ISA supported by the processor
-riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
+// riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
+// riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32A, RV32C, RV64I, RV64M, RV64A, RV64C};
+riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV64I, RV64M};
 
 // Interrupt mode support
 mtvec_mode_t supported_interrupt_mode[$] = {DIRECT, VECTORED};
@@ -50,7 +55,7 @@ mtvec_mode_t supported_interrupt_mode[$] = {DIRECT, VECTORED};
 int max_interrupt_vector_num = 16;
 
 // Physical memory protection support
-bit support_pmp = 1;
+bit support_pmp = 0;
 
 // Enhanced physical memory protection support
 bit support_epmp = 0;
