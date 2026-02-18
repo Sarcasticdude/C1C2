@@ -12,6 +12,7 @@ module forwarding_unit (
     input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
+    input wire mem_to_reg_mem, // Block MEM forwarding for loads
     input wire mem_to_reg_wb, // Added input
     input wire is_atomic_wb, // Added input
     input wire rst_rs1_valid,
@@ -38,8 +39,8 @@ module forwarding_unit (
             forward_rd1_id = 3'b000;  // Instruction doesn't use rs1 (LUI, AUIPC)
         end else if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
             forward_rd1_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
-        end else if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd1_id = 3'b010;  // Forward from MEM stage
+        end else if (reg_write_mem & ~mem_to_reg_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
+            forward_rd1_id = 3'b010;  // Forward from MEM stage (blocked for loads - data not available yet)
         end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs1_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
             forward_rd1_id = 3'b011;  // Forward from WB stage
         end else if (!rst_rs1_valid & (rs1_id != 0)) begin
@@ -55,8 +56,8 @@ module forwarding_unit (
             forward_rd2_id = 3'b000;  // Instruction doesn't use rs2
         end else if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
             forward_rd2_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
-        end else if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd2_id = 3'b010;  // Forward from MEM stage
+        end else if (reg_write_mem & ~mem_to_reg_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
+            forward_rd2_id = 3'b010;  // Forward from MEM stage (blocked for loads - data not available yet)
         end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs2_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
             forward_rd2_id = 3'b011;  // Forward from WB stage
         end else if (!rst_rs2_valid & (rs2_id != 0)) begin
