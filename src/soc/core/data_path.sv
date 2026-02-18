@@ -66,6 +66,7 @@ module data_path import cvw::*; #(
 
     // hazard handler data required from the data path
     output  wire mem_to_reg_exe,
+    output  wire mem_to_reg_pipl_mem,  // pipelined mem_to_reg from exe_mem register (stable for forwarding)
     output  wire [4:0] rd_exe,
     output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
     output  wire       load_hazard,
@@ -1313,6 +1314,7 @@ module data_path import cvw::*; #(
     assign reg_write_mem_      = exe_mem_bus_o.reg_write;
     assign mem_write_req_mem   = exe_mem_bus_o.mem_write;
     assign mem_to_reg_req_mem  = exe_mem_bus_o.mem_to_reg;
+    assign mem_to_reg_pipl_mem = exe_mem_bus_o.mem_to_reg;  // pipelined version for forwarding unit
     assign branch_mem          = exe_mem_bus_o.branch;
     assign jump_mem            = exe_mem_bus_o.jump;
     assign lui_mem             = exe_mem_bus_o.lui; 

@@ -155,6 +155,7 @@ module rv64imac_top import cvw::*; #(
     logic [31:0] inst_if;
 
     logic mem_to_reg_mem;
+    logic mem_to_reg_pipl_mem;  // pipelined version from exe_mem register for forwarding
 
     logic inst_valid_wb;
     logic [63:0] cinst_pc;                  // look into it!! (should change to 64 as it is pc)

@@ -48,7 +48,7 @@ module control_unit(
     input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
-    input wire mem_to_reg_mem, // Block MEM forwarding for loads
+    input wire mem_to_reg_pipl_mem, // Pipelined mem_to_reg from exe_mem register (blocks MEM forwarding for loads)
     input wire mem_to_reg_wb, // Added input
     input wire is_atomic_wb, // Added input
     input wire rst_rs1_valid,
