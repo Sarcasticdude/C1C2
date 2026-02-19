@@ -63,6 +63,7 @@ dv_gen:
 	@for test in $(TEST_LIST); do \
 	  cd $(DV_DIR) && \
 	  python3 run.py \
+	  	--seed 639982406 \
 	    --test $$test \
 	    --simulator vcs \
 	    --target $(TARGET) \
