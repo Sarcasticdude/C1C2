@@ -84,14 +84,17 @@
 
         parameter NO_OF_GPIO_PINS = 32;
         
-        localparam int MEM_BYTES_TB = 1 << 14;    // 1 MB = 1048576 bytes
-        byte initial_dmem [0:MEM_BYTES_TB-1];
-        localparam int IMEM_BYTES_TB = 1 << 15;    // 1 MB = 1048576 bytes
+        // Unified memory: 64KB byte array matching axi_mem_slave_inst
+        // Instructions at offset 0x0000 (addr 0x80000000 & 0xFFFF)
+        // Data       at offset 0x8000 (addr 0x80008000 & 0xFFFF)
+        localparam int UNIFIED_MEM_BYTES = 1 << 16;  // 64KB
+        localparam int IMEM_OFFSET = 0;               // 0x80000000 & (64K-1)
+        localparam int DMEM_OFFSET = 32'h8000;        // 0x80008000 & (64K-1)
+        localparam int IMEM_BYTES_TB = 1 << 15;       // 32KB instruction hex
+        localparam int DMEM_BYTES_TB = DMEM_DEPTH * 8; // data hex size
+        byte unified_mem [0:UNIFIED_MEM_BYTES-1];
         byte initial_imem [0:IMEM_BYTES_TB-1];
-        
-        // logic [63:0] initial_imem [0:IMEM_DEPTH - 1];
-        // logic [63:0] initial_dmem [0:DMEM_DEPTH - 1];
-
+        byte initial_dmem [0:DMEM_BYTES_TB-1];
         // GPIO - Leds and Switches
         wire [NO_OF_GPIO_PINS - 1:0] en_gpio;
         reg [NO_OF_GPIO_PINS - 1:0] i_gpio;
@@ -205,26 +208,51 @@
         end
 
 
+
     initial begin
             `ifdef USE_SRAM
                 $readmemh("tb/inst_formatted.hex", `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem);
                 $readmemh("tb/data_formatted.hex", `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem);
             `elsif VCS_SIM
+                // Load hex files into temporary arrays
                 $readmemh("tb/inst_formatted.hex", initial_imem);
                 $readmemh("tb/data_formatted.hex", initial_dmem);
-                force `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem = initial_imem;
-                force `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem = initial_dmem;
-                #1; 
-                release `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem;
-                release `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem;          
+                // Zero-initialize unified memory
+                foreach (unified_mem[i]) unified_mem[i] = 0;
+                // Copy instructions at offset 0x00000
+                for (int i = 0; i < IMEM_BYTES_TB; i++)
+                    unified_mem[IMEM_OFFSET + i] = initial_imem[i];
+                // Copy data at offset 0x40000
+                for (int i = 0; i < DMEM_BYTES_TB; i++)
+                    unified_mem[DMEM_OFFSET + i] = initial_dmem[i];
+                // Force unified memory into the single axi_mem_slave
+                force `DUT_PATH.axi_mem_slave_inst.mem = unified_mem;
+                for (int a = 0; a < 55; a++)
+                begin
+                    $display("MEM[%d] = %h", a, unified_mem[a]);
+                end
+                #1;
+                release `DUT_PATH.axi_mem_slave_inst.mem;         
             `else 
-                $readmemh("/home/qamar/Desktop/Concordia-2/src/tb/inst_formatted.hex", initial_imem);
-                $readmemh("/home/qamar/Desktop/Concordia-2/src/tb/data_formatted.hex", initial_dmem);
-                force `DUT_PATH.inst_mem_inst.dmem = initial_imem;
-                force `DUT_PATH.data_mem_inst.dmem = initial_dmem;
-                #1; 
-                release `DUT_PATH.inst_mem_inst.dmem;
-                release `DUT_PATH.data_mem_inst.dmem;
+                // Load hex files into temporary arrays
+                $readmemh("tb/inst_formatted.hex", initial_imem);
+                $readmemh("tb/data_formatted.hex", initial_dmem);
+                // Zero-initialize unified memory
+                foreach (unified_mem[i]) unified_mem[i] = 0;
+                // Copy instructions at offset 0x00000
+                for (int i = 0; i < IMEM_BYTES_TB; i++)
+                    unified_mem[IMEM_OFFSET + i] = initial_imem[i];
+                // Copy data at offset 0x40000
+                for (int i = 0; i < DMEM_BYTES_TB; i++)
+                    unified_mem[DMEM_OFFSET + i] = initial_dmem[i];
+                // Force unified memory into the single axi_mem_slave
+                force `DUT_PATH.axi_mem_slave_inst.mem = unified_mem;
+                for (int a = 0; a < 55; a++)
+                begin
+                    $display("MEM[%d] = %h", a, unified_mem[a]);
+                end
+                #1;
+                release `DUT_PATH.axi_mem_slave_inst.mem;
             `endif
     end 
 
@@ -243,7 +271,7 @@
                     @(posedge CLK_PAD);
                 end
                 begin 
-                    repeat(500000) @(posedge CLK_PAD);                
+                    repeat(50000) @(posedge CLK_PAD);                
                 end
             join_any
         `elsif VIVADO_SIM
@@ -255,9 +283,12 @@
                 `ifdef USE_SRAM
                     $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.tsmc_8k_inst.u0.mem_core_array[i], `DUT_PATH.inst_mem_inst.tsmc_32k_inst.u0.mem_core_array[i], i);
                 `else 
-                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.rv64imac_core_inst.data_path_inst.dcache_inst.u_mem.mem[i], `DUT_PATH.rv64imac_core_inst.u_icache.u_mem.mem[i], i);
+                 
+                    $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.axi_mem_slave_inst.mem[DMEM_OFFSET + i], `DUT_PATH.axi_mem_slave_inst.mem[i], i);
+                   //   $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.dmem[i], `DUT_PATH.inst_mem_inst.dmem[i], i);
                 `endif
         end
+#10;
             for(int i = 0; i<32; i = i+1) begin 
                 $display("reg_file[%02d] = %03d", i, `DATA_PATH.reg_file_inst.reg_file[i]);
             end

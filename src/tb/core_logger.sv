@@ -3,7 +3,7 @@ module core_logger (
   input  logic        rst_n,
   input  logic        write_wb,
   input  logic        valid_wb,
-  input  logic [31:0] reg_wdata_wb
+  input  logic [63:0] reg_wdata_wb
 );
 
   integer fh;

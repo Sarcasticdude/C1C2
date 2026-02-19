@@ -33,8 +33,8 @@ module cache_axi
 
     logic          l2_wvalid;
     logic          l2_wready;
-    logic [255:0]  l2_wdata;
-    logic [31:0]   l2_wstrb;
+    logic [63:0]   l2_wdata;
+    logic [7:0]    l2_wstrb;
     logic          l2_wlast;
 
     logic          l2_bvalid;
@@ -51,7 +51,7 @@ module cache_axi
 
     logic          l2_rvalid;
     logic          l2_rready;
-    logic [255:0]  l2_rdata;
+    logic [63:0]   l2_rdata;
     logic [1:0]    l2_rresp;
     logic [3:0]    l2_rid;
     logic          l2_rlast;

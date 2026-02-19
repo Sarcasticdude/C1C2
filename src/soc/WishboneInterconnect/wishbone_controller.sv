@@ -50,8 +50,7 @@ module wishbone_controller (  // combinational controller, not state based
 
     // [MODIFICATION] Define the internal memory range you want to trap
     logic is_internal_mem;
-    assign is_internal_mem = ((proc_addr >= 32'h80040000 && proc_addr <= 32'h80043FFF)
-     | (proc_addr >= 32'h80000000 && proc_addr <= 32'h80007FFF));
+    assign is_internal_mem = ((proc_addr >= 32'h80008000 && proc_addr <= 32'h8000BFFF) | (proc_addr >= 32'h80000000 && proc_addr <= 32'h80007FFF));
 
     always_comb begin 
             core_wb_adr_o = proc_addr;
@@ -91,9 +90,24 @@ module wishbone_controller (  // combinational controller, not state based
     // end
 
 
+    // assign core_wb_dat_o = proc_wdata;
+    store_aligner store_alignment_unit(
+        .wdata(core_halted ? dbg_am_do_i : proc_wdata),
+        .store_type(store_t'(core_halted ? dbg_am_st_i[1:0] : proc_op)),
+        .addr(wb_adr_o[2:0]),
+        .mem_write(proc_write | dbg_am_wr_i),
+        .wsel(wb_sel_o),
+        .aligned_data(wb_dat_o)
+    );
 
-    assign wb_sel_o = core_halted ? dbg_am_do_i : proc_wsel;
-    assign proc_rdata = wb_dat_i;
+
+    // assign proc_rdata = core_wb_dat_i;
+    load_aligner load_alignment_unit (
+        .addr(wb_adr_o[2:0]),
+        .fun3(core_halted? dbg_am_st_i[2:0] : proc_op),
+        .rdata(wb_dat_i),
+        .aligned_data(proc_rdata)
+    );
 
     // ============================================
     //            Debug Unit Wishbone Access

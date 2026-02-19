@@ -184,9 +184,73 @@ module soc_top import cvw::*; #(
     logic uart1_irq;
     logic uart2_irq;
     logic gpio_irq;
-    logic external_irq; // to be assigned a value zero until PLIC is added
 
+    // ============================================
+    //         D-Cache AXI Signals (from rv32i_top)
+    // ============================================
+    // Write Address Channel
+    wire         dcache_axi_awvalid_o;
+    wire         dcache_axi_awready_i;
+    wire  [31:0] dcache_axi_awaddr_o;
+    wire   [3:0] dcache_axi_awid_o;
+    wire   [7:0] dcache_axi_awlen_o;
+    wire   [2:0] dcache_axi_awsize_o;
+    wire   [1:0] dcache_axi_awburst_o;
+    wire         dcache_axi_awlock_o;
+    wire   [3:0] dcache_axi_awcache_o;
+    wire   [2:0] dcache_axi_awprot_o;
+    
+    // Write Data Channel
+    wire         dcache_axi_wvalid_o;
+    wire         dcache_axi_wready_i;
+    wire  [63:0] dcache_axi_wdata_o;
+    wire   [7:0] dcache_axi_wstrb_o;
+    wire         dcache_axi_wlast_o;
+    
+    // Write Response Channel
+    wire         dcache_axi_bvalid_i;
+    wire         dcache_axi_bready_o;
+    wire   [1:0] dcache_axi_bresp_i;
+    wire   [3:0] dcache_axi_bid_i;
+    
+    // Read Address Channel
+    wire         dcache_axi_arvalid_o;
+    wire         dcache_axi_arready_i;
+    wire  [31:0] dcache_axi_araddr_o;
+    wire   [3:0] dcache_axi_arid_o;
+    wire   [7:0] dcache_axi_arlen_o;
+    wire   [2:0] dcache_axi_arsize_o;
+    wire   [1:0] dcache_axi_arburst_o;
+    wire         dcache_axi_arlock_o;
+    wire   [3:0] dcache_axi_arcache_o;
+    wire   [2:0] dcache_axi_arprot_o;
+    
+    // Read Data Channel
+    wire         dcache_axi_rvalid_i;
+    wire         dcache_axi_rready_o;
+    wire  [63:0] dcache_axi_rdata_i;
+    wire   [3:0] dcache_axi_rid_i;
+    wire         dcache_axi_rlast_i;
+    wire   [1:0] dcache_axi_rresp_i;
 
+    // ============================================
+    //       I-Cache AXI Signals (from rv32i_top)
+    // ============================================
+    // Read Address Channel
+    wire         icache_axi_arvalid_o;
+    wire         icache_axi_arready_i;
+    wire  [31:0] icache_axi_araddr_o;
+    wire   [3:0] icache_axi_arid_o;
+    wire   [7:0] icache_axi_arlen_o;
+    wire   [1:0] icache_axi_arburst_o;
+    
+    // Read Data Channel
+    wire         icache_axi_rvalid_i;
+    wire         icache_axi_rready_o;
+    wire  [63:0] icache_axi_rdata_i;
+    wire   [1:0] icache_axi_rresp_i;
+    wire   [3:0] icache_axi_rid_i;
+    wire         icache_axi_rlast_i;
 
     // ============================================
     //              RISC-V Processor Core
@@ -198,6 +262,138 @@ module soc_top import cvw::*; #(
     ) rv64imac_core_inst (
         .reset_n(reset_n & ~dbg_ndmreset),
         .*
+    );
+
+    // ============================================
+    //         AXI Interconnect for D-Cache
+    // ============================================
+
+    // Include AXI interconnect wire declarations and crossbar instantiation
+    `include "soc/AxiInterconnect/axi_intercon.vh"
+
+    // Connect D-Cache AXI master signals to LSU master port of axi_intercon
+    // Write Address Channel
+    assign lsu_awvalid  = dcache_axi_awvalid_o;
+    assign dcache_axi_awready_i = lsu_awready;
+    assign lsu_awaddr   = dcache_axi_awaddr_o;
+    assign lsu_awid     = dcache_axi_awid_o;
+    assign lsu_awlen    = dcache_axi_awlen_o;
+    assign lsu_awsize   = dcache_axi_awsize_o;
+    assign lsu_awburst  = dcache_axi_awburst_o;
+    assign lsu_awlock   = dcache_axi_awlock_o;
+    assign lsu_awcache  = dcache_axi_awcache_o;
+    assign lsu_awprot   = dcache_axi_awprot_o;
+    assign lsu_awregion = 4'b0;
+    assign lsu_awqos    = 4'b0;
+    
+    // Write Data Channel
+    assign lsu_wvalid   = dcache_axi_wvalid_o;
+    assign dcache_axi_wready_i = lsu_wready;
+    assign lsu_wdata    = dcache_axi_wdata_o;
+    assign lsu_wstrb    = dcache_axi_wstrb_o;
+    assign lsu_wlast    = dcache_axi_wlast_o;
+    
+    // Write Response Channel
+    assign dcache_axi_bvalid_i = lsu_bvalid;
+    assign lsu_bready   = dcache_axi_bready_o;
+    assign dcache_axi_bresp_i  = lsu_bresp;
+    assign dcache_axi_bid_i    = lsu_bid;
+    
+    // Read Address Channel
+    assign lsu_arvalid  = dcache_axi_arvalid_o;
+    assign dcache_axi_arready_i = lsu_arready;
+    assign lsu_araddr   = dcache_axi_araddr_o;
+    assign lsu_arid     = dcache_axi_arid_o;
+    assign lsu_arlen    = dcache_axi_arlen_o;
+    assign lsu_arsize   = dcache_axi_arsize_o;
+    assign lsu_arburst  = dcache_axi_arburst_o;
+    assign lsu_arlock   = dcache_axi_arlock_o;
+    assign lsu_arcache  = dcache_axi_arcache_o;
+    assign lsu_arprot   = dcache_axi_arprot_o;
+    assign lsu_arregion = 4'b0;
+    assign lsu_arqos    = 4'b0;
+    
+    // Read Data Channel
+    assign dcache_axi_rvalid_i = lsu_rvalid;
+    assign lsu_rready   = dcache_axi_rready_o;
+    assign dcache_axi_rdata_i  = lsu_rdata;
+    assign dcache_axi_rid_i    = lsu_rid;
+    assign dcache_axi_rlast_i  = lsu_rlast;
+    assign dcache_axi_rresp_i  = lsu_rresp;
+
+    // ============================================
+    //  Connect I-Cache AXI to IFU master port
+    // ============================================
+    // Read Address Channel (4-bit arid from l2_cache_32 → 3-bit ifu_arid, truncate MSB)
+    assign ifu_arvalid  = icache_axi_arvalid_o;
+    assign icache_axi_arready_i = ifu_arready;
+    assign ifu_araddr   = icache_axi_araddr_o;
+    assign ifu_arid     = icache_axi_arid_o[2:0];  // truncate 4→3 bits
+    assign ifu_arlen    = icache_axi_arlen_o;
+    assign ifu_arsize   = 3'b011;                   // 8 bytes (64-bit AXI data width)
+    assign ifu_arburst  = icache_axi_arburst_o;
+    assign ifu_arlock   = 1'b0;
+    assign ifu_arcache  = 4'b0;
+    assign ifu_arprot   = 3'b0;
+    assign ifu_arregion = 4'b0;
+    assign ifu_arqos    = 4'b0;
+    
+    // Read Data Channel (3-bit ifu_rid → 4-bit icache rid, pad with 0)
+    assign icache_axi_rvalid_i = ifu_rvalid;
+    assign ifu_rready   = icache_axi_rready_o;
+    assign icache_axi_rdata_i  = ifu_rdata;
+    assign icache_axi_rid_i    = {1'b0, ifu_rid};   // pad 3→4 bits
+    assign icache_axi_rlast_i  = ifu_rlast;
+    assign icache_axi_rresp_i  = ifu_rresp;
+
+    // ============================================
+    //    AXI Memory Slave (unified IMEM + DMEM)
+    // ============================================
+    // 64KB (1<<16) contiguous memory, addr masking gives:
+    //   IMEM 0x80000000 & 0xFFFF = offset 0x0000
+    //   DMEM 0x80008000 & 0xFFFF = offset 0x8000
+    axi_mem_slave #(
+        .MEM_BYTES(1 << 16)  // 64KB unified memory
+    ) axi_mem_slave_inst (
+        .clk        (clk),
+        .rst        (~reset_n | dbg_ndmreset),
+
+        // Write Address Channel
+        .awvalid    (ram_awvalid),
+        .awready    (ram_awready),
+        .awaddr     (ram_awaddr),
+        .awid       (ram_awid),
+        .awlen      (ram_awlen),
+        .awburst    (ram_awburst),
+
+        // Write Data Channel
+        .wvalid     (ram_wvalid),
+        .wready     (ram_wready),
+        .wdata      (ram_wdata),
+        .wstrb      (ram_wstrb),
+        .wlast      (ram_wlast),
+
+        // Write Response Channel
+        .bvalid     (ram_bvalid),
+        .bready     (ram_bready),
+        .bresp      (ram_bresp),
+        .bid        (ram_bid),
+
+        // Read Address Channel
+        .arvalid    (ram_arvalid),
+        .arready    (ram_arready),
+        .araddr     (ram_araddr),
+        .arid       (ram_arid),
+        .arlen      (ram_arlen),
+        .arburst    (ram_arburst),
+
+        // Read Data Channel
+        .rvalid     (ram_rvalid),
+        .rready     (ram_rready),
+        .rdata      (ram_rdata),
+        .rid        (ram_rid),
+        .rlast      (ram_rlast),
+        .rresp      (ram_rresp)
     );
 
     // ============================================
@@ -444,7 +640,7 @@ module soc_top import cvw::*; #(
     .wb_dmem_cyc_o       (wb_m2s_dmem_cyc),
     .wb_dmem_stb_o       (wb_m2s_dmem_stb),
     .wb_dmem_dat_i       (wb_s2m_dmem_dat),
-    .wb_dmem_ack_i       (wb_s2m_dmem_ack),
+    .wb_dmem_ack_i       (0),
     .wb_dmem_err_i       (wb_s2m_dmem_err),
     .wb_dmem_rty_i       (wb_s2m_dmem_rty),
 
@@ -740,6 +936,7 @@ module soc_top import cvw::*; #(
         assign wb_s2m_i2c_rty = 1'b0;
 
 
+
     // ============================================
     //            SRAM Memory Instances
     // ============================================    
@@ -751,7 +948,7 @@ module soc_top import cvw::*; #(
 // `elsif PD_BUILD
 //     sram_8k_wrapper data_mem_inst (
 // `else 
-//     data_mem #(
+//     data_mem_cache #(
 //         .DEPTH(DMEM_DEPTH)
 //     ) data_mem_inst (
 // `endif
@@ -774,11 +971,11 @@ module soc_top import cvw::*; #(
 //     );
 
 
+// TODO: revision
+logic [31:0] imem_inst;
 
-// logic [31:0] imem_inst;
-
-// // inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
-// assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
+// inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
+assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
           
 // `ifdef USE_SRAM
 //     sram_32k_wrapper inst_mem_inst (
@@ -807,15 +1004,15 @@ module soc_top import cvw::*; #(
 //         .ack_o       (wb_s2m_imem_ack)
 //     );
 
-//     logic [31:0] imem_addr2_ff;
+    logic [31:0] imem_addr2_ff;
 
-//     always_ff @(posedge clk, negedge reset_n) begin 
-//         if(~reset_n)
-//             imem_addr2_ff <=  'b0;
-//         else 
-//             imem_addr2_ff <=  imem_addr[2];
-//     end
-//     assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
+    always_ff @(posedge clk, negedge reset_n) begin 
+        if(~reset_n)
+            imem_addr2_ff <=  'b0;
+        else 
+            imem_addr2_ff <=  imem_addr[2];
+    end
+    assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
 
     // Modules would most likely need to be updated internally to accomodate 64 bit wide _dat signals!
 
@@ -985,7 +1182,7 @@ module soc_top import cvw::*; #(
     // ============================================
     //                      PLIC
     // ============================================
-
+    logic irq_mode_vec; // TODO update its length to match len(NUM_CONTEXTS_P)
     // Platform Level Interrupt Controller, according the riscv spec 
     plic_top #(
         .NUM_SOURCES_P (7),
@@ -1002,7 +1199,7 @@ module soc_top import cvw::*; #(
         .wb_dat_o    (wb_s2m_plic_dat),
         .wb_ack_o    (wb_s2m_plic_ack),
         .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}), // lsb has the small id number so high priority incase of priority clash
-        .external_irq(external_irq)
+        .irq_pending_vec(irq_mode_vec)
     );
     
 endmodule : soc_top

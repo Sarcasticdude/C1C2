@@ -4,6 +4,8 @@
 -timescale=1ns/10ps
 -sverilog
 
+# Include paths for PULP AXI 
++incdir+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/include
 
 #+define+PD_BUILD
 #+define+SG
@@ -13,6 +15,7 @@
 +define+tracer
 +define+crypto
 +define+pqc
+
 
 # lib that many module accesses should be compiled first
 soc/core/lib.sv
@@ -109,6 +112,25 @@ soc/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
 soc/WishboneInterconnect/wb_intercon.sv
 soc/WishboneInterconnect/wishbone_controller.sv
 
+# PULP AXI Crossbar files (for D-cache interconnect)
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_pkg.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/cf_math_pkg.sv
+
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/delta_counter.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/counter_axi.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/lzc_axi.sv
+
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/addr_decode.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/rr_arb_tree.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/spill_register.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/fifo_v3.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_demux.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_mux.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_err_slv.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_xbar.sv
+// DUT
+soc/AxiInterconnect/axi_intercon.sv
+
 # Peripheral files
 soc/uncore/gpio/gpio_defines.v
 soc/uncore/gpio/bidirec.sv
@@ -152,6 +174,7 @@ soc/core/sram_32k_wrapper.sv
 
 # system verilog models for prototyping
 soc/core/data_mem.sv
+soc/core/data_mem_cache.sv
 soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv

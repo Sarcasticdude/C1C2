@@ -56,6 +56,347 @@
 
 # Example template, using the CSR misa
 # Note: assume the processor supports only the RISC-V I/C extensions
+- csr: mstatus
+  description: >
+    Machine Status Register (64-bit)
+  address: 0x300
+  privilege_mode: M
+  rv64:
+    - field_name: SD
+      description: >
+        State Dirty summary bit (FS, VS, or XS is Dirty).
+      type: RO  # This is a read-only bit derived from FS, VS, XS
+      reset_val: 0
+      msb: 63
+      lsb: 63
+      # Since FS/VS/XS are 0, this is always 0.
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: WPRI_62_40
+      description: >
+        WPRI (Write Preserve, Read Ignore)
+      type: WPRI
+      reset_val: 0
+      msb: 62
+      lsb: 40
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: MPV
+      description: >
+        Machine Previous Virtualization Mode (Hypervisor). Assumed not implemented.
+      type: WPRI
+      reset_val: 0
+      msb: 39
+      lsb: 39
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: GVA
+      description: >
+        Guest Virtual Address (Hypervisor). Assumed not implemented.
+      type: WPRI
+      reset_val: 0
+      msb: 38
+      lsb: 38
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: MBE
+      description: >
+        Machine Big-Endian. Assumed little-endian only.
+      type: WARL
+      reset_val: 0
+      msb: 37
+      lsb: 37
+      warl_legalize: |
+        val_out = 0 # Hardwired to 0 (Little-Endian)
+
+    - field_name: SBE
+      description: >
+        Supervisor Big-Endian. Assumed little-endian only.
+      type: WARL
+      reset_val: 0
+      msb: 36
+      lsb: 36
+      warl_legalize: |
+        val_out = 0 # Hardwired to 0 (Little-Endian)
+
+    - field_name: SXL
+      description: >
+        Supervisor XLEN.
+      type: WARL
+      reset_val: 2 # 2 = RV64
+      msb: 35
+      lsb: 34
+      warl_legalize: |
+        val_out = 2 # Hardwired to 2 (RV64)
+
+    - field_name: UXL
+      description: >
+        User XLEN.
+      type: WARL
+      reset_val: 2 # 2 = RV64
+      msb: 33
+      lsb: 32
+      warl_legalize: |
+        val_out = 2 # Hardwired to 2 (RV64)
+
+    - field_name: WPRI_31_25
+      description: >
+        WPRI (Write Preserve, Read Ignore)
+      type: WPRI
+      reset_val: 0
+      msb: 31
+      lsb: 25
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: SDT
+      description: >
+        Supervisor Double Trap (Ssdbltrp extension). Assumed not implemented.
+      type: WPRI
+      reset_val: 0
+      msb: 24
+      lsb: 24
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: SPELP
+      description: >
+        Supervisor Previous Expected Landing Pad (Zicfilp extension). Assumed not implemented.
+      type: WPRI
+      reset_val: 0
+      msb: 23
+      lsb: 23
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: TSR
+      description: >
+        Trap SRET. If 1, SRET in S-mode is illegal.
+      type: WARL
+      reset_val: 0
+      msb: 22
+      lsb: 22
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: TW
+      description: >
+        Timeout Wait. If 1, WFI in S/U-mode can trap.
+      type: WARL
+      reset_val: 0
+      msb: 21
+      lsb: 21
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: TVM
+      description: >
+        Trap Virtual Memory. If 1, SATP/SFENCE.VMA in S-mode are illegal.
+      type: WARL
+      reset_val: 0
+      msb: 20
+      lsb: 20
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: MXR
+      description: >
+        Make eXecutable Readable.
+      type: WARL
+      reset_val: 0
+      msb: 19
+      lsb: 19
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: SUM
+      description: >
+        Permit Supervisor User Memory access.
+      type: WARL
+      reset_val: 0
+      msb: 18
+      lsb: 18
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: MPRV
+      description: >
+        Modify PRiVilege. If 1, M-Mode loads/stores use privilege from MPP.
+      type: WARL
+      reset_val: 0
+      msb: 17
+      lsb: 17
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: XS
+      description: >
+        Extension State. Read-only summary. Assumed 0.
+      type: RO
+      reset_val: 0
+      msb: 16
+      lsb: 15
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: FS
+      description: >
+        Floating-Point State. Assumed not implemented.
+      type: WARL
+      reset_val: 0
+      msb: 14
+      lsb: 13
+      warl_legalize: |
+        val_out = 0  # Hardwired to 00 (Off) if F extension not present
+
+    - field_name: MPP
+      description: >
+        Machine Previous Privilege.
+      type: WARL
+      reset_val: 0
+      msb: 12
+      lsb: 11
+      warl_legalize: |
+        # Legal values are 00 (U), 01 (S), 11 (M).
+        # 10 is reserved (aliased to 11).
+        val_out = val_in & 0x3
+        if (val_out == 2): val_out = 3
+
+    - field_name: VS
+      description: >
+        Vector State. Assumed not implemented.
+      type: WARL
+      reset_val: 0
+      msb: 10
+      lsb: 9
+      warl_legalize: |
+        val_out = 0  # Hardwired to 00 (Off) if V extension not present
+
+    - field_name: SPP
+      description: >
+        Supervisor Previous Privilege.
+      type: WARL
+      reset_val: 0
+      msb: 8
+      lsb: 8
+      warl_legalize: |
+        # Legal values are 0 (U) or 1 (S).
+        val_out = val_in & 0x1
+
+    - field_name: MPIE
+      description: >
+        Machine Previous Interrupt Enable.
+      type: WARL
+      reset_val: 0
+      msb: 7
+      lsb: 7
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: UBE
+      description: >
+        User Big-Endian. Assumed little-endian only.
+      type: WARL
+      reset_val: 0
+      msb: 6
+      lsb: 6
+      warl_legalize: |
+        val_out = 0 # Hardwired to 0 (Little-Endian)
+
+    - field_name: SPIE
+      description: >
+        Supervisor Previous Interrupt Enable.
+      type: WARL
+      reset_val: 0
+      msb: 5
+      lsb: 5
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: WPRI_4
+      description: >
+        WPRI (Write Preserve, Read Ignore)
+      type: WPRI
+      reset_val: 0
+      msb: 4
+      lsb: 4
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: MIE
+      description: >
+        Machine Interrupt Enable.
+      type: WARL
+      reset_val: 0
+      msb: 3
+      lsb: 3
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: WPRI_2
+      description: >
+        WPRI (Write Preserve, Read Ignore)
+      type: WPRI
+      reset_val: 0
+      msb: 2
+      lsb: 2
+      warl_legalize: |
+        val_out = 0
+
+    - field_name: SIE
+      description: >
+        Supervisor Interrupt Enable.
+      type: WARL
+      reset_val: 0
+      msb: 1
+      lsb: 1
+      warl_legalize: |
+        val_out = val_in & 0x1
+
+    - field_name: WPRI_0
+      description: >
+        WPRI (Write Preserve, Read Ignore)
+      type: WPRI
+      reset_val: 0
+      msb: 0
+      lsb: 0
+      warl_legalize: |
+        val_out = 0
+
+- csr: menvcfg
+  description: Machine Environment Configuration Register
+  address: 0x306
+  privilege_mode: M
+  rv64:
+    - field_name: WPRI_63
+      description: Shadow bit
+      type: WPRI
+      msb: 63
+      lsb: 63
+      reset_val: 0
+    - field_name: PBMTE
+      description: Page-Based Memory Types Enable (Svpbmt)
+      type: WARL
+      msb: 62
+      lsb: 62
+      reset_val: 0
+    - field_name: ADUE
+      description: A/D Update Enable (Svadu)
+      type: WARL
+      msb: 61
+      lsb: 61
+      reset_val: 0
+    - field_name: DTE_FIOM_WPRI
+      description: All other fields (including DTE, FIOM, etc.) are WPRI
+      type: WPRI
+      msb: 60
+      lsb: 0
+      reset_val: 0
+
 - csr: misa
   description: >
     Machine ISA Register
@@ -91,30 +432,350 @@
       description: >
         Encodes all supported ISA extensions
       type: WARL
-      reset_val: 0x104
+      reset_val: 0x1105
       msb: 25
       lsb: 0
       warl_legalize: |
         # I bit remains 1, C bit can be toggled, all other bits are 0
         val_out = (val_in & 0x4) | 0x100
 
-- csr: mwarlexample
-  description: >
-    Example of WARL field
-  address: 0x100
+- csr: mie
+  description: Machine interrupt-enable register
+  address: 0x304
   privilege_mode: M
-  rv32:
-    - field_name: WARLTest
-      description: >
-        Demonstrates more advanced WARL legalization
+  rv64:
+    - field_name: MEIE
+      description: Machine external interrupt enable
       type: WARL
-      reset_val: 0xf
-      msb: 31
+      msb: 11
+      lsb: 11
+      reset_val: 0
+    - field_name: MTIE
+      description: Machine timer interrupt enable
+      type: WARL
+      msb: 7
+      lsb: 7
+      reset_val: 0
+    - field_name: MSIE
+      description: Machine software interrupt enable
+      type: WARL
+      msb: 3
+      lsb: 3
+      reset_val: 0
+
+- csr: mtvec
+  description: Machine trap-vector base address
+  address: 0x305
+  privilege_mode: M
+  rv64:
+    - field_name: MODE
+      description: Trap-vector mode (0=direct,1=vector)
+      type: WARL
+      msb: 1
       lsb: 0
-      warl_legalize: |
-        # Top 16 bits can be any value, bottom 16 bits can only be 0xf000 or
-        # 0x000f retain existing bottom bits if new value isn't legal
-        bottom_half = val_in & 0xffff
-        if bottom_half != 0x000f and bottom_half != 0xf000:
-          bottom_half = val_orig & 0xffff
-        val_out = (val_in & 0xffff0000) | bottom_half
+      reset_val: 0
+    - field_name: BASE
+      description: Trap-vector base address (aligned)
+      type: WARL
+      msb: 63
+      lsb: 2
+      reset_val: 0
+
+- csr: mscratch
+  description: Machine scratch register
+  address: 0x340
+  privilege_mode: M
+  rv64:
+    - field_name: SCRATCH
+      description: Scratch register for machine-mode handler
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: mepc
+  description: Machine exception program counter
+  address: 0x341
+  privilege_mode: M
+  rv64:
+    - field_name: MEPC
+      description: Address to resume after trap
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: mcause
+  description: Machine trap cause register
+  address: 0x342
+  privilege_mode: M
+  rv64:
+    - field_name: Interrupt
+      description: Interrupt flag
+      type: WARL
+      msb: 63
+      lsb: 63
+      reset_val: 0
+    - field_name: ExceptionCode
+      description: Encodes cause of trap
+      type: WARL
+      msb: 62
+      lsb: 0
+      reset_val: 0
+
+- csr: mtval
+  description: Machine trap value register
+  address: 0x343
+  privilege_mode: M
+  rv64:
+    - field_name: MTVAL
+      description: Additional info on trap (e.g. faulting address)
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: mip
+  description: Machine interrupt-pending register
+  address: 0x344
+  privilege_mode: M
+  rv64:
+    - field_name: MEIP
+      description: Machine external interrupt pending
+      type: WARL
+      msb: 11
+      lsb: 11
+      reset_val: 0
+    - field_name: MTIP
+      description: Machine timer interrupt pending
+      type: WARL
+      msb: 7
+      lsb: 7
+      reset_val: 0
+    - field_name: MSIP
+      description: Machine software interrupt pending
+      type: WARL
+      msb: 3
+      lsb: 3
+      reset_val: 0
+
+
+- csr: medeleg
+  description: Machine exception delegation register
+  address: 0x302
+  privilege_mode: M
+  rv64:
+    - field_name: MEDELEG
+      description: Delegation bits for synchronous exceptions
+      type: WARL
+      msb: 15
+      lsb: 0
+      reset_val: 0
+
+- csr: mideleg
+  description: Machine interrupt delegation register
+  address: 0x303
+  privilege_mode: M
+  rv64:
+    - field_name: MIDELEG
+      description: Delegation bits for interrupts
+      type: WARL
+      msb: 15
+      lsb: 0
+      reset_val: 0
+
+
+# Supervisor CSRs
+- csr: sstatus
+  description: Supervisor status register
+  address: 0x100
+  privilege_mode: S
+  rv64:
+    - field_name: SD
+      description: State dirty summary
+      type: R
+      msb: 63
+      lsb: 63
+      reset_val: 0
+    - field_name: SPP
+      description: Supervisor previous privilege mode
+      type: WARL
+      msb: 8
+      lsb: 8
+      reset_val: 0
+    - field_name: SPIE
+      description: Supervisor previous interrupt enable
+      type: WARL
+      msb: 5
+      lsb: 5
+      reset_val: 0
+    - field_name: SIE
+      description: Supervisor interrupt enable
+      type: WARL
+      msb: 1
+      lsb: 1
+      reset_val: 0
+
+- csr: sie
+  description: Supervisor interrupt-enable register
+  address: 0x104
+  privilege_mode: S
+  rv64:
+    - field_name: SEIE
+      description: Supervisor external interrupt enable
+      type: WARL
+      msb: 9
+      lsb: 9
+      reset_val: 0
+    - field_name: STIE
+      description: Supervisor timer interrupt enable
+      type: WARL
+      msb: 5
+      lsb: 5
+      reset_val: 0
+    - field_name: SSIE
+      description: Supervisor software interrupt enable
+      type: WARL
+      msb: 1
+      lsb: 1
+      reset_val: 0
+
+- csr: stvec
+  description: Supervisor trap-vector base address
+  address: 0x105
+  privilege_mode: S
+  rv64:
+    - field_name: MODE
+      description: Trap-vector mode (0=direct,1=vector)
+      type: WARL
+      msb: 1
+      lsb: 0
+      reset_val: 0
+    - field_name: BASE
+      description: Trap-vector base address (aligned)
+      type: WARL
+      msb: 63
+      lsb: 2
+      reset_val: 0
+
+- csr: sscratch
+  description: Supervisor scratch register
+  address: 0x140
+  privilege_mode: S
+  rv64:
+    - field_name: SCRATCH
+      description: Scratch register for supervisor-mode handler
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: sepc
+  description: Supervisor exception program counter
+  address: 0x141
+  privilege_mode: S
+  rv64:
+    - field_name: SEPC
+      description: Address to resume after trap
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: scause
+  description: Supervisor trap cause register
+  address: 0x142
+  privilege_mode: S
+  rv64:
+    - field_name: Interrupt
+      description: Interrupt flag
+      type: WARL
+      msb: 63
+      lsb: 63
+      reset_val: 0
+    - field_name: ExceptionCode
+      description: Encodes cause of trap
+      type: WARL
+      msb: 62
+      lsb: 0
+      reset_val: 0
+
+- csr: stval
+  description: Supervisor trap value register
+  address: 0x143
+  privilege_mode: S
+  rv64:
+    - field_name: STVAL
+      description: Additional info on trap (e.g. faulting address)
+      type: WARL
+      msb: 63
+      lsb: 0
+      reset_val: 0
+
+- csr: sip
+  description: Supervisor interrupt-pending register
+  address: 0x144
+  privilege_mode: S
+  rv64:
+    - field_name: SEIP
+      description: Supervisor external interrupt pending
+      type: WARL
+      msb: 9
+      lsb: 9
+      reset_val: 0
+    - field_name: STIP
+      description: Supervisor timer interrupt pending
+      type: WARL
+      msb: 5
+      lsb: 5
+      reset_val: 0
+    - field_name: SSIP
+      description: Supervisor software interrupt pending
+      type: WARL
+      msb: 1
+      lsb: 1
+      reset_val: 0
+
+- csr: satp
+  description: Supervisor address translation and protection register
+  address: 0x180
+  privilege_mode: S
+  rv64:
+    - field_name: MODE
+      description: Address translation mode (e.g., bare, sv39, sv48)
+      type: WARL
+      msb: 63
+      lsb: 60
+      reset_val: 0
+    - field_name: ASID
+      description: Address space identifier
+      type: WARL
+      msb: 59
+      lsb: 44
+      reset_val: 0
+    - field_name: PPN
+      description: Physical page number of root page table
+      type: WARL
+      msb: 43
+      lsb: 0
+      reset_val: 0
+# - csr: mwarlexample
+#   description: >
+#     Example of WARL field
+#   address: 0x100
+#   privilege_mode: M
+#   rv32:
+#     - field_name: WARLTest
+#       description: >
+#         Demonstrates more advanced WARL legalization
+#       type: WARL
+#       reset_val: 0xf
+#       msb: 31
+#       lsb: 0
+#       warl_legalize: |
+#         # Top 16 bits can be any value, bottom 16 bits can only be 0xf000 or
+#         # 0x000f retain existing bottom bits if new value isn't legal
+#         bottom_half = val_in & 0xffff
+#         if bottom_half != 0x000f and bottom_half != 0xf000:
+#           bottom_half = val_orig & 0xffff
+#         val_out = (val_in & 0xffff0000) | bottom_half

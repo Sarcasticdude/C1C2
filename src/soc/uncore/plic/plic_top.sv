@@ -21,9 +21,7 @@ module plic_top #(
 
   // Interrupt sources vector
   input  logic [NUM_SOURCES_P-1:0] int_sources,
-
-  // External IRQ (single context)
-  output logic             external_irq
+  output logic [NUM_CONTEXTS_P-1:0] irq_pending_vec
 );
 
   // Simplified WB signals
@@ -68,7 +66,7 @@ module plic_top #(
 
     .gateway_pending(gateway_pending),
     .complete_id_o  (complete_id),
-    .irq_o          (external_irq)
+    .irq_o          (irq_pending_vec)
   );
 
 

@@ -44,6 +44,7 @@ module l2_cache_outport
      input           clk_i
     ,input           rst_i
 
+    // Cache-side interface (256-bit wide)
     ,output          inport_accept_o
     ,output          inport_ack_o
     ,output          inport_error_o
@@ -53,6 +54,7 @@ module l2_cache_outport
     ,input [ 31:0]   inport_addr_i
     ,input [255:0]   inport_write_data_i
 
+    // AXI interface (64-bit wide, 4-beat bursts)
     ,input           outport_awready_i
     ,input           outport_wready_i
     ,input           outport_bvalid_i
@@ -60,7 +62,7 @@ module l2_cache_outport
     ,input  [  3:0]  outport_bid_i
     ,input           outport_arready_i
     ,input           outport_rvalid_i
-    ,input  [255:0]  outport_rdata_i
+    ,input  [ 63:0]  outport_rdata_i
     ,input  [  1:0]  outport_rresp_i
     ,input  [  3:0]  outport_rid_i
     ,input           outport_rlast_i
@@ -72,8 +74,8 @@ module l2_cache_outport
     ,output [  7:0]  outport_awlen_o
     ,output [  1:0]  outport_awburst_o
     ,output          outport_wvalid_o
-    ,output [255:0]  outport_wdata_o
-    ,output [ 31:0]  outport_wstrb_o
+    ,output [ 63:0]  outport_wdata_o
+    ,output [  7:0]  outport_wstrb_o
     ,output          outport_wlast_o
     ,output          outport_bready_o
     ,output          outport_arvalid_o
@@ -114,93 +116,180 @@ u_req
 );
 
 //-----------------------------------------------------------------
-// Write Request Output
+// Write Burst Logic - 4 beats of 64-bit data
 //-----------------------------------------------------------------
-reg awvalid_q;
-reg wvalid_q;
-
-wire wr_cmd_accepted_w  = (outport_awvalid_o && outport_awready_i) || awvalid_q;
-wire wr_data_accepted_w = (outport_wvalid_o  && outport_wready_i)  || wvalid_q;
-
-reg        write_pending_q;
+reg        awvalid_q;
+reg        write_active_q;      // Write burst in progress
+reg [1:0]  write_beat_q;        // Current write beat (0-3)
+reg        write_pending_q;     // Waiting for write response
 reg [31:0] write_addr_q;
+reg [255:0] write_data_q;       // Latched write data for burst
 
-always @ (posedge clk_i )
+// Latch write address for hazard detection
+always @ (posedge clk_i)
 if (rst_i)
     write_addr_q <= 32'b0;
-else if (req_valid_w && !request_rd_w && req_accept_w)
+else if (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q)
     write_addr_q <= request_addr_w;
 
-always @ (posedge clk_i )
+// Latch write data when starting burst
+always @ (posedge clk_i)
+if (rst_i)
+    write_data_q <= 256'b0;
+else if (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q)
+    write_data_q <= request_data_w;
+
+// Write active - burst in progress
+always @ (posedge clk_i)
+if (rst_i)
+    write_active_q <= 1'b0;
+else if (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q)
+    write_active_q <= 1'b1;
+else if (write_active_q && outport_wready_i && outport_wvalid_o && (write_beat_q == 2'd3))
+    write_active_q <= 1'b0;
+
+// Write beat counter
+always @ (posedge clk_i)
+if (rst_i)
+    write_beat_q <= 2'b0;
+else if (!write_active_q)
+    write_beat_q <= 2'b0;
+else if (write_active_q && outport_wready_i && outport_wvalid_o)
+    write_beat_q <= write_beat_q + 2'b1;
+
+// Write pending - waiting for B channel response
+always @ (posedge clk_i)
 if (rst_i)
     write_pending_q <= 1'b0;
-else if (req_valid_w && !request_rd_w && req_accept_w)
+else if (write_active_q && outport_wready_i && outport_wvalid_o && (write_beat_q == 2'd3))
     write_pending_q <= 1'b1;
 else if (outport_bvalid_i && outport_bready_o)
     write_pending_q <= 1'b0;
 
-always @ (posedge clk_i )
+// AW channel valid - assert once at start of write
+always @ (posedge clk_i)
 if (rst_i)
     awvalid_q <= 1'b0;
-else if (outport_awvalid_o && outport_awready_i && !wr_data_accepted_w)
+else if (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q)
     awvalid_q <= 1'b1;
-else if (wr_data_accepted_w)
+else if (outport_awready_i && awvalid_q)
     awvalid_q <= 1'b0;
 
-always @ (posedge clk_i )
-if (rst_i)
-    wvalid_q <= 1'b0;
-else if (outport_wvalid_o && outport_wready_i && !wr_cmd_accepted_w)
-    wvalid_q <= 1'b1;
-else if (wr_cmd_accepted_w)
-    wvalid_q <= 1'b0;
+// Write data mux - select 64-bit chunk based on beat counter
+reg [63:0] write_data_mux_r;
+always @ (*) begin
+    case (write_beat_q)
+        2'd0: write_data_mux_r = write_data_q[63:0];
+        2'd1: write_data_mux_r = write_data_q[127:64];
+        2'd2: write_data_mux_r = write_data_q[191:128];
+        2'd3: write_data_mux_r = write_data_q[255:192];
+    endcase
+end
 
-assign outport_awvalid_o = req_valid_w & ~awvalid_q & ~request_rd_w & ~write_pending_q;
-assign outport_awaddr_o  = request_addr_w;
+assign outport_awvalid_o = awvalid_q;
+assign outport_awaddr_o  = write_addr_q;
 assign outport_awid_o    = AXI_ID;
-assign outport_awlen_o   = 8'b0;  // 32-bytes
-assign outport_awburst_o = 2'b01; // INCR
-assign outport_wvalid_o  = req_valid_w & ~wvalid_q & ~request_rd_w & ~write_pending_q;
-assign outport_wdata_o   = request_data_w;
-assign outport_wstrb_o   = {32{1'b1}};
-assign outport_wlast_o   = 1'b1;  // Max length of burst = 32-bytes
+assign outport_awlen_o   = 8'd3;       // 4 beats (len = N-1)
+assign outport_awburst_o = 2'b01;      // INCR
+assign outport_wvalid_o  = write_active_q;
+assign outport_wdata_o   = write_data_mux_r;
+assign outport_wstrb_o   = 8'hFF;      // All 8 bytes enabled
+assign outport_wlast_o   = (write_beat_q == 2'd3);
 
 //-----------------------------------------------------------------
-// Read Request Output
+// Read Burst Logic - 4 beats of 64-bit data
 //-----------------------------------------------------------------
-// Stop reads from reading uncommitted write data (writes maybe overtaken in the fabric)
-wire read_block_w = write_pending_q && (write_addr_q == request_addr_w);
+reg        read_active_q;       // Read burst in progress
+reg [1:0]  read_beat_q;         // Current read beat (0-3)
+reg [255:0] read_data_q;        // Collected read data
+reg        read_done_q;         // Read complete, data ready
+reg        read_error_q;        // Read error occurred
 
-assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_block_w;
+// Stop reads from reading uncommitted write data
+wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == request_addr_w);
+
+// Read active - burst in progress
+always @ (posedge clk_i)
+if (rst_i)
+    read_active_q <= 1'b0;
+else if (req_valid_w && request_rd_w && !read_active_q && !read_done_q && outport_arready_i && !read_block_w)
+    read_active_q <= 1'b1;
+else if (read_active_q && outport_rvalid_i && outport_rlast_i)
+    read_active_q <= 1'b0;
+
+// Read beat counter
+always @ (posedge clk_i)
+if (rst_i)
+    read_beat_q <= 2'b0;
+else if (!read_active_q)
+    read_beat_q <= 2'b0;
+else if (read_active_q && outport_rvalid_i)
+    read_beat_q <= read_beat_q + 2'b1;
+
+// Collect read data - shift in 64-bit chunks
+always @ (posedge clk_i)
+if (rst_i)
+    read_data_q <= 256'b0;
+// changes by ali
+// else if (read_active_q && outport_rvalid_i) begin
+else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
+    case (read_beat_q)
+        2'd0: read_data_q[63:0]    <= outport_rdata_i;
+        2'd1: read_data_q[127:64]  <= outport_rdata_i;
+        2'd2: read_data_q[191:128] <= outport_rdata_i;
+        2'd3: read_data_q[255:192] <= outport_rdata_i;
+    endcase
+end
+
+// Read done - pulse when last beat received
+always @ (posedge clk_i)
+if (rst_i)
+    read_done_q <= 1'b0;
+else if (read_active_q && outport_rvalid_i && outport_rlast_i)
+    read_done_q <= 1'b1;
+else
+    read_done_q <= 1'b0;
+
+// Read error tracking
+always @ (posedge clk_i)
+if (rst_i)
+    read_error_q <= 1'b0;
+else if (!read_active_q)
+    read_error_q <= 1'b0;
+else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
+    read_error_q <= 1'b1;
+
+assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
 assign outport_araddr_o  = request_addr_w;
 assign outport_arid_o    = AXI_ID;
-assign outport_arlen_o   = 8'b0;  // Max length is 32-bytes
-assign outport_arburst_o = 2'b01; // INCR
+assign outport_arlen_o   = 8'd3;       // 4 beats (len = N-1)
+assign outport_arburst_o = 2'b01;      // INCR
 
 //-----------------------------------------------------------------
 // Request Pop
 //-----------------------------------------------------------------
-assign req_accept_w      = request_rd_w ? (outport_arready_i & ~read_block_w):
-                           (((outport_awready_i | awvalid_q) & (outport_wready_i | wvalid_q)) & ~write_pending_q);
+// Pop read request when AR is accepted
+// Pop write request when AW is accepted (beginning of write burst)
+assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i) :
+                                     (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
 
 //--------------------------------------------------------------------
 // Response
 //--------------------------------------------------------------------
-assign outport_rready_o   = 1'b1;
-assign outport_bready_o   = 1'b1;
+assign outport_rready_o = 1'b1;
+assign outport_bready_o = 1'b1;
 
-// Posted writes
+// Early write ack - ack write when burst starts (posted write)
 reg early_wr_ack_q;
-
-always @ (posedge clk_i )
+always @ (posedge clk_i)
 if (rst_i)
     early_wr_ack_q <= 1'b0;
 else
     early_wr_ack_q <= inport_wr_i & inport_accept_o;
 
-assign inport_ack_o       = outport_rvalid_i | early_wr_ack_q;
-assign inport_error_o     = outport_rvalid_i ? (|outport_rresp_i) : 1'b0;
-assign inport_read_data_o = outport_rdata_i;
+assign inport_ack_o       = read_done_q | early_wr_ack_q;
+assign inport_error_o     = read_done_q ? read_error_q : 1'b0;
+assign inport_read_data_o = read_data_q;
 
 endmodule
 

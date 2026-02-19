@@ -6,8 +6,9 @@ OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
 TEST_LIST       := riscv_mmu_stress_test
+TEST_LIST       := riscv_mmu_stress_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
-ITER            := 1
+ITER            := 10
 SEED            := 564205861
 POST_SYNTH      := 0
 POST_ROUTE      := 0
@@ -27,6 +28,7 @@ GCC ?= riscv64-unknown-elf-gcc
 OBJCOPY         := riscv64-unknown-elf-objcopy
 #CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
 CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
+CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
 CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
 CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
 SPIKE_LOG_2_CSV := python3 $(DV_DIR)/scripts/spike_log_to_trace_csv.py
@@ -106,10 +108,10 @@ else ifeq ($(POST_ROUTE),1)
 	cd $(SIM_DIR) && \
 	  vcs -full64 \
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
-	      -f filelist-synth.f -o simv
+	      -f filelist-synth.f -o simv -l compile.log
 else
 
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top rv32i_soc_tb -l compile.log
 endif
 
 #-------------------------------------------------------------------
