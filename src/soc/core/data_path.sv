@@ -1160,6 +1160,20 @@ module data_path import cvw::*; #(
     bit [1 : 0] hptw_muxed_rw;
     bit dcache_ack_o;
 
+    // Capture mem_addr_mem_virt at the start of each DTLB walk so the HPTW
+    // sees a stable virtual address throughout the multi-cycle page-table walk.
+    // mem_addr_mem_virt is a live combinational LSU queue output that can change
+    // (e.g. due to store-forwarding dequeuing the head entry) in the same cycle
+    // that DTLBMissOrUpdateDAM fires.
+    logic [63:0] hptw_vaddr_stable;
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            hptw_vaddr_stable <= '0;
+        else if (DTLBMissOrUpdateDAM && !sel_hptw)
+            hptw_vaddr_stable <= mem_addr_mem_virt;
+    end
+
 
     // Constructing AtomicM for Wally compatibility
     bit [1:0] AtomicM;
@@ -1188,7 +1202,7 @@ module data_path import cvw::*; #(
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
-      .IEUAdrExtM({2'b00, mem_addr_mem_virt}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
+      .IEUAdrExtM({2'b00, (sel_hptw ? hptw_vaddr_stable : mem_addr_mem_virt)}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(hptw_instr_access_fault),
