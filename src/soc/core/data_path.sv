@@ -1753,7 +1753,8 @@ module data_path import cvw::*; #(
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF8000) == 64'h80000000;
 `endif
     assign inst_addr_malign_mem  =  current_pc_mem[0]; 
-    assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
+    // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
+     assign inst_access_fault_mem = '0;
     assign e_code_mem[5] = 1'b0;
     
 
