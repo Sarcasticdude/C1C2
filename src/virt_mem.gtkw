@@ -1,33 +1,39 @@
 [*]
 [*] GTKWave Analyzer v3.3.118 (w)1999-2023 BSI
-[*] Fri Feb 20 06:06:15 2026
+[*] Tue Feb 24 09:20:31 2026
 [*]
 [dumpfile] "/home/icdesign/Concordia-2/Concordia-2/src/waveform.vcd"
-[dumpfile_mtime] "Fri Feb 20 05:46:01 2026"
-[dumpfile_size] 13186931
+[dumpfile_mtime] "Tue Feb 24 08:10:07 2026"
+[dumpfile_size] 127708071
 [savefile] "/home/icdesign/Concordia-2/Concordia-2/src/virt_mem.gtkw"
-[timestart] 2276000
-[size] 1918 818
+[timestart] 3016900
+[size] 1918 817
 [pos] -1 -1
-*-18.000000 3105000 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+*-16.000000 3295000 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
 [treeopen] tb_top.
 [treeopen] tb_top.DUT.
 [treeopen] tb_top.DUT.soc_inst.
 [treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.
 [treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.
-[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.
 [treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.pqc_top_inst.
 [sst_width] 261
-[signals_width] 395
+[signals_width] 386
 [sst_expanded] 1
 [sst_vpaned_height] 312
 @22
 tb_top.DUT.soc_inst.rv64imac_core_inst.inst_if[31:0]
 @28
+tb_top.DUT.soc_inst.rv64imac_core_inst.ic_state_d[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.ic_state_q[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.u_icache.inport_rd_i
 tb_top.DUT.soc_inst.rv64imac_core_inst.icache_accept
 tb_top.DUT.soc_inst.rv64imac_core_inst.icache_ack
+tb_top.DUT.soc_inst.rv64imac_core_inst.u_icache.inport_error_o
+@29
+tb_top.DUT.soc_inst.rv64imac_core_inst.icache_stall
 @22
 tb_top.DUT.soc_inst.rv64imac_core_inst.current_pc[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.outstanding_addr_q[31:0]
 @28
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.hptw_stall
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.ITLBMissF
@@ -57,10 +63,18 @@ tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_mem[31:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_wb[31:0]
 @1000200
 -instructions
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.trap_ret_mem
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.trap
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.pc_sel_mem
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.trap_mret_mem
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.dbg_ret
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_stall_id
 @800200
 -PCs
 @22
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if1[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.next_pc_if1[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if2[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_id[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_exe[63:0]
@@ -119,9 +133,9 @@ tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.mem_addr_mem[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.DTLBMissM
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.hptw_stall
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.DTLBWriteM
-@23
+@22
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.PTE[63:0]
-@800200
+@c00200
 -Reg file
 @28
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.reg_file_inst.reg_write
@@ -157,7 +171,44 @@ tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.reg_file_inst.x28[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.reg_file_inst.x29[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.reg_file_inst.x30[63:0]
 tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.reg_file_inst.x31[63:0]
-@1000200
+@1401200
 -Reg file
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.atomic_unit_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.atomic_unit_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.branch_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.core_halted
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.core_running
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.dbg_ret
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_busy
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_conflict
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.div_ready
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.forward_rd1_exe[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.forward_rd2_exe[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.icache_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.icache_stall_pc
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.inst_valid_mem
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.inst_valid_wb
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.is_div_exe
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_id
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.lsu_stall
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mul_hazard
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mul_ready
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.pc_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.rob_stall_id
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.stall_pipl
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.trap
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.trap_ret
 [pattern_trace] 1
 [pattern_trace] 0

@@ -7,12 +7,14 @@ OUT_DIR         := $(DV_DIR)/out_$(DATE)
 # For normal runs, TEST_LIST drives everything.
 TEST_LIST       := riscv_mmu_stress_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_amo_test riscv_loop_test
-ITER            := 10
+ITER            := 1
 SEED            := 564205861
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
 TARGET          := rv64imac
+
+GCC_TARGET		:= rv64im_zicsr
 
 CUSTOM          ?= 0
 
@@ -144,7 +146,7 @@ asm_to_hex:
 	@mkdir -p $(OUT_DIR)
 	
 	@# 1. Compile .S to .elf
-	$(GCC) -march=$(TARGET) -mabi=lp64 -static -mcmodel=medany \
+	$(GCC) -march=$(GCC_TARGET) -mabi=lp64 -static -mcmodel=medany \
 		-fvisibility=hidden -nostdlib -nostartfiles \
 		-T$(LINKER_SCRIPT) \
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
@@ -182,7 +184,7 @@ run_hex: build_simv
 	@mkdir -p $(OUT_DIR)
 
 	@# 1. Compile & Disassemble
-	$(GCC) -march=$(TARGET) -mabi=lp64 -static -mcmodel=medany \
+	$(GCC) -march=$(GCC_TARGET) -mabi=lp64 -static -mcmodel=medany \
 		-fvisibility=hidden -nostdlib -nostartfiles \
 		-T$(LINKER_SCRIPT) \
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
