@@ -600,6 +600,8 @@ module data_path import cvw::*; #(
             .o_increment_pc_by_2(increment_pc_by_2),
             .o_fetch_busy(prv_fetch_busy)
         );
+ 
+
     
         assign pc_plus_2_if2  = corrected_pc_if2 + 2;
         assign pc_plus_4_if2  = corrected_pc_if2 + 4;
@@ -1762,6 +1764,8 @@ module data_path import cvw::*; #(
                     state_d = REQ_DONE; 
                     dummy_ack = 1;
                 end
+                else
+                    dummy_ack = 0;
             end
             
             REQ_DONE: begin
