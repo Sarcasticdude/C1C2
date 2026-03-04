@@ -1,0 +1,5 @@
+=== Quick test started at Mon Mar  2 23:51:31 +03 2026 ===
+ELF: /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/riscv_mmu_stress_test/asm_test/riscv_mmu_stress_test_0.o
+-rwxrwxrwx. 1 icdesign icdesign 31168 Feb  4 17:37 /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/riscv_mmu_stress_test/asm_test/riscv_mmu_stress_test_0.o
+./run_quick_test.sh: line 36: /opt/riscv/bin/riscv64-unknown-elf-objcopy: No such file or directory
+XDONE

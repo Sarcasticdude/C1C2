@@ -1,0 +1,71 @@
+[*]
+[*] GTKWave Analyzer v3.3.118 (w)1999-2023 BSI
+[*] Fri Jan 23 04:49:50 2026
+[*]
+[dumpfile] "/home/icdesign/Concordia-2/Concordia-2/src/waveform.vcd"
+[dumpfile_mtime] "Fri Jan 23 04:46:32 2026"
+[dumpfile_size] 21194948
+[savefile] "/home/icdesign/Concordia-2/Concordia-2/src/ROB.gtkw"
+[timestart] 769000
+[size] 1918 817
+[pos] -96 -96
+*-18.000000 1645000 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+[treeopen] tb_top.
+[treeopen] tb_top.DUT.
+[treeopen] tb_top.DUT.soc_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.
+[sst_width] 229
+[signals_width] 332
+[sst_expanded] 1
+[sst_vpaned_height] 215
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.clk
+@800200
+-PC
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if1[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if2[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_id[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_exe[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_mem_[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_wb[63:0]
+@1000200
+-PC
+@c00200
+-Stalls & Clear
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_clr
+@1401200
+-Stalls & Clear
+@c00200
+-ROB IDs
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_id_id[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_id_exe[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_id_mem[5:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.rob_id_wb[5:0]
+@1401200
+-ROB IDs
+@c00200
+-Inst
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if2[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_id[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_exe[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_mem[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_wb[31:0]
+@1401200
+-Inst
+@29
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.exception_mem
+[pattern_trace] 1
+[pattern_trace] 0

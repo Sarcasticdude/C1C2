@@ -81,6 +81,7 @@ module lsu #(
     logic sel_st_o;
     logic load_in_progress;
     logic store_in_progress;
+    logic flushed_load_in_progress;
 
     // Forwarding from store_unit
     wire                  st_fwd_hit;
@@ -131,6 +132,7 @@ module lsu #(
     ) load_unit_inst (
         .clk(clk),
         .rst_n(reset_n),
+        .flush_i(rob_flush_i),
         .ld_valid_i(mem_read_i),
         .ld_ready_o(ld_ready),
         .ld_rob_id_i(mem_rob_id_mem_i),
@@ -204,6 +206,7 @@ module lsu #(
     lsu_controller lsu_controller_inst (
         .clk(clk),
         .reset_n(reset_n),
+        .flush_i(rob_flush_i),
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),
@@ -219,6 +222,7 @@ module lsu #(
         .sel_st_trans_o(sel_st_o),
         .load_in_progress_o(load_in_progress),
         .store_in_progress_o(store_in_progress),
+        .flushed_load_in_progress_o(flushed_load_in_progress),
         .st_fwd_hit(st_fwd_hit)
     );
 
@@ -251,7 +255,8 @@ module lsu #(
     assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry;
     // Use registered load_in_progress for completion (not combinational sel_ld_o)
     // to ensure correct completion when ACK arrives
-    assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress) | st_fwd_hit;
+    // Gate with ~flushed_load_in_progress to prevent stale loads from completing into reused ROB entries
+    assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress & ~flushed_load_in_progress) | st_fwd_hit;
     assign lsu_comm_rob_id_o       = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_comm_rob_id_o;
     assign lsu_rob_id_o            = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;

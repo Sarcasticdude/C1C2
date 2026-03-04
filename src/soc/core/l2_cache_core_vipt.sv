@@ -763,15 +763,11 @@ u_data0_3
 function [31:0] data_way0; /* verilator public */
 input  [31:0]  addr;
 begin
-    case (addr[4:2])
-    3'd0: data_way0 = u_data0_0.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd1: data_way0 = u_data0_1.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd2: data_way0 = u_data0_2.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd3: data_way0 = u_data0_3.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd4: data_way0 = u_data0_4.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd5: data_way0 = u_data0_5.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd6: data_way0 = u_data0_6.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd7: data_way0 = u_data0_7.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    case (addr[3:2])
+    2'd0: data_way0 = u_data0_0.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd1: data_way0 = u_data0_1.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd2: data_way0 = u_data0_2.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd3: data_way0 = u_data0_3.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
     default: ;
     endcase
 end
@@ -891,15 +887,11 @@ u_data1_3
 function [31:0] data_way1; /* verilator public */
 input  [31:0]  addr;
 begin
-    case (addr[4:2])
-    3'd0: data_way1 = u_data1_0.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd1: data_way1 = u_data1_1.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd2: data_way1 = u_data1_2.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd3: data_way1 = u_data1_3.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd4: data_way1 = u_data1_4.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd5: data_way1 = u_data1_5.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd6: data_way1 = u_data1_6.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
-    3'd7: data_way1 = u_data1_7.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    case (addr[3:2])
+    2'd0: data_way1 = u_data1_0.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd1: data_way1 = u_data1_1.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd2: data_way1 = u_data1_2.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
+    2'd3: data_way1 = u_data1_3.ram[addr[CACHE_DATA_ADDR_W+2-1:5]];
     default: ;
     endcase
 end

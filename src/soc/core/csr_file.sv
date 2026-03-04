@@ -973,7 +973,7 @@ assign trap_cause = exception_i         ? e_code :
 
     // dump rst enteries 
     `ifdef tracer 
-        genvar i;
+        // genvar i already declared above in module scope
         generate
           for (i = 0; i < 64; i++) begin : pmp64_dump
                 logic [63:0] pmpaddr_reg_;

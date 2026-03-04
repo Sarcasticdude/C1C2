@@ -151,7 +151,7 @@ module wb_intercon
 );
 
 wire [63:0] imem_dat_o;
-assign imem_dat_o = {32'b0,imem_dat_o};
+assign imem_dat_o = {32'b0, wb_imem_dat_i[31:0]};
 
 wb_mux
   #(.num_slaves (11),

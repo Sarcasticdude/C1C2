@@ -1,0 +1,90 @@
+[*]
+[*] GTKWave Analyzer v3.3.118 (w)1999-2023 BSI
+[*] Thu Feb 26 11:45:12 2026
+[*]
+[dumpfile] "/home/icdesign/Concordia-2/Concordia-2/src/waveform.vcd"
+[dumpfile_mtime] "Thu Feb 26 11:42:30 2026"
+[dumpfile_size] 20245265
+[savefile] "/home/icdesign/Concordia-2/Concordia-2/src/C-type.gtkw"
+[timestart] 1367800
+[size] 1918 818
+[pos] -1 -1
+*-15.000000 1445000 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+[treeopen] tb_top.
+[treeopen] tb_top.DUT.
+[treeopen] tb_top.DUT.soc_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.
+[treeopen] tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.
+[sst_width] 264
+[signals_width] 326
+[sst_expanded] 1
+[sst_vpaned_height] 215
+@800200
+-PCs
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if1[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_if2[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_id[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_exe[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_mem[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.current_pc_wb[63:0]
+@1000200
+-PCs
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.corrected_pc_if1[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.current_pc[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.current_pc_if[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.next_pc_if1[63:0]
+@800200
+-inst
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if2[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_id[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_exe[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_mem[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_wb[31:0]
+@1000200
+-inst
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.iadu_inst.i_inst[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.iadu_inst.o_inst[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if2_uncomp[31:0]
+@29
+tb_top.DUT.soc_inst.rv64imac_core_inst.icache_stall
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.is_comp_if2
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.hold_pc
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.corrected_pc_if2[63:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.increment_pc_by_2
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.if_id_reg_en
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.pc_plus_2_if2[63:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.pc_plus_4_if2[63:0]
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_valid_if2
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.if_id_reg_en_ff
+@22
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if[31:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.inst_if_ff[31:0]
+@c00200
+-en & clr
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.pc_reg_en
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_clr
+tb_top.DUT.soc_inst.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_clr
+@1401200
+-en & clr
+@28
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.iadu_inst.state[1:0]
+tb_top.DUT.soc_inst.rv64imac_core_inst.data_path_inst.iadu_inst.next_state[1:0]
+[pattern_trace] 1
+[pattern_trace] 0

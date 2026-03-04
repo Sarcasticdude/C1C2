@@ -144,19 +144,7 @@ module wb_mux
    assign wbm_ack_o = |(wbs_ack_i & match);
    assign wbm_err_o = |(wbs_err_i & match) | wbm_err;
    assign wbm_rty_o = |(wbs_rty_i & match);
-   integer i;
-   
-   always @(posedge wb_clk_i) begin
-     if (wbm_cyc_i) begin
-       for (i = 0; i < num_slaves; i = i+1) begin
-         $display("Checking address: %h", wbm_adr_i);
-         $display("Masked Master: %h, Masked Slave %0d: %h", 
-                  (wbm_adr_i & MATCH_MASK[i*aw+:aw]), 
-                  i, 
-                  (MATCH_ADDR[i*aw+:aw] & MATCH_MASK[i*aw+:aw]));
-       end
-     end
-   end
+   // Debug prints removed - they fire every clock during WB transactions and slow simulation
 
 
 endmodule

@@ -115,6 +115,7 @@ soc/WishboneInterconnect/wishbone_controller.sv
 # PULP AXI Crossbar files (for D-cache interconnect)
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_pkg.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/cf_math_pkg.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_intf.sv
 
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/delta_counter.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/counter_axi.sv

@@ -63,7 +63,13 @@ module rst #(
                 rst_entries[commit_rd].valid <= 1'b1;
             end
 
-            // on flush reset the RST entries (NOT NEEDED INCASE WE UPDATE RST IN EXE STAGE)
+            // on flush: DO NOT unconditionally restore RST entries to valid.
+            // Wrong-path instructions are blocked from updating RST by the
+            // valid_exe_to_rst gating (exe_mem_reg_clr = branch_hazard = 1 in
+            // the same cycle). So the RST correctly still points to the last
+            // correct (pre-flush) instruction. Restoring valid here would clobber
+            // a valid RST entry pointing to a pending in-order instruction,
+            // causing the consumer to read stale register file data.
             // if (flush_rst && flush_reg_id) begin
             //     rst_entries[flush_reg_id].valid <= 1'b1;
             // end

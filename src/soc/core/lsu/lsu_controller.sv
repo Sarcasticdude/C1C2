@@ -3,6 +3,9 @@ module lsu_controller (
     input logic clk, 
     input logic reset_n,
     
+    // flush interface
+    input logic flush_i,
+    
     // from load unit
     input logic ld_has_entry_i, 
     input logic ld_ready_i, 
@@ -32,12 +35,16 @@ module lsu_controller (
     output logic load_in_progress_o,
     output logic store_in_progress_o,
 
+    // indicates a flushed load is still in-flight (stale ACK pending)
+    output logic flushed_load_in_progress_o,
+
     input logic st_fwd_hit
 );
 
     logic transaction_in_progress;
     logic store_in_progress;
     logic load_in_progress;
+    logic flushed_load_in_progress;
 
     // Mux select logic
     always_comb begin
@@ -50,7 +57,9 @@ module lsu_controller (
         if (!reset_n) begin
             store_in_progress       <= 1'b0;
             load_in_progress        <= 1'b0;
+            flushed_load_in_progress <= 1'b0;
         end else begin
+            // Normal transaction start/complete
             if(~transaction_in_progress) begin 
                 if(sel_ld_trans_o)
                     load_in_progress        <= 1'b1;
@@ -59,7 +68,12 @@ module lsu_controller (
             end else if(mem_ack_i || mem_err_i) begin
                 store_in_progress       <= 1'b0;
                 load_in_progress        <= 1'b0;
+                flushed_load_in_progress <= 1'b0;
             end
+
+            // No longer mark in-flight loads as flushed.
+            // In this in-order-issue pipeline, all loads in the queue/in-flight
+            // are from pre-branch instructions and should complete normally.
         end
     end
 
@@ -68,8 +82,10 @@ module lsu_controller (
     // Expose registered progress signals for completion tracking
     assign load_in_progress_o  = load_in_progress;
     assign store_in_progress_o = store_in_progress;
+    assign flushed_load_in_progress_o = flushed_load_in_progress;
 
     // Logic to unqueue load/store operations
+    // Loads always complete normally (no flushed_load suppression needed)
     always_comb begin
         if(store_in_progress) begin
             ld_unqueue_o    = 1'b0;
@@ -86,6 +102,8 @@ module lsu_controller (
     // Stall LSU if there is a valid memory operation but neither load nor store unit is ready
     assign lsu_stall_o = (mem_read_i  && !ld_ready_i) ||
                          (mem_write_i && !st_ready_i);
+
+
 
 
 

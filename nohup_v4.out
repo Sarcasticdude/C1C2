@@ -1,0 +1,26 @@
+=== Regression v4 started at Mon Mar  2 23:38:22 +03 2026 ===
+Results dir: /home/icdesign/Concordia-2/Concordia-2/regression_results_v4_20260302_233822
+
+=== COMPILING ===
+  Identifier 'ZICCLSM_SUPPORTED' previously declared as Parameter.
+  "soc/core/rv64gc/config.vh", 43
+  Source info: localparam logic ZICCLSM_SUPPORTED  = 1; // Misaligned 
+  loads/stores
+
+
+Error-[IPD] Identifier previously declared
+  Identifier 'ZICOND_SUPPORTED' previously declared as Parameter.
+  "soc/core/rv64gc/config.vh", 44
+  Source info: localparam logic ZICOND_SUPPORTED   = 1; // Integer conditional
+  operations
+
+
+Note-[MAX_ERROR_COUNT] Maximum error count reached
+  Current number of errors has reached the default maximum error count (10).
+  Please use +error+<count> to increase the limit.
+
+4 warnings
+10 errors
+CPU time: 1.546 seconds to compile
+Compile time: 12s
+ERROR: Compilation failed!

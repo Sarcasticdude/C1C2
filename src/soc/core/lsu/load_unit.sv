@@ -13,6 +13,11 @@ module load_unit #(
     input  logic                 rst_n,
 
     // -----------------------------
+    // Flush interface (from ROB/pipeline flush)
+    // -----------------------------
+        input  logic                 flush_i,      // flush all load queue entries
+
+    // -----------------------------
     // Enqueue interface (from MEM stage)
     // -----------------------------
         input  logic                 ld_valid_i,   // this cycle we have a load to enqueue
@@ -159,6 +164,13 @@ module load_unit #(
                 for (i = 0; i < DEPTH; i++) begin
                     ld_q[i] <= '0;
                 end
+            end else if (flush_i) begin
+                // On pipeline flush (branch mispredict/exception), only clear duplicate tracking.
+                // Do NOT clear the load queue itself — all loads in the queue are from
+                // pre-branch instructions (in-order issue guarantees post-branch loads
+                // haven't reached MEM yet). They should complete to update their ROB entries.
+                last_enq_rob_id <= '0;
+                last_enq_valid  <= 1'b0;
             end else begin
                 if (do_enq) begin
                     last_enq_rob_id <= ld_rob_id_i;

@@ -276,6 +276,15 @@ module axi_mem_slave #(
     // ==========================================================
     // synthesis translate_off
     always @(posedge clk) begin
+        if (!rst && arvalid && arready) begin
+            $display("[AXI_MEM] t=%0t READ_REQ addr=%h len=%0d id=%0d | mem[0]=%h mem[1]=%h mem[2]=%h mem[3]=%h",
+                $time, araddr, arlen, arid, mem[araddr & (MEM_BYTES-1)], mem[(araddr+1) & (MEM_BYTES-1)], 
+                mem[(araddr+2) & (MEM_BYTES-1)], mem[(araddr+3) & (MEM_BYTES-1)]);
+        end
+        if (!rst && rvalid && rready) begin
+            $display("[AXI_MEM] t=%0t READ_DATA addr=%h data=%h beat=%0d last=%b",
+                $time, rd_curr_addr_q, rdata, rd_beat_cnt_q, rlast);
+        end
         if (rvalid && !rready) begin
             $display("[%0t][axi_mem_slave] WARNING: rvalid high but rready low - potential stall", $time);
         end

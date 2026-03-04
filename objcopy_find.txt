@@ -1,0 +1,12 @@
+/opt/rh/devtoolset-9/root/usr/bin/objcopy
+/opt/rh/devtoolset-9/root/usr/libexec/gcc/x86_64-redhat-linux/9/objcopy
+/opt/rh/devtoolset-9/root/usr/share/man/man1/objcopy.1.gz
+/home/icdesign/Concordia-2/Concordia-2/objcopy_find.txt
+/home/icdesign/riscv/share/man/man1/riscv64-unknown-elf-objcopy.1
+/home/icdesign/riscv/riscv64-unknown-elf/bin/objcopy
+/home/icdesign/riscv/bin/riscv64-unknown-elf-objcopy
+-rwxrwxrwx. 1 icdesign icdesign 12216 Feb  4 19:51 /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/data_conv.hex
+-rwxrwxrwx. 1 icdesign icdesign 12482 Feb  4 19:51 /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/data.hex
+-rwxrwxrwx. 1 icdesign icdesign 25143 Feb  4 19:51 /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/inst_conv.hex
+-rwxrwxrwx. 1 icdesign icdesign 36247 Feb  4 19:51 /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/inst.hex
+DONE

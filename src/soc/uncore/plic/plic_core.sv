@@ -64,14 +64,14 @@ module plic_core #(
     logic [NUM_SOURCES_P:0] ip_reg ;
     
     // Bit 0 of word 0, which represents the non-existent interrupt source 0, is hardwired to zero.
-    assign ip_reg[0] = 1'b0;
-
 
     always_ff @(posedge clk, negedge rst_n) begin 
         if(~rst_n) begin 
+            ip_reg[0] <= 1'b0;
             for(int i = 1; i <= NUM_SOURCES_P ; i=i+1)
                 ip_reg[i] <= 'b0; 
         end else begin 
+            ip_reg[0] <= 1'b0;
             for(int i = 1; i <= NUM_SOURCES_P ; i=i+1) begin 
                if(gateway_pending[i])  // set logic 
                     ip_reg[i] <= 1'b1;
@@ -86,12 +86,14 @@ module plic_core #(
     // =================================================================== //
     logic [NUM_SOURCES_P:0] en_reg;
 
-    assign en_reg[0] = 0;
     always @(posedge clk, negedge rst_n) begin 
         if(~rst_n) begin 
-            en_reg[NUM_SOURCES_P:1] <= 'b0;
-        end else if (wb_write_i & wb_addr_i[23:2] == 22'h00800) begin 
-            if (wb_sel_i[0]) en_reg [NUM_SOURCES_P : 1] <= wb_wdata_i[NUM_SOURCES_P : 1];  
+            en_reg <= 'b0;
+        end else begin
+            en_reg[0] <= 1'b0;
+            if (wb_write_i & wb_addr_i[23:2] == 22'h00800) begin 
+                if (wb_sel_i[0]) en_reg [NUM_SOURCES_P : 1] <= wb_wdata_i[NUM_SOURCES_P : 1];  
+            end
         end
     end
 

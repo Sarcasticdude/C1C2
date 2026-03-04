@@ -1,0 +1,35 @@
+=== Regression v4b started at Mon Mar  2 23:43:51 +03 2026 ===
+Results dir: /home/icdesign/Concordia-2/Concordia-2/regression_results_v4b_20260302_234351
+Cleaning old build artifacts...
+
+=== COMPILING ===
+Error-[SV-UIP] Unconnected interface port
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_xbar.sv, 246
+"slv_ports"
+  The port 'slv_ports' of top-level module 'axi_xbar_intf' whose type is 
+  interface 'AXI_BUS' is left unconnected. It is illegal to leave the 
+  interface ports unconnected.
+  Please make sure that all the interface ports are connected.
+
+
+Error-[SV-UIP] Unconnected interface port
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_xbar.sv, 247
+"mst_ports"
+  The port 'mst_ports' of top-level module 'axi_xbar_intf' whose type is 
+  interface 'AXI_BUS' is left unconnected. It is illegal to leave the 
+  interface ports unconnected.
+  Please make sure that all the interface ports are connected.
+
+4 warnings
+6 errors
+CPU time: 1.515 seconds to compile
+Compile time: 11s
+ERROR: Compilation failed!
++error+100
+Error-[SV-UIP] Unconnected interface port
+Error-[SV-UIP] Unconnected interface port
+Error-[SV-UIP] Unconnected interface port
+Error-[SV-UIP] Unconnected interface port
+Error-[SV-UIP] Unconnected interface port
+Error-[SV-UIP] Unconnected interface port
+6 errors

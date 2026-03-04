@@ -4,7 +4,7 @@ def generate_hex_file():
     size_bytes = size_kb * 1024  # 16384 bytes
     
     base_address = 0x80008000
-    target_address = 0x80008100
+    target_address = 0x8000B000
     target_value = 0x03
     
     # Calculate the offset (index) for the specific address

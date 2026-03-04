@@ -123,11 +123,7 @@ reg [STATE_W-1:0]           state_q;
 
 
 
-//chunk
-reg [31:0] data0_write_m_r;
-reg [31:0] data1_write_m_r;
-reg [31:0] data2_write_m_r;
-reg [31:0] data3_write_m_r;
+//chunk - data*_write_m_r declared near their always blocks
 
 always @ (posedge clk_i )
 if (rst_i)
@@ -1233,6 +1229,7 @@ u_data2_7
 );
 
 // Data RAM write enable (way 3)
+reg [31:0] data3_write_m_r;
 
 
 always @ *
@@ -1801,6 +1798,50 @@ else if (state_q != STATE_LOOKUP)
     stats_stalls_q   <= stats_stalls_q + 32'd1;
 
 `endif
+
+// synthesis translate_off
+always @(posedge clk_i) begin
+    if (!rst_i) begin
+        // State transition debug
+        if (state_q != next_state_r) begin
+            $display("[ICACHE_CORE] t=%0t STATE %0d -> %0d | addr_m=%h paddr_m=%h rd_m=%b wr_m=%b replace_way=%0d",
+                $time, state_q, next_state_r, inport_addr_m_q, inport_paddr_m_q, inport_rd_m_q, inport_wr_m_q, replace_way_q);
+        end
+
+        // REFILL + ACK: show all data being written
+        if (state_q == STATE_REFILL && pmem_ack_w) begin
+            $display("[ICACHE_CORE] t=%0t REFILL_ACK way=%0d | pmem_data=%h | data_in0=%h",
+                $time, replace_way_q, pmem_read_data_w, data0_data_in_m_w);
+            $display("[ICACHE_CORE] t=%0t REFILL_ACK wr0=%h wr1=%h wr2=%h wr3=%h | addr_m=%h addr_x=%h wr_addr_q=%h",
+                $time, data0_write_m_r, data1_write_m_r, data2_write_m_r, data3_write_m_r,
+                data_addr_m_r, data_addr_x_r, data_write_addr_q);
+        end
+
+        // STATE_READ: show read address being presented
+        if (state_q == STATE_READ) begin
+            $display("[ICACHE_CORE] t=%0t STATE_READ addr_x=%h addr_x_93=%h | NextSet_m=%h data_sel_next=%0d",
+                $time, data_addr_x_r, data_addr_x_r[9:3], inport_addr_m_q[11:0], data_addr_x_r[2:0]);
+        end
+
+        // LOOKUP with any pending request: show hit/data status
+        if (state_q == STATE_LOOKUP && (inport_rd_m_q || (|inport_wr_m_q))) begin
+            $display("[ICACHE_CORE] t=%0t LOOKUP rd=%b hit_any=%b hit0=%b hit1=%b hit2=%b hit3=%b | sel=%0d data_r=%h ack=%b | tag_cmp=%h",
+                $time, inport_rd_m_q, tag_hit_any_m_w, tag0_hit_m_w, tag1_hit_m_w, tag2_hit_m_w, tag3_hit_m_w,
+                data_sel_q, data_r, inport_ack_o, req_addr_tag_cmp_m_w);
+            $display("[ICACHE_CORE] t=%0t LOOKUP tag0_valid=%b tag0_addr=%h | tag1_valid=%b tag1_addr=%h | tag2_valid=%b tag2_addr=%h | tag3_valid=%b tag3_addr=%h",
+                $time, tag0_valid_m_w, tag0_addr_bits_m_w, tag1_valid_m_w, tag1_addr_bits_m_w, tag2_valid_m_w, tag2_addr_bits_m_w, tag3_valid_m_w, tag3_addr_bits_m_w);
+            $display("[ICACHE_CORE] t=%0t LOOKUP wide0=%h wide1=%h wide2=%h wide3=%h",
+                $time, data0_data_out_m_w, data1_data_out_m_w, data2_data_out_m_w, data3_data_out_m_w);
+        end
+
+        // Accept - new request coming in
+        if (inport_accept_o && (inport_rd_i || (|inport_wr_i))) begin
+            $display("[ICACHE_CORE] t=%0t ACCEPT addr=%h rd=%b",
+                $time, inport_addr_i, inport_rd_i);
+        end
+    end
+end
+// synthesis translate_on
 
 
 endmodule

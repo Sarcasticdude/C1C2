@@ -241,7 +241,7 @@ module rob #(
 
 
   assign rob_stall = rob_full;
-  
+
   // Read logic for operands from decode stage
   always_comb begin
     rob_rs1_data  = rob_entries[rs1_rob_id].rd_data;

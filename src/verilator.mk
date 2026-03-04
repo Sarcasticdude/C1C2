@@ -16,12 +16,16 @@ VERILATOR_FLAGS = \
   --timing --binary -Wall \
   --Wno-fatal \
   --top-module $(TB_TOP) \
-  --cc --exe \
-  --Wno-PROCASSINIT --Wno-SYNCASYNCNET --Wno-BLKSEQ \
-  --Wno-WIDTHEXPAND --Wno-UNUSEDSIGNAL --Wno-UNUSEDPARAM --trace \
+  --Wno-PROCASSWIRE --Wno-SYNCASYNCNET --Wno-BLKSEQ \
+  --Wno-WIDTHEXPAND --Wno-UNUSEDSIGNAL --Wno-UNUSEDPARAM \
+  --Wno-WIDTHTRUNC --Wno-WIDTHCONCAT --Wno-CASEINCOMPLETE \
+  --Wno-UNOPTFLAT --Wno-IMPLICIT --Wno-PINMISSING --Wno-LATCH \
+  --Wno-TIMESCALEMOD --Wno-CMPCONST --Wno-UNSIGNED --Wno-ENUMVALUE \
+  --Wno-SELRANGE --Wno-MULTIDRIVEN --Wno-REALCVT --Wno-GENUNNAMED \
+  --trace \
   -CFLAGS "-std=c++17" \
   -f $(FILELIST) \
-  +define+VIVADO_SIM +define+USE_SRAM +define+tracer +define+DUMP
+  +define+VIVADO_SIM +define+tracer
 
 SIM     = obj_dir/V$(TB_TOP)
 TARGET  = $(SIM)

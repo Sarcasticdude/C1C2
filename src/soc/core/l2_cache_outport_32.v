@@ -290,6 +290,21 @@ assign inport_ack_o       = read_done_q | early_wr_ack_q;
 assign inport_error_o     = read_done_q ? read_error_q : 1'b0;
 assign inport_read_data_o = read_data_q;
 
+// synthesis translate_off
+always @(posedge clk_i) begin
+    if (!rst_i) begin
+        if (read_done_q) begin
+            $display("[ICACHE_OUTPORT] t=%0t READ_DONE data=%h",
+                $time, read_data_q);
+        end
+        if (read_active_q && outport_rvalid_i) begin
+            $display("[ICACHE_OUTPORT] t=%0t BEAT=%0d rdata=%h rlast=%b rready=%b",
+                $time, read_beat_q, outport_rdata_i, outport_rlast_i, outport_rready_o);
+        end
+    end
+end
+// synthesis translate_on
+
 endmodule
 
 //-----------------------------------------------------------------

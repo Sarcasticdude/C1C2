@@ -153,6 +153,11 @@ module data_path import cvw::*; #(
     output logic rst_rs1_valid,
     output logic rst_rs2_valid,
 
+    // ROB ID signals for WB forwarding guard (needed by forwarding unit)
+    output logic [5:0] rs1_rob_id,
+    output logic [5:0] rs2_rob_id,
+    output logic [5:0] rob_id_wb,
+
     // PORTS FOR I-CACHE CONTROL
     output logic [63:0] SATP_REGW_o,          // Expose SATP
     output logic [1:0]  current_priv_mode_o,  // Expose Privilege Level
@@ -238,7 +243,7 @@ module data_path import cvw::*; #(
         logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
         logic [63:0] trap_pc_tmp;
         logic [5:0]  trap_cause;
-        logic        trap_ret_mem;
+        // trap_ret_mem already declared as output port
         logic        trap_mret_id, trap_mret_exe, trap_mret_mem;
         logic        trap_sret_id, trap_sret_exe, trap_sret_mem;
         logic        trap_mret;
@@ -333,7 +338,8 @@ module data_path import cvw::*; #(
     
         // ROB signals 
         logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
-        logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem, rob_id_wb;
+        logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem;
+        // rob_id_wb is now an output port
         logic [$clog2(ROB_DEPTH)-1:0] flush_reg_id;
         logic flush_rst;
         logic rob_stall;
@@ -355,7 +361,7 @@ module data_path import cvw::*; #(
     
     
         // RST signals
-        logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id, rs2_rob_id;
+        // rs1_rob_id and rs2_rob_id are now output ports
     
         logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
     
@@ -593,6 +599,7 @@ module data_path import cvw::*; #(
             .i_pc(current_pc_if2),
             .i_pc_if1(current_pc_if1),
             .i_decode_busy(~if_id_reg_en),
+            .i_flush(if_id_reg_clr),
             .o_inst(inst_if2_uncomp),
             .o_is_comp(is_comp_if2),
             .o_hold(hold_pc),
@@ -843,6 +850,7 @@ module data_path import cvw::*; #(
     
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall;
         assign rob_id_id   = next_rob_id;
+
         // ============================================
         //             ID-EXE Pipeline Register
         // ============================================
@@ -1182,7 +1190,7 @@ module data_path import cvw::*; #(
         .rob_id_o(div_rob_id),
         .rd_o(div_rd),
         .result_o(div_result)
-    );  
+    );
 
 
     //////////////////////////////////////////////////////////////////
@@ -2002,7 +2010,7 @@ module data_path import cvw::*; #(
     
     mem_wb_reg_t mem_wb_bus_i, mem_wb_bus_o;
     logic [63:0] alu_mem_result_wb;
-    logic mem_to_reg_wb;
+    // mem_to_reg_wb already declared as output port
     logic mem_write_wb;
 
     assign mem_wb_bus_i = {

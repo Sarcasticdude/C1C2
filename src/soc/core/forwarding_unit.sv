@@ -1,4 +1,6 @@
-module forwarding_unit (
+module forwarding_unit #(
+    parameter ROB_DEPTH = 64
+)(
     input wire [4:0] rs1_id,
     input wire [4:0] rs2_id,
     input wire [4:0] rs1_exe,
@@ -12,6 +14,7 @@ module forwarding_unit (
     input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
+    input wire mem_to_reg_exe,      // NEW: blocks EXE forwarding for loads (address not data)
     input wire mem_to_reg_pipl_mem, // Pipelined mem_to_reg from exe_mem register (blocks MEM forwarding for loads)
     input wire mem_to_reg_wb, // Added input
     input wire is_atomic_wb, // Added input
@@ -21,6 +24,11 @@ module forwarding_unit (
     input wire mul_ready,
     input wire exe_use_rs1_id,  // Instruction uses rs1 (0 for LUI, AUIPC)
     input wire exe_use_rs2_id,  // Instruction uses rs2
+
+    // ROB ID signals for WB forwarding guard
+    input wire [$clog2(ROB_DEPTH)-1:0] rob_id_wb,
+    input wire [$clog2(ROB_DEPTH)-1:0] rs1_rob_id,
+    input wire [$clog2(ROB_DEPTH)-1:0] rs2_rob_id,
 
     output logic [2:0] forward_rd1_id,
     output logic [2:0] forward_rd2_id,
@@ -32,17 +40,33 @@ module forwarding_unit (
 //  Forwarding to ID stage - includes EXE, MEM, WB, and ROB forwarding
 //  Priority: EXE > MEM > WB > ROB (if !rst_valid) > Register File
 //  Encoding: 000=RegFile, 001=EXE, 010=MEM, 011=WB, 100=ROB
+//
+//  FIX: When EXE/MEM has a LOAD writing to the same register, the loaded
+//  data is NOT available yet (EXE has the address, MEM has enqueued to LSU).
+//  In these cases, force the ROB path (3'b100) so rob_read_stall will hold
+//  the pipeline until the load completes. This prevents stale WB values
+//  from being forwarded when a newer load to the same register is pending.
 
     // Forwarding for rs1 at ID stage
     always_comb begin
         if (!exe_use_rs1_id) begin
             forward_rd1_id = 3'b000;  // Instruction doesn't use rs1 (LUI, AUIPC)
         end else if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
-            forward_rd1_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
-        end else if (reg_write_mem & ~mem_to_reg_pipl_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd1_id = 3'b010;  // Forward from MEM stage (blocked for loads - data not available yet)
-        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs1_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
-            forward_rd1_id = 3'b011;  // Forward from WB stage
+            if (~mem_to_reg_exe)
+                forward_rd1_id = 3'b001;  // Forward from EXE stage (non-load: ALU result ready)
+            else
+                forward_rd1_id = 3'b100;  // Load in EXE: force ROB path (data not available, only address)
+        end else if (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0)) begin
+            if (~mem_to_reg_pipl_mem)
+                forward_rd1_id = 3'b010;  // Forward from MEM stage (non-load: result ready)
+            else
+                forward_rd1_id = 3'b100;  // Load in MEM: force ROB path (data still in LSU queue)
+        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs1_id == rd_wb) & (rd_wb != 0) & (rs1_rob_id == rob_id_wb)) begin
+            // Guard: only forward from WB if this is actually the latest writer.
+            // When mul/div bypasses the pipeline, the WB stage may hold an OLDER
+            // instruction for the same rd. The RST rob_id tells us who the latest
+            // writer is; we only forward from WB if it matches.
+            forward_rd1_id = 3'b011;  // WB IS the latest writer, forward safely
         end else if (!rst_rs1_valid & (rs1_id != 0)) begin
             forward_rd1_id = 3'b100;  // Forward from ROB (data not yet in register file)
         end else begin
@@ -55,11 +79,18 @@ module forwarding_unit (
         if (!exe_use_rs2_id) begin
             forward_rd2_id = 3'b000;  // Instruction doesn't use rs2
         end else if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
-            forward_rd2_id = 3'b001;  // Forward from EXE stage (highest priority - just computed)
-        end else if (reg_write_mem & ~mem_to_reg_pipl_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
-            forward_rd2_id = 3'b010;  // Forward from MEM stage (blocked for loads - data not available yet)
-        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs2_id == rd_wb) & (rd_wb != 0)) begin // Block WB fwd for loads/AMOs
-            forward_rd2_id = 3'b011;  // Forward from WB stage
+            if (~mem_to_reg_exe)
+                forward_rd2_id = 3'b001;  // Forward from EXE stage (non-load: ALU result ready)
+            else
+                forward_rd2_id = 3'b100;  // Load in EXE: force ROB path (data not available, only address)
+        end else if (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0)) begin
+            if (~mem_to_reg_pipl_mem)
+                forward_rd2_id = 3'b010;  // Forward from MEM stage (non-load: result ready)
+            else
+                forward_rd2_id = 3'b100;  // Load in MEM: force ROB path (data still in LSU queue)
+        end else if (reg_write_wb & ~mem_to_reg_wb & ~is_atomic_wb & (rs2_id == rd_wb) & (rd_wb != 0) & (rs2_rob_id == rob_id_wb)) begin
+            // Guard: same as rs1 - only forward from WB if it's the latest writer
+            forward_rd2_id = 3'b011;  // WB IS the latest writer, forward safely
         end else if (!rst_rs2_valid & (rs2_id != 0)) begin
             forward_rd2_id = 3'b100;  // Forward from ROB (data not yet in register file)
         end else begin
