@@ -28,6 +28,7 @@ module pipeline_controller (
 
     input logic icache_stall,
     input logic icache_stall_pc,
+    input logic trap_ret_delay,   // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
 
     output logic if_id_reg_clr, 
     output logic id_exe_reg_clr,
@@ -50,7 +51,7 @@ module pipeline_controller (
 
     wire redirect_override = branch_hazard | trap | trap_ret | dbg_ret;
 
-    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall); // TODO. (core_halted) no need to disable enable when clearing
+    assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall | trap_ret_delay); // Stall IF during MRET/SRET privilege update cycle
     assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall);
     assign exe_mem_reg_en =  core_running & ~(                div_conflict                |                              lsu_stall  | atomic_unit_stall | (icache_stall & ~redirect_override));
     assign mem_wb_reg_en  =  core_running & ~(                                                                           lsu_stall  | atomic_unit_stall | (icache_stall & ~redirect_override));

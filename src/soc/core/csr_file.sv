@@ -196,7 +196,7 @@ end
     localparam SCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h8000003F;
     localparam STVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam SIP_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222;
-    localparam SATP_WR_MASK     = 64'h8000_00FF_FFFF_FFFF; // 32'hFFFFFFFF;
+    localparam SATP_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFF; // Mode[63:60], ASID[59:44], PPN[43:0]
     localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_F7FF; // 32'h0000F7FF; // 16 and 11 should be zero mandatory
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
     localparam MENVCFG_WR_MASK  = 64'h6000_0000_0000_0000; // only 62(PMBTE) and 61(ADUE) but writeable

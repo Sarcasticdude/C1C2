@@ -1,6 +1,6 @@
 module lsu #(
     parameter ADDR_WIDTH = 64,
-    parameter DATA_WIDTH = 64, 
+    parameter DATA_WIDTH = 64,
     parameter ROB_BITS    = 6,
     parameter LOAD_QUEUE_DEPTH  = 8,
     parameter STORE_QUEUE_DEPTH = 8
@@ -8,7 +8,7 @@ module lsu #(
 ) (
     input logic clk,
     input logic reset_n,
-    
+
     // interface to MEM stage for loads/stores
     input logic [ADDR_WIDTH-1:0] mem_addr_mem_i,
     input logic [DATA_WIDTH-1:0] mem_wdata_mem_i,
@@ -17,6 +17,11 @@ module lsu #(
     input logic                  mem_read_i,
     input logic                  mem_write_i,
     input logic [ROB_BITS-1:0]   mem_rob_id_mem_i,
+
+    // AMO support from MEM stage
+    input logic                  is_amo_mem_i,
+    input logic [4:0]            amo_op_mem_i,
+    input logic [DATA_WIDTH-1:0] rs2_data_mem_i,
 
     // interface to memory system
     output logic [ADDR_WIDTH-1:0] mem_addr_mem_o,
@@ -27,10 +32,13 @@ module lsu #(
     output logic [7:0]            mem_wsel_mem_o,
     input  logic                  mem_ack_mem_i,
     input  logic                  mem_err_mem_i,
-    
 
-    // hazard detection interface 
-    input  logic [4:0]            rd_mem_i, 
+    // Hold: prevents starting a memory transaction when D-cache will suppress it
+    input  logic                  mem_hold_i,
+
+
+    // hazard detection interface
+    input  logic [4:0]            rd_mem_i,
     input  logic [4:0]            rs1_id_i,
     input  logic [4:0]            rs2_id_i,
     output logic                  load_hazard_o,
@@ -38,21 +46,21 @@ module lsu #(
 
     input  logic [DATA_WIDTH-1:0]    mem_rdata_mem_i,
 
-    // interface to ROB for completion 
+    // interface to ROB for completion
     output logic                  lsu_rob_complete_o,
     output logic [ROB_BITS-1:0]   lsu_rob_id_o,
     output logic [ROB_BITS-1:0]   lsu_comm_rob_id_o,
     output logic [DATA_WIDTH-1:0] lsu_rob_data_o,
 
-    // exception to ROB (TODO: ignore for now)
-    // output logic                  lsu_2_rob_exception_o,
-    // output logic [5:0]            lsu_2_rob_exception_cause_o,
+    // AMO → ROB: signal to flip is_store bit (no longer used, kept for interface compat)
+    output logic                  lsu_amo_set_store_o,
+    output logic [ROB_BITS-1:0]   lsu_amo_rob_id_o,
 
     // interface from ROB for commit
     input logic                  rob_commit_valid_i,
-    input logic [ROB_BITS-1:0]   rob_commit_rob_id_i, // optional, for assertion only
+    input logic [ROB_BITS-1:0]   rob_commit_rob_id_i,
 
-    // inteface from ROB for flush 
+    // inteface from ROB for flush
     input logic                  rob_flush_i,
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
     // output to the pipeline controller to stall
@@ -81,7 +89,6 @@ module lsu #(
     logic sel_st_o;
     logic load_in_progress;
     logic store_in_progress;
-    logic flushed_load_in_progress;
 
     // Forwarding from store_unit
     wire                  st_fwd_hit;
@@ -94,10 +101,62 @@ module lsu #(
     logic [63:0] mem_wdata_aligned;
     logic [63:0] lsu_rob_data;
 
+    // AMO signals from load queue head
+    logic        ld_is_amo;
+    logic [4:0]  ld_amo_op;
+    logic [DATA_WIDTH-1:0] ld_amo_data; // rs2 data
 
+    // AMO controller signals
+    logic amo_active;
+    logic amo_load_issue;
+    logic amo_compute_en;
+    logic amo_store_issue;
+    logic amo_complete;
 
+    // AMO unit signals
+    logic        amo_unit_done;
+    logic        amo_mem_write_req;
+    logic [DATA_WIDTH-1:0] amo_wdata;
+    logic [DATA_WIDTH-1:0] amo_result;
+    logic        amo_is_word;
+    logic [DATA_WIDTH-1:0] amo_addr_out;
 
+    // Store unit queue empty signals
+    logic comm_empty;
 
+    // Latched memory read data for AMO — mem_rdata_mem_i is only valid on mem_ack cycle,
+    // but amo_unit needs it one cycle later in AMO_COMPUTE
+    logic [DATA_WIDTH-1:0] amo_rdata_latched;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            amo_rdata_latched <= '0;
+        else if (mem_ack_mem_i && amo_load_issue)
+            amo_rdata_latched <= mem_rdata_mem_i;
+    end
+
+    // Latched AMO write data — amo_unit's wdata_o is only valid on the done cycle,
+    // but we need it in AMO_STORE_WRITE (one cycle later)
+    logic [DATA_WIDTH-1:0] amo_wdata_latched;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            amo_wdata_latched <= '0;
+        else if (amo_unit_done)
+            amo_wdata_latched <= amo_wdata;
+    end
+
+    // AMO byte select and aligned data for store
+    wire [7:0]  amo_st_bsel;
+    logic [63:0] amo_st_aligned_data;
+
+    // AMO LR/SC detection from load queue head
+    localparam AMO_LR = 5'b00010;
+    localparam AMO_SC = 5'b00011;
+    wire amo_is_lr = (ld_amo_op == AMO_LR);
+    // SC fails when amo_unit says no memory write needed (mem_write_req=0 for SC fail)
+    wire amo_sc_fail = (ld_amo_op == AMO_SC) && !amo_mem_write_req;
+
+    // Store byte select from store_unit (used for normal stores)
+    logic [7:0] st_bsel_out;
 
     load_bsel_decoder load_decoder_inst (
         .funct3(mem_fun3_mem_i),
@@ -113,6 +172,22 @@ module lsu #(
         .bsel(head_ld_bsel)
     );
 
+    // Byte select decoder for AMO store (uses load queue head funct3/addr)
+    load_bsel_decoder amo_st_bsel_decoder_inst (
+        .funct3(ld_funct3_o),
+        .addr(ld_addr_o[2:0]),
+        .bsel(amo_st_bsel)
+    );
+
+    // AMO store data alignment (use latched data, stable during AMO_STORE_WRITE)
+    store_aligner amo_store_alignment_unit(
+        .wdata(amo_wdata_latched),
+        .store_type(store_t'(ld_funct3_o)),
+        .addr(ld_addr_o[2:0]),
+        .mem_write(1'b1),
+        .wsel(),  // we use amo_st_bsel from decoder above
+        .aligned_data(amo_st_aligned_data)
+    );
 
     store_aligner store_alignment_unit(
         .wdata(mem_wdata_mem_i),
@@ -124,7 +199,7 @@ module lsu #(
     );
 
 
-    // Instantiate load unit
+    // Instantiate load unit — gate enqueue with amo_active
     load_unit #(
         .XLEN(ADDR_WIDTH),
         .ROB_BITS(ROB_BITS),
@@ -133,15 +208,24 @@ module lsu #(
         .clk(clk),
         .rst_n(reset_n),
         .flush_i(rob_flush_i),
-        .ld_valid_i(mem_read_i),
+        .ld_valid_i(mem_read_i & ~amo_active),
         .ld_ready_o(ld_ready),
         .ld_rob_id_i(mem_rob_id_mem_i),
         .ld_addr_i(mem_addr_mem_i),
         .ld_funct3_i(mem_fun3_mem_i),
         .st_fwd_bsel_i(fwd_bsel),
         .st_fwd_data_i(st_fwd_data),
-        .ld_has_entry_o(ld_has_entry), 
-        .ld_unqueue_i(ld_unqueue | st_fwd_hit), // unqueue on load ack or store forward hit
+        // AMO metadata
+        .is_amo_i(is_amo_mem_i),
+        .amo_op_i(amo_op_mem_i),
+        .rs2_data_i(rs2_data_mem_i),
+        // AMO head outputs
+        .is_amo_o(ld_is_amo),
+        .amo_op_o(ld_amo_op),
+        .amo_data_o(ld_amo_data),
+
+        .ld_has_entry_o(ld_has_entry),
+        .ld_unqueue_i(ld_unqueue | (st_fwd_hit & ~amo_active)), // unqueue on load ack or store forward hit (not during AMO)
         .ld_rob_id_o(ld_rob_id_o),
         .ld_addr_o(ld_addr_o),
         .ld_funct3_o(ld_funct3_o),
@@ -156,7 +240,8 @@ module lsu #(
     );
 
 
-    // Instantiate store unit
+    // Instantiate store unit — gate enqueue with amo_active
+    // AMO stores bypass the store queue entirely (written directly to memory by FSM)
     store_unit #(
         .XLEN(ADDR_WIDTH),
         .ROB_BITS(ROB_BITS),
@@ -167,8 +252,8 @@ module lsu #(
 
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
-        
-        .st_valid_i(mem_write_i),
+
+        .st_valid_i(mem_write_i & ~amo_active),
         .st_ready_o(st_ready),
 
         .st_funct3_i(mem_fun3_mem_i),
@@ -179,26 +264,57 @@ module lsu #(
 
         .commit_valid_i(rob_commit_valid_i),
         .commit_rob_id_i(rob_commit_rob_id_i),
-        
+
         .st_funct3_o(st_funct3_o),
         .st_has_entry_o(st_has_entry),
         .st_comm_rob_id_o(st_comm_rob_id_o),
         .st_rob_id_o(st_rob_id_o),
         .st_addr_o(st_addr_o),
         .st_data_o(st_data_o),
-        .st_bsel_o(mem_wsel_mem_o),
+        .st_bsel_o(st_bsel_out),
         .st_unqueue_i(st_unqueue),
         .empty_o(),
         .full_o(),
 
-        // forwarding logic 
+        // forwarding logic
         .fwd_check_i    (mem_read_i),     // check for forwrding when a load enters the lsu
         .fwd_addr_i     (mem_addr_mem_i),
         .fwd_ld_bsel_i  (ld_bsel),
         .fwd_data_o     (st_fwd_data),
         .fwd_bsel_o     (fwd_bsel),
         .st_rob_stall_o (lsu_rob_stall_o),
-        .st_comp_has_entry_o(lsu_st_comp_valid_o)
+        .st_comp_has_entry_o(lsu_st_comp_valid_o),
+
+        // AMO store enqueue — disabled, AMO stores go directly to memory
+        .amo_st_valid_i  (1'b0),
+        .amo_st_rob_id_i ('0),
+        .amo_st_addr_i   ('0),
+        .amo_st_data_i   ('0),
+        .amo_st_bsel_i   ('0),
+        .amo_st_funct3_i ('0),
+
+        .comm_empty_o    (comm_empty)
+    );
+
+
+    // Instantiate amo_unit
+    amo_unit #(
+        .DATA_WIDTH(DATA_WIDTH)
+    ) amo_unit_inst (
+        .clk(clk),
+        .rst_n(reset_n),
+        .enable_i(amo_compute_en),
+        .amo_op_i(ld_amo_op),
+        .amo_funct3_i(ld_funct3_o),
+        .rdata_i(amo_rdata_latched),
+        .rs2_data_i(ld_amo_data),
+        .addr_i(ld_addr_o),
+        .is_word_o(amo_is_word),
+        .addr_o(amo_addr_out),
+        .mem_write_req_o(amo_mem_write_req),
+        .wdata_o(amo_wdata),
+        .result_o(amo_result),
+        .done_o(amo_unit_done)
     );
 
 
@@ -206,7 +322,6 @@ module lsu #(
     lsu_controller lsu_controller_inst (
         .clk(clk),
         .reset_n(reset_n),
-        .flush_i(rob_flush_i),
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),
@@ -215,6 +330,7 @@ module lsu #(
         .mem_write_i(mem_write_i),
         .mem_ack_i(mem_ack_mem_i),
         .mem_err_i(mem_err_mem_i),
+        .mem_hold_i(mem_hold_i),
         .ld_unqueue_o(ld_unqueue),
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),
@@ -222,14 +338,39 @@ module lsu #(
         .sel_st_trans_o(sel_st_o),
         .load_in_progress_o(load_in_progress),
         .store_in_progress_o(store_in_progress),
-        .flushed_load_in_progress_o(flushed_load_in_progress),
-        .st_fwd_hit(st_fwd_hit)
+        .st_fwd_hit(st_fwd_hit),
+        // AMO interface
+        .amo_at_head_i(ld_is_amo),
+        .amo_unit_done_i(amo_unit_done),
+        .amo_is_lr_i(amo_is_lr),
+        .amo_sc_fail_i(amo_sc_fail),
+        .amo_mem_write_req_i(amo_mem_write_req),
+        .comm_empty_i(comm_empty),
+        .amo_active_o(amo_active),
+        .amo_load_issue_o(amo_load_issue),
+        .amo_compute_en_o(amo_compute_en),
+        .amo_store_issue_o(amo_store_issue),
+        .amo_complete_o(amo_complete)
     );
 
 
-    // Mux load/store signals to memory system
+    // Mux load/store/AMO signals to memory system
     always_comb begin
-        if (sel_ld_o) begin
+        if (amo_load_issue) begin
+            // AMO load phase: read from load queue head address
+            mem_addr_mem_o   = ld_addr_o;
+            mem_wdata_mem_o  = '0;
+            mem_fun3_mem_o   = ld_funct3_o;
+            mem_read_mem_o   = 1'b1;
+            mem_write_mem_o  = 1'b0;
+        end else if (amo_store_issue) begin
+            // AMO store phase: write result directly to memory
+            mem_addr_mem_o   = ld_addr_o;
+            mem_wdata_mem_o  = amo_st_aligned_data;
+            mem_fun3_mem_o   = ld_funct3_o;
+            mem_read_mem_o   = 1'b0;
+            mem_write_mem_o  = 1'b1;
+        end else if (sel_ld_o) begin
             mem_addr_mem_o   = ld_addr_o;
             mem_wdata_mem_o  = '0; // loads do not write data
             mem_fun3_mem_o   = ld_funct3_o;
@@ -250,15 +391,18 @@ module lsu #(
         end
     end
 
+    // Mux byte select: AMO store uses amo_st_bsel, normal stores use store_unit's bsel
+    assign mem_wsel_mem_o = amo_store_issue ? amo_st_bsel : st_bsel_out;
 
-    // fwd
-    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry;
-    // Use registered load_in_progress for completion (not combinational sel_ld_o)
-    // to ensure correct completion when ACK arrives
-    // Gate with ~flushed_load_in_progress to prevent stale loads from completing into reused ROB entries
-    assign lsu_rob_complete_o      =  (mem_ack_mem_i & load_in_progress & ~flushed_load_in_progress) | st_fwd_hit;
-    assign lsu_comm_rob_id_o       = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_comm_rob_id_o;
-    assign lsu_rob_id_o            = (load_in_progress | st_fwd_hit) ? ld_rob_id_o : st_rob_id_o;
+    // fwd — disable store-forwarding during AMO and for AMO entries
+    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry & ~amo_active & ~ld_is_amo;
+
+    // ROB completion: normal loads OR AMO completion
+    assign lsu_rob_complete_o = (mem_ack_mem_i & load_in_progress) | (st_fwd_hit & ~amo_active) | amo_complete;
+    assign lsu_comm_rob_id_o  = (load_in_progress | st_fwd_hit | amo_complete) ? ld_rob_id_o : st_comm_rob_id_o;
+    assign lsu_rob_id_o       = (load_in_progress | st_fwd_hit | amo_complete) ? ld_rob_id_o : st_rob_id_o;
+
+    // ROB data: normal load path or AMO result
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
     assign lsu_rob_data[23:16]     =  st_fwd_bsel_o[2] ? st_fwd_data_o[23:16] : mem_rdata_mem_i[23:16];
@@ -268,12 +412,20 @@ module lsu #(
     assign lsu_rob_data[55:48]     =  st_fwd_bsel_o[6] ? st_fwd_data_o[55:48] : mem_rdata_mem_i[55:48];
     assign lsu_rob_data[63:56]     =  st_fwd_bsel_o[7] ? st_fwd_data_o[63:56] : mem_rdata_mem_i[63:56];
 
+    // Normal load alignment
+    logic [DATA_WIDTH-1:0] lsu_rob_data_normal;
     load_aligner load_alignment_unit (
         .addr(ld_addr_o[2:0]),
         .fun3(ld_funct3_o),
         .rdata(lsu_rob_data),
-        .aligned_data(lsu_rob_data_o)
+        .aligned_data(lsu_rob_data_normal)
     );
 
+    // Select between normal load result and AMO result
+    assign lsu_rob_data_o = amo_complete ? amo_result : lsu_rob_data_normal;
+
+    // AMO → ROB: no longer used (AMO stores bypass store queue)
+    assign lsu_amo_set_store_o = 1'b0;
+    assign lsu_amo_rob_id_o    = '0;
 
 endmodule

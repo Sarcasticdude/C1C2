@@ -335,6 +335,4 @@ module iadu (
         end
     end
 
-    // Debug prints removed - they fire every clock and slow simulation to a crawl
-
 endmodule 

@@ -116,8 +116,9 @@ always_comb begin
       end
 
       7'b0101111: begin // atomic instructions
-        is_atomic = 1'b1;
-        reg_write = 1'b1;
+        is_atomic  = 1'b1;
+        reg_write  = 1'b1;
+        mem_to_reg = 1'b1; // AMOs enter LSU via load queue
       end
       7'b1010111: begin 
         is_montgomery = 1'b1;

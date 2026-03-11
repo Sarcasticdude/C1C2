@@ -44,8 +44,9 @@ module amo_unit #(
     logic [DATA_WIDTH-1:0] computed_val_ff;
     logic [31:0]           result32;
     logic [31:0]           read_val_w, rs2_val_w;
-    
+
     logic [DATA_WIDTH-1:0] stored_addr;  // Latch address
+    logic [DATA_WIDTH-1:0] result_ff;    // Latched result for ROB
 
     // Reservation for LR/SC
     logic                  reservation_valid;
@@ -58,10 +59,15 @@ module amo_unit #(
 
     assign addr_o = stored_addr;
 
-    // For AMOs, the result returned to ROB is the *original* memory value.
-    // For SC, it is 0 on success, 1 on failure.
-    assign result_o = (amo_op_i == AMO_SC) ? (reservation_valid && (reservation_addr == stored_addr) ? 64'd0 : 64'd1) 
-                                           : rdata_i;
+    // Combinational result (valid during AMO_COMPUTE when enable_i is high)
+    // For .w (funct3=010), sign-extend the 32-bit old memory value to 64 bits
+    logic [DATA_WIDTH-1:0] result_comb;
+    assign result_comb = (amo_op_i == AMO_SC) ? (reservation_valid && (reservation_addr == addr_i) ? 64'd0 : 64'd1)
+                                              : (amo_funct3_i == 3'b010) ? {{32{rdata_i[31]}}, rdata_i[31:0]}
+                                                                         : rdata_i;
+
+    // Registered result — stable for AMO_COMPLETE cycle
+    assign result_o = result_ff;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -70,6 +76,7 @@ module amo_unit #(
             amo_funct3_ff <= '0;
             reservation_valid <= 1'b0;
             reservation_addr <= '0;
+            result_ff <= '0;
         end else begin
             state <= next_state;
             amo_funct3_ff <= amo_funct3_i;
@@ -77,6 +84,7 @@ module amo_unit #(
             if (state == IDLE && enable_i) begin
                 stored_addr  <= addr_i;
                 computed_val_ff <= computed_val;
+                result_ff <= result_comb;  // Latch result for ROB
 
                 // Update reservation on LR
                 if (amo_op_i == AMO_LR) begin
@@ -152,7 +160,7 @@ module amo_unit #(
                         mem_write_req_o = 1'b0;
                         done_o = 1'b1;
                     end else if (amo_op_i == AMO_SC) begin
-                        if (reservation_valid && (reservation_addr == stored_addr)) begin
+                        if (reservation_valid && (reservation_addr == addr_i)) begin
                             wdata_o = computed_val;
                             mem_write_req_o = 1'b1;
                             done_o = 1'b1;

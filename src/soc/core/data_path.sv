@@ -347,6 +347,10 @@ module data_path import cvw::*; #(
         logic commit_store;
         logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
         logic [63:0] commit_data;
+
+        // AMO LSU-ROB signals
+        logic        lsu_amo_set_store;
+        logic [$clog2(ROB_DEPTH)-1:0] lsu_amo_rob_id;
     
         logic commit_pc_select;
         logic commit_trap_mret;
@@ -654,7 +658,7 @@ module data_path import cvw::*; #(
             .data_i(if2_id_bus_i),
             .data_o(if2_id_bus_o)
         );
-    
+
         bit instr_pf_id;
         bit instr_af_id;
        
@@ -1292,6 +1296,7 @@ module data_path import cvw::*; #(
 
 
 
+
     // ============================================
     //           EXE-MEM Pipeline Register
     // ============================================
@@ -1499,8 +1504,9 @@ module data_path import cvw::*; #(
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
-        // .is_amo_mem_i(is_atomic_mem),
-        // .amo_op_mem_i(amo_op_mem),
+        .is_amo_mem_i(is_atomic_mem),
+        .amo_op_mem_i(amo_op_mem),
+        .rs2_data_mem_i(mem_wdata_frw_mem),
 
         // interface to memory system 
         .mem_addr_mem_o     (mem_addr_mem_virt),
@@ -1512,11 +1518,16 @@ module data_path import cvw::*; #(
         .mem_rdata_mem_i    (mem_rdata_mem_cache),
         .mem_ack_mem_i      (dummy_ack & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
         .mem_err_mem_i      (mem_err_mem),
+        .mem_hold_i         (DTLBMissM | sel_hptw),  // Block LSU transaction start during DTLB miss/HPTW walk
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_comm_rob_id_o  (st_comm_rob_id_o),
         .lsu_rob_id_o       (lsu_rob_id_mem),
         .lsu_rob_data_o     (lsu_rob_data_mem),
+
+        // AMO ROB interface
+        .lsu_amo_set_store_o(lsu_amo_set_store),
+        .lsu_amo_rob_id_o   (lsu_amo_rob_id),
 
         // exceptions signals can be added here TODO:
         .rob_commit_valid_i(commit_store),
@@ -1734,14 +1745,23 @@ module data_path import cvw::*; #(
     state_t state_q, state_d;
     logic hptw_req_active, hptw_pipeline_stall;
 
-    // Detect if current instruction is a Read/Write
-    assign hptw_req_active = (hptw_muxed_rw[0] | hptw_muxed_rw[1]);
+    // Use the ACTUAL gated D-cache request signals (dcache_rd_gated / dcache_wr_gated)
+    // instead of the raw hptw_muxed_rw. This is critical because:
+    //   1. ~sel_hptw ensures we only track core requests (not HPTW PTE reads).
+    //   2. dcache_rd_gated is already gated by ~DTLBMissM, so when there's a
+    //      DTLB miss the FSM stays in IDLE and does NOT consume the HPTW's ACK.
+    //      Using the raw hptw_muxed_rw would start the FSM even though the
+    //      D-cache read is suppressed, leading to a desynchronisation where the
+    //      FSM reaches REQ_DONE on the HPTW's PTE ACK and the core's load
+    //      never completes.
+    assign hptw_req_active = ~sel_hptw & (dcache_rd_gated | |dcache_wr_gated);
 
     // --------------------------------------------------------
     // NEXT STATE LOGIC
     // --------------------------------------------------------
     always_comb begin
         state_d = state_q; 
+        dummy_ack = 1'b0;  // default: no ack
 
         case (state_q)
             IDLE: begin
@@ -2127,7 +2147,7 @@ module data_path import cvw::*; #(
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
         .is_store_id    (mem_write_id   ),
-        // .is_atomic_id   (is_atomic_id   ),
+        .is_atomic_id   (is_atomic_id   ),
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer 
         .inst_id        (inst_id        ),
@@ -2155,6 +2175,10 @@ module data_path import cvw::*; #(
         .lsu_rd_data    (lsu_rob_data_mem ),
         .lsu_rob_stall  (lsu_rob_stall),
         .lsu_st_comp_valid(lsu_st_comp_valid),
+
+        // AMO: flip is_store on ROB entry
+        .lsu_amo_set_store(lsu_amo_set_store),
+        .lsu_amo_rob_id   (lsu_amo_rob_id),
 
         .mul_complete   (mul_ready      ),
         .mul_rob_id     (mul_rob_id     ),

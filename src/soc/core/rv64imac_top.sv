@@ -381,6 +381,34 @@ module rv64imac_top import cvw::*; #(
             redirect_pending_q <= 1'b0;
     end
 
+    // ============================================================
+    // Privilege-mode update delay for MRET/SRET
+    // ============================================================
+    // MRET/SRET redirects the PC at the MEM stage, but the privilege
+    // mode (priv_lvl) updates at the WB/commit stage — one cycle later.
+    // Without this guard, the first instruction fetch after MRET uses
+    // the OLD privilege mode (M-mode), causing the IMMU to bypass Sv39
+    // translation and fetch from the wrong physical address.
+    // This one-cycle registered flag blocks I-cache requests and stalls
+    // the PC until the privilege mode has been updated.
+    logic trap_ret_delay_q1, trap_ret_delay_q2;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            trap_ret_delay_q1 <= 1'b0;
+            trap_ret_delay_q2 <= 1'b0;
+        end else begin
+            trap_ret_delay_q1 <= trap_ret;
+            trap_ret_delay_q2 <= trap_ret_delay_q1;
+        end
+    end
+    // Block I-cache for TWO cycles after MRET/SRET:
+    //   Cycle N:   trap_ret fires (MEM stage)
+    //   Cycle N+1: trap_ret_delay_q1=1, commit_trap_mret fires (ROB WB)
+    //   Cycle N+2: trap_ret_delay_q2=1, priv_lvl registers new value at clock edge
+    //   Cycle N+3: both delay regs clear, priv_lvl now stable → safe to fetch
+    logic trap_ret_delay;
+    assign trap_ret_delay = trap_ret_delay_q1 | trap_ret_delay_q2;
+
     // Combined stale-ACK check (registered flag OR same-cycle redirect)
     logic redirect_active;
     assign redirect_active = redirect_pending_q || redirect_now;
@@ -401,8 +429,11 @@ module rv64imac_top import cvw::*; #(
 
         case (ic_state_q)
             IC_IDLE: begin
-                // Always try to fetch instructions if core is running
-                if (core_running && !core_halted && !ITLBMissF_o) begin
+                // Always try to fetch instructions if core is running.
+                // Block requests for two cycles after MRET/SRET (trap_ret_delay)
+                // to let the privilege mode update propagate from WB to the CSR file,
+                // so the IMMU translates the first fetch at the new PC correctly.
+                if (core_running && !core_halted && !ITLBMissF_o && !trap_ret_delay) begin
                     icache_req = 1'b1;
                     
                     if (icache_accept) begin
@@ -461,6 +492,13 @@ module rv64imac_top import cvw::*; #(
             // end
             if (trap || trap_ret || branch_hazard) begin
                 icache_stall_pc = 1'b0;
+            end
+            else if (trap_ret_delay) begin
+                // Stall the PC for two cycles after MRET/SRET to prevent it
+                // from advancing before the privilege mode has been updated.
+                // The PC was loaded with MEPC during the trap_ret cycle; this
+                // keeps it there until the IMMU can translate correctly.
+                icache_stall_pc = 1'b1;
             end
             else
                 icache_stall_pc = icache_stall;
@@ -580,11 +618,7 @@ module rv64imac_top import cvw::*; #(
             inst_if = inst_if_hold;     // Hold previous value otherwise
     end
 
-    // Debug prints removed - they fire too frequently and slow simulation to a crawl
 
-
-    // TODO
-    // FIXME
     
     logic [63:0] dcsr, dpc;                  // changed to 64
     core_dbg_fsm u_core_dbg_fsm (

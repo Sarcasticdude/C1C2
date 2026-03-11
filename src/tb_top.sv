@@ -237,18 +237,20 @@
                 // Load hex files into temporary arrays
                 $readmemh("tb/inst_formatted.hex", initial_imem);
                 $readmemh("tb/data_formatted.hex", initial_dmem);
-                // Zero-initialize AXI memory directly (Verilator doesn't support force on arrays)
-                for (int i = 0; i < UNIFIED_MEM_BYTES; i++)
-                    `DUT_PATH.axi_mem_slave_inst.mem[i] = 0;
+                // Zero-initialize unified memory
+                foreach (unified_mem[i]) unified_mem[i] = 0;
                 // Copy instructions at offset 0x00000
                 for (int i = 0; i < IMEM_BYTES_TB; i++)
-                    `DUT_PATH.axi_mem_slave_inst.mem[IMEM_OFFSET + i] = initial_imem[i];
-                // Copy data at offset 0x8000
+                    unified_mem[IMEM_OFFSET + i] = initial_imem[i];
+                // Copy data at offset 0x40000
                 for (int i = 0; i < DMEM_BYTES_TB; i++)
-                    `DUT_PATH.axi_mem_slave_inst.mem[DMEM_OFFSET + i] = initial_dmem[i];
+                    unified_mem[DMEM_OFFSET + i] = initial_dmem[i];
+                // Copy unified memory into the axi_mem_slave (element-by-element for Verilator compatibility)
+                for (int i = 0; i < UNIFIED_MEM_BYTES; i++)
+                    `DUT_PATH.axi_mem_slave_inst.mem[i] = unified_mem[i];
                 for (int a = 0; a < 55; a++)
                 begin
-                    $display("MEM[%d] = %h", a, `DUT_PATH.axi_mem_slave_inst.mem[a]);
+                    $display("MEM[%d] = %h", a, unified_mem[a]);
                 end
             `endif
     end 
@@ -256,41 +258,25 @@
 
     initial begin 
         `ifdef tracer  
-            `ifdef VIVADO_SIM
-                // No fork/join_any for Verilator: poll for ecall or timeout
-                begin
-                    integer timeout_cnt;
-                    timeout_cnt = 0;
-                    while (timeout_cnt < 50000) begin
-                        @(posedge CLK_PAD);
-                        timeout_cnt = timeout_cnt + 1;
-                        if (`DATA_PATH.commit_exception_code == 5'd11) begin
-                            @(posedge CLK_PAD);
-                            timeout_cnt = 50000; // break
-                        end
-                    end
-                end
-            `else
-            fork   
-                begin
-		    	
-        	`ifdef POST_SYNTH
-                wait(`DATA_PATH.exe_mem_bus_o_ecall_)
-
-        	`else
-		        wait(`DATA_PATH.commit_exception_code == 5'd11)
-	    	`endif
+            begin
+                integer cycle_count;
+                cycle_count = 0;
+                while (cycle_count < 100000) begin
                     @(posedge CLK_PAD);
+                    cycle_count = cycle_count + 1;
+                `ifdef POST_SYNTH
+                    if (`DATA_PATH.exe_mem_bus_o_ecall_)
+                        cycle_count = 100000; // break
+                `else
+                    if (`DATA_PATH.commit_exception_code == 5'd11)
+                        cycle_count = 100000; // break
+                `endif
                 end
-                begin 
-                    repeat(50000) @(posedge CLK_PAD);                
-                end
-            join_any
-            `endif
+            end
         `elsif VIVADO_SIM
             repeat(100) @(posedge CLK_PAD);  
         `else 
-            repeat(50000) @(posedge CLK_PAD);  
+            repeat(2500) @(posedge CLK_PAD);  
         `endif
         for(int i = 0; i < 100; i = i+1) begin 
                 `ifdef USE_SRAM
@@ -311,64 +297,10 @@
     end
     initial begin
         `ifdef VCS_SIM    
-            // $dumpfile("waveform.vcd");
-            // $dumpvars(0);
-        `elsif VIVADO_SIM
             $dumpfile("waveform.vcd");
             $dumpvars(0);
         `endif 
     end
-
-    // ===== DEBUG INSTRUMENTATION for load-use hazard analysis =====
-    `ifdef tracer
-    always @(posedge CLK_PAD) begin
-        // Monitor when remw (PC=0x80000698) OR c.subw (PC=0x8000012c) is in ID stage
-        if (`DATA_PATH.current_pc_id == 64'h80000698 || `DATA_PATH.current_pc_id == 64'h8000012c) begin
-            $display("DBG_ID: t=%0t PC_ID=%h fwd2=%0d rs2_id=x%0d rdata2_id=%h rob_rs2_data=%h rob_rs2_rdy=%b reg_rdata2=%h result_exe=%h rd_exe=x%0d rd_mem=x%0d rd_wb=x%0d rw_exe=%b rw_mem=%b rw_wb=%b m2r_exe=%b m2r_mem=%b m2r_wb=%b inst_v_exe=%b",
-                $time,
-                `DATA_PATH.current_pc_id,
-                `DATA_PATH.forward_rd2_id,
-                `DATA_PATH.rs2_id,
-                `DATA_PATH.reg_rdata2_id,
-                `DATA_PATH.rob_rs2_data,
-                `DATA_PATH.rob_rs2_ready,
-                `DATA_PATH.reg_rdata2,
-                `DATA_PATH.result_exe,
-                `DATA_PATH.rd_exe,
-                `DATA_PATH.rd_mem,
-                `DATA_PATH.rd_wb,
-                `DATA_PATH.reg_write_exe,
-                `DATA_PATH.reg_write_mem,
-                `DATA_PATH.reg_write_wb,
-                `DATA_PATH.mem_to_reg_exe,
-                `DATA_PATH.mem_to_reg_pipl_mem,
-                `DATA_PATH.mem_to_reg_wb,
-                `DATA_PATH.inst_valid_exe
-            );
-        end
-        // Monitor when remw/c.subw enters EXE (the cycle AFTER it leaves ID)
-        if (`DATA_PATH.current_pc_exe == 64'h80000698 || `DATA_PATH.current_pc_exe == 64'h8000012c) begin
-            $display("DBG_EXE: t=%0t PC_EXE=%h rs2_exe=x%0d rdata2_exe=%h inst_v=%b",
-                $time,
-                `DATA_PATH.current_pc_exe,
-                `DATA_PATH.rs2_exe,
-                `DATA_PATH.reg_rdata2_exe,
-                `DATA_PATH.inst_valid_exe
-            );
-        end
-        // Monitor lhu s9 (PC=0x80000694) in EXE
-        if (`DATA_PATH.current_pc_exe == 64'h80000694) begin
-            $display("DBG_LHU: t=%0t PC_EXE=%h rd_exe=x%0d mem_to_reg=%b inst_v=%b",
-                $time,
-                `DATA_PATH.current_pc_exe,
-                `DATA_PATH.rd_exe,
-                `DATA_PATH.mem_to_reg_exe,
-                `DATA_PATH.inst_valid_exe
-            );
-        end
-    end
-    `endif
-    // ===== END DEBUG INSTRUMENTATION =====
 
 `ifdef JTAG_TEST
     initial begin 
@@ -507,6 +439,8 @@ assign clk = CLK_PAD;
     .valid_wb     (`DATA_PATH.inst_valid_wb),
     .reg_wdata_wb (`DATA_PATH.reg_wdata_wb)
     );
+
+
 
 
 `ifdef UART_SIM

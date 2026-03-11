@@ -78,8 +78,20 @@ module store_unit #(
     output logic [XLEN-1:0]      fwd_data_o,        // forwarded data (partial or complete)
 
     output logic                 st_rob_stall_o,
-    output logic                 st_comp_has_entry_o
+    output logic                 st_comp_has_entry_o,
 
+    // =================================================
+    // 6) AMO store enqueue interface
+    // =================================================
+    input  logic                 amo_st_valid_i,
+    input  logic [ROB_BITS-1:0]  amo_st_rob_id_i,
+    input  logic [XLEN-1:0]      amo_st_addr_i,
+    input  logic [XLEN-1:0]      amo_st_data_i,
+    input  logic [7:0]           amo_st_bsel_i,
+    input  logic [2:0]           amo_st_funct3_i,
+
+    // Committed queue empty (needed for AMO drain)
+    output logic                 comm_empty_o
 );
 
     // -----------------------------
@@ -128,6 +140,7 @@ module store_unit #(
     assign full_o    = comp_full;       // cannot accept new stores when completed_q full
     assign st_ready_o = !comp_full;
     assign st_comp_has_entry_o = !comp_empty;
+    assign comm_empty_o = comm_empty;
 
     // -----------------------------
     // Issue interface (from committed_q head)
@@ -164,7 +177,31 @@ module store_unit #(
     logic                is_duplicate;
 
     assign is_duplicate = last_enq_valid && (st_rob_id_i == last_enq_rob_id);
-    assign do_enq = st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate;
+    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate) ||
+                    (amo_st_valid_i && !comp_full);
+
+    // Select between normal store and AMO store data for enqueue
+    logic [ROB_BITS-1:0] enq_rob_id;
+    logic [XLEN-1:0]     enq_addr;
+    logic [XLEN-1:0]     enq_data;
+    logic [7:0]           enq_bsel;
+    logic [2:0]           enq_funct3;
+
+    always_comb begin
+        if (amo_st_valid_i) begin
+            enq_rob_id = amo_st_rob_id_i;
+            enq_addr   = amo_st_addr_i;
+            enq_data   = amo_st_data_i;
+            enq_bsel   = amo_st_bsel_i;
+            enq_funct3 = amo_st_funct3_i;
+        end else begin
+            enq_rob_id = st_rob_id_i;
+            enq_addr   = st_addr_i;
+            enq_data   = st_data_i;
+            enq_bsel   = st_bsel_i;
+            enq_funct3 = st_funct3_i;
+        end
+    end
 
 
     // Move from completed_q head -> committed_q tail on commit
@@ -178,11 +215,11 @@ module store_unit #(
     assign do_issue = st_unqueue_i && !comm_empty;
 
 
-    assign comm_q_in.rob_id = comp_empty ? st_rob_id_i : comp_q[comp_head_ptr].rob_id;
-    assign comm_q_in.addr   = comp_empty ? st_addr_i   : comp_q[comp_head_ptr].addr  ;
-    assign comm_q_in.data   = comp_empty ? st_data_i   : comp_q[comp_head_ptr].data  ;
-    assign comm_q_in.bsel   = comp_empty ? st_bsel_i   : comp_q[comp_head_ptr].bsel  ;
-    assign comm_q_in.funct3 = comp_empty ? st_funct3_i : comp_q[comp_head_ptr].funct3;
+    assign comm_q_in.rob_id = comp_empty ? enq_rob_id : comp_q[comp_head_ptr].rob_id;
+    assign comm_q_in.addr   = comp_empty ? enq_addr   : comp_q[comp_head_ptr].addr  ;
+    assign comm_q_in.data   = comp_empty ? enq_data   : comp_q[comp_head_ptr].data  ;
+    assign comm_q_in.bsel   = comp_empty ? enq_bsel   : comp_q[comp_head_ptr].bsel  ;
+    assign comm_q_in.funct3 = comp_empty ? enq_funct3 : comp_q[comp_head_ptr].funct3;
     // assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
     assign comm_q_in.valid  = 1'b1;
 
@@ -235,21 +272,17 @@ module store_unit #(
 
                 };
             end
-        // end else if (flush_i) begin // TODO
-        //     // // Flush clears both queues
-        //     // comp_head_ptr <= '0;
-        //     // comp_tail_ptr <= '0;
-        //     // comp_count    <= '0;
-
-        //     // comm_head_ptr <= '0;
-        //     // comm_tail_ptr <= '0;
-        //     // comm_count    <= '0;
         end else begin
 
             // =========================================
             // Update duplicate tracking
             // =========================================
             if (flush_i) begin
+                // On pipeline flush: clear duplicate tracking only.
+                // comp_q/comm_q operations must still proceed below.
+                last_enq_valid <= 1'b0;
+            end else if (amo_st_valid_i) begin
+                // AMO stores use their own enqueue path, no duplicate tracking needed
                 last_enq_valid <= 1'b0;
             end else if (do_enq || (do_commit_move && comp_empty && st_valid_i)) begin
                 // Store enqueued to comp_q, OR bypassed comp_q via commit move.
@@ -273,12 +306,11 @@ module store_unit #(
             // 01: only enqueue into completed_q
             2'b01: begin
                 comp_q[comp_tail_ptr] <= '{
-                rob_id: st_rob_id_i,
-                addr  : st_addr_i,
-                data  : st_data_i,
-                bsel  : st_bsel_i,
-                funct3: st_funct3_i,
-                // is_atomic: st_is_atomic_i,
+                rob_id: enq_rob_id,
+                addr  : enq_addr,
+                data  : enq_data,
+                bsel  : enq_bsel,
+                funct3: enq_funct3,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
@@ -298,12 +330,11 @@ module store_unit #(
             2'b11: begin
                 // enqueue new completed entry
                 comp_q[comp_tail_ptr] <= '{
-                rob_id: st_rob_id_i,
-                addr  : st_addr_i,
-                data  : st_data_i,
-                bsel  : st_bsel_i,
-                funct3: st_funct3_i,
-                // is_atomic: st_is_atomic_i,
+                rob_id: enq_rob_id,
+                addr  : enq_addr,
+                data  : enq_data,
+                bsel  : enq_bsel,
+                funct3: enq_funct3,
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;
@@ -498,10 +529,10 @@ module store_unit #(
         logic [7:0]          comm_q_in_bsel;       // byte select - which bytes are valid
         logic                comm_q_in_valid;
 
-        assign comm_q_in_rob_id    = comm_q_in.addr;
-        assign comm_q_in_addr    = comm_q_in.data;
-        assign comm_q_in_data    = comm_q_in.bsel;
-        assign comm_q_in_bsel  = comm_q_in.rob_id;
+        assign comm_q_in_rob_id    = comm_q_in.rob_id;
+        assign comm_q_in_addr    = comm_q_in.addr;
+        assign comm_q_in_data    = comm_q_in.data;
+        assign comm_q_in_bsel  = comm_q_in.bsel;
         assign comm_q_in_valid   = comm_q_in.valid;
     `endif
         

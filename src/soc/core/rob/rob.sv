@@ -11,7 +11,7 @@ module rob #(
     input logic [63:0] pc_id,
     input logic        reg_write_id, 
     input logic        is_store_id,
-    // input logic        is_atomic_id,
+    input logic        is_atomic_id,
 `ifdef tracer 
     input logic [31:0] inst_id,
     input logic [63:0] reg_rdata1_wb,
@@ -45,9 +45,10 @@ module rob #(
     input logic [63:0]               rd_data_wb,
 
     // signals from the lsu for load/store completion
-    // input logic                      lsu_is_atomic_ld, // TODO: not needed (to capture data)
-    // input logic                      lsu_is_atomic_st, // to commit store and reg
-    // input logic                      lsu_amo_complete, // TODO: not needed
+    // AMO: flip is_store on ROB entry
+    input logic                      lsu_amo_set_store,
+    input logic [$clog2(DEPTH) -1:0] lsu_amo_rob_id,
+
     input logic                      lsu_complete,
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
     input logic [63:0]               lsu_rd_data,
@@ -116,7 +117,7 @@ module rob #(
     logic          trap_sret;
     logic [5:0]    exception_code;    // 6-bit exception code
     logic          is_store;          // is this a store instruction?`
-    // logic          is_atomic;          // is this an amo instruction?`
+    logic          is_atomic;          // is this an amo instruction?
     logic          reg_write;         // does this instruction write to a register?
   `ifdef tracer 
     logic [31:0]   inst;              // instruction (for tracing/debugging)
@@ -166,6 +167,7 @@ module rob #(
         rob_entries[tail].pc_select <= 1'b0;
         rob_entries[tail].exception <= 1'b0;
         rob_entries[tail].is_store  <= is_store_id;
+        rob_entries[tail].is_atomic <= is_atomic_id;
       `ifdef tracer
         rob_entries[tail].inst <= inst_id;
       `endif
@@ -184,6 +186,11 @@ module rob #(
         rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
       end
         
+
+      // AMO: flip is_store on ROB entry when LSU signals AMO store phase
+      if(lsu_amo_set_store) begin
+        rob_entries[lsu_amo_rob_id].is_store  <= 1'b1;
+      end
 
       // Completion logic from writeback stage
       if (complete_wb) begin
@@ -278,7 +285,7 @@ module rob #(
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_store          = rob_entries[head].is_store && (lsu_rob_id == head) && lsu_st_comp_valid;
-        // commit_is_atomic      = rob_entries[head].is_atomic;
+        commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin
         commit_reg            = 'b0;
@@ -301,7 +308,7 @@ module rob #(
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
         commit_store          = 1'b0;
-        // commit_is_atomic      = 1'b0;
+        commit_is_atomic      = 1'b0;
       end
 
   end
@@ -324,7 +331,7 @@ module rob #(
           wire trap_sret_;
           wire [5:0] exception_code_;
           wire is_store_;
-          // wire is_atomic_;
+          wire is_atomic_;
           wire reg_write_;
           wire [31:0] inst_;  
           wire [63:0] reg_rdata1_;
@@ -343,7 +350,7 @@ module rob #(
           assign trap_sret_     = rob_entries[i].trap_sret;
           assign exception_code_= rob_entries[i].exception_code;
           assign is_store_      = rob_entries[i].is_store;
-          // assign is_atomic_     = rob_entries[i].is_atomic;
+          assign is_atomic_     = rob_entries[i].is_atomic;
           assign reg_write_     = rob_entries[i].reg_write;
           assign inst_          = rob_entries[i].inst;
           assign reg_rdata1_    = rob_entries[i].reg_rdata1;
