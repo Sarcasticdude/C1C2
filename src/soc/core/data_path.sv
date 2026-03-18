@@ -358,6 +358,7 @@ module data_path import cvw::*; #(
         logic [63:0] commit_next_pc;
         logic commit_exception;
         logic [5:0] commit_exception_code;
+        logic [63:0] commit_exception_pc;
         logic [63:0] rob_rs1_data;
         logic [63:0] rob_rs2_data;
         logic        rob_rs1_ready;
@@ -401,7 +402,7 @@ module data_path import cvw::*; #(
         assign pc_minus_2_if1 = current_pc_if1 - 2;
         assign trap_base_pc = { tvec[63:2], 2'b00 };
          // Asynchronous interrupts set pc to BASE+4×cause (ref: c3.1 pg40)
-        assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~exception_mem) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+        assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && ~commit_exception) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
         assign trap_pc      = trap_pc_tmp[63:0];
     
         // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select);
@@ -731,6 +732,79 @@ module data_path import cvw::*; #(
         assign trap_sret_id    = sret_inst_id;
         assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
         assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
+
+        // ---- Invalid sub-encoding detection (funct3/funct7 validation) ----
+        logic invalid_encoding_id;
+        always_comb begin
+            invalid_encoding_id = 1'b0;
+            case (opcode_id)
+                7'b0110011: begin // R-type (OP)
+                    case (fun7_id)
+                        7'h00: ; // ADD, SLL, SLT, SLTU, XOR, SRL, OR, AND — all funct3 valid
+                        7'h01: ; // MUL, MULH, MULHSU, MULHU, DIV, DIVU, REM, REMU — all funct3 valid
+                        7'h20: if (fun3_id != 3'b000 && fun3_id != 3'b101) // SUB (f3=0), SRA (f3=5) only
+                                   invalid_encoding_id = 1'b1;
+                        default: invalid_encoding_id = 1'b1;
+                    endcase
+                end
+                7'b0111011: begin // OP-32 (R-type word)
+                    case (fun7_id)
+                        7'h00: if (fun3_id != 3'b000 && fun3_id != 3'b001 && fun3_id != 3'b101) // ADDW, SLLW, SRLW
+                                   invalid_encoding_id = 1'b1;
+                        7'h01: if (fun3_id == 3'b001 || fun3_id == 3'b010 || fun3_id == 3'b011) // MULW(0), DIVW(4), DIVUW(5), REMW(6), REMUW(7)
+                                   invalid_encoding_id = 1'b1;
+                        7'h20: if (fun3_id != 3'b000 && fun3_id != 3'b101) // SUBW (f3=0), SRAW (f3=5)
+                                   invalid_encoding_id = 1'b1;
+                        default: invalid_encoding_id = 1'b1;
+                    endcase
+                end
+                7'b0010011: begin // I-type ALU (OP-IMM)
+                    case (fun3_id)
+                        3'b001: if (fun7_id[6:1] != 6'b000000) // SLLI — top 6 bits must be 0
+                                    invalid_encoding_id = 1'b1;
+                        3'b101: if (fun7_id[6:1] != 6'b000000 && fun7_id[6:1] != 6'b010000) // SRLI/SRAI
+                                    invalid_encoding_id = 1'b1;
+                        default: ; // ADDI, SLTI, SLTIU, XORI, ORI, ANDI — any immediate
+                    endcase
+                end
+                7'b0011011: begin // OP-IMM-32 (I-type word)
+                    case (fun3_id)
+                        3'b000: ; // ADDIW — any immediate
+                        3'b001: if (fun7_id != 7'b0000000) // SLLIW
+                                    invalid_encoding_id = 1'b1;
+                        3'b101: if (fun7_id != 7'b0000000 && fun7_id != 7'b0100000) // SRLIW/SRAIW
+                                    invalid_encoding_id = 1'b1;
+                        default: invalid_encoding_id = 1'b1; // Only f3=0,1,5 valid
+                    endcase
+                end
+                7'b0000011: begin // LOAD
+                    if (fun3_id == 3'b111) // No load with funct3=7
+                        invalid_encoding_id = 1'b1;
+                end
+                7'b0100011: begin // STORE
+                    if (fun3_id != 3'b000 && fun3_id != 3'b001 && fun3_id != 3'b010 && fun3_id != 3'b011) // SB, SH, SW, SD
+                        invalid_encoding_id = 1'b1;
+                end
+                7'b1100011: begin // BRANCH
+                    if (fun3_id == 3'b010 || fun3_id == 3'b011) // Only 0,1,4,5,6,7 valid
+                        invalid_encoding_id = 1'b1;
+                end
+                7'b1110011: begin // SYSTEM
+                    if (fun3_id == 3'b100) // f3=4 not valid
+                        invalid_encoding_id = 1'b1;
+                    if (fun3_id == 3'b000) begin // ECALL/EBREAK/MRET/SRET/WFI
+                        if (fun12_id != 12'h000 && fun12_id != 12'h001 &&
+                            fun12_id != 12'h302 && fun12_id != 12'h102 && fun12_id != 12'h105)
+                            invalid_encoding_id = 1'b1;
+                    end
+                end
+                7'b0101111: begin // AMO
+                    if (fun3_id != 3'b010 && fun3_id != 3'b011) // Only .W (f3=2) and .D (f3=3)
+                        invalid_encoding_id = 1'b1;
+                end
+                default: ; // decode_control.sv already flags unknown opcodes
+            endcase
+        end
     
         assign reg_write_id_  = sys_inst_id ? csr_inst_id : reg_write_id; 
     
@@ -783,6 +857,7 @@ module data_path import cvw::*; #(
             .commit_rob_id  (commit_rob_id  ),
             .flush_rst(flush_rst),
             .flush_reg_id(flush_reg_id),
+            .trap_flush(trap),
             .rs1_rob_id(rs1_rob_id),
             .rs2_rob_id(rs2_rob_id),
             .rs1_valid(rst_rs1_valid),
@@ -898,7 +973,7 @@ module data_path import cvw::*; #(
             is_mul_id, 
             is_div_id,
             ecall_inst_id,
-            illegal_inst_id,
+            illegal_inst_id | invalid_encoding_id,
             inst_valid_id,
             ebreak_inst_id,
             is_montgomery_id,
@@ -1533,7 +1608,7 @@ module data_path import cvw::*; #(
         .rob_commit_valid_i(commit_store),
         .rob_commit_rob_id_i(commit_rob_id),
 
-        .rob_flush_i(flush_rst),
+        .rob_flush_i(flush_rst | trap),
         .rob_flush_rob_id_i(), // to be taken from the rob, rob should support this
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller 
 
@@ -1959,7 +2034,7 @@ module data_path import cvw::*; #(
         .exe_mem_reg_en  (exe_mem_reg_en),
         .exe_mem_reg_clr (exe_mem_reg_clr),
         .dont_trap       (dont_trap     ),
-        .csr_en          (core_halted ? dbg_csr_write   : csr_en_mem    ),
+        .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en)),
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
@@ -2187,6 +2262,7 @@ module data_path import cvw::*; #(
         .div_complete   (div_ready),
         .div_rob_id     (div_rob_id),
         .div_rd_data    (div_result),
+        .trap_flush     (trap),
 
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),

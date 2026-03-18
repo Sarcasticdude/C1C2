@@ -23,6 +23,7 @@ module rst #(
 
     input logic flush_rst,
     input logic [4:0] flush_reg_id,
+    input logic trap_flush,  // Full RST reset on trap/exception
 
     output logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id,
     output logic [$clog2(ROB_DEPTH)-1:0] rs2_rob_id,
@@ -51,6 +52,13 @@ module rst #(
                 rst_entries[i].valid <= 1'b1;
                 rst_entries[i].rob_id <= '0;
             end
+        end else if (trap_flush) begin
+            // On trap/exception: reset ALL RST entries to valid.
+            // The pipeline is fully flushed and the ROB is cleared,
+            // so all registers are available from the register file.
+            for (i = 1; i < 32; i = i + 1) begin
+                rst_entries[i].valid <= 1'b1;
+            end
         end else begin
             // on new instruction
             if (insert_exe) begin
@@ -63,17 +71,6 @@ module rst #(
                 rst_entries[commit_rd].valid <= 1'b1;
             end
 
-            // on flush: DO NOT unconditionally restore RST entries to valid.
-            // Wrong-path instructions are blocked from updating RST by the
-            // valid_exe_to_rst gating (exe_mem_reg_clr = branch_hazard = 1 in
-            // the same cycle). So the RST correctly still points to the last
-            // correct (pre-flush) instruction. Restoring valid here would clobber
-            // a valid RST entry pointing to a pending in-order instruction,
-            // causing the consumer to read stale register file data.
-            // if (flush_rst && flush_reg_id) begin
-            //     rst_entries[flush_reg_id].valid <= 1'b1;
-            // end
-            
         end
     end
 

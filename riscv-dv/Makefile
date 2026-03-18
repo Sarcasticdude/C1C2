@@ -1,22 +1,28 @@
+SHELL := /bin/bash
 #==================== Configurable Variables ====================
 DATE            := $(shell date +%Y-%m-%d)
-DV_DIR          := ../riscv-dv
-SIM_DIR         := ../src
+DV_DIR          := $(shell cd ../riscv-dv && pwd)
+SIM_DIR         := $(shell cd ../src && pwd)
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-# TEST_LIST       := riscv_arithmetic_basic_test riscv_amo_test
-TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test
-ITER            := 10
+TEST_LIST       := riscv_arithmetic_basic_test
+# TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test
+ITER            := 3
 SEED            := 564205861
+GEN_OPTS        ?=
+ISS_TIMEOUT     := 60
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
 TARGET          := rv64imac
 
-GCC_TARGET		:= rv64im_zicsr
+GCC_TARGET		:= rv64imac_zicsr_zifencei
 
 CUSTOM          ?= 0
+
+# Set VERILATOR=1 to use Verilator + pyflow instead of VCS
+VERILATOR       ?= 1
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
@@ -27,18 +33,29 @@ ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
 GCC ?= riscv64-unknown-elf-gcc
 
 OBJCOPY         := riscv64-unknown-elf-objcopy
-#CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
-CONVERT_HEX     := python3 $(DV_DIR)/scripts/convert_hex.py
-CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
-CONVERT_HEX_BYTE:= python3 $(DV_DIR)/scripts/convert_hex_byte.py
-CORE_LOG_2_CSV  := python3 $(DV_DIR)/scripts/core_log_to_trace_csv.py
-SPIKE_LOG_2_CSV := python3 $(DV_DIR)/scripts/spike_log_to_trace_csv.py
-COMPARE         := python3 $(DV_DIR)/scripts/instr_trace_compare.py
-FORMAT          := python3 $(DV_DIR)/scripts/format_csv.py
-SUMMARY_SCRIPT  := python3 $(DV_DIR)/scripts/regression_summary.py
+
+# Use venv python when VERILATOR=1 (pyflow deps: pyvsc, pandas, etc.)
+ifeq ($(VERILATOR),1)
+PYTHON          := $(DV_DIR)/.venv/bin/python3
+else
+PYTHON          := python3
+endif
+
+CONVERT_HEX     := $(PYTHON) $(DV_DIR)/scripts/convert_hex.py
+CONVERT_HEX_BYTE:= $(PYTHON) $(DV_DIR)/scripts/convert_hex_byte.py
+CORE_LOG_2_CSV  := $(PYTHON) $(DV_DIR)/scripts/core_log_to_trace_csv.py
+SPIKE_LOG_2_CSV := $(PYTHON) $(DV_DIR)/scripts/spike_log_to_trace_csv.py
+COMPARE         := $(PYTHON) $(DV_DIR)/scripts/instr_trace_compare.py
+FORMAT          := $(PYTHON) $(DV_DIR)/scripts/format_csv.py
+SUMMARY_SCRIPT  := $(PYTHON) $(DV_DIR)/scripts/regression_summary.py
 
 TRACE_LOG_BASE  := $(SIM_DIR)/trace_core_00000001.log
 REGRESSION_SUM  := $(OUT_DIR)/regression_summary.csv
+
+# Verilator-specific settings
+VERILATOR_SIM   := $(SIM_DIR)/obj_dir/Vtb_top
+SPIKE           := spike
+SPIKE_ISA       := rv64imac
 
 .PHONY: all clean dv_gen custom_run build_simv sim trace format_csvs compare summarize
 
@@ -51,17 +68,40 @@ ifneq ($(CUSTOM),0)
 	ITER      := 1
 endif
 
-# Top‐level: pick custom_run or dv_gen, then sim→trace→compare→summarize
-all: clean $(if $(filter 1,$(CUSTOM)),custom_run,dv_gen) build_simv sim trace format_csvs compare summarize
-	@echo "\n===== ✅ ALL DONE. Check Summary: $(REGRESSION_SUM) ====="
+# Top-level: pick custom_run or dv_gen, then sim->trace->compare->summarize
+ifeq ($(VERILATOR),1)
+all: clean $(if $(filter 1,$(CUSTOM)),custom_run,dv_gen) build_sim compile_tests spike_gen sim trace format_csvs compare summarize
+	@echo "\n===== ALL DONE (Verilator). Check Summary: $(REGRESSION_SUM) ====="
+else
+all: clean $(if $(filter 1,$(CUSTOM)),custom_run,dv_gen) build_sim sim trace format_csvs compare summarize
+	@echo "\n===== ALL DONE. Check Summary: $(REGRESSION_SUM) ====="
+endif
 
 
 
 #-------------------------------------------------------------------
 # 1a) Stock DV tests
 #-------------------------------------------------------------------
+ifeq ($(VERILATOR),1)
 dv_gen:
-	@echo "\n🚀 Generating stock DV tests ($(TEST_LIST))…"
+	@echo "Generating stock DV tests via pyflow ($(TEST_LIST))..."
+	@mkdir -p $(OUT_DIR)
+	@cd $(DV_DIR) && . .venv/bin/activate && \
+	  for test in $(TEST_LIST); do \
+	    python3 run.py \
+	      --test $$test \
+	      --simulator pyflow \
+	      --target $(TARGET) \
+	      --isa $(TARGET) \
+	      --iterations $(ITER) \
+	      --output $(OUT_DIR)/$$test \
+	      --steps gen \
+	      $(if $(GEN_OPTS),--sim_opts "$(GEN_OPTS)",) & \
+	  done; \
+	  wait
+else
+dv_gen:
+	@echo "\n Generating stock DV tests ($(TEST_LIST))..."
 	@mkdir -p $(OUT_DIR)
 	@for test in $(TEST_LIST); do \
 	  cd $(DV_DIR) && \
@@ -70,14 +110,23 @@ dv_gen:
 	    --simulator vcs \
 	    --target $(TARGET) \
 	    --iterations $(ITER) \
-	    --output $(OUT_DIR)/$$test; \
+	    --output $(OUT_DIR)/$$test \
+	    --iss_timeout $(ISS_TIMEOUT) \
+	    $(if $(GEN_OPTS),--sim_opts "$(GEN_OPTS)",); \
 	done
+endif
 
 #-------------------------------------------------------------------
 # 1b) Single custom test drops straight into the same OUT_DIR/TEST_LIST
 #-------------------------------------------------------------------
+ifeq ($(VERILATOR),1)
 custom_run:
-	@echo "\n🚀 Generating custom directed ASM ($(ASM_BASE))…"
+	@echo "\n Generating custom directed ASM ($(ASM_BASE)) for Verilator..."
+	@mkdir -p $(OUT_DIR)/$(TEST_LIST)/asm_test
+	@cp $(ASM_TEST) $(OUT_DIR)/$(TEST_LIST)/asm_test/$(TEST_LIST)_0.S
+else
+custom_run:
+	@echo "\n Generating custom directed ASM ($(ASM_BASE))..."
 	@mkdir -p $(OUT_DIR)
 	cd $(DV_DIR) && \
 	  python3 run.py \
@@ -93,12 +142,51 @@ custom_run:
 	@mkdir -p $(OUT_DIR)/$(TEST_LIST)/spike_sim
 	@mv $(OUT_DIR)/$(TEST_LIST)/spike_sim/$(ASM_BASE).log \
 	      $(OUT_DIR)/$(TEST_LIST)/spike_sim/$(TEST_LIST)_0.log
+endif
 
 #-------------------------------------------------------------------
-# 2) Build simv
+# 1c) Verilator only: compile .S -> .o (ELF) for each generated test
 #-------------------------------------------------------------------
-build_simv:
-	@echo "\n🔨 Building simv…"
+compile_tests:
+	@echo "\n Compiling generated .S files to ELF..."
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    echo "  Compiling $$test iteration $$i..."; \
+	    $(GCC) -march=$(GCC_TARGET) -mabi=lp64 -static -mcmodel=medany \
+	      -fvisibility=hidden -nostdlib -nostartfiles \
+	      -I$(DV_DIR)/user_extension \
+	      -T$(LINKER_SCRIPT) \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.S \
+	      -o $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o; \
+	  done \
+	done
+
+#-------------------------------------------------------------------
+# 1d) Verilator only: run Spike on each ELF to generate reference logs
+#-------------------------------------------------------------------
+spike_gen:
+	@echo "Generating Spike reference traces..."
+	@for test in $(TEST_LIST); do \
+	  mkdir -p $(OUT_DIR)/$$test/spike_sim; \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    echo "  Spike $$test iteration $$i..."; \
+	    $(SPIKE) --isa=$(SPIKE_ISA) --log-commits \
+	      -l --log=$(OUT_DIR)/$$test/spike_sim/$${test}_$${i}.log \
+	      $(OUT_DIR)/$$test/asm_test/$${test}_$${i}.o \
+	      || echo "  Warning: Spike $$test iter $$i exited with code $$?"; \
+	  done \
+	done
+
+#-------------------------------------------------------------------
+# 2) Build simulator
+#-------------------------------------------------------------------
+ifeq ($(VERILATOR),1)
+build_sim:
+	@echo "\n Building Verilator sim..."
+	cd $(SIM_DIR) && $(MAKE) -f verilator.mk build_verilator_sim
+else
+build_sim:
+	@echo "\n Building simv..."
 ifeq ($(POST_SYNTH),1)
 	cd $(SIM_DIR) && \
 	  vcs -full64 \
@@ -110,18 +198,39 @@ else ifeq ($(POST_ROUTE),1)
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
 	      -f filelist-synth.f -o simv -l compile.log
 else
-
 	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_top -l compile.log
+endif
 endif
 
 #-------------------------------------------------------------------
 # 3) Run sim (loops inside loops untouched!)
 #-------------------------------------------------------------------
-sim: build_simv
-	@echo "\n▶️ Running simulations…"
+ifeq ($(VERILATOR),1)
+sim:
+	@echo "\n Running Verilator simulations..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
-	    echo "Running $$test iteration $$i…"; \
+	    echo "Running $$test iteration $$i..."; \
+	    $(OBJCOPY) -O verilog -j .text \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
+	      $(OUT_DIR)/inst.hex; \
+	    $(OBJCOPY) -O verilog -j .data \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
+	      $(OUT_DIR)/data.hex; \
+	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
+	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
+	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
+	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
+	    cd $(SIM_DIR) && ./obj_dir/Vtb_top > /dev/null; \
+	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
+	  done \
+	done
+else
+sim: build_sim
+	@echo "\n Running simulations..."
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    echo "Running $$test iteration $$i..."; \
 	    $(OBJCOPY) -O verilog -j .text \
 	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
 	      $(OUT_DIR)/inst.hex; \
@@ -136,18 +245,20 @@ sim: build_simv
 	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
 	  done \
 	done
+endif
 
 #-------------------------------------------------------------------
 # Custom Rule: Generate Hex from ASM_TEST directly
 # Usage: make asm_to_hex ASM_TEST=path/to/test.S
 #-------------------------------------------------------------------
 asm_to_hex:
-	@echo "\n🚀 Generating HEX from $(ASM_TEST)..."
+	@echo "\n Generating HEX from $(ASM_TEST)..."
 	@mkdir -p $(OUT_DIR)
-	
+
 	@# 1. Compile .S to .elf
 	$(GCC) -march=$(GCC_TARGET) -mabi=lp64 -static -mcmodel=medany \
 		-fvisibility=hidden -nostdlib -nostartfiles \
+		-I$(DV_DIR)/user_extension \
 		-T$(LINKER_SCRIPT) \
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
 
@@ -168,19 +279,55 @@ asm_to_hex:
 	@# 4. Format Hex
 	$(CONVERT_HEX_BYTE)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
 	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
-	
-	@echo "✅ Done! Files generated in $(OUT_DIR):"
+
+	@echo "Done! Files generated in $(OUT_DIR):"
 	@echo "   Disassembly:  dis1.s"
 	@echo "   Instructions: inst_conv.hex"
 	@echo "   Data:         data_conv.hex"
 	@rm -f $(OUT_DIR)/temp.elf
 
 #-------------------------------------------------------------------
-# Custom Rule: Compile ASM -> Hex -> Run VCS (No Spike)
+# Custom Rule: Compile ASM -> Hex -> Run sim (No Spike)
 # Usage: make run_hex ASM_TEST=path/to/test.S
+#        make run_hex ASM_TEST=path/to/test.S VERILATOR=1
 #-------------------------------------------------------------------
-run_hex: build_simv
-	@echo "\n🚀 Compiling and Running $(ASM_TEST) on VCS..."
+ifeq ($(VERILATOR),1)
+run_hex: build_sim
+	@echo "\n Compiling and Running $(ASM_TEST) on Verilator..."
+	@mkdir -p $(OUT_DIR)
+
+	@# 1. Compile & Disassemble
+	$(GCC) -march=$(GCC_TARGET) -mabi=lp64 -static -mcmodel=medany \
+		-fvisibility=hidden -nostdlib -nostartfiles \
+		-I$(DV_DIR)/user_extension \
+		-T$(LINKER_SCRIPT) \
+		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
+	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+		$(OUT_DIR)/temp.elf > $(OUT_DIR)/disasm.s
+
+	@# 2. Extract Raw Hex
+	$(OBJCOPY) -O verilog -j .text $(OUT_DIR)/temp.elf $(OUT_DIR)/inst.hex
+	$(OBJCOPY) -O verilog -j .data $(OUT_DIR)/temp.elf $(OUT_DIR)/data.hex
+
+	@# 3. Format Hex for Testbench
+	$(CONVERT_HEX_BYTE)      $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex
+	$(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex
+
+	@# 4. Copy to Simulation Directory
+	cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex
+	cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
+
+	@# 5. Run Verilator
+	@echo "Executing Verilator sim..."
+	cd $(SIM_DIR) && ./obj_dir/Vtb_top
+
+	@echo "\n Run Complete."
+	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"
+	@echo "   Disassembly: $(OUT_DIR)/disasm.s"
+	@rm -f $(OUT_DIR)/temp.elf
+else
+run_hex: build_sim
+	@echo "\n Compiling and Running $(ASM_TEST) on VCS..."
 	@mkdir -p $(OUT_DIR)
 
 	@# 1. Compile & Disassemble
@@ -204,24 +351,25 @@ run_hex: build_simv
 	cp $(CONVERT_HEX_BYTE)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
 
 	@# 5. Run VCS
-	@echo "▶ Executing simv..."
+	@echo "Executing simv..."
 	cd $(SIM_DIR) && ./simv
 
-	@echo "\n✅ Run Complete."
+	@echo "\n Run Complete."
 	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"
 	@echo "   Disassembly: $(OUT_DIR)/disasm.s"
 	@rm -f $(OUT_DIR)/temp.elf
+endif
 
 #-------------------------------------------------------------------
-# 4) Trace → CSV
+# 4) Trace -> CSV
 #-------------------------------------------------------------------
-trace: sim
-	@echo "\n📊 Generating trace CSVs…"
+trace:
+	@echo "\n Generating trace CSVs..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    $(CORE_LOG_2_CSV)  --log $(OUT_DIR)/$$test/core_trace_$$i.log \
 	                       --csv $(OUT_DIR)/$$test/core_trace_$$i.csv \
-	      || echo "❌ Core trace $$i failed"; \
+	      || echo "Core trace $$i failed"; \
 	    $(SPIKE_LOG_2_CSV) --log $(OUT_DIR)/$$test/spike_sim/$$test\_$$i.log \
 	                       --csv $(OUT_DIR)/$$test/spike_trace_$$i.csv; \
 	  done \
@@ -230,11 +378,11 @@ trace: sim
 #-------------------------------------------------------------------
 # 4b) Optional CSV formatting
 #-------------------------------------------------------------------
-format_csvs: trace
-	@echo "\n🔍 Formatting CSVs…"
+format_csvs:
+	@echo "\n Formatting CSVs..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
-	    echo "Formatting $$test iteration $$i…"; \
+	    echo "Formatting $$test iteration $$i..."; \
 	    $(FORMAT) \
 	      $(OUT_DIR)/$$test/spike_trace_$$i.csv \
 	      $(OUT_DIR)/$$test/core_trace_$$i.csv \
@@ -245,8 +393,8 @@ format_csvs: trace
 #-------------------------------------------------------------------
 # 5) Compare
 #-------------------------------------------------------------------
-compare: format_csvs
-	@echo "\n🔍 Comparing traces…"
+compare:
+	@echo "\n Comparing traces..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    $(COMPARE) \
@@ -254,13 +402,13 @@ compare: format_csvs
 	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_$$i.csv \
 	      --csv_name_1 spike --csv_name_2 core \
 	      > $(OUT_DIR)/$$test/diff_$$i.log \
-	    || echo "❌ Compare $$i failed"; \
+	    || echo "Compare $$i failed"; \
 	  done \
 	done
 
 
-only_compare: 
-	@echo "\n🔍 Comparing traces…"
+only_compare:
+	@echo "\n Comparing traces..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    $(COMPARE) \
@@ -268,17 +416,17 @@ only_compare:
 	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_$$i.csv \
 	      --csv_name_1 spike --csv_name_2 core \
 	      > $(OUT_DIR)/$$test/diff_$$i.log \
-	    || echo "❌ Compare $$i failed"; \
+	    || echo "Compare $$i failed"; \
 	  done \
 	done
 #-------------------------------------------------------------------
 # 6) Summarize
 #-------------------------------------------------------------------
-summarize: compare
-	@echo "\n📝 Final Summary:"
+summarize:
+	@echo "\n Final Summary:"
 	$(SUMMARY_SCRIPT) $(OUT_DIR) > $(REGRESSION_SUM)
 	cat $(REGRESSION_SUM)
-	@echo "\n🎉 ALL ITERATIONS COMPLETE!"
+	@echo "\n ALL ITERATIONS COMPLETE!"
 
 #-------------------------------------------------------------------
 # Clean

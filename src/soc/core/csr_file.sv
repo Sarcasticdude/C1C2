@@ -723,11 +723,14 @@ end
             sepc_reg <= 64'h0;
         end
         else if (trap) begin
-            case(trap_priv) 
-                PRIV_M: mepc_reg <= cinst_pc;
+            case(trap_priv)
+                PRIV_M: begin
+                    mepc_reg <= cinst_pc;
+                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d", cinst_pc, exception_i, trap_priv, e_code);
+                end
                 PRIV_S: sepc_reg <= cinst_pc;
             endcase
-        end 
+        end
         else if (csr_en && csr_addr == ADDR_MEPC) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -837,6 +840,7 @@ assign trap_cause = exception_i         ? e_code :
                             |(csr_addr == ADDR_MISA)
                             |(csr_addr == ADDR_MEDELEG)
                             |(csr_addr == ADDR_MIDELEG)
+                            |(csr_addr == ADDR_MENVCFG)
 
                             |(csr_addr == ADDR_SSTATUS)
                             |(csr_addr == ADDR_SIE)
@@ -903,9 +907,9 @@ assign trap_cause = exception_i         ? e_code :
                 | (csr_addr == ADDR_SIE && priv_lvl < PRIV_S)
                 | (trap_mret && priv_lvl < PRIV_M)
                 | (trap_sret && priv_lvl < PRIV_S)
-                | (trap_sret && (priv_lvl == PRIV_S && mstatus_reg[22])))
-                         illegal_exec = 1'b1; // SIE is S-mode only
-            // Can add rules for csrs like attempt to read only csr or not present csr cause exception etc
+                | (trap_sret && (priv_lvl == PRIV_S && mstatus_reg[22]))
+                | non_existent)  // Access to unimplemented CSR → illegal instruction
+                         illegal_exec = 1'b1;
         end
     end
 

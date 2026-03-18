@@ -349,11 +349,11 @@ module soc_top import cvw::*; #(
     // ============================================
     //    AXI Memory Slave (unified IMEM + DMEM)
     // ============================================
-    // 64KB (1<<16) contiguous memory, addr masking gives:
-    //   IMEM 0x80000000 & 0xFFFF = offset 0x0000
-    //   DMEM 0x80008000 & 0xFFFF = offset 0x8000
+    // 256KB (1<<18) contiguous memory, addr masking gives:
+    //   IMEM 0x80000000 & 0x3FFFF = offset 0x00000
+    //   DMEM 0x80020000 & 0x3FFFF = offset 0x20000
     axi_mem_slave #(
-        .MEM_BYTES(1 << 16)  // 64KB unified memory
+        .MEM_BYTES(1 << 18)  // 256KB unified memory
     ) axi_mem_slave_inst (
         .clk        (clk),
         .rst        (~reset_n | dbg_ndmreset),

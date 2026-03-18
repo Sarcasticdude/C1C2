@@ -26,15 +26,21 @@ SECTIONS
   /*.tohost : { *(.tohost) }*/
   . = ALIGN(0x1000);
   /*.page_table : { *(.page_table) }*/
-  . = 0x80008000;
-  .data : 
-    { 
+  . = 0x80020000;
+  .data :
+    {
       *(.data)
-      *(.region_0) 
-      *(.region_1) 
+      *(.region_0)
+      *(.region_1)
       *(.amo_0)
     }
-  /*.user_stack : { *(.user_stack) }*/
   .bss : { *(.bss) }
+  /* Stacks placed after data with guard gap — random stores to region_0/1 can't reach here */
+  . = ALIGN(0x1000);
+  .user_stack : { *(.user_stack) }
+  . = ALIGN(0x1000);
+  .kernel_stack : { *(.kernel_stack) }
+  /* Extra 4KB for kernel stack to grow downward into (handler uses ~260 bytes per exception) */
+  . = . + 0x1000;
   _end = .;
 }

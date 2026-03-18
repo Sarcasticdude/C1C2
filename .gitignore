@@ -28,3 +28,12 @@ __pycache__/
 **/simv*
 **/csrc*
 **/vivado_proj
+
+# Ignore Verilator build output
+src/obj_dir/
+
+# Ignore Python virtual environments
+riscv-dv/.venv/
+
+# Ignore Claude Code local data
+.claude/

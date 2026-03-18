@@ -77,20 +77,20 @@
     `ifdef tracer
        parameter DMEM_DEPTH = 2*8*256;
        parameter IMEM_DEPTH = 2*32*256;
-    `else // normal simulation 
+    `else // normal simulation
        parameter DMEM_DEPTH = 8*256;
        parameter IMEM_DEPTH = 32*256;
     `endif
 
         parameter NO_OF_GPIO_PINS = 32;
-        
-        // Unified memory: 64KB byte array matching axi_mem_slave_inst
-        // Instructions at offset 0x0000 (addr 0x80000000 & 0xFFFF)
-        // Data       at offset 0x8000 (addr 0x80008000 & 0xFFFF)
-        localparam int UNIFIED_MEM_BYTES = 1 << 16;  // 64KB
-        localparam int IMEM_OFFSET = 0;               // 0x80000000 & (64K-1)
-        localparam int DMEM_OFFSET = 32'h8000;        // 0x80008000 & (64K-1)
-        localparam int IMEM_BYTES_TB = 1 << 15;       // 32KB instruction hex
+
+        // Unified memory: 256KB byte array matching axi_mem_slave_inst
+        // Instructions at offset 0x00000 (addr 0x80000000 & 0x3FFFF)
+        // Data       at offset 0x20000 (addr 0x80020000 & 0x3FFFF)
+        localparam int UNIFIED_MEM_BYTES = 1 << 18;  // 256KB
+        localparam int IMEM_OFFSET = 0;               // 0x80000000 & (256K-1)
+        localparam int DMEM_OFFSET = 32'h20000;       // 0x80020000 & (256K-1)
+        localparam int IMEM_BYTES_TB = 1 << 17;       // 128KB instruction hex
         localparam int DMEM_BYTES_TB = DMEM_DEPTH * 8; // data hex size
         byte unified_mem [0:UNIFIED_MEM_BYTES-1];
         byte initial_imem [0:IMEM_BYTES_TB-1];
@@ -222,15 +222,11 @@
                 // Copy instructions at offset 0x00000
                 for (int i = 0; i < IMEM_BYTES_TB; i++)
                     unified_mem[IMEM_OFFSET + i] = initial_imem[i];
-                // Copy data at offset 0x40000
+                // Copy data at offset 0x20000
                 for (int i = 0; i < DMEM_BYTES_TB; i++)
                     unified_mem[DMEM_OFFSET + i] = initial_dmem[i];
                 // Force unified memory into the single axi_mem_slave
                 force `DUT_PATH.axi_mem_slave_inst.mem = unified_mem;
-                for (int a = 0; a < 55; a++)
-                begin
-                    $display("MEM[%d] = %h", a, unified_mem[a]);
-                end
                 #1;
                 release `DUT_PATH.axi_mem_slave_inst.mem;         
             `else 
@@ -242,7 +238,7 @@
                 // Copy instructions at offset 0x00000
                 for (int i = 0; i < IMEM_BYTES_TB; i++)
                     unified_mem[IMEM_OFFSET + i] = initial_imem[i];
-                // Copy data at offset 0x40000
+                // Copy data at offset 0x20000
                 for (int i = 0; i < DMEM_BYTES_TB; i++)
                     unified_mem[DMEM_OFFSET + i] = initial_dmem[i];
                 // Copy unified memory into the axi_mem_slave (element-by-element for Verilator compatibility)
@@ -260,10 +256,50 @@
         `ifdef tracer  
             begin
                 integer cycle_count;
+                logic trap_prev;
+                integer trap_countdown;
                 cycle_count = 0;
+                trap_prev = 0;
+                trap_countdown = 0;
                 while (cycle_count < 100000) begin
                     @(posedge CLK_PAD);
                     cycle_count = cycle_count + 1;
+                    // Debug: monitor exception/trap signals
+                    if (`DATA_PATH.exception_mem)
+                        $display("DBG @%0t cyc=%0d: exception_mem! code=%0d pc=%h rob_id=%0d | entry_pc=%h entry_valid=%b entry_exc=%b",
+                            $time, cycle_count, `DATA_PATH.e_code_mem, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].pc,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].exception);
+                    if (`DATA_PATH.commit_exception)
+                        $display("DBG @%0t cyc=%0d: commit_exception! code=%0d pc=%h rob_head_pc=%h", $time, cycle_count, `DATA_PATH.commit_exception_code, `DATA_PATH.commit_exception_pc, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc);
+                    if (`DATA_PATH.trap)
+                        $display("DBG @%0t cyc=%0d: TRAP fired! trap_pc=%h tvec=%h cinst_pc=%h", $time, cycle_count, `DATA_PATH.trap_pc, `DATA_PATH.tvec, `DATA_PATH.commit_exception_pc);
+                    // Print ROB state for 10 cycles after trap
+                    if (`DATA_PATH.trap) trap_countdown = 10;
+                    if (trap_countdown > 0) begin
+                        $display("DBG @%0t cyc=%0d: POST-TRAP[%0d] mepc=%h fetch_pc=%h | rob h=%0d t=%0d n=%0d full=%b empty=%b | head_v=%b head_c=%b head_e=%b | trap=%b no_jump=%b",
+                            $time, cycle_count, trap_countdown,
+                            `DATA_PATH.csr_file_inst.mepc_reg, `DATA_PATH.current_pc_if,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_stall, `DATA_PATH.rob_empty,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.trap, `DATA_PATH.no_jump);
+                        trap_countdown = trap_countdown - 1;
+                    end
+                    trap_prev = `DATA_PATH.trap;
+                    // Track ROB state around exception (200 cycles before/after exception_mem)
+                    if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
+                        $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_stall,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
                 `ifdef POST_SYNTH
                     if (`DATA_PATH.exe_mem_bus_o_ecall_)
                         cycle_count = 100000; // break

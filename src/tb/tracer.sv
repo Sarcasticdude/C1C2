@@ -980,7 +980,7 @@ int i=0;
             end
           end
 			  end else begin
-				unique casez (rvfi_insn[15:0])
+				casez (rvfi_insn[15:0])
 				  // C0 Opcodes
 				  INSN_CADDI4SPN: begin
 				    if (rvfi_insn[12:2] == 11'h0) begin
@@ -1060,7 +1060,7 @@ int i=0;
 			rvfi_rs2_addr = rvfi_insn[24:20];
       rvfi_rs3_addr = rvfi_insn[31:27];
 
-			  unique casez (rvfi_insn)
+			  casez (rvfi_insn)
 				// Regular opcodes
 				INSN_LUI:        decode_u_insn("lui");
 				INSN_AUIPC:      decode_u_insn("auipc");

@@ -1,3 +1,0 @@
-Vtb_top_l2_cache_tag_ram_32__DepSet_h1104c64d__0.o: \
- Vtb_top_l2_cache_tag_ram_32__DepSet_h1104c64d__0.cpp Vtb_top__pch.h \
- Vtb_top__Syms.h Vtb_top_l2_cache_tag_ram_32.h

@@ -37,7 +37,7 @@ module rob #(
     input logic [$clog2(DEPTH) -1:0] rob_id_mem,
     input logic [63:0]               next_pc_mem,
     input logic                      exception_mem, 
-    input logic                      exception_code_mem, 
+    input logic [5:0]                exception_code_mem,
     
     // signals from the writeback stage
     input logic                      complete_wb,
@@ -64,6 +64,9 @@ module rob #(
     input logic                      div_complete,
     input logic [$clog2(DEPTH) -1:0] div_rob_id,
     input logic [63:0]               div_rd_data,
+
+    // Trap flush: full ROB reset when trap fires from commit
+    input logic                      trap_flush,
 
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
@@ -131,6 +134,8 @@ module rob #(
 
   logic rob_full;
   logic commit_store_ff;
+  logic trap_flush_prev; // 1-cycle delayed trap_flush to suppress stale MEM signals
+  integer dbg_cyc = 0; // debug cycle counter
   // ---------------- ROB Storage ----------------
   rob_entry_t rob_entries [DEPTH];    
   logic [PTR_WIDTH-1:0] head, tail;
@@ -145,7 +150,7 @@ module rob #(
   logic commit;
   assign commit = num_entries > 0
                   && rob_entries[head].valid
-                  && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))
+                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))
                   && ~lsu_rob_stall;
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
@@ -156,8 +161,16 @@ module rob #(
       for (int i = 0; i < DEPTH; i++) begin
         rob_entries[i] <= '0;
       end
+    end else if (trap_flush) begin
+      // Full ROB reset on trap — clear all entries, reset pointers
+      tail <= '0;
+      num_entries <= '0;
+      head <= '0;
+      for (int i = 0; i < DEPTH; i++) begin
+        rob_entries[i] <= '0;
+      end
     end else begin
-      // Insertion logic 
+      // Insertion logic
       if (valid_id && !rob_full) begin
         rob_entries[tail].valid <= 1'b1;
         rob_entries[tail].complete <= 1'b0;
@@ -175,15 +188,22 @@ module rob #(
       end
 
       // Update ROB entry from memory stage (record flags for all cases)
-      if (pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem) begin
+      // Gate with !trap_flush_prev to suppress stale MEM signals one cycle after trap
+      if ((pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem) && !trap_flush_prev) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
         rob_entries[rob_id_mem].trap_mret      <= trap_mret_mem;
         rob_entries[rob_id_mem].trap_sret      <= trap_sret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
-        // logic to flush the instructions from rob_id_mem onwards till tail
-        rob_entries[(rob_id_mem+1) % DEPTH] <= '0;
+        // Flush ALL wrong-path entries (younger than rob_id_mem)
+        // Entry i is younger if its circular distance from head > rob_id_mem's distance from head
+        for (int i = 0; i < DEPTH; i++) begin
+          if ((i[PTR_WIDTH-1:0] - head) > (rob_id_mem - head))
+            rob_entries[i] <= '0;
+        end
+        tail <= (rob_id_mem + 1) % DEPTH;
+        num_entries <= (rob_id_mem - head + 1);
       end
         
 
@@ -220,27 +240,50 @@ module rob #(
         rob_entries[head] <= '0;
         head <= (head + 1) % DEPTH;
       end else begin
-        if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed insturctino should move onwards
-          head <= (head + 1) % DEPTH; // TODO: this logic can be improved to avoid stalls due to ROB full  (it should directly move to the next valid instruction)
+        if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed instruction should move onwards
+          head <= (head + 1) % DEPTH;
         end
       end
 
     end
 
-    // count logic 
-    if(commit) begin 
-      if(~valid_id | rob_full) begin
-        num_entries <= num_entries - 1; // one out
-      end      
-    end else begin
-      if(num_entries !=0 && ~rob_entries[head].valid) begin 
+    // Track trap_flush for one extra cycle to suppress stale MEM-stage signals
+    if (!reset_n)
+      trap_flush_prev <= 1'b0;
+    else
+      trap_flush_prev <= trap_flush;
+
+    // DEBUG: use cycle counter for Verilator compatibility
+    dbg_cyc <= dbg_cyc + 1;
+    if (dbg_cyc > 7510 && dbg_cyc < 7600) begin
+      if (commit)
+        $display("ROB_DBG cyc=%0d: COMMIT h=%0d pc=%h is_store=%b exc=%b reg_wr=%b rd=%0d",
+          dbg_cyc, head, rob_entries[head].pc, rob_entries[head].is_store, rob_entries[head].exception, rob_entries[head].reg_write, rob_entries[head].rd);
+      else
+        $display("ROB_DBG cyc=%0d: h=%0d t=%0d n=%0d head_v=%b head_c=%b head_e=%b head_s=%b head_pc=%h | valid_id=%b rob_full=%b lsu_stall=%b lsu_st_comp=%b lsu_rob=%0d",
+          dbg_cyc, head, tail, num_entries, rob_entries[head].valid, rob_entries[head].complete, rob_entries[head].exception, rob_entries[head].is_store, rob_entries[head].pc,
+          valid_id, rob_full, lsu_rob_stall, lsu_st_comp_valid, lsu_rob_id);
+    end
+    if (trap_flush)
+      $display("ROB_DBG cyc=%0d: TRAP_FLUSH h=%0d t=%0d n=%0d", dbg_cyc, head, tail, num_entries);
+
+    // count logic (skip when flush or trap_flush sets num_entries directly)
+    // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
+    if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | trap_flush | trap_flush_prev)) begin
+      if(commit) begin
         if(~valid_id | rob_full) begin
           num_entries <= num_entries - 1; // one out
-        end 
-      end else begin 
-        if(valid_id && !rob_full) begin
-          num_entries <= num_entries + 1; // one in
-        end // else no change
+        end
+      end else begin
+        if(num_entries !=0 && ~rob_entries[head].valid) begin
+          if(~valid_id | rob_full) begin
+            num_entries <= num_entries - 1; // one out
+          end
+        end else begin
+          if(valid_id && !rob_full) begin
+            num_entries <= num_entries + 1; // one in
+          end // else no change
+        end
       end
     end
   end
@@ -261,10 +304,10 @@ module rob #(
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))) begin
 
-        // Commit to register file
-        commit_reg            = rob_entries[head].reg_write;
+        // Commit to register file (suppress reg write on exception — no valid result)
+        commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
         commit_rd             = rob_entries[head].rd;
         commit_rob_id         = head;
         commit_data           = rob_entries[head].rd_data;

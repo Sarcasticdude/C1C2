@@ -3,7 +3,7 @@ def generate_hex_file():
     size_kb = 16
     size_bytes = size_kb * 1024  # 16384 bytes
     
-    base_address = 0x80008000
+    base_address = 0x80020000
     target_address = 0x80008100
     target_value = 0x03
     

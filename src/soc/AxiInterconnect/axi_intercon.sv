@@ -234,11 +234,10 @@ module axi_intercon
   `AXI_TYPEDEF_RESP_T(mst_resp_t, b_chan_slv_t, r_chan_slv_t)
 
   // Address Map (end_addr is EXCLUSIVE in PULP AXI)
-  // idx 0 = io slave, idx 1 = ram slave (unified memory 64KB)
-  // IMEM+DMEM contiguous: 0x80000000 - 0x8000BFFF (48KB) -> ram slave
-  // Single rule covers the entire contiguous region
+  // idx 0 = io slave, idx 1 = ram slave (unified memory 256KB)
+  // IMEM at 0x80000000, DMEM at 0x80020000 -> ram slave
   localparam rule_t [0:0] AddrMap = '{
-    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h8000C000}}; // IMEM+DMEM -> ram slave
+    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h80040000}}; // 256KB unified -> ram slave
    slv_req_t  [2:0] masters_req;
    slv_resp_t [2:0] masters_resp;
    mst_req_t  [1:0] slaves_req;

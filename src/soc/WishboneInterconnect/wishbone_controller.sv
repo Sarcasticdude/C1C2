@@ -50,7 +50,7 @@ module wishbone_controller (  // combinational controller, not state based
 
     // [MODIFICATION] Define the internal memory range you want to trap
     logic is_internal_mem;
-    assign is_internal_mem = ((proc_addr >= 32'h80008000 && proc_addr <= 32'h8000BFFF) | (proc_addr >= 32'h80000000 && proc_addr <= 32'h80007FFF));
+    assign is_internal_mem = (proc_addr >= 32'h80000000 && proc_addr <= 32'h8003FFFF);
 
     always_comb begin 
             core_wb_adr_o = proc_addr;

@@ -87,11 +87,13 @@ def _process_core_sim_log_fd(log_fd, csv_fd, full_trace=True):
             if full_trace:
                 # Convert the operands into ABI format for
                 # the functional coverage flow
-                operands = m.group("instr").split()[1]
-                trace_entry.operand = operands
-                process_operands(trace_entry)
-                trace_entry.operand = convert_operands_to_abi(trace_entry.operand)
-                process_trace(trace_entry)
+                instr_parts = m.group("instr").split()
+                if len(instr_parts) > 1:
+                    operands = instr_parts[1]
+                    trace_entry.operand = operands
+                    process_operands(trace_entry)
+                    trace_entry.operand = convert_operands_to_abi(trace_entry.operand)
+                    process_trace(trace_entry)
 
         c = RD_RE.search(line)
         if c:
