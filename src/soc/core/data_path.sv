@@ -1466,7 +1466,7 @@ module data_path import cvw::*; #(
     assign trap_sret_mem        = exe_mem_bus_o.trap_sret;
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
     assign ecall_mem           = exe_mem_bus_o.ecall;
-    assign illegal_inst_mem    = exe_mem_bus_o.illegal_inst | csr_illegal_access;
+    assign illegal_inst_mem    = (exe_mem_bus_o.illegal_inst | csr_illegal_access) & inst_valid_mem;
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
