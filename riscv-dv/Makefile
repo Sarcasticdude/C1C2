@@ -57,7 +57,7 @@ VERILATOR_SIM   := $(SIM_DIR)/obj_dir/Vtb_top
 SPIKE           := spike
 SPIKE_ISA       := rv64imac
 
-.PHONY: all clean dv_gen custom_run build_simv sim trace format_csvs compare summarize
+.PHONY: all clean dv_gen custom_run build_simv sim trace format_csvs compare summarize resim
 
 # derive base name, e.g. riscv_crypto_test_0
 ASM_BASE := $(basename $(notdir $(ASM_TEST)))
@@ -427,6 +427,14 @@ summarize:
 	$(SUMMARY_SCRIPT) $(OUT_DIR) > $(REGRESSION_SUM)
 	cat $(REGRESSION_SUM)
 	@echo "\n ALL ITERATIONS COMPLETE!"
+
+#-------------------------------------------------------------------
+# Rebuild sim + re-run existing tests in out dir (no regeneration)
+# Usage: make resim
+#        make resim TEST_LIST="riscv_arithmetic_basic_test riscv_ebreak_test"
+#-------------------------------------------------------------------
+resim: build_sim sim trace format_csvs compare summarize
+	@echo "\n===== RESIM DONE. Check Summary: $(REGRESSION_SUM) ====="
 
 #-------------------------------------------------------------------
 # Clean

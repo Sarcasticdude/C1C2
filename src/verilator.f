@@ -12,6 +12,7 @@
 # Defines
 +define+VIVADO_SIM
 +define+tracer
++define+SIM_DEBUG
 
 # Packages and libs (must be compiled first)
 soc/core/lib.sv

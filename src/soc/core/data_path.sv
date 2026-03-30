@@ -930,6 +930,30 @@ module data_path import cvw::*; #(
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall;
         assign rob_id_id   = next_rob_id;
 
+        `ifdef SIM_DEBUG
+        // DEBUG: track CSR stall behavior with ebreak-triggered watch window
+        integer dp_cyc;
+        integer dp_ebreak_watch;
+        always @(posedge clk or negedge reset_n) begin
+            if (!reset_n) begin
+                dp_cyc <= 0;
+                dp_ebreak_watch <= 0;
+            end else begin
+                dp_cyc <= dp_cyc + 1;
+                // Start watch window when ebreak enters ID stage
+                if (ebreak_inst_id & inst_valid_id & ~id_exe_reg_clr)
+                    dp_ebreak_watch <= 30;
+                else if (dp_ebreak_watch > 0)
+                    dp_ebreak_watch <= dp_ebreak_watch - 1;
+            end
+        end
+        always @(posedge clk) begin
+            // Print pipeline state in ebreak watch window
+            if (dp_ebreak_watch > 0)
+                $display("PIPE_DBG cyc=%0d: pc_id=%h pc_exe=%h pc_mem=%h v_id=%b v_exe=%b v_mem=%b csr_en_mem=%b rob_empty=%b rob_ins=%b id_exe_en=%b id_exe_clr=%b exe_mem_en=%b exe_mem_clr=%b trap=%b ew=%0d", dp_cyc, current_pc_id, current_pc_exe, current_pc_mem, inst_valid_id, id_exe_bus_o.inst_valid, inst_valid_mem, csr_en_mem, rob_empty, rob_insert_id, id_exe_reg_en, id_exe_reg_clr, exe_mem_reg_en, exe_mem_reg_clr, trap, dp_ebreak_watch);
+        end
+        `endif
+
         // ============================================
         //             ID-EXE Pipeline Register
         // ============================================
@@ -1425,7 +1449,7 @@ module data_path import cvw::*; #(
     ) exe_mem_reg (
         .clk(clk),
         .reset_n(reset_n),
-        .clear((exe_mem_reg_clr & mem_wb_reg_en) | ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
+        .clear((exe_mem_reg_clr & mem_wb_reg_en) | trap | trap_ret | ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
         .wen(exe_mem_reg_en),
         .data_i(exe_mem_bus_i),
         .data_o(exe_mem_bus_o)
@@ -2072,6 +2096,16 @@ module data_path import cvw::*; #(
     );
 
     assign dbg_csr_result = csr_rdata_mem;
+
+    `ifdef SIM_DEBUG
+    // DEBUG: track CSR writes (mscratch = 0x340)
+    always @(posedge clk) begin
+        if (csr_en_mem & mem_wb_reg_en & ~core_halted & (csr_addr_mem == 12'h340))
+            $display("CSR_DBG cyc=%0d: WRITE mscratch wdata=%h rdata=%h pc=%h inst_valid=%b", dp_cyc, csr_wdata_mem, csr_rdata_mem, current_pc_mem, inst_valid_mem);
+        if (trap)
+            $display("CSR_DBG cyc=%0d: TRAP pc=%h trap_pc=%h", dp_cyc, commit_exception_pc, tvec);
+    end
+    `endif
 
     // selecting result in the memory stage
     // it can be used in the exe, incase it's needed 

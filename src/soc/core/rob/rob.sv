@@ -135,7 +135,10 @@ module rob #(
   logic rob_full;
   logic commit_store_ff;
   logic trap_flush_prev; // 1-cycle delayed trap_flush to suppress stale MEM signals
-  integer dbg_cyc = 0; // debug cycle counter
+  `ifdef SIM_DEBUG
+  integer dbg_cyc; // debug cycle counter
+  integer ebreak_watch; // countdown for ebreak-triggered debug window
+  `endif
   // ---------------- ROB Storage ----------------
   rob_entry_t rob_entries [DEPTH];    
   logic [PTR_WIDTH-1:0] head, tail;
@@ -158,6 +161,10 @@ module rob #(
       tail <= '0;
       num_entries <= '0;
       head <= '0;
+      `ifdef SIM_DEBUG
+      dbg_cyc <= 0;
+      ebreak_watch <= 0;
+      `endif
       for (int i = 0; i < DEPTH; i++) begin
         rob_entries[i] <= '0;
       end
@@ -253,19 +260,34 @@ module rob #(
     else
       trap_flush_prev <= trap_flush;
 
+    `ifdef SIM_DEBUG
     // DEBUG: use cycle counter for Verilator compatibility
     dbg_cyc <= dbg_cyc + 1;
-    if (dbg_cyc > 7510 && dbg_cyc < 7600) begin
-      if (commit)
-        $display("ROB_DBG cyc=%0d: COMMIT h=%0d pc=%h is_store=%b exc=%b reg_wr=%b rd=%0d",
-          dbg_cyc, head, rob_entries[head].pc, rob_entries[head].is_store, rob_entries[head].exception, rob_entries[head].reg_write, rob_entries[head].rd);
-      else
-        $display("ROB_DBG cyc=%0d: h=%0d t=%0d n=%0d head_v=%b head_c=%b head_e=%b head_s=%b head_pc=%h | valid_id=%b rob_full=%b lsu_stall=%b lsu_st_comp=%b lsu_rob=%0d",
-          dbg_cyc, head, tail, num_entries, rob_entries[head].valid, rob_entries[head].complete, rob_entries[head].exception, rob_entries[head].is_store, rob_entries[head].pc,
-          valid_id, rob_full, lsu_rob_stall, lsu_st_comp_valid, lsu_rob_id);
-    end
+    // Ebreak watch window: start 5 cycles before exception_mem fires for ebreak (code 3)
+    // We trigger when ebreak enters MEM stage (exception_mem with code 3)
+    // But we also want cycles BEFORE that, so trigger on ebreak entering EXE (valid_id insertion)
+    if (exception_mem && exception_code_mem == 6'd3 && !trap_flush_prev)
+      ebreak_watch <= 80; // watch for 80 cycles after ebreak exception recorded
+    else if (ebreak_watch > 0)
+      ebreak_watch <= ebreak_watch - 1;
+    // Event-driven debug: exception dropped by trap_flush_prev
+    if ((exception_mem) && trap_flush_prev)
+      $display("ROB_BUG cyc=%0d: EXCEPTION DROPPED by trap_flush_prev! pc_mem=%h exc_code=%0d", dbg_cyc, rob_entries[rob_id_mem].pc, exception_code_mem);
+    // Track all exception recordings
+    if ((exception_mem) && !trap_flush_prev)
+      $display("ROB_DBG cyc=%0d: EXCEPTION RECORDED rob_id=%0d pc=%h code=%0d n=%0d h=%0d t=%0d", dbg_cyc, rob_id_mem, rob_entries[rob_id_mem].pc, exception_code_mem, num_entries, head, tail);
+    // Track commits near ebreak
+    if (commit && ebreak_watch > 0)
+      $display("ROB_DBG cyc=%0d: COMMIT h=%0d pc=%h exc=%b trap_mret=%b reg_wr=%b rd=%0d n=%0d", dbg_cyc, head, rob_entries[head].pc, rob_entries[head].exception, rob_entries[head].trap_mret, rob_entries[head].reg_write, rob_entries[head].rd, num_entries);
     if (trap_flush)
       $display("ROB_DBG cyc=%0d: TRAP_FLUSH h=%0d t=%0d n=%0d", dbg_cyc, head, tail, num_entries);
+    // Detailed ROB state in ebreak watch window
+    if (ebreak_watch > 0)
+      $display("ROB_STATE cyc=%0d: h=%0d t=%0d n=%0d empty=%b valid_id=%b commit=%b head_v=%b head_c=%b head_exc=%b pc_sel=%b exc_mem=%b tfp=%b ew=%0d", dbg_cyc, head, tail, num_entries, rob_empty, valid_id, commit, rob_entries[head].valid, rob_entries[head].complete, rob_entries[head].exception, pc_sel_mem, exception_mem, trap_flush_prev, ebreak_watch);
+    // Track inserts in ebreak watch window
+    if (valid_id && !rob_full && ebreak_watch > 0)
+      $display("ROB_INSERT cyc=%0d: tail=%0d pc=%h is_store=%b rd=%0d reg_wr=%b", dbg_cyc, tail, pc_id, is_store_id, rd_id, reg_write_id);
+    `endif
 
     // count logic (skip when flush or trap_flush sets num_entries directly)
     // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
