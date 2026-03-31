@@ -2024,8 +2024,21 @@ module data_path import cvw::*; #(
     end
 
     logic dbg_csr_write;
-    assign dbg_csr_write = dbg_ar_en & dbg_ar_wr & 
+    assign dbg_csr_write = dbg_ar_en & dbg_ar_wr &
                            (dbg_ar_ad< 32'h1000);
+
+    // exception_inflight: set when an exception is detected in MEM (exception_mem=1),
+    // cleared when trap commits (trap_flush). While set, suppress csr_en to prevent
+    // wrong-path instructions still flowing through EXE->MEM from writing CSR state.
+    logic exception_inflight;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            exception_inflight <= 1'b0;
+        else if (trap)           // exception committed, pipeline about to flush
+            exception_inflight <= 1'b0;
+        else if (exception_mem)  // exception detected in MEM stage
+            exception_inflight <= 1'b1;
+    end
 
     // csr_file csr_file_inst (
     //     .clk             (clk           ),
@@ -2058,7 +2071,7 @@ module data_path import cvw::*; #(
         .exe_mem_reg_en  (exe_mem_reg_en),
         .exe_mem_reg_clr (exe_mem_reg_clr),
         .dont_trap       (dont_trap     ),
-        .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en)),
+        .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en & ~exception_inflight)),
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),

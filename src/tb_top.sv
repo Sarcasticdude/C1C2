@@ -29,6 +29,7 @@
     `endif
 
     `define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
+    `define CTRL_UNIT `DUT_PATH.rv64imac_core_inst.controller_inst
 
     
     import cvw::*;
@@ -258,10 +259,14 @@
                 integer cycle_count;
                 logic trap_prev;
                 integer trap_countdown;
+                integer stall_cycles;      // cycles since last commit
+                integer stall_print_next;  // next cycle to print stall debug
                 cycle_count = 0;
                 trap_prev = 0;
                 trap_countdown = 0;
-                while (cycle_count < 100000) begin
+                stall_cycles = 0;
+                stall_print_next = 0;
+                while (cycle_count < 300000) begin
                     @(posedge CLK_PAD);
                     cycle_count = cycle_count + 1;
                     // Debug: monitor exception/trap signals
@@ -290,6 +295,31 @@
                         trap_countdown = trap_countdown - 1;
                     end
                     trap_prev = `DATA_PATH.trap;
+                    // Track stall: count cycles since last ROB commit
+                    if (`DATA_PATH.rob_inst.commit) begin
+                        stall_cycles = 0;
+                        stall_print_next = 0;
+                    end else begin
+                        stall_cycles = stall_cycles + 1;
+                    end
+                    // Print stall diagnosis when stalled >100 cycles without commit
+                    if (stall_cycles > 100 && cycle_count >= stall_print_next) begin
+                        $display("STALL @cyc=%0d stall_for=%0d: if_id=%b rob_empty=%b rob_n=%0d fetch_pc=%h | lsu=%b mul=%b div=%b icache=%b atomic=%b rob_stall_id=%b load_haz=%b exception_inflight=%b",
+                            cycle_count, stall_cycles,
+                            `DATA_PATH.if_id_reg_en,
+                            `DATA_PATH.rob_empty,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.current_pc_if,
+                            `DATA_PATH.lsu_stall,
+                            `CTRL_UNIT.mul_hazard,
+                            `CTRL_UNIT.div_hazard,
+                            `CTRL_UNIT.icache_stall,
+                            `DATA_PATH.atomic_unit_stall,
+                            `DATA_PATH.rob_stall_id,
+                            `DATA_PATH.load_hazard,
+                            `DATA_PATH.exception_inflight);
+                        stall_print_next = cycle_count + 10000;
+                    end
                     // Track ROB state around exception (200 cycles before/after exception_mem)
                     if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
                         $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",
@@ -302,10 +332,10 @@
                             `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
                 `ifdef POST_SYNTH
                     if (`DATA_PATH.exe_mem_bus_o_ecall_)
-                        cycle_count = 100000; // break
+                        cycle_count = 300000; // break
                 `else
                     if (`DATA_PATH.commit_exception_code == 5'd11)
-                        cycle_count = 100000; // break
+                        cycle_count = 300000; // break
                 `endif
                 end
             end

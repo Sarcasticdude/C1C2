@@ -278,8 +278,15 @@ module store_unit #(
             // Update duplicate tracking
             // =========================================
             if (flush_i) begin
-                // On pipeline flush: clear duplicate tracking only.
-                // comp_q/comm_q operations must still proceed below.
+                // On pipeline flush: flush speculative (comp_q) stores.
+                // Between exception_mem and trap, wrong-path stores can enter
+                // comp_q. By trap time all valid stores are already in comm_q,
+                // so it is safe to reset the entire comp_q here.
+                comp_head_ptr <= '0;
+                comp_tail_ptr <= '0;
+                comp_count    <= '0;
+                for (i = 0; i < DEPTH; i++)
+                    comp_q[i].valid <= 1'b0;
                 last_enq_valid <= 1'b0;
             end else if (amo_st_valid_i) begin
                 // AMO stores use their own enqueue path, no duplicate tracking needed
