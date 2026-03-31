@@ -1634,6 +1634,7 @@ module data_path import cvw::*; #(
 
         .rob_flush_i(flush_rst | trap),
         .rob_flush_rob_id_i(), // to be taken from the rob, rob should support this
+        .trap_i(trap),
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller 
 
         // hazard detection interface 

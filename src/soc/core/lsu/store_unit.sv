@@ -20,6 +20,8 @@ module store_unit #(
     // Global flush (mispredict/exception)
     input  logic                 flush_i,
     input  logic [ROB_BITS-1:0]  flush_rob_id_i,
+    // Trap-only flush: clears comp_q (ghost stores after exception)
+    input  logic                 trap_i,
 
     // =================================================
     // 1) Enqueue interface (from MEM stage)
@@ -277,16 +279,22 @@ module store_unit #(
             // =========================================
             // Update duplicate tracking
             // =========================================
-            if (flush_i) begin
-                // On pipeline flush: flush speculative (comp_q) stores.
+            if (trap_i) begin
+                // On exception commit (trap): flush speculative (comp_q) stores.
                 // Between exception_mem and trap, wrong-path stores can enter
-                // comp_q. By trap time all valid stores are already in comm_q,
-                // so it is safe to reset the entire comp_q here.
+                // comp_q. By trap time all valid pre-exception stores are already
+                // in comm_q, so it is safe to reset comp_q here.
+                // NOTE: do NOT flush on branch-misprediction flush_i alone —
+                // valid stores before the mispredicted branch may still be in comp_q.
                 comp_head_ptr <= '0;
                 comp_tail_ptr <= '0;
                 comp_count    <= '0;
                 for (i = 0; i < DEPTH; i++)
                     comp_q[i].valid <= 1'b0;
+                last_enq_valid <= 1'b0;
+            end else if (flush_i) begin
+                // On branch-misprediction flush: clear duplicate tracking only.
+                // comp_q entries may still be valid (pre-branch stores).
                 last_enq_valid <= 1'b0;
             end else if (amo_st_valid_i) begin
                 // AMO stores use their own enqueue path, no duplicate tracking needed

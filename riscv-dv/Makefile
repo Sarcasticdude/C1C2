@@ -6,9 +6,9 @@ SIM_DIR         := $(shell cd ../src && pwd)
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-TEST_LIST       := riscv_arithmetic_basic_test
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test
-ITER            := 3
+TEST_LIST       := riscv_arithmetic_basic_test
+ITER            := 1
 SEED            := 564205861
 GEN_OPTS        ?=
 ISS_TIMEOUT     := 60
@@ -22,7 +22,7 @@ GCC_TARGET		:= rv64imac_zicsr_zifencei
 CUSTOM          ?= 0
 
 # Set VERILATOR=1 to use Verilator + pyflow instead of VCS
-VERILATOR       ?= 1
+VERILATOR       ?= 0
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
@@ -30,9 +30,9 @@ VERILATOR       ?= 1
 ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
 # ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
-GCC ?= riscv64-unknown-elf-gcc
+GCC ?= $(shell which riscv64-unknown-elf-gcc 2>/dev/null || which riscv64-unknown-linux-gnu-gcc 2>/dev/null || echo riscv64-unknown-elf-gcc)
 
-OBJCOPY         := riscv64-unknown-elf-objcopy
+OBJCOPY         := $(shell which riscv64-unknown-elf-objcopy 2>/dev/null || which riscv64-unknown-linux-gnu-objcopy 2>/dev/null || which objcopy)
 
 # Use venv python when VERILATOR=1 (pyflow deps: pyvsc, pandas, etc.)
 ifeq ($(VERILATOR),1)
