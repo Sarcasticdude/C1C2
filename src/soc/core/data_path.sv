@@ -2012,7 +2012,13 @@ module data_path import cvw::*; #(
 `else 
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF8000) == 64'h80000000;
 `endif
-    assign inst_addr_malign_mem  =  current_pc_mem[0]; 
+    // Instruction address misaligned: detect when a taken branch/jump in MEM stage
+    // has a target address that is not 4-byte aligned (IALIGN=32, no RVC).
+    // pc_sel_mem=1 iff a redirect is being taken; |pc_jump_mem[1:0] checks both
+    // misalignment bits.  Because trap has priority over pc_sel_mem in the
+    // next_pc_if1 mux, the IFU is automatically sent to the handler and never
+    // fetches from the misaligned address.
+    assign inst_addr_malign_mem  = pc_sel_mem & |pc_jump_mem[1:0];
     // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
      assign inst_access_fault_mem = '0;
     assign e_code_mem[5] = 1'b0;
@@ -2028,7 +2034,7 @@ module data_path import cvw::*; #(
         .store_amo_addr_malign   (store_amo_addr_malign_mem),
         .store_amo_access_fault  (store_amo_access_fault_mem), // | LSUStoreAmoAccessFaultM),
         .illegal_inst            (illegal_inst_mem),
-        .faulting_inst_addr      (current_pc_mem),
+        .faulting_inst_addr      (inst_addr_malign_mem ? pc_jump_mem : current_pc_mem),
         .faulting_lsu_addr       (mem_addr_mem),
         .faulting_instr          (inst_mem),
         .exception_o             (exception_mem),
