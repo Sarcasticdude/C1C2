@@ -1598,8 +1598,8 @@ module data_path import cvw::*; #(
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
-        .mem_read_i(mem_to_reg_req_mem),
-        .mem_write_i(mem_write_req_mem),
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem),
+        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem),
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
@@ -1645,10 +1645,31 @@ module data_path import cvw::*; #(
         .lsu_rob_stall_o(lsu_rob_stall),
         .lsu_st_comp_valid_o(lsu_st_comp_valid)
     );
-    // hardcoding the exceptions to zero as of now
-    assign store_amo_addr_malign_mem = 'b0;
+    // Load address misalignment: fires when a load EA is not naturally aligned.
+    logic ld_misalign_raw;
+    always_comb begin
+        case (fun3_mem[1:0])
+            2'b01: ld_misalign_raw = mem_addr[0];        // LH/LHU: 2-byte align
+            2'b10: ld_misalign_raw = |mem_addr[1:0];     // LW/LWU: 4-byte align
+            2'b11: ld_misalign_raw = |mem_addr[2:0];     // LD:      8-byte align
+            default: ld_misalign_raw = 1'b0;              // LB/LBU:  always aligned
+        endcase
+    end
+    assign load_addr_malign_mem = mem_to_reg_req_mem & ~is_atomic_mem & ld_misalign_raw;
+
+    // Store/AMO address misalignment: same rules, covers stores and AMOs.
+    logic st_misalign_raw;
+    always_comb begin
+        case (fun3_mem[1:0])
+            2'b01: st_misalign_raw = mem_addr[0];        // SH: 2-byte align
+            2'b10: st_misalign_raw = |mem_addr[1:0];     // SW: 4-byte align
+            2'b11: st_misalign_raw = |mem_addr[2:0];     // SD: 8-byte align
+            default: st_misalign_raw = 1'b0;              // SB: always aligned
+        endcase
+    end
+    assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw;
+
     assign store_amo_access_fault_mem = 'b0;
-    assign load_addr_malign_mem = 'b0;
     assign load_access_fault_mem = 'b0;
     // assign atomic_unit_stall = 1'b0;
 
