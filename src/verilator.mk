@@ -11,9 +11,16 @@
 TB_TOP       ?= tb_top
 FILELIST     ?= verilator.f
 
+# Parallelism: use at most half the available cores (default 36 on this 72-core server)
+NCPUS        ?= $(shell nproc 2>/dev/null || echo 4)
+BUILD_JOBS   ?= $(shell expr $(NCPUS) / 2)
+
+# Verilator binary (falls back to ~/local/bin/verilator if not in PATH)
+VERILATOR    ?= $(shell which verilator 2>/dev/null || echo $(HOME)/local/bin/verilator)
+
 # Verilator options
 VERILATOR_FLAGS = \
-  --timing --binary -Wall \
+  --timing --binary -j $(BUILD_JOBS) -Wall \
   --Wno-fatal \
   --top-module $(TB_TOP) \
   --Wno-PROCASSWIRE --Wno-SYNCASYNCNET --Wno-BLKSEQ \
@@ -35,8 +42,8 @@ TARGET  = $(SIM)
 all: $(TARGET) run
 
 $(TARGET): $(FILELIST)
-	verilator $(VERILATOR_FLAGS)
-	$(MAKE) -C obj_dir -j -f V$(TB_TOP).mk
+	$(VERILATOR) $(VERILATOR_FLAGS)
+	$(MAKE) -C obj_dir -j $(BUILD_JOBS) -f V$(TB_TOP).mk
 
 build_verilator_sim: $(TARGET)
 
