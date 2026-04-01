@@ -349,7 +349,7 @@ run_hex: build_sim
 
 	@# 4. Copy to Simulation Directory
 	cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex
-	cp $(CONVERT_HEX_BYTE)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
+	cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex
 
 	@# 5. Run VCS
 	@echo "Executing simv..."

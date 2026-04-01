@@ -1598,8 +1598,8 @@ module data_path import cvw::*; #(
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
-        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem),
-        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem),
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem),
+        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem),
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
@@ -1669,8 +1669,28 @@ module data_path import cvw::*; #(
     end
     assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw;
 
-    assign store_amo_access_fault_mem = 'b0;
-    assign load_access_fault_mem = 'b0;
+    // PMA check at MEM stage using the pipeline-register address (mem_addr).
+    // This fires combinationally before the LSU queue is written, so it correctly
+    // gates mem_read_i / mem_write_i and raises the exception in-stage.
+    logic pma_load_fault_mem, pma_store_amo_fault_mem;
+    pmachecker #(P) mem_stage_pma(
+        .PhysicalAddress(mem_addr[P.PA_BITS-1:0]),
+        .Size(fun3_mem[1:0]),
+        .CMOpM('b0),
+        .AtomicAccessM(is_atomic_mem),
+        .ExecuteAccessF(1'b0),
+        .WriteAccessM(mem_write_req_mem | is_atomic_mem),
+        .ReadAccessM(mem_to_reg_req_mem & ~is_atomic_mem),
+        .PBMemoryType(2'b00),
+        .Cacheable(),
+        .Idempotent(),
+        .SelTIM(),
+        .PMAInstrAccessFaultF(),
+        .PMALoadAccessFaultM(pma_load_fault_mem),
+        .PMAStoreAmoAccessFaultM(pma_store_amo_fault_mem)
+    );
+    assign load_access_fault_mem      = pma_load_fault_mem;
+    assign store_amo_access_fault_mem = pma_store_amo_fault_mem;
     // assign atomic_unit_stall = 1'b0;
 
 
