@@ -33,6 +33,7 @@ ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
 GCC ?= $(shell which riscv64-unknown-elf-gcc 2>/dev/null || which riscv64-unknown-linux-gnu-gcc 2>/dev/null || echo riscv64-unknown-elf-gcc)
 
 OBJCOPY         := $(shell which riscv64-unknown-elf-objcopy 2>/dev/null || which riscv64-unknown-linux-gnu-objcopy 2>/dev/null || which objcopy)
+OBJDUMP         := $(shell which riscv64-unknown-elf-objdump 2>/dev/null || which riscv64-unknown-linux-gnu-objdump 2>/dev/null || echo riscv64-unknown-elf-objdump)
 
 # Use venv python when VERILATOR=1 (pyflow deps: pyvsc, pandas, etc.)
 ifeq ($(VERILATOR),1)
@@ -263,7 +264,7 @@ asm_to_hex:
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
 
 	@# 1.5 Disassemble for verification (creates dis1.s)
-	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+	$(OBJDUMP) -D -S --show-raw-insn -M no-aliases \
 		$(OUT_DIR)/temp.elf > $(OUT_DIR)/dis1.s
 
 	@# 2. Extract .text (Instruction Memory)
@@ -302,7 +303,7 @@ run_hex: build_sim
 		-I$(DV_DIR)/user_extension \
 		-T$(LINKER_SCRIPT) \
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
-	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+	$(OBJDUMP) -D -S --show-raw-insn -M no-aliases \
 		$(OUT_DIR)/temp.elf > $(OUT_DIR)/disasm.s
 
 	@# 2. Extract Raw Hex
@@ -335,7 +336,7 @@ run_hex: build_sim
 		-fvisibility=hidden -nostdlib -nostartfiles \
 		-T$(LINKER_SCRIPT) \
 		$(ASM_TEST) -o $(OUT_DIR)/temp.elf
-	riscv64-unknown-elf-objdump -D -S --show-raw-insn -M no-aliases \
+	$(OBJDUMP) -D -S --show-raw-insn -M no-aliases \
 		$(OUT_DIR)/temp.elf > $(OUT_DIR)/disasm.s
 
 	@# 2. Extract Raw Hex
