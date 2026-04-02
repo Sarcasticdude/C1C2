@@ -369,6 +369,8 @@ package riscv_types;
             logic [31:0] inst;
             logic final_instr_pf;
             logic final_instr_af;
+            logic        is_sfencevma;
+            logic        is_fencei;
         } id_exe_reg_t;
     // EX/MEM Register Structure
     typedef struct packed {
@@ -409,7 +411,9 @@ package riscv_types;
         logic [6 : 0] fun7;
         logic final_instr_pf;
         logic final_instr_af;
-        `ifdef tracer 
+        logic        is_sfencevma;
+        logic        is_fencei;
+        `ifdef tracer
             logic [4:0]  rs1;
         `endif
     } exe_mem_reg_t;

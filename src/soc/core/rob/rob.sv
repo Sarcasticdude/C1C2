@@ -68,6 +68,10 @@ module rob #(
     // Trap flush: full ROB reset when trap fires from commit
     input logic                      trap_flush,
 
+    // SFENCE.VMA / FENCE.I flush: invalidate younger ROB entries (like branch redirect)
+    input logic                      sfencevmaM,
+    input logic                      fenceiM,
+
     // signals to the regsiter file for final commit 
     output logic                      commit_reg,
     output logic [4:0]                commit_rd,
@@ -196,7 +200,7 @@ module rob #(
 
       // Update ROB entry from memory stage (record flags for all cases)
       // Gate with !trap_flush_prev to suppress stale MEM signals one cycle after trap
-      if ((pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem) && !trap_flush_prev) begin
+      if ((pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem) && !trap_flush_prev) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;

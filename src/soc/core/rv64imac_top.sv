@@ -129,6 +129,8 @@ module rv64imac_top import cvw::*; #(
     logic trap;
     logic trap_ret;
     logic trap_ret_mem;
+    logic sfencevmaM;
+    logic fenceiM;
     logic lsu_stall;
     logic atomic_unit_stall;
     logic is_atomic_mem;
@@ -370,7 +372,7 @@ module rv64imac_top import cvw::*; #(
     // Combinational redirect signal: catches same-cycle branch+ACK
     // that the registered redirect_pending_q would miss by one cycle.
     logic redirect_now;
-    assign redirect_now = branch_hazard || trap || trap_ret || dbg_ret;
+    assign redirect_now = branch_hazard || trap || trap_ret || dbg_ret || sfencevmaM || fenceiM;
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)

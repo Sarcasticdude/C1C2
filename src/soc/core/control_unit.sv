@@ -107,7 +107,9 @@ module control_unit(
     input logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
     input logic icache_stall,
     input logic icache_stall_pc,
-    input logic trap_ret_delay   // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
+    input logic trap_ret_delay,  // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
+    input logic sfencevmaM,      // SFENCE.VMA in MEM stage
+    input logic fenceiM          // FENCE.I in MEM stage
 );
 
     decode_control dec_ctrl_inst (

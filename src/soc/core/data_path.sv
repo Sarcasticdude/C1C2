@@ -124,6 +124,8 @@ module data_path import cvw::*; #(
 
     output logic trap,
     output logic trap_ret_mem,
+    output logic sfencevmaM,
+    output logic fenceiM,
 
     output logic [63:0] next_pc_if1,        // (pc was changed to 64 bits!)
     output logic        ebreak_inst_mem,
@@ -406,7 +408,7 @@ module data_path import cvw::*; #(
         assign trap_pc      = trap_pc_tmp[63:0];
     
         // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select);
-        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem); // redirect PC at MEM stage for trap returns, branches, and traps
+        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem | sfencevmaM | fenceiM); // redirect PC at MEM stage for trap returns, branches, traps, SFENCE.VMA, and FENCE.I
 
         assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
 
@@ -414,6 +416,8 @@ module data_path import cvw::*; #(
             if      (dbg_ret)          next_pc_if1 = dpc;
             else if (trap)             next_pc_if1 = trap_pc;
             else if (trap_ret_mem)     next_pc_if1 = trap_return_pc; // redirect at MEM stage, not commit
+            else if (sfencevmaM)       next_pc_if1 = pc_plus_4_mem;  // SFENCE.VMA: re-fetch after fence
+            else if (fenceiM)          next_pc_if1 = pc_plus_4_mem;  // FENCE.I: re-fetch to see stores to insn mem
             else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
             else                       next_pc_if1 = pc_plus_4_if1;
         end
@@ -492,7 +496,7 @@ module data_path import cvw::*; #(
                     Exec_to_mem_prev <= exe_mem_reg_en; //Storing previous stage
             end
 
-        bit sfencevmaM;
+        // sfencevmaM is driven from the MEM-stage pipeline register (see below)
         assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;   //TLBFlush pulse
 
 
@@ -728,6 +732,10 @@ module data_path import cvw::*; #(
         assign mret_inst_id   = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h302);
         assign sret_inst_id   = sys_inst_id & (fun3_id == 0) & (fun12_id == 12'h102);
         assign wfi_inst_id    = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h105);
+        logic sfencevma_id;
+        assign sfencevma_id   = sys_inst_id &  (fun3_id == 0) &  (fun7_id == 7'b0001001);
+        logic fencei_id;
+        assign fencei_id      = (opcode_id == 7'b0001111) & (fun3_id == 3'b001);
         assign trap_mret_id    = mret_inst_id;
         assign trap_sret_id    = sret_inst_id;
         assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
@@ -792,14 +800,19 @@ module data_path import cvw::*; #(
                 7'b1110011: begin // SYSTEM
                     if (fun3_id == 3'b100) // f3=4 not valid
                         invalid_encoding_id = 1'b1;
-                    if (fun3_id == 3'b000) begin // ECALL/EBREAK/MRET/SRET/WFI
+                    if (fun3_id == 3'b000) begin // ECALL/EBREAK/MRET/SRET/WFI/SFENCE.VMA
                         if (fun12_id != 12'h000 && fun12_id != 12'h001 &&
-                            fun12_id != 12'h302 && fun12_id != 12'h102 && fun12_id != 12'h105)
+                            fun12_id != 12'h302 && fun12_id != 12'h102 && fun12_id != 12'h105 &&
+                            fun7_id != 7'b0001001) // exclude SFENCE.VMA (fun7=0001001, rs2/rs1 variable)
                             invalid_encoding_id = 1'b1;
                     end
                 end
                 7'b0101111: begin // AMO
                     if (fun3_id != 3'b010 && fun3_id != 3'b011) // Only .W (f3=2) and .D (f3=3)
+                        invalid_encoding_id = 1'b1;
+                end
+                7'b0001111: begin // MISC-MEM: FENCE (f3=000), FENCE.I (f3=001) valid; others reserved
+                    if (fun3_id != 3'b000 && fun3_id != 3'b001)
                         invalid_encoding_id = 1'b1;
                 end
                 default: ; // decode_control.sv already flags unknown opcodes
@@ -1004,7 +1017,9 @@ module data_path import cvw::*; #(
             is_word_id,
             inst_id,
             instr_pf_id,
-            instr_af_id
+            instr_af_id,
+            sfencevma_id,
+            fencei_id
         };
 
     n_bit_reg_wclr #(
@@ -1065,6 +1080,10 @@ module data_path import cvw::*; #(
     assign ebreak_inst_exe   = id_exe_bus_o.ebreak_inst;
     assign is_montgomery_exe = id_exe_bus_o.is_montgomery;
     assign is_word_exe       = id_exe_bus_o.is_word;
+    logic is_sfencevma_exe;
+    assign is_sfencevma_exe  = id_exe_bus_o.is_sfencevma;
+    logic is_fencei_exe;
+    assign is_fencei_exe     = id_exe_bus_o.is_fencei;
     assign inst_exe          = id_exe_bus_o.inst;
     assign rob_id_exe        = id_exe_bus_o.rob_id;
 
@@ -1438,8 +1457,10 @@ module data_path import cvw::*; #(
     inst_exe,
     fun7_exe,
     instr_pf_exe,
-    instr_af_exe
-    `ifdef tracer 
+    instr_af_exe,
+    is_sfencevma_exe,
+    is_fencei_exe
+    `ifdef tracer
         ,rs1_exe
     `endif
     };
@@ -1494,6 +1515,8 @@ module data_path import cvw::*; #(
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
+    assign sfencevmaM          = exe_mem_bus_o.is_sfencevma & inst_valid_mem;
+    assign fenceiM             = exe_mem_bus_o.is_fencei    & inst_valid_mem;
     // assign inst_mem            = exe_mem_bus_o.inst;
     `ifdef tracer 
     assign rs1_mem             = exe_mem_bus_o.rs1;
@@ -2358,6 +2381,8 @@ module data_path import cvw::*; #(
         .div_rob_id     (div_rob_id),
         .div_rd_data    (div_result),
         .trap_flush     (trap),
+        .sfencevmaM     (sfencevmaM),
+        .fenceiM        (fenceiM),
 
         .commit_reg     (commit_reg     ),
         .commit_rob_id  (commit_rob_id  ),

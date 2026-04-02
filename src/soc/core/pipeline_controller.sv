@@ -29,6 +29,8 @@ module pipeline_controller (
     input logic icache_stall,
     input logic icache_stall_pc,
     input logic trap_ret_delay,   // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
+    input logic sfencevmaM,       // SFENCE.VMA in MEM stage: flush IF/ID/EXE and redirect PC
+    input logic fenceiM,          // FENCE.I in MEM stage: flush IF/ID/EXE and redirect PC
 
     output logic if_id_reg_clr, 
     output logic id_exe_reg_clr,
@@ -44,12 +46,12 @@ module pipeline_controller (
 
 
     assign load_hazard_ = load_hazard | load_hazard_id;
-    assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard |                                                                  trap | trap_ret;
-    assign id_exe_reg_clr  =                 core_halted | branch_hazard | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_id | rob_stall_id))   | trap | trap_ret;
-    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard |                                                                | trap | trap_ret;
-    assign mem_wb_reg_clr  =                 core_halted |                                                                                | trap; 
+    assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                  trap | trap_ret;
+    assign id_exe_reg_clr  =                 core_halted | branch_hazard | sfencevmaM | fenceiM | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_id | rob_stall_id))   | trap | trap_ret;
+    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                | trap | trap_ret;
+    assign mem_wb_reg_clr  =                 core_halted |                                                                                | trap;
 
-    wire redirect_override = branch_hazard | trap | trap_ret | dbg_ret;
+    wire redirect_override = branch_hazard | trap | trap_ret | dbg_ret | sfencevmaM | fenceiM;
 
     assign if_id_reg_en   =  core_running & ~( rob_stall_id | div_conflict | div_hazard   | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall | trap_ret_delay); // Stall IF during MRET/SRET privilege update cycle
     assign id_exe_reg_en  =  core_running & ~( rob_stall_id | div_conflict                | load_hazard_ | mul_hazard  | lsu_stall  | atomic_unit_stall | icache_stall);
