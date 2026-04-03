@@ -36,8 +36,9 @@ module rob #(
     input logic                      trap_sret_mem,
     input logic [$clog2(DEPTH) -1:0] rob_id_mem,
     input logic [63:0]               next_pc_mem,
-    input logic                      exception_mem, 
+    input logic                      exception_mem,
     input logic [5:0]                exception_code_mem,
+    input logic [63:0]               mtval_mem,  // mtval to store with exception
     
     // signals from the writeback stage
     input logic                      complete_wb,
@@ -90,6 +91,7 @@ module rob #(
     output logic                      commit_exception,
     output logic [5:0]                commit_exception_code,
     output logic [63:0]               commit_exception_pc,
+    output logic [63:0]               commit_mtval,
 
     // rob read from the decode stage (for operands)
 
@@ -123,6 +125,7 @@ module rob #(
     logic          trap_mret;
     logic          trap_sret;
     logic [5:0]    exception_code;    // 6-bit exception code
+    logic [63:0]   mtval_value;       // mtval to write to CSR on exception
     logic          is_store;          // is this a store instruction?`
     logic          is_atomic;          // is this an amo instruction?
     logic          reg_write;         // does this instruction write to a register?
@@ -139,6 +142,27 @@ module rob #(
   logic rob_full;
   logic commit_store_ff;
   logic trap_flush_prev; // 1-cycle delayed trap_flush to suppress stale MEM signals
+
+  // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
+  // The naive (rob_id_mem - head + 1) overcounts when:
+  //   (a) Earlier flushes already zeroed some entries in that range.
+  //   (b) A commit fires in the same cycle as the flush — the head entry is valid
+  //       pre-clock (so flush_valid_count_base counts it) but commit removes it.
+  // We correct for (b) by subtracting 1 when commit fires simultaneously.
+  logic [$clog2(DEPTH):0] flush_valid_count_base;
+  logic [$clog2(DEPTH):0] flush_valid_count;
+  always_comb begin
+    flush_valid_count_base = '0;
+    for (int fk = 0; fk < DEPTH; fk++) begin
+      // Entry fk is in the kept range [head, rob_id_mem] iff its circular distance
+      // from head is <= rob_id_mem's circular distance from head.
+      if (((fk[PTR_WIDTH-1:0] - head) <= (rob_id_mem - head)) && rob_entries[fk].valid)
+        flush_valid_count_base++;
+    end
+  end
+  assign flush_valid_count = (commit && flush_valid_count_base > 0)
+                             ? flush_valid_count_base - 1
+                             : flush_valid_count_base;
   `ifdef SIM_DEBUG
   integer dbg_cyc; // debug cycle counter
   integer ebreak_watch; // countdown for ebreak-triggered debug window
@@ -207,6 +231,7 @@ module rob #(
         rob_entries[rob_id_mem].trap_mret      <= trap_mret_mem;
         rob_entries[rob_id_mem].trap_sret      <= trap_sret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
+        rob_entries[rob_id_mem].mtval_value    <= mtval_mem;
         // Flush ALL wrong-path entries (younger than rob_id_mem)
         // Entry i is younger if its circular distance from head > rob_id_mem's distance from head
         for (int i = 0; i < DEPTH; i++) begin
@@ -214,7 +239,7 @@ module rob #(
             rob_entries[i] <= '0;
         end
         tail <= (rob_id_mem + 1) % DEPTH;
-        num_entries <= (rob_id_mem - head + 1);
+        num_entries <= flush_valid_count;
       end
         
 
@@ -265,32 +290,7 @@ module rob #(
       trap_flush_prev <= trap_flush;
 
     `ifdef SIM_DEBUG
-    // DEBUG: use cycle counter for Verilator compatibility
     dbg_cyc <= dbg_cyc + 1;
-    // Ebreak watch window: start 5 cycles before exception_mem fires for ebreak (code 3)
-    // We trigger when ebreak enters MEM stage (exception_mem with code 3)
-    // But we also want cycles BEFORE that, so trigger on ebreak entering EXE (valid_id insertion)
-    if (exception_mem && exception_code_mem == 6'd3 && !trap_flush_prev)
-      ebreak_watch <= 80; // watch for 80 cycles after ebreak exception recorded
-    else if (ebreak_watch > 0)
-      ebreak_watch <= ebreak_watch - 1;
-    // Event-driven debug: exception dropped by trap_flush_prev
-    if ((exception_mem) && trap_flush_prev)
-      $display("ROB_BUG cyc=%0d: EXCEPTION DROPPED by trap_flush_prev! pc_mem=%h exc_code=%0d", dbg_cyc, rob_entries[rob_id_mem].pc, exception_code_mem);
-    // Track all exception recordings
-    if ((exception_mem) && !trap_flush_prev)
-      $display("ROB_DBG cyc=%0d: EXCEPTION RECORDED rob_id=%0d pc=%h code=%0d n=%0d h=%0d t=%0d", dbg_cyc, rob_id_mem, rob_entries[rob_id_mem].pc, exception_code_mem, num_entries, head, tail);
-    // Track commits near ebreak
-    if (commit && ebreak_watch > 0)
-      $display("ROB_DBG cyc=%0d: COMMIT h=%0d pc=%h exc=%b trap_mret=%b reg_wr=%b rd=%0d n=%0d", dbg_cyc, head, rob_entries[head].pc, rob_entries[head].exception, rob_entries[head].trap_mret, rob_entries[head].reg_write, rob_entries[head].rd, num_entries);
-    if (trap_flush)
-      $display("ROB_DBG cyc=%0d: TRAP_FLUSH h=%0d t=%0d n=%0d", dbg_cyc, head, tail, num_entries);
-    // Detailed ROB state in ebreak watch window
-    if (ebreak_watch > 0)
-      $display("ROB_STATE cyc=%0d: h=%0d t=%0d n=%0d empty=%b valid_id=%b commit=%b head_v=%b head_c=%b head_exc=%b pc_sel=%b exc_mem=%b tfp=%b ew=%0d", dbg_cyc, head, tail, num_entries, rob_empty, valid_id, commit, rob_entries[head].valid, rob_entries[head].complete, rob_entries[head].exception, pc_sel_mem, exception_mem, trap_flush_prev, ebreak_watch);
-    // Track inserts in ebreak watch window
-    if (valid_id && !rob_full && ebreak_watch > 0)
-      $display("ROB_INSERT cyc=%0d: tail=%0d pc=%h is_store=%b rd=%0d reg_wr=%b", dbg_cyc, tail, pc_id, is_store_id, rd_id, reg_write_id);
     `endif
 
     // count logic (skip when flush or trap_flush sets num_entries directly)
@@ -353,6 +353,7 @@ module rob #(
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
+        commit_mtval          = rob_entries[head].mtval_value;
         commit_store          = rob_entries[head].is_store && (lsu_rob_id == head) && lsu_st_comp_valid;
         commit_is_atomic      = rob_entries[head].is_atomic;
 
@@ -376,6 +377,7 @@ module rob #(
         commit_exception      = 1'b0;
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
+        commit_mtval          = 64'b0;
         commit_store          = 1'b0;
         commit_is_atomic      = 1'b0;
       end

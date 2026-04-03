@@ -361,6 +361,7 @@ module data_path import cvw::*; #(
         logic commit_exception;
         logic [5:0] commit_exception_code;
         logic [63:0] commit_exception_pc;
+        logic [63:0] commit_mtval;
         logic [63:0] rob_rs1_data;
         logic [63:0] rob_rs2_data;
         logic        rob_rs1_ready;
@@ -2041,7 +2042,8 @@ module data_path import cvw::*; #(
     // misalignment bits.  Because trap has priority over pc_sel_mem in the
     // next_pc_if1 mux, the IFU is automatically sent to the handler and never
     // fetches from the misaligned address.
-    assign inst_addr_malign_mem  = pc_sel_mem & |pc_jump_mem[1:0];
+    // With C extension, 2-byte alignment is valid; only bit 0 indicates misalignment.
+    assign inst_addr_malign_mem  = pc_sel_mem & pc_jump_mem[0];
     // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
      assign inst_access_fault_mem = '0;
     assign e_code_mem[5] = 1'b0;
@@ -2058,7 +2060,11 @@ module data_path import cvw::*; #(
         .store_amo_access_fault  (store_amo_access_fault_mem), // | LSUStoreAmoAccessFaultM),
         .illegal_inst            (illegal_inst_mem),
         .faulting_inst_addr      (inst_addr_malign_mem ? pc_jump_mem : current_pc_mem),
-        .faulting_lsu_addr       (mem_addr_mem),
+        // Use the pipeline-register virtual address (mem_addr) for mtval/stval.
+        // The RISC-V spec requires the virtual faulting address. mem_addr_mem (physical)
+        // and mem_addr_mem_virt (LSU queue output) are both 0 when the misalignment
+        // exception fires; mem_addr is valid immediately at the MEM stage.
+        .faulting_lsu_addr       (mem_addr),
         .faulting_instr          (inst_mem),
         .exception_o             (exception_mem),
         .exception_code_o        (e_code_mem[4:0]),
@@ -2161,7 +2167,7 @@ module data_path import cvw::*; #(
         .trap_sret       (trap_sret & ~dont_trap),
         .trap_mret_mem   (trap_mret_mem),
         .trap_sret_mem   (trap_sret_mem),
-        .mtval_i         (mtval),
+        .mtval_i         (commit_mtval),
         .stval_i         (stval),
         .illegal_access  (csr_illegal_access),
         .msip_out        (msip_out),
@@ -2358,6 +2364,7 @@ module data_path import cvw::*; #(
         .next_pc_mem    (pc_jump_mem    ), // TODO: not needed? 
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
+        .mtval_mem      (exception_mem ? mtval : 64'd0),
         
         .complete_wb    (inst_valid_wb & ~mem_to_reg_wb & ~mem_write_wb & ~is_atomic_wb),
         .rob_id_wb      (rob_id_wb      ),
@@ -2405,6 +2412,7 @@ module data_path import cvw::*; #(
         .commit_exception(commit_exception),
         .commit_exception_code(commit_exception_code),
         .commit_exception_pc(commit_exception_pc),
+        .commit_mtval   (commit_mtval),
         .rs1_rob_id     (rs1_rob_id  ),
         .rs2_rob_id     (rs2_rob_id  ),
         .rob_rs1_ready  (rob_rs1_ready  ),

@@ -277,7 +277,7 @@
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].valid,
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].exception);
                     if (`DATA_PATH.commit_exception)
-                        $display("DBG @%0t cyc=%0d: commit_exception! code=%0d pc=%h rob_head_pc=%h", $time, cycle_count, `DATA_PATH.commit_exception_code, `DATA_PATH.commit_exception_pc, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc);
+                        $display("DBG @%0t cyc=%0d: commit_exception! code=%0d pc=%h rob_head_pc=%h commit_mtval=%h", $time, cycle_count, `DATA_PATH.commit_exception_code, `DATA_PATH.commit_exception_pc, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc, `DATA_PATH.commit_mtval);
                     if (`DATA_PATH.trap)
                         $display("DBG @%0t cyc=%0d: TRAP fired! trap_pc=%h tvec=%h cinst_pc=%h", $time, cycle_count, `DATA_PATH.trap_pc, `DATA_PATH.tvec, `DATA_PATH.commit_exception_pc);
                     // Print ROB state for 10 cycles after trap
