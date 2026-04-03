@@ -11,7 +11,7 @@ TEST_LIST       := riscv_arithmetic_basic_test
 ITER            := 1
 SEED            := 564205861
 GEN_OPTS        ?=
-ISS_TIMEOUT     := 60
+ISS_TIMEOUT     := 10
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
@@ -23,6 +23,11 @@ CUSTOM          ?= 0
 
 # Set VERILATOR=1 to use Verilator + pyflow instead of VCS
 VERILATOR       ?= 0
+
+# Set SIM_DEBUG=1 to enable exception/trap/stall debug prints in tb_top.sv.
+# Default 0 for quiet regression runs.
+SIM_DEBUG       ?= 0
+SIM_DEBUG_FLAG  := $(if $(filter 1,$(SIM_DEBUG)),+define+SIM_DEBUG,)
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
@@ -184,7 +189,7 @@ spike_gen:
 ifeq ($(VERILATOR),1)
 build_sim:
 	@echo "\n Building Verilator sim..."
-	cd $(SIM_DIR) && $(MAKE) -f verilator.mk build_verilator_sim
+	cd $(SIM_DIR) && $(MAKE) -f verilator.mk build_verilator_sim SIM_DEBUG=$(SIM_DEBUG)
 else
 build_sim:
 	@echo "\n Building simv..."
@@ -199,7 +204,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
 	      -f filelist-synth.f -o simv -l compile.log
 else
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_top -l compile.log
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_top -l compile.log $(SIM_DEBUG_FLAG)
 endif
 endif
 
