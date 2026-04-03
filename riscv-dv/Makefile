@@ -6,7 +6,7 @@ SIM_DIR         := $(shell cd ../src && pwd)
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
-# TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test
+# TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test riscv_amo_test riscv_ebreak_test
 TEST_LIST       := riscv_arithmetic_basic_test
 ITER            := 1
 SEED            := 564205861

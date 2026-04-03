@@ -10,6 +10,7 @@ VCS_FLAGS   := -f filelist.f \
                 -debug_all -debug_pp -debug_access+all+xrw \
                 -kdb +vcs+lic+wait \
                 -cm line+cond+fsm \
+                -top tb_top \
                 -o simv
 
 VCS_FLAGS_SYNTH   := -sdf typ:rv32i_soc_tb.DUT:post_synth/post_syn.sdf -f filelist-synth.f \

@@ -143,26 +143,6 @@ module rob #(
   logic commit_store_ff;
   logic trap_flush_prev; // 1-cycle delayed trap_flush to suppress stale MEM signals
 
-  // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
-  // The naive (rob_id_mem - head + 1) overcounts when:
-  //   (a) Earlier flushes already zeroed some entries in that range.
-  //   (b) A commit fires in the same cycle as the flush — the head entry is valid
-  //       pre-clock (so flush_valid_count_base counts it) but commit removes it.
-  // We correct for (b) by subtracting 1 when commit fires simultaneously.
-  logic [$clog2(DEPTH):0] flush_valid_count_base;
-  logic [$clog2(DEPTH):0] flush_valid_count;
-  always_comb begin
-    flush_valid_count_base = '0;
-    for (int fk = 0; fk < DEPTH; fk++) begin
-      // Entry fk is in the kept range [head, rob_id_mem] iff its circular distance
-      // from head is <= rob_id_mem's circular distance from head.
-      if (((fk[PTR_WIDTH-1:0] - head) <= (rob_id_mem - head)) && rob_entries[fk].valid)
-        flush_valid_count_base++;
-    end
-  end
-  assign flush_valid_count = (commit && flush_valid_count_base > 0)
-                             ? flush_valid_count_base - 1
-                             : flush_valid_count_base;
   `ifdef SIM_DEBUG
   integer dbg_cyc; // debug cycle counter
   integer ebreak_watch; // countdown for ebreak-triggered debug window
@@ -183,6 +163,28 @@ module rob #(
                   && rob_entries[head].valid
                   && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))
                   && ~lsu_rob_stall;
+
+  // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
+  // The naive (rob_id_mem - head + 1) overcounts when:
+  //   (a) Earlier flushes already zeroed some entries in that range.
+  //   (b) A commit fires in the same cycle as the flush — the head entry is valid
+  //       pre-clock (so flush_valid_count_base counts it) but commit removes it.
+  // We correct for (b) by subtracting 1 when commit fires simultaneously.
+  logic [$clog2(DEPTH):0] flush_valid_count_base;
+  logic [$clog2(DEPTH):0] flush_valid_count;
+  always_comb begin
+    flush_valid_count_base = '0;
+    for (int fk = 0; fk < DEPTH; fk++) begin
+      // Entry fk is in the kept range [head, rob_id_mem] iff its circular distance
+      // from head is <= rob_id_mem's circular distance from head.
+      if (((fk[PTR_WIDTH-1:0] - head) <= (rob_id_mem - head)) && rob_entries[fk].valid)
+        flush_valid_count_base++;
+    end
+  end
+  assign flush_valid_count = (commit && flush_valid_count_base > 0)
+                             ? flush_valid_count_base - 1
+                             : flush_valid_count_base;
+
   // ---------------- ROB Logic ----------------
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
