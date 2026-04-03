@@ -1,6 +1,17 @@
 # ───────────────
 # Toolchain Vars
 # ───────────────
+
+# Set SIM_DEBUG=1 to enable exception/trap/stall debug prints and memory/reg
+# dumps in tb_top.sv. Leave unset (default 0) for regression runs to avoid
+# excessive output and disk usage.
+SIM_DEBUG ?= 0
+ifeq ($(SIM_DEBUG),1)
+SIM_DEBUG_FLAG := +define+SIM_DEBUG
+else
+SIM_DEBUG_FLAG :=
+endif
+
 VCS         := vcs -full64 -sverilog
 VCS_FLAGS   := -f filelist.f \
                 tb/SimJTAG.cc tb/remote_bitbang.cc \
@@ -11,6 +22,7 @@ VCS_FLAGS   := -f filelist.f \
                 -kdb +vcs+lic+wait \
                 -cm line+cond+fsm \
                 -top tb_top \
+                $(SIM_DEBUG_FLAG) \
                 -o simv
 
 VCS_FLAGS_SYNTH   := -sdf typ:rv32i_soc_tb.DUT:post_synth/post_syn.sdf -f filelist-synth.f \

@@ -245,30 +245,37 @@
                 // Copy unified memory into the axi_mem_slave (element-by-element for Verilator compatibility)
                 for (int i = 0; i < UNIFIED_MEM_BYTES; i++)
                     `DUT_PATH.axi_mem_slave_inst.mem[i] = unified_mem[i];
+                `ifdef SIM_DEBUG
                 for (int a = 0; a < 55; a++)
                 begin
                     $display("MEM[%d] = %h", a, unified_mem[a]);
                 end
+                `endif
             `endif
     end 
 
 
     initial begin 
-        `ifdef tracer  
+        `ifdef tracer
             begin
                 integer cycle_count;
+                `ifdef SIM_DEBUG
                 logic trap_prev;
                 integer trap_countdown;
                 integer stall_cycles;      // cycles since last commit
                 integer stall_print_next;  // next cycle to print stall debug
+                `endif
                 cycle_count = 0;
+                `ifdef SIM_DEBUG
                 trap_prev = 0;
                 trap_countdown = 0;
                 stall_cycles = 0;
                 stall_print_next = 0;
+                `endif
                 while (cycle_count < 300000) begin
                     @(posedge CLK_PAD);
                     cycle_count = cycle_count + 1;
+                    `ifdef SIM_DEBUG
                     // Debug: monitor exception/trap signals
                     if (`DATA_PATH.exception_mem)
                         $display("DBG @%0t cyc=%0d: exception_mem! code=%0d pc=%h rob_id=%0d | entry_pc=%h entry_valid=%b entry_exc=%b",
@@ -320,7 +327,7 @@
                             `DATA_PATH.exception_inflight);
                         stall_print_next = cycle_count + 10000;
                     end
-                    // Track ROB state around exception (200 cycles before/after exception_mem)
+                    // Track ROB state around exception
                     if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
                         $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",
                             cycle_count,
@@ -330,6 +337,7 @@
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
                             `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
+                    `endif // SIM_DEBUG
                 `ifdef POST_SYNTH
                     if (`DATA_PATH.exe_mem_bus_o_ecall_)
                         cycle_count = 300000; // break
@@ -344,19 +352,19 @@
         `else 
             repeat(2500) @(posedge CLK_PAD);  
         `endif
-        for(int i = 0; i < 100; i = i+1) begin 
+        `ifdef SIM_DEBUG
+        for(int i = 0; i < 100; i = i+1) begin
                 `ifdef USE_SRAM
                     $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.tsmc_8k_inst.u0.mem_core_array[i], `DUT_PATH.inst_mem_inst.tsmc_32k_inst.u0.mem_core_array[i], i);
-                `else 
-                 
+                `else
                     $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.axi_mem_slave_inst.mem[DMEM_OFFSET + i], `DUT_PATH.axi_mem_slave_inst.mem[i], i);
-                   //   $display("dmem[%02d] => %8h <=> %8h <= imem[%02d] ", i, `DUT_PATH.data_mem_inst.dmem[i], `DUT_PATH.inst_mem_inst.dmem[i], i);
                 `endif
         end
 #10;
-            for(int i = 0; i<32; i = i+1) begin 
-                $display("reg_file[%02d] = %03d", i, `DATA_PATH.reg_file_inst.reg_file[i]);
-            end
+        for(int i = 0; i<32; i = i+1) begin
+            $display("reg_file[%02d] = %03d", i, `DATA_PATH.reg_file_inst.reg_file[i]);
+        end
+        `endif // SIM_DEBUG
         `ifndef JTAG
             $finish;
         `endif
