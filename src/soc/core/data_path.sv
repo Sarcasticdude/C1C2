@@ -1679,8 +1679,6 @@ module data_path import cvw::*; #(
             default: ld_misalign_raw = 1'b0;              // LB/LBU:  always aligned
         endcase
     end
-    assign load_addr_malign_mem = mem_to_reg_req_mem & ~is_atomic_mem & ld_misalign_raw;
-
     // Store/AMO address misalignment: same rules, covers stores and AMOs.
     logic st_misalign_raw;
     always_comb begin
@@ -1691,12 +1689,12 @@ module data_path import cvw::*; #(
             default: st_misalign_raw = 1'b0;              // SB: always aligned
         endcase
     end
-    assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw;
 
     // PMA check at MEM stage using the pipeline-register address (mem_addr).
     // This fires combinationally before the LSU queue is written, so it correctly
     // gates mem_read_i / mem_write_i and raises the exception in-stage.
     logic pma_load_fault_mem, pma_store_amo_fault_mem;
+    logic mem_stage_cacheable;
     pmachecker #(P) mem_stage_pma(
         .PhysicalAddress(mem_addr[P.PA_BITS-1:0]),
         .Size(fun3_mem[1:0]),
@@ -1706,13 +1704,24 @@ module data_path import cvw::*; #(
         .WriteAccessM(mem_write_req_mem | is_atomic_mem),
         .ReadAccessM(mem_to_reg_req_mem & ~is_atomic_mem),
         .PBMemoryType(2'b00),
-        .Cacheable(),
+        .Cacheable(mem_stage_cacheable),
         .Idempotent(),
         .SelTIM(),
         .PMAInstrAccessFaultF(),
         .PMALoadAccessFaultM(pma_load_fault_mem),
         .PMAStoreAmoAccessFaultM(pma_store_amo_fault_mem)
     );
+
+    // Zicclsm: when ZICCLSM_SUPPORTED and address is cacheable, misaligned
+    // loads/stores are handled in hardware — suppress the fault.
+    // Misaligned atomics still fault (they become access faults per spec).
+    logic zicclsm_suppress;
+    assign zicclsm_suppress = P.ZICCLSM_SUPPORTED & mem_stage_cacheable;
+
+    assign load_addr_malign_mem = mem_to_reg_req_mem & ~is_atomic_mem & ld_misalign_raw
+                                  & ~zicclsm_suppress;
+    assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw
+                                       & ~(zicclsm_suppress & ~is_atomic_mem);
     assign load_access_fault_mem      = pma_load_fault_mem;
     assign store_amo_access_fault_mem = pma_store_amo_fault_mem;
     // assign atomic_unit_stall = 1'b0;
