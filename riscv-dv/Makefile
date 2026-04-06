@@ -7,11 +7,11 @@ OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
 # For normal runs, TEST_LIST drives everything.
 # TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test riscv_amo_test riscv_ebreak_test
-TEST_LIST       := riscv_arithmetic_basic_test
+TEST_LIST       := riscv_ebreak_test
 ITER            := 1
 SEED            := 564205861
 GEN_OPTS        ?=
-ISS_TIMEOUT     := 10
+ISS_TIMEOUT     := 30
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
@@ -32,7 +32,7 @@ SIM_DEBUG_FLAG  := $(if $(filter 1,$(SIM_DEBUG)),+define+SIM_DEBUG,)
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-ASM_TEST        := $(DV_DIR)/custom_tests/test_asm.S
+ASM_TEST        := $(DV_DIR)/custom_tests/failed_arithmetic_A.S
 # ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
 GCC ?= $(shell which riscv64-unknown-elf-gcc 2>/dev/null || which riscv64-unknown-linux-gnu-gcc 2>/dev/null || echo riscv64-unknown-elf-gcc)
@@ -176,7 +176,7 @@ spike_gen:
 	  mkdir -p $(OUT_DIR)/$$test/spike_sim; \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    echo "  Spike $$test iteration $$i..."; \
-	    $(SPIKE) --isa=$(SPIKE_ISA) --log-commits \
+	    $(SPIKE) --isa=$(SPIKE_ISA) --misaligned --log-commits \
 	      -l --log=$(OUT_DIR)/$$test/spike_sim/$${test}_$${i}.log \
 	      $(OUT_DIR)/$$test/asm_test/$${test}_$${i}.o \
 	      || echo "  Warning: Spike $$test iter $$i exited with code $$?"; \
