@@ -103,7 +103,10 @@ module rob #(
     output logic [63:0]               rob_rs2_data,
 
     output logic [4:0]                flush_reg_id, // to flush the rst entry (set the valid bit from 0 to 1)
-    output logic                      flush_rst
+    output logic                      flush_rst,
+
+    // ROB head pointer — exposed for LSU selective comp_q flush
+    output logic [PTR_WIDTH-1:0]      rob_head_o
 );
 
 
@@ -155,8 +158,15 @@ module rob #(
   assign rob_empty       = (num_entries == 0);
   assign next_rob_id     = tail;
   assign flush_reg_id    = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
-  assign flush_rst       = pc_sel_mem | trap_mret_mem | trap_sret_mem;
+  assign flush_rst       = pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM;
+  assign rob_head_o      = head;
 
+  // Distance from head for mul/div completion validation.
+  // Explicit PTR_WIDTH to prevent Verilog width promotion (the comparison
+  // with 7-bit num_entries would otherwise widen the subtraction to 7 bits,
+  // breaking the modular wrap-around arithmetic).
+  wire [PTR_WIDTH-1:0] mul_rob_dist = mul_rob_id - head;
+  wire [PTR_WIDTH-1:0] div_rob_dist = div_rob_id - head;
 
   logic commit;
   assign commit = num_entries > 0
@@ -263,12 +273,17 @@ module rob #(
       end
 
       // Completion logic from multiply unit
-      if(mul_complete) begin
+      // Gate with valid-range check: mul/div are multi-cycle and may complete
+      // after the instruction was flushed and the ROB entry re-allocated.
+      // A stale completion must NOT mark a re-allocated entry as complete.
+      if(mul_complete && (mul_rob_dist < num_entries) &&
+         rob_entries[mul_rob_id].valid && !rob_entries[mul_rob_id].complete) begin
         rob_entries[mul_rob_id].complete      <= 1'b1;
         rob_entries[mul_rob_id].rd_data       <= mul_rd_data;
       end
       // Completion logic from div unit
-      if(div_complete) begin
+      if(div_complete && (div_rob_dist < num_entries) &&
+         rob_entries[div_rob_id].valid && !rob_entries[div_rob_id].complete) begin
         rob_entries[div_rob_id].complete      <= 1'b1;
         rob_entries[div_rob_id].rd_data       <= div_rd_data;
       end
@@ -297,7 +312,8 @@ module rob #(
 
     // count logic (skip when flush or trap_flush sets num_entries directly)
     // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
-    if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | trap_flush | trap_flush_prev)) begin
+    // Must also skip on sfencevmaM/fenceiM which trigger the same flush path
+    if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM | trap_flush | trap_flush_prev)) begin
       if(commit) begin
         if(~valid_id | rob_full) begin
           num_entries <= num_entries - 1; // one out

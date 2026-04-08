@@ -23,6 +23,8 @@ module rst #(
 
     input logic flush_rst,
     input logic [4:0] flush_reg_id,
+    input logic [$clog2(ROB_DEPTH)-1:0] flush_rob_id,  // ROB ID of the flushing instruction
+    input logic [$clog2(ROB_DEPTH)-1:0] rob_head,      // ROB head for circular age comparison
     input logic trap_flush,  // Full RST reset on trap/exception
 
     output logic [$clog2(ROB_DEPTH)-1:0] rs1_rob_id,
@@ -42,8 +44,12 @@ module rst #(
     integer i;
 
     logic insert_exe;
+    localparam PTR_W = $clog2(ROB_DEPTH);
 
     assign insert_exe = reg_write_exe && valid_exe && rd_exe;
+
+    // Pre-compute flush distance (explicit width to avoid promotion)
+    wire [PTR_W-1:0] flush_dist = flush_rob_id - rob_head;
     
     // RST logic 
     always_ff @(negedge reset_n or posedge clk) begin
@@ -69,6 +75,18 @@ module rst #(
             // on commit set valid bit
             if (commit_reg && commit_rd && (rst_entries[commit_rd].rob_id == commit_rob_id) && ~(insert_exe && (rd_exe == commit_rd))) begin
                 rst_entries[commit_rd].valid <= 1'b1;
+            end
+
+            // On branch redirect: clear RST entries that point to flushed ROB entries.
+            // An RST entry is "younger" (flushed) if its rob_id's circular distance from
+            // head is greater than flush_rob_id's distance from head.
+            if (flush_rst) begin
+                for (i = 1; i < 32; i = i + 1) begin
+                    if (!rst_entries[i].valid) begin
+                        if (PTR_W'(rst_entries[i].rob_id - rob_head) > flush_dist)
+                            rst_entries[i].valid <= 1'b1;
+                    end
+                end
             end
 
         end

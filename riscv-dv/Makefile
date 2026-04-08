@@ -19,7 +19,7 @@ TARGET          := rv64imac
 
 GCC_TARGET		:= rv64imac_zicsr_zifencei
 
-CUSTOM          ?= 0
+CUSTOM          ?= 1
 
 # Set VERILATOR=1 to use Verilator + pyflow instead of VCS
 VERILATOR       ?= 0
@@ -32,7 +32,8 @@ SIM_DEBUG_FLAG  := $(if $(filter 1,$(SIM_DEBUG)),+define+SIM_DEBUG,)
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
 # ASM_TEST        := $(DV_DIR)/custom_tests/sha_tests/riscv_sha_test_0.S
-ASM_TEST        := $(DV_DIR)/custom_tests/failed_arithmetic_A.S
+# ASM_TEST        := $(DV_DIR)/custom_tests/failed_arithmetic_A.S
+ASM_TEST        := $(DV_DIR)/out_2026-04-07/riscv_ebreak_test/asm_test/riscv_ebreak_test_2.S
 # ASM_TEST        := $(DV_DIR)/out_2025-10-03/riscv_arithmetic_basic_test/asm_test/riscv_arithmetic_basic_test_0.S
 
 GCC ?= $(shell which riscv64-unknown-elf-gcc 2>/dev/null || which riscv64-unknown-linux-gnu-gcc 2>/dev/null || echo riscv64-unknown-elf-gcc)
@@ -405,7 +406,7 @@ compare:
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    $(COMPARE) \
 	      --csv_file_1 $(OUT_DIR)/$$test/spike_trace_$$i.csv \
-	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_$$i.csv \
+	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_n$$i.csv \
 	      --csv_name_1 spike --csv_name_2 core \
 	      > $(OUT_DIR)/$$test/diff_$$i.log \
 	    || echo "Compare $$i failed"; \
@@ -419,7 +420,7 @@ only_compare:
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    $(COMPARE) \
 	      --csv_file_1 $(OUT_DIR)/$$test/spike_trace_$$i.csv \
-	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_$$i.csv \
+	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_n$$i.csv \
 	      --csv_name_1 spike --csv_name_2 core \
 	      > $(OUT_DIR)/$$test/diff_$$i.log \
 	    || echo "Compare $$i failed"; \

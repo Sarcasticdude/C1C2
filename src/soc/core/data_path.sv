@@ -346,6 +346,7 @@ module data_path import cvw::*; #(
         logic flush_rst;
         logic rob_stall;
         logic rob_empty;
+        logic [$clog2(ROB_DEPTH)-1:0] rob_head;
         logic commit_store;
         logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
         logic [63:0] commit_data;
@@ -871,6 +872,8 @@ module data_path import cvw::*; #(
             .commit_rob_id  (commit_rob_id  ),
             .flush_rst(flush_rst),
             .flush_reg_id(flush_reg_id),
+            .flush_rob_id(rob_id_mem),
+            .rob_head(rob_head),
             .trap_flush(trap),
             .rs1_rob_id(rs1_rob_id),
             .rs2_rob_id(rs2_rob_id),
@@ -1478,6 +1481,23 @@ module data_path import cvw::*; #(
     );
 
 
+    // Track flushes that couldn't clear exe_mem due to stall.
+    // When flush_rst fires but exe_mem_reg doesn't clear (because mem_wb_reg_en=0
+    // from lsu_stall/atomic_unit_stall), the wrong-path instruction survives in
+    // the exe_mem register. This flag suppresses its mem_read/mem_write so it
+    // doesn't enter the LSU queues as an orphan.
+    logic flush_stale_mem;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            flush_stale_mem <= 1'b0;
+        else if (trap | trap_ret)
+            flush_stale_mem <= 1'b0;  // trap/trap_ret always clears exe_mem unconditionally
+        else if (flush_rst && !mem_wb_reg_en)
+            flush_stale_mem <= 1'b1;  // flush fired but exe_mem clear was suppressed
+        else if (mem_wb_reg_en)
+            flush_stale_mem <= 1'b0;  // pipeline advanced, stale instruction flushed
+    end
+
     logic instr_pf_mem;
     logic instr_af_mem;
     assign instr_pf_mem         = exe_mem_bus_o.final_instr_pf;
@@ -1622,8 +1642,8 @@ module data_path import cvw::*; #(
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
-        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem),
-        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem),
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~flush_stale_mem),
+        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~flush_stale_mem),
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
@@ -1657,7 +1677,8 @@ module data_path import cvw::*; #(
         .rob_commit_rob_id_i(commit_rob_id),
 
         .rob_flush_i(flush_rst | trap),
-        .rob_flush_rob_id_i(), // to be taken from the rob, rob should support this
+        .rob_flush_rob_id_i(rob_id_mem),
+        .rob_head_i(rob_head),
         .trap_i(trap),
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller 
 
@@ -2429,7 +2450,8 @@ module data_path import cvw::*; #(
         .rob_rs1_data   (rob_rs1_data   ),
         .rob_rs2_data   (rob_rs2_data   ),
         .flush_reg_id   (flush_reg_id   ),
-        .flush_rst      (flush_rst      )
+        .flush_rst      (flush_rst      ),
+        .rob_head_o     (rob_head       )
     );
 
     // exceptions signals can be added here TODO:

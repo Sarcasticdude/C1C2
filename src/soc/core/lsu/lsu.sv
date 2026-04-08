@@ -63,6 +63,7 @@ module lsu #(
     // inteface from ROB for flush
     input logic                  rob_flush_i,
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
+    input logic [ROB_BITS-1:0]   rob_head_i,          // ROB head pointer for selective comp_q flush
     input logic                  trap_i,   // trap-only flush for comp_q
     // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
@@ -253,6 +254,7 @@ module lsu #(
 
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
+        .rob_head_i(rob_head_i),
         .trap_i(trap_i),
 
         .st_valid_i(mem_write_i & ~amo_active),

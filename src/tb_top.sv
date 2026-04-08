@@ -272,7 +272,7 @@
                 stall_cycles = 0;
                 stall_print_next = 0;
                 `endif
-                while (cycle_count < 300000) begin
+                while (cycle_count < 3000000) begin
                     @(posedge CLK_PAD);
                     cycle_count = cycle_count + 1;
                     `ifdef SIM_DEBUG
@@ -302,6 +302,116 @@
                         trap_countdown = trap_countdown - 1;
                     end
                     trap_prev = `DATA_PATH.trap;
+                    // Track comp_q enqueue/dequeue
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.do_enq)
+                        $display("ST_ENQ @cyc=%0d: comp_cnt=%0d->%0d rob_id=%0d pc_mem=%h rob_valid=%b rob_is_store=%b rob_head=%0d rob_n=%0d flush_stale=%b",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count + 1,
+                            `DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i,
+                            `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i].is_store,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.flush_stale_mem);
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.do_commit_move)
+                        $display("ST_COMMIT @cyc=%0d: comp_cnt=%0d->%0d rob_id=%0d",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count - 1,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_q_head_rob_id);
+                    // Track flush events on comp_q
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.flush_i && `DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0)
+                        $display("COMP_FLUSH @cyc=%0d: flush_i=%b trap_i=%b comp_cnt=%0d flush_cnt=%0d flush_rob_id=%0d rob_head=%0d",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.flush_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.trap_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_flush_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.flush_rob_id_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.rob_head_i);
+                    // Track ROB flush events
+                    if ((`DATA_PATH.rob_inst.flush_rst || `DATA_PATH.trap) && `DATA_PATH.rob_inst.num_entries > 0)
+                        $display("ROB_FLUSH @cyc=%0d: flush_rst=%b trap=%b rob_n=%0d rob_head=%0d rob_tail=%0d rob_id_mem=%0d comp_cnt=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.flush_rst,
+                            `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.tail,
+                            `DATA_PATH.rob_id_mem,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
+                    // Track ROB commit events when comp_q is non-empty OR store is committed
+                    if (`DATA_PATH.rob_inst.commit && (`DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0 || `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store || cycle_count > 36550))
+                        $display("ROB_CMT @cyc=%0d: head=%0d is_store=%b commit_store=%b complete=%b exception=%b comp_cnt=%0d comp_head_rob=%0d rob_n=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store,
+                            `DATA_PATH.rob_inst.commit_store,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_q[`DATA_PATH.lsu_inst.store_unit_inst.comp_head_ptr].rob_id,
+                            `DATA_PATH.rob_inst.num_entries);
+                    // Track exact cycle ROB goes empty while comp_q is non-empty
+                    if (`DATA_PATH.rob_inst.num_entries == 0 && `DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0)
+                        $display("ROB_EMPTY_COMPQ @cyc=%0d: comp_cnt=%0d flush_rst=%b trap=%b commit=%b",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.flush_rst,
+                            `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.commit);
+                    // Track ROB transitioning to empty (num_entries goes 1->0)
+                    if (`DATA_PATH.rob_inst.num_entries == 1 && (`DATA_PATH.rob_inst.commit || `DATA_PATH.trap))
+                        $display("ROB_GOING_EMPTY @cyc=%0d: head=%0d is_store=%b complete=%b exception=%b commit=%b commit_store=%b trap=%b flush_rst=%b lsu_comp=%b comp_cnt=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.rob_inst.commit,
+                            `DATA_PATH.rob_inst.commit_store,
+                            `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.flush_rst,
+                            `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
+                    // Track flush_stale_mem transitions
+                    if (`DATA_PATH.flush_stale_mem && `DATA_PATH.lsu_inst.mem_write_i == 0 && `DATA_PATH.mem_write_req_mem)
+                        $display("FLUSH_STALE_BLOCKED @cyc=%0d: pc_mem=%h rob_id=%0d",
+                            cycle_count, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem);
+                    // Track ROB becoming empty
+                    if (`DATA_PATH.rob_inst.num_entries == 0 && stall_cycles == 0)
+                        $display("ROB_EMPTY @cyc=%0d: comp_cnt=%0d flush_rst=%b trap=%b pc_sel_mem=%b exception_mem=%b pc_mem=%h",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.flush_rst,
+                            `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.pc_sel_mem,
+                            `DATA_PATH.rob_inst.exception_mem,
+                            `DATA_PATH.current_pc_mem);
+                    // Detailed per-cycle debug around the critical time window
+                    if (cycle_count >= 12390 && cycle_count <= 12550)
+                        $display("CYC %0d: head=%0d tail=%0d n=%0d | pc_id=%h pc_mem=%h | flush_rst=%b pc_sel=%b exc=%b trap=%b trap_flush=%b sfence=%b fencei=%b | commit=%b rob_stall_id=%b rob_read_stall=%b | if_id_en=%b id_exe_en=%b exe_mem_en=%b",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.current_pc_id, `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.flush_rst, `DATA_PATH.pc_sel_mem,
+                            `DATA_PATH.exception_mem, `DATA_PATH.trap, `DATA_PATH.rob_inst.trap_flush,
+                            `DATA_PATH.sfencevmaM, `DATA_PATH.fenceiM,
+                            `DATA_PATH.rob_inst.commit,
+                            `DATA_PATH.rob_stall_id, `DATA_PATH.rob_read_stall,
+                            `DATA_PATH.if_id_reg_en, `DATA_PATH.id_exe_reg_en, `DATA_PATH.exe_mem_reg_en);
+                    // LSU stall transition debug: print first cycle only
+                    if (`DATA_PATH.lsu_stall && stall_cycles == 0)
+                        $display("LSU_STALL_START @cyc=%0d: mem_write_i=%b st_ready=%b comp_cnt=%0d rob_n=%0d trap=%b pc_mem=%h",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.mem_write_i,
+                            `DATA_PATH.lsu_inst.st_ready,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.trap,
+                            `DATA_PATH.current_pc_mem);
                     // Track stall: count cycles since last ROB commit
                     if (`DATA_PATH.rob_inst.commit) begin
                         stall_cycles = 0;
@@ -325,6 +435,45 @@
                             `DATA_PATH.rob_stall_id,
                             `DATA_PATH.load_hazard,
                             `DATA_PATH.exception_inflight);
+                        // Detailed LSU stall breakdown
+                        if (`DATA_PATH.lsu_stall)
+                            $display("  LSU_DETAIL: mem_read_i=%b ld_ready=%b mem_write_i=%b st_ready=%b amo_active=%b amo_at_head=%b ld_has_entry=%b | ld_in_prog=%b st_in_prog=%b comm_empty=%b amo_state=%0d | ld_full=%b txn_in_prog=%b mem_to_reg=%b st_comp_full=%b",
+                                `DATA_PATH.lsu_inst.mem_read_i,
+                                `DATA_PATH.lsu_inst.ld_ready,
+                                `DATA_PATH.lsu_inst.mem_write_i,
+                                `DATA_PATH.lsu_inst.st_ready,
+                                `DATA_PATH.lsu_inst.amo_active,
+                                `DATA_PATH.lsu_inst.ld_is_amo,
+                                `DATA_PATH.lsu_inst.ld_has_entry,
+                                `DATA_PATH.lsu_inst.load_in_progress,
+                                `DATA_PATH.lsu_inst.store_in_progress,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.comm_empty_i,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.amo_state,
+                                `DATA_PATH.lsu_inst.load_unit_inst.full_o,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.transaction_in_progress,
+                                `DATA_PATH.mem_to_reg_req_mem,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_full);
+                        // Show stuck ROB head entries when rob_stall_id && !rob_full
+                        if (`DATA_PATH.rob_stall_id && !`DATA_PATH.rob_stall) begin
+                            for (int ri = 0; ri < 3; ri++) begin
+                                automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 64;
+                                $display("  ROB_STUCK[%0d] id=%0d: valid=%b complete=%b is_store=%b exception=%b pc=%h",
+                                    ri, idx,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].valid,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].complete,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].is_store,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].exception,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].pc);
+                            end
+                            $display("  CSR_STALL: csr_inst_id=%b rob_empty=%b rob_read_stall=%b",
+                                `DATA_PATH.csr_inst_id, `DATA_PATH.rob_empty, `DATA_PATH.rob_read_stall);
+                            $display("  STORE_UNIT: comp_cnt=%0d comm_cnt=%0d lsu_rob_id=%0d lsu_st_comp_valid=%b commit_store=%b",
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comm_count,
+                                `DATA_PATH.lsu_inst.lsu_rob_id_o,
+                                `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
+                                `DATA_PATH.commit_store);
+                        end
                         stall_print_next = cycle_count + 10000;
                     end
                     // Track ROB state around exception
@@ -337,6 +486,26 @@
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
                             `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
+
+                    // Detect stale mul/div completions that are now blocked
+                    if (`DATA_PATH.rob_inst.mul_complete &&
+                        !((((`DATA_PATH.rob_inst.mul_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
+                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid &&
+                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete)))
+                        $display("STALE_MUL_BLOCKED @cyc=%0d: mul_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
+                            cycle_count, `DATA_PATH.rob_inst.mul_rob_id,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete);
+                    if (`DATA_PATH.rob_inst.div_complete &&
+                        !((((`DATA_PATH.rob_inst.div_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
+                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid &&
+                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete)))
+                        $display("STALE_DIV_BLOCKED @cyc=%0d: div_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
+                            cycle_count, `DATA_PATH.rob_inst.div_rob_id,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete);
                     `endif // SIM_DEBUG
                 `ifdef POST_SYNTH
                     if (`DATA_PATH.exe_mem_bus_o_ecall_)

@@ -20,6 +20,7 @@ module store_unit #(
     // Global flush (mispredict/exception)
     input  logic                 flush_i,
     input  logic [ROB_BITS-1:0]  flush_rob_id_i,
+    input  logic [ROB_BITS-1:0]  rob_head_i,       // ROB head pointer for circular age comparison
     // Trap-only flush: clears comp_q (ghost stores after exception)
     input  logic                 trap_i,
 
@@ -179,8 +180,13 @@ module store_unit #(
     logic                is_duplicate;
 
     assign is_duplicate = last_enq_valid && (st_rob_id_i == last_enq_rob_id);
-    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate) ||
-                    (amo_st_valid_i && !comp_full);
+    // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
+    // Also gate with ~trap_i: a trap's NBA (comp_count<=0) would be overwritten by
+    // the enqueue's NBA (comp_count<=comp_count+1) since the case statement runs after
+    // the trap_i block in the always_ff — last-write-wins makes the enqueue "win".
+    wire flush_no_trap = flush_i & ~trap_i;
+    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i) ||
+                    (amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i);
 
     // Select between normal store and AMO store data for enqueue
     logic [ROB_BITS-1:0] enq_rob_id;
@@ -226,9 +232,32 @@ module store_unit #(
     assign comm_q_in.valid  = 1'b1;
 
     // -----------------------------
+    // Selective flush: identify comp_q entries younger than flush point
+    // An entry's rob_id R is younger than flush_rob_id F (relative to ROB head H)
+    // when (R - H) > (F - H), using unsigned modular arithmetic.
+    // Since comp_q is in program order, flushed entries are contiguous at the tail.
+    // -----------------------------
+    logic [DEPTH-1:0] comp_flush_mask;
+    logic [$clog2(DEPTH):0] comp_flush_count;
+
+    always_comb begin
+        comp_flush_count = '0;
+        for (int f = 0; f < DEPTH; f++) begin
+            // Check if this slot is a valid comp_q entry AND younger than flush point
+            if (comp_q[f].valid &&
+                ((comp_q[f].rob_id - rob_head_i) > (flush_rob_id_i - rob_head_i))) begin
+                comp_flush_mask[f] = 1'b1;
+                comp_flush_count = comp_flush_count + 1;
+            end else begin
+                comp_flush_mask[f] = 1'b0;
+            end
+        end
+    end
+
+    // -----------------------------
     // Sequential logic
     // -----------------------------
-    integer i;            
+    integer i;
     `ifdef tracer
     logic assert_fail_dbg;
     logic [5:0] comp_q_head_rob_id;
@@ -293,8 +322,9 @@ module store_unit #(
                     comp_q[i].valid <= 1'b0;
                 last_enq_valid <= 1'b0;
             end else if (flush_i) begin
-                // On branch-misprediction flush: clear duplicate tracking only.
-                // comp_q entries may still be valid (pre-branch stores).
+                // On branch-misprediction flush: clear duplicate tracking.
+                // Selective comp_q cleanup is done AFTER the case statements below
+                // (last-write-wins) to correctly combine with a simultaneous commit.
                 last_enq_valid <= 1'b0;
             end else if (amo_st_valid_i) begin
                 // AMO stores use their own enqueue path, no duplicate tracking needed
@@ -418,6 +448,30 @@ module store_unit #(
             end
 
             endcase
+
+            // =========================================
+            // 3) Selective comp_q flush on branch mispredict
+            //    This runs AFTER the case statements so it has
+            //    last-write-wins priority for comp_tail_ptr and
+            //    comp_count, correctly combining with a simultaneous
+            //    do_commit_move (which only touches comp_head_ptr).
+            // =========================================
+            if (flush_no_trap && |comp_flush_count) begin
+                for (i = 0; i < DEPTH; i++)
+                    if (comp_flush_mask[i])
+                        comp_q[i].valid <= 1'b0;
+                // Commit (2'b10 case) may have decremented comp_count by 1 and
+                // advanced comp_head_ptr — that's fine, it operates on the head.
+                // We adjust tail and count for the flushed orphans at the tail.
+                if (do_commit_move && !comp_empty) begin
+                    // Both commit-pop (head) and flush-trim (tail) in same cycle
+                    comp_tail_ptr <= comp_tail_ptr - comp_flush_count[$clog2(DEPTH)-1:0];
+                    comp_count    <= comp_count - comp_flush_count - 1;
+                end else begin
+                    comp_tail_ptr <= comp_tail_ptr - comp_flush_count[$clog2(DEPTH)-1:0];
+                    comp_count    <= comp_count - comp_flush_count;
+                end
+            end
         end
     end
 
