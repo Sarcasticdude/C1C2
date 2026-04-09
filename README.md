@@ -1,4 +1,4 @@
-s# Concordia-2 — RV64IMAC RISC-V Processor
+# Concordia-2 — RV64IMAC RISC-V Processor
 
 Concordia-2 is a 64-bit RISC-V processor implementing the RV64IMAC ISA (Integer, Multiply/Divide, Atomic, Compressed). The core uses in-order issue with out-of-order execution via a Reorder Buffer (ROB) that commits results in program order.
 
