@@ -1,4 +1,0 @@
-=== Quick test v2 started at Mon Mar  2 23:55:04 +03 2026 ===
-ELF: /home/icdesign/Concordia-2/Concordia-2/riscv-dv/out_2026-02-04/riscv_mmu_stress_test/asm_test/riscv_mmu_stress_test_0.o
-objcopy completed, hex size: 73643 bytes
-python3: can't open file 'scripts/gen_formatted_hex.py': [Errno 2] No such file or directory

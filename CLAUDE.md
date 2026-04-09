@@ -6,6 +6,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) pipelined core with out-of-order execution support. The design includes a Reorder Buffer (ROB), Load/Store Unit (LSU) with queue-based memory operations, MMU with TLBs, L2 cache, and a complete SoC with peripherals connected via Wishbone and AXI buses.
 
+## Current Status (as of 2026-04-09)
+
+**Branch:** `imac_virt_exc` — **70/70 regression tests PASSED**
+
+Completed work:
+- AMO support (LR/SC, all RV64A operations) via dedicated AMO FSM in LSU
+- Exception handling via ROB commit (causes 0, 2, 3, 4, 5, 6, 7, 11 working)
+- comp_q selective flush, stale mul/div guard, FENCE.I/SFENCE.VMA ROB fixes
+- DDR2 integration merged (l2_cache dual-mode via `USE_MIG_DDR2` ifdef, uncached AXI master FSM)
+- MEM-stage pmachecker for fast access-fault detection
+
+Pending for Linux boot: U/S-mode ecalls, exception delegation (medeleg), page faults (causes 12/13/15), timer/software/external interrupts, Sv39 page table tests, OpenSBI port. See `EXCEPTION_TEST_PLAN.md` and `README.md`.
+
 ## Build and Simulation
 
 ### VCS Simulation (Primary)
@@ -199,6 +212,8 @@ Key defines in `filelist.f` and `verilator.f`:
 | `tracer` | Enable instruction tracing |
 | `crypto` / `pqc` | Cryptographic / post-quantum extensions |
 | `JTAG` | Enable JTAG debug interface |
+| `SIM_DEBUG` | Enable debug `$display` prints in tb_top.sv |
+| `USE_MIG_DDR2` | Use MIG DDR2 controller (FPGA builds); exposes raw 256-bit outport from l2_cache |
 | `POST_SYNTH` / `POST_ROUTE` | Post-synthesis/route simulation |
 
 ## Common Issues and Gotchas
@@ -242,6 +257,8 @@ src/
 │   ├── debug/             # JTAG debug module
 │   ├── WishboneInterconnect/
 │   ├── AxiInterconnect/   # PULP AXI crossbar
+│   ├── axi2wb_bridge/     # AXI-to-Wishbone bridge (DDR2 integration)
+│   ├── mig_7series_0/     # Xilinx MIG DDR2 controller (FPGA)
 │   └── soc_top.sv
 ├── tb/                    # Testbenches, tests, test data
 ├── scripts/               # Verification scripts (Python)
