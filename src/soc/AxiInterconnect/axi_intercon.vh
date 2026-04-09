@@ -181,36 +181,56 @@ wire        ram_rready;
 // ============================================
 
 // ============================================
-// Tie-off unused SB (System Bus) master port
+// Connect SB (System Bus) master port to uncached AXI
 // ============================================
-assign sb_awid      = 1'd0;
-assign sb_awaddr    = 32'd0;
-assign sb_awlen     = 8'd0;
-assign sb_awsize    = 3'd0;
-assign sb_awburst   = 2'd0;
+// Write Address Channel (4-bit ID from core → 1-bit for crossbar)
+assign sb_awid      = uncached_axi_awid_o[0];
+assign sb_awaddr    = uncached_axi_awaddr_o;
+assign sb_awlen     = uncached_axi_awlen_o;
+assign sb_awsize    = 3'b011;  // 8 bytes (64-bit data width)
+assign sb_awburst   = uncached_axi_awburst_o;
 assign sb_awlock    = 1'b0;
 assign sb_awcache   = 4'd0;
 assign sb_awprot    = 3'd0;
 assign sb_awregion  = 4'd0;
 assign sb_awqos     = 4'd0;
-assign sb_awvalid   = 1'b0;  // No transactions
-assign sb_arid      = 1'd0;
-assign sb_araddr    = 32'd0;
-assign sb_arlen     = 8'd0;
-assign sb_arsize    = 3'd0;
-assign sb_arburst   = 2'd0;
+assign sb_awvalid   = uncached_axi_awvalid_o;
+assign uncached_axi_awready_i = sb_awready;
+
+// Read Address Channel
+assign sb_arid      = uncached_axi_arid_o[0];
+assign sb_araddr    = uncached_axi_araddr_o;
+assign sb_arlen     = uncached_axi_arlen_o;
+assign sb_arsize    = 3'b011;  // 8 bytes (64-bit data width)
+assign sb_arburst   = uncached_axi_arburst_o;
 assign sb_arlock    = 1'b0;
 assign sb_arcache   = 4'd0;
 assign sb_arprot    = 3'd0;
 assign sb_arregion  = 4'd0;
 assign sb_arqos     = 4'd0;
-assign sb_arvalid   = 1'b0;  // No transactions
-assign sb_wdata     = 64'd0;
-assign sb_wstrb     = 8'd0;
-assign sb_wlast     = 1'b0;
-assign sb_wvalid    = 1'b0;  // No transactions
-assign sb_bready    = 1'b1;  // Always ready
-assign sb_rready    = 1'b1;  // Always ready
+assign sb_arvalid   = uncached_axi_arvalid_o;
+assign uncached_axi_arready_i = sb_arready;
+
+// Write Data Channel
+assign sb_wdata     = uncached_axi_wdata_o;
+assign sb_wstrb     = uncached_axi_wstrb_o;
+assign sb_wlast     = uncached_axi_wlast_o;
+assign sb_wvalid    = uncached_axi_wvalid_o;
+assign uncached_axi_wready_i = sb_wready;
+
+// Write Response Channel (1-bit ID from crossbar → 4-bit for core)
+assign uncached_axi_bid_i    = {3'b0, sb_bid};
+assign uncached_axi_bresp_i  = sb_bresp;
+assign uncached_axi_bvalid_i = sb_bvalid;
+assign sb_bready    = uncached_axi_bready_o;
+
+// Read Data Channel
+assign uncached_axi_rid_i    = {3'b0, sb_rid};
+assign uncached_axi_rdata_i  = sb_rdata;
+assign uncached_axi_rresp_i  = sb_rresp;
+assign uncached_axi_rlast_i  = sb_rlast;
+assign uncached_axi_rvalid_i = sb_rvalid;
+assign sb_rready    = uncached_axi_rready_o;
 
 // ============================================
 // Tie-off unused IO slave port

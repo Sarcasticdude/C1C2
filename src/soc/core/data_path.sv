@@ -200,7 +200,43 @@ module data_path import cvw::*; #(
     input  logic [63:0]  dcache_axi_rdata_i,
     input  logic [1:0]   dcache_axi_rresp_i,
     input  logic [3:0]   dcache_axi_rid_i,
-    input  logic         dcache_axi_rlast_i
+    input  logic         dcache_axi_rlast_i,
+
+    // --------------------------------------------------------
+    // UNCACHED AXI MASTER INTERFACE (for peripheral bypassing D-cache)
+    // --------------------------------------------------------
+    // AXI Write Address Channel
+    output logic         uncached_axi_awvalid_o,
+    input  logic         uncached_axi_awready_i,
+    output logic [31:0]  uncached_axi_awaddr_o,
+    output logic [3:0]   uncached_axi_awid_o,
+    output logic [7:0]   uncached_axi_awlen_o,
+    output logic [1:0]   uncached_axi_awburst_o,
+    // AXI Write Data Channel
+    output logic         uncached_axi_wvalid_o,
+    input  logic         uncached_axi_wready_i,
+    output logic [63:0]  uncached_axi_wdata_o,
+    output logic [7:0]   uncached_axi_wstrb_o,
+    output logic         uncached_axi_wlast_o,
+    // AXI Write Response Channel
+    input  logic         uncached_axi_bvalid_i,
+    output logic         uncached_axi_bready_o,
+    input  logic [1:0]   uncached_axi_bresp_i,
+    input  logic [3:0]   uncached_axi_bid_i,
+    // AXI Read Address Channel
+    output logic         uncached_axi_arvalid_o,
+    input  logic         uncached_axi_arready_i,
+    output logic [31:0]  uncached_axi_araddr_o,
+    output logic [3:0]   uncached_axi_arid_o,
+    output logic [7:0]   uncached_axi_arlen_o,
+    output logic [1:0]   uncached_axi_arburst_o,
+    // AXI Read Data Channel
+    input  logic         uncached_axi_rvalid_i,
+    output logic         uncached_axi_rready_o,
+    input  logic [63:0]  uncached_axi_rdata_i,
+    input  logic [1:0]   uncached_axi_rresp_i,
+    input  logic [3:0]   uncached_axi_rid_i,
+    input  logic         uncached_axi_rlast_i
 
 
 // changed address and data to 64 bits!
@@ -1366,7 +1402,8 @@ module data_path import cvw::*; #(
         end
     end
 
-    wire [63 : 0] mem_rdata_mem_cache;  //Cause it cause an error in cache that's why the name of inport port is changed
+    wire [63 : 0] dcache_rdata_raw;     // Raw read data from D-cache
+    wire [63 : 0] mem_rdata_mem_cache;  // Muxed read data (cache or uncached)
 
     
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read, core_mem_write}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
@@ -1634,6 +1671,10 @@ module data_path import cvw::*; #(
     logic [7:0] st_bsel;
     bit dummy_ack;
 
+    // Forward declarations for uncached AXI FSM signals (defined later in file)
+    logic        uc_ack_q;
+    logic        uncached_stall;
+
     lsu lsu_inst (
         .clk(clk),
         .reset_n(reset_n),
@@ -1659,9 +1700,9 @@ module data_path import cvw::*; #(
         .mem_write_mem_o    (core_mem_write),
         .mem_wsel_mem_o     (mem_wsel_mem),
         .mem_rdata_mem_i    (mem_rdata_mem_cache),
-        .mem_ack_mem_i      (dummy_ack & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
+        .mem_ack_mem_i      ((dummy_ack | uc_ack_q) & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
         .mem_err_mem_i      (mem_err_mem),
-        .mem_hold_i         (DTLBMissM | sel_hptw),  // Block LSU transaction start during DTLB miss/HPTW walk
+        .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall),  // Block LSU transaction start during DTLB miss/HPTW walk/uncached txn
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_comm_rob_id_o  (st_comm_rob_id_o),
@@ -1795,7 +1836,7 @@ module data_path import cvw::*; #(
     always_comb 
         begin
             dcache_wstb = 8'h00;
-            if(mem_write_mem && ~DTLBMissM && ~sel_hptw)
+            if(mem_write_mem && ~DTLBMissM && ~sel_hptw && is_dcacheable)
                 begin
                    dcache_wstb = mem_wsel_mem;
                     // case(fun3_mem)
@@ -1828,8 +1869,8 @@ module data_path import cvw::*; #(
             // Core is in control:
             // CRITICAL: Gate the signal if there is a TLB Miss. 
             // The cache must NOT see this request.
-            dcache_rd_gated = core_mem_read & ~DTLBMissM;
-            dcache_wr_gated = DTLBMissM ? 8'h00 : dcache_wstb; 
+            dcache_rd_gated = core_mem_read & ~DTLBMissM & is_dcacheable;
+            dcache_wr_gated = (DTLBMissM | ~is_dcacheable) ? 8'h00 : dcache_wstb; 
         end
     end
 
@@ -1867,7 +1908,7 @@ module data_path import cvw::*; #(
         .inport_data_wr_i(aligned_wdata),
         .inport_rd_i(dcache_rd_gated),
         .inport_wr_i(dcache_wr_gated),
-        .inport_data_rd_o(mem_rdata_mem_cache),
+        .inport_data_rd_o(dcache_rdata_raw),
         .inport_accept_o(dcache_cpu_accept_o),
         .inport_ack_o(dcache_ack_o),
         .inport_error_o(),
@@ -1903,6 +1944,176 @@ module data_path import cvw::*; #(
         .outport_rid_i(dcache_axi_rid_i),
         .outport_rlast_i(dcache_axi_rlast_i)
     );
+
+    // ================================================================
+    // UNCACHED AXI MASTER - For peripheral (non-cacheable) accesses
+    // Single-beat AXI transactions bypassing the D-cache entirely
+    // Directly connected to uncached_axi_* output ports -> sb master
+    // port of AXI interconnect -> io slave -> AXI2WB bridge -> WB
+    // ================================================================
+
+    // Determine if current request is uncached (and not HPTW)
+    logic uncached_req_active;
+    logic uncached_rd_req;
+    logic uncached_wr_req;
+    logic uc_done_q;  // Stays set after transaction completes until instruction drains
+    assign uncached_rd_req = ~sel_hptw & core_mem_read  & ~DTLBMissM & ~is_dcacheable & ~uc_done_q;
+    assign uncached_wr_req = ~sel_hptw & mem_write_mem  & ~DTLBMissM & ~is_dcacheable & ~uc_done_q;
+    assign uncached_req_active = uncached_rd_req | uncached_wr_req;
+
+    // Uncached AXI FSM states
+    typedef enum logic [2:0] {
+        UC_IDLE,
+        UC_AR_WAIT,     // Waiting for AR handshake
+        UC_R_WAIT,      // Waiting for R data
+        UC_AW_WAIT,     // Waiting for AW handshake
+        UC_W_WAIT,      // Waiting for W handshake
+        UC_B_WAIT       // Waiting for B response
+    } uc_state_t;
+
+    uc_state_t uc_state_q, uc_state_d;
+    logic [63:0] uc_rdata_q;
+    // uc_ack_q declared earlier (forward declaration before LSU instance)
+    logic        uc_error_q;
+
+    // Registered request info (latched when starting transaction)
+    logic [31:0] uc_addr_q;
+    logic [63:0] uc_wdata_q;
+    logic [7:0]  uc_wstrb_q;
+    logic        uc_is_write_q;
+
+    // Uncached AXI output registers
+    logic        uc_awvalid_q, uc_wvalid_q, uc_arvalid_q;
+
+    // uc_done_q: prevents re-fire after transaction completes
+    // Set when ack pulses, cleared when instruction drains from MEM stage
+    logic uc_raw_rd_req, uc_raw_wr_req;
+    assign uc_raw_rd_req = ~sel_hptw & core_mem_read & ~DTLBMissM & ~is_dcacheable;
+    assign uc_raw_wr_req = ~sel_hptw & mem_write_mem & ~DTLBMissM & ~is_dcacheable;
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            uc_done_q <= 1'b0;
+        else if (flush_rst)
+            uc_done_q <= 1'b0;
+        else if (uc_ack_q)
+            uc_done_q <= 1'b1;   // Transaction completed, block re-fire
+        else if (~uc_raw_rd_req & ~uc_raw_wr_req)
+            uc_done_q <= 1'b0;   // Instruction drained, allow next
+    end
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            uc_state_q   <= UC_IDLE;
+            uc_rdata_q   <= '0;
+            uc_ack_q     <= 1'b0;
+            uc_error_q   <= 1'b0;
+            uc_addr_q    <= '0;
+            uc_wdata_q   <= '0;
+            uc_wstrb_q   <= '0;
+            uc_is_write_q <= 1'b0;
+            uc_awvalid_q <= 1'b0;
+            uc_wvalid_q  <= 1'b0;
+            uc_arvalid_q <= 1'b0;
+        end else begin
+            uc_ack_q   <= 1'b0;  // default: single-cycle pulse
+            uc_error_q <= 1'b0;
+
+            case (uc_state_q)
+                UC_IDLE: begin
+                    if (~uc_ack_q & uncached_rd_req) begin
+                        uc_addr_q    <= mem_addr_mem[31:0];
+                        uc_is_write_q <= 1'b0;
+                        uc_arvalid_q <= 1'b1;
+                        uc_state_q   <= UC_AR_WAIT;
+                    end else if (~uc_ack_q & uncached_wr_req) begin
+                        uc_addr_q    <= mem_addr_mem[31:0];
+                        uc_wdata_q   <= mem_wdata_mem;
+                        uc_wstrb_q   <= mem_wsel_mem;
+                        uc_is_write_q <= 1'b1;
+                        uc_awvalid_q <= 1'b1;
+                        uc_wvalid_q  <= 1'b1;
+                        uc_state_q   <= UC_AW_WAIT;
+                    end
+                end
+
+                UC_AR_WAIT: begin
+                    if (uncached_axi_arready_i) begin
+                        uc_arvalid_q <= 1'b0;
+                        uc_state_q   <= UC_R_WAIT;
+                    end
+                end
+
+                UC_R_WAIT: begin
+                    if (uncached_axi_rvalid_i) begin
+                        uc_rdata_q <= uncached_axi_rdata_i;
+                        uc_ack_q   <= 1'b1;
+                        uc_error_q <= |uncached_axi_rresp_i;
+                        uc_state_q <= UC_IDLE;
+                    end
+                end
+
+                UC_AW_WAIT: begin
+                    if (uncached_axi_awready_i) begin
+                        uc_awvalid_q <= 1'b0;
+                    end
+                    if (uncached_axi_wready_i) begin
+                        uc_wvalid_q <= 1'b0;
+                    end
+                    // Both AW and W accepted (could happen same or different cycles)
+                    if ((uncached_axi_awready_i | ~uc_awvalid_q) &
+                        (uncached_axi_wready_i  | ~uc_wvalid_q)) begin
+                        uc_state_q <= UC_B_WAIT;
+                    end
+                end
+
+                UC_B_WAIT: begin
+                    if (uncached_axi_bvalid_i) begin
+                        uc_ack_q   <= 1'b1;
+                        uc_error_q <= |uncached_axi_bresp_i;
+                        uc_state_q <= UC_IDLE;
+                    end
+                end
+
+                default: uc_state_q <= UC_IDLE;
+            endcase
+
+            // Flush: abort any pending uncached transaction
+            if (flush_rst) begin
+                uc_state_q   <= UC_IDLE;
+                uc_awvalid_q <= 1'b0;
+                uc_wvalid_q  <= 1'b0;
+                uc_arvalid_q <= 1'b0;
+            end
+        end
+    end
+
+    // Uncached AXI output assignments
+    assign uncached_axi_awvalid_o = uc_awvalid_q;
+    assign uncached_axi_awaddr_o  = uc_addr_q;
+    assign uncached_axi_awid_o    = 4'd1;           // Different ID from cache
+    assign uncached_axi_awlen_o   = 8'd0;           // Single beat
+    assign uncached_axi_awburst_o = 2'b00;          // FIXED
+    assign uncached_axi_wvalid_o  = uc_wvalid_q;
+    assign uncached_axi_wdata_o   = uc_wdata_q;
+    assign uncached_axi_wstrb_o   = uc_wstrb_q;
+    assign uncached_axi_wlast_o   = 1'b1;           // Single beat, always last
+    assign uncached_axi_bready_o  = 1'b1;           // Always ready
+    assign uncached_axi_arvalid_o = uc_arvalid_q;
+    assign uncached_axi_araddr_o  = uc_addr_q;
+    assign uncached_axi_arid_o    = 4'd1;           // Different ID from cache
+    assign uncached_axi_arlen_o   = 8'd0;           // Single beat
+    assign uncached_axi_arburst_o = 2'b00;          // FIXED
+    assign uncached_axi_rready_o  = 1'b1;           // Always ready
+
+    // Uncached stall: pipeline must stall while uncached transaction is in progress
+    // uncached_stall declared earlier (forward declaration before LSU instance)
+    assign uncached_stall = (uc_state_q != UC_IDLE) & ~uc_ack_q;
+
+    // --------------------------------------------------------
+    // Read Data Mux: select between D-cache and uncached path
+    // --------------------------------------------------------
+    assign mem_rdata_mem_cache = uc_ack_q ? uc_rdata_q : dcache_rdata_raw;
 
 
     // Track if the Core has a pending request in the cache
@@ -2047,7 +2258,7 @@ module data_path import cvw::*; #(
     // assign dcache_stall = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_ack_o;
     // assign wait_for_dcache_ready = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_cpu_accept_o;
     // assign atomic_unit_stall = aac_stall | hptw_stall | dcache_stall | wait_for_dcache_ready;
-    assign atomic_unit_stall = hptw_stall | hptw_pipeline_stall;
+    assign atomic_unit_stall = hptw_stall | hptw_pipeline_stall | uncached_stall;
 
 
 

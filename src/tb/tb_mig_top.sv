@@ -1,0 +1,826 @@
+// =============================================================================
+// tb_mig_top.sv — Testbench for Concordia-2 SoC with MIG DDR2
+// =============================================================================
+// Replaces tb_top.sv for Vivado XSIM simulation with real MIG + DDR2 model.
+// Generates MIG clocks (sys_clk 3077ps, clk_ref 200MHz), reset, DDR2 model,
+// hex preloading via memory_write, and register file display.
+// =============================================================================
+
+`timescale 1ps/100fs
+
+`ifdef tracer
+    `include "tb/pkg.sv"
+    `include "tb/tracer_pkg.sv"
+    `include "tb/tracer.sv"
+`endif
+
+`define DUT_PATH DUT
+`define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
+
+import cvw::*;
+
+`include "soc/core/shared/BranchPredictorType.vh"
+`include "soc/core/rv64gc/config.vh"
+`include "soc/core/shared/config-shared.vh"
+`include "soc/core/shared/parameter-defs.vh"
+
+module tb_mig_top;
+
+    // ========================================================================
+    // DDR2 Parameters (must match sim_tb_top.v and ddr2_model_parameters.vh)
+    // ========================================================================
+    parameter BANK_WIDTH           = 3;
+    parameter CK_WIDTH             = 1;
+    parameter COL_WIDTH            = 10;
+    parameter CS_WIDTH             = 1;
+    parameter nCS_PER_RANK         = 1;
+    parameter CKE_WIDTH            = 1;
+    parameter DM_WIDTH             = 2;
+    parameter DQ_WIDTH             = 16;
+    parameter DQS_WIDTH            = 2;
+    parameter ROW_WIDTH            = 13;
+    parameter ODT_WIDTH            = 1;
+
+    parameter CLKIN_PERIOD         = 3077;     // MIG sys_clk period in ps
+    parameter REFCLK_FREQ          = 200.0;    // IODELAYCTRL ref clock MHz
+    localparam real REFCLK_PERIOD  = (1000000.0/(2*REFCLK_FREQ)); // 2500 ps half-period
+    parameter RESET_PERIOD         = 200000;   // Reset hold time in ps
+
+    parameter MEMORY_WIDTH         = 16;
+    localparam NUM_COMP            = DQ_WIDTH/MEMORY_WIDTH; // =1
+
+    // PCB trace delays (set to 0 for simulation)
+    localparam real TPROP_DQS      = 0.00;
+    localparam real TPROP_DQS_RD   = 0.00;
+    localparam real TPROP_PCB_CTRL = 0.00;
+    localparam real TPROP_PCB_DATA = 0.00;
+    localparam real TPROP_PCB_DATA_RD = 0.00;
+
+    // SoC parameters
+    parameter DMEM_DEPTH           = 8*256;
+    parameter IMEM_DEPTH           = 32*256;
+    parameter NO_OF_GPIO_PINS      = 32;
+
+    // DDR2 BL_MAX and DQ_BITS for memory_write (from ddr2_model_parameters.vh, x1Gb x16)
+    parameter BL_MAX               = 8;
+    parameter DQ_BITS              = 16;
+    parameter BA_BITS              = 3;
+    parameter ROW_BITS             = 13;
+    parameter COL_BITS             = 10;
+
+    // ========================================================================
+    // Clock and Reset Generation
+    // ========================================================================
+    reg sys_rst_n;
+    reg sys_clk_i;
+    reg clk_ref_i;
+
+    wire sys_clk_p, sys_clk_n;
+    wire clk_ref_p, clk_ref_n;
+    wire sys_rst;
+
+    initial begin
+        sys_rst_n = 1'b0;
+        #RESET_PERIOD;
+        sys_rst_n = 1'b1;
+    end
+
+    // RST_ACT_LOW=1 in MIG config, so sys_rst active-low → pass through
+    assign sys_rst = sys_rst_n;
+
+    // MIG system clock (3077 ps period = ~325 MHz)
+    initial sys_clk_i = 1'b0;
+    always sys_clk_i = #(CLKIN_PERIOD/2.0) ~sys_clk_i;
+
+    assign sys_clk_p =  sys_clk_i;
+    assign sys_clk_n = ~sys_clk_i;
+
+    // Reference clock (200 MHz for IODELAYCTRL)
+    initial clk_ref_i = 1'b0;
+    always clk_ref_i = #REFCLK_PERIOD ~clk_ref_i;
+
+    assign clk_ref_p =  clk_ref_i;
+    assign clk_ref_n = ~clk_ref_i;
+
+    // ========================================================================
+    // SoC-side clock: use MIG's ui_clk output
+    // ========================================================================
+    wire ui_clk;
+    wire ui_clk_sync_rst;
+    wire mmcm_locked;
+    wire init_calib_complete;
+
+    // SoC uses clk and reset_n — drive from MIG outputs
+    wire soc_clk;
+    wire soc_reset_n;
+    assign soc_clk     = ui_clk;
+    assign soc_reset_n = ~ui_clk_sync_rst & init_calib_complete;
+
+    // ========================================================================
+    // DDR2 Physical Wires
+    // ========================================================================
+    wire [DQ_WIDTH-1:0]   ddr2_dq_fpga;
+    wire [DQS_WIDTH-1:0]  ddr2_dqs_p_fpga;
+    wire [DQS_WIDTH-1:0]  ddr2_dqs_n_fpga;
+    wire [ROW_WIDTH-1:0]  ddr2_addr_fpga;
+    wire [BANK_WIDTH-1:0] ddr2_ba_fpga;
+    wire                  ddr2_ras_n_fpga;
+    wire                  ddr2_cas_n_fpga;
+    wire                  ddr2_we_n_fpga;
+    wire [CKE_WIDTH-1:0]  ddr2_cke_fpga;
+    wire [CK_WIDTH-1:0]   ddr2_ck_p_fpga;
+    wire [CK_WIDTH-1:0]   ddr2_ck_n_fpga;
+    wire [(CS_WIDTH*nCS_PER_RANK)-1:0] ddr2_cs_n_fpga;
+    wire [DM_WIDTH-1:0]   ddr2_dm_fpga;
+    wire [ODT_WIDTH-1:0]  ddr2_odt_fpga;
+
+    // DDR2 SDRAM side (after PCB trace delay)
+    wire [DQ_WIDTH-1:0]   ddr2_dq_sdram;
+    reg  [ROW_WIDTH-1:0]  ddr2_addr_sdram;
+    reg  [BANK_WIDTH-1:0] ddr2_ba_sdram;
+    reg                   ddr2_ras_n_sdram;
+    reg                   ddr2_cas_n_sdram;
+    reg                   ddr2_we_n_sdram;
+    wire [(CS_WIDTH*nCS_PER_RANK)-1:0] ddr2_cs_n_sdram;
+    wire [ODT_WIDTH-1:0]  ddr2_odt_sdram;
+    reg  [CKE_WIDTH-1:0]  ddr2_cke_sdram;
+    wire [DM_WIDTH-1:0]   ddr2_dm_sdram;
+    wire [DQS_WIDTH-1:0]  ddr2_dqs_p_sdram;
+    wire [DQS_WIDTH-1:0]  ddr2_dqs_n_sdram;
+    reg  [CK_WIDTH-1:0]   ddr2_ck_p_sdram;
+    reg  [CK_WIDTH-1:0]   ddr2_ck_n_sdram;
+
+    reg [(CS_WIDTH*nCS_PER_RANK)-1:0] ddr2_cs_n_sdram_tmp;
+    reg [DM_WIDTH-1:0]   ddr2_dm_sdram_tmp;
+    reg [ODT_WIDTH-1:0]  ddr2_odt_sdram_tmp;
+
+    // ========================================================================
+    // SoC Signals
+    // ========================================================================
+    wire [NO_OF_GPIO_PINS-1:0] en_gpio;
+    reg  [NO_OF_GPIO_PINS-1:0] i_gpio;
+    wire [NO_OF_GPIO_PINS-1:0] o_gpio;
+    wire O_UART_TX_PAD;
+    reg  I_UART_RX_PAD;
+    reg  I_TCK_PAD;
+    reg  I_TMS_PAD;
+    reg  I_TDI_PAD;
+    wire O_TDO_PAD;
+
+    // ========================================================================
+    // DUT: soc_top with MIG DDR2 inside
+    // ========================================================================
+    soc_top #(
+        .P(P),
+        .DMEM_DEPTH(DMEM_DEPTH),
+        .IMEM_DEPTH(IMEM_DEPTH)
+    ) DUT (
+        .clk            (soc_clk),
+        .reset_n        (soc_reset_n),
+        .i_gpio         (i_gpio),
+        .o_gpio         (o_gpio),
+        .en_gpio        (en_gpio),
+        .o_uart1_tx     (O_UART_TX_PAD),
+        .i_uart1_rx     (I_UART_RX_PAD),
+        .tck_i          (I_TCK_PAD),
+        .tdi_i          (I_TDI_PAD),
+        .tms_i          (I_TMS_PAD),
+        .tdo_o          (O_TDO_PAD),
+
+        // DDR2 MIG ports
+        .ddr2_dq        (ddr2_dq_fpga),
+        .ddr2_dqs_p     (ddr2_dqs_p_fpga),
+        .ddr2_dqs_n     (ddr2_dqs_n_fpga),
+        .ddr2_addr      (ddr2_addr_fpga),
+        .ddr2_ba        (ddr2_ba_fpga),
+        .ddr2_ras_n     (ddr2_ras_n_fpga),
+        .ddr2_cas_n     (ddr2_cas_n_fpga),
+        .ddr2_we_n      (ddr2_we_n_fpga),
+        .ddr2_ck_p      (ddr2_ck_p_fpga),
+        .ddr2_ck_n      (ddr2_ck_n_fpga),
+        .ddr2_cke       (ddr2_cke_fpga),
+        .ddr2_cs_n      (ddr2_cs_n_fpga),
+        .ddr2_dm        (ddr2_dm_fpga),
+        .ddr2_odt       (ddr2_odt_fpga),
+
+        .sys_clk_p      (sys_clk_p),
+        .sys_clk_n      (sys_clk_n),
+        .clk_ref_p      (clk_ref_p),
+        .clk_ref_n      (clk_ref_n),
+        .sys_rst        (sys_rst),
+
+        .init_calib_complete (init_calib_complete),
+        .ui_clk_o            (ui_clk),
+        .ui_clk_sync_rst_o   (ui_clk_sync_rst),
+        .mmcm_locked_o       (mmcm_locked)
+    );
+
+    // ========================================================================
+    // PCB Trace Delays (from sim_tb_top.v, all 0 for simulation)
+    // ========================================================================
+    always @(*) begin
+        ddr2_ck_p_sdram   <= #(TPROP_PCB_CTRL) ddr2_ck_p_fpga;
+        ddr2_ck_n_sdram   <= #(TPROP_PCB_CTRL) ddr2_ck_n_fpga;
+        ddr2_addr_sdram   <= #(TPROP_PCB_CTRL) ddr2_addr_fpga;
+        ddr2_ba_sdram     <= #(TPROP_PCB_CTRL) ddr2_ba_fpga;
+        ddr2_ras_n_sdram  <= #(TPROP_PCB_CTRL) ddr2_ras_n_fpga;
+        ddr2_cas_n_sdram  <= #(TPROP_PCB_CTRL) ddr2_cas_n_fpga;
+        ddr2_we_n_sdram   <= #(TPROP_PCB_CTRL) ddr2_we_n_fpga;
+        ddr2_cke_sdram    <= #(TPROP_PCB_CTRL) ddr2_cke_fpga;
+    end
+
+    always @(*)
+        ddr2_cs_n_sdram_tmp <= #(TPROP_PCB_CTRL) ddr2_cs_n_fpga;
+    assign ddr2_cs_n_sdram = ddr2_cs_n_sdram_tmp;
+
+    always @(*)
+        ddr2_dm_sdram_tmp <= #(TPROP_PCB_DATA) ddr2_dm_fpga;
+    assign ddr2_dm_sdram = ddr2_dm_sdram_tmp;
+
+    always @(*)
+        ddr2_odt_sdram_tmp <= #(TPROP_PCB_CTRL) ddr2_odt_fpga;
+    assign ddr2_odt_sdram = ddr2_odt_sdram_tmp;
+
+    // Bidirectional DQ/DQS with WireDelay
+    genvar dqwd;
+    generate
+        for (dqwd = 1; dqwd < DQ_WIDTH; dqwd = dqwd+1) begin : dq_delay
+            WireDelay #(
+                .Delay_g    (TPROP_PCB_DATA),
+                .Delay_rd   (TPROP_PCB_DATA_RD),
+                .ERR_INSERT ("OFF")
+            ) u_delay_dq (
+                .A             (ddr2_dq_fpga[dqwd]),
+                .B             (ddr2_dq_sdram[dqwd]),
+                .reset         (sys_rst_n),
+                .phy_init_done (init_calib_complete)
+            );
+        end
+        // DQ[0] separate (for ECC error injection support)
+        WireDelay #(
+            .Delay_g    (TPROP_PCB_DATA),
+            .Delay_rd   (TPROP_PCB_DATA_RD),
+            .ERR_INSERT ("OFF")
+        ) u_delay_dq_0 (
+            .A             (ddr2_dq_fpga[0]),
+            .B             (ddr2_dq_sdram[0]),
+            .reset         (sys_rst_n),
+            .phy_init_done (init_calib_complete)
+        );
+    endgenerate
+
+    genvar dqswd;
+    generate
+        for (dqswd = 0; dqswd < DQS_WIDTH; dqswd = dqswd+1) begin : dqs_delay
+            WireDelay #(
+                .Delay_g    (TPROP_DQS),
+                .Delay_rd   (TPROP_DQS_RD),
+                .ERR_INSERT ("OFF")
+            ) u_delay_dqs_p (
+                .A             (ddr2_dqs_p_fpga[dqswd]),
+                .B             (ddr2_dqs_p_sdram[dqswd]),
+                .reset         (sys_rst_n),
+                .phy_init_done (init_calib_complete)
+            );
+
+            WireDelay #(
+                .Delay_g    (TPROP_DQS),
+                .Delay_rd   (TPROP_DQS_RD),
+                .ERR_INSERT ("OFF")
+            ) u_delay_dqs_n (
+                .A             (ddr2_dqs_n_fpga[dqswd]),
+                .B             (ddr2_dqs_n_sdram[dqswd]),
+                .reset         (sys_rst_n),
+                .phy_init_done (init_calib_complete)
+            );
+        end
+    endgenerate
+
+    // ========================================================================
+    // DDR2 Memory Model
+    // ========================================================================
+    genvar r, i;
+    generate
+        for (r = 0; r < CS_WIDTH; r = r + 1) begin: mem_rnk
+            if (DQ_WIDTH/16) begin: mem
+                for (i = 0; i < NUM_COMP; i = i + 1) begin: gen_mem
+                    ddr2_model u_comp_ddr2 (
+                        .ck      (ddr2_ck_p_sdram[0+(NUM_COMP*r)]),
+                        .ck_n    (ddr2_ck_n_sdram[0+(NUM_COMP*r)]),
+                        .cke     (ddr2_cke_sdram[0+(NUM_COMP*r)]),
+                        .cs_n    (ddr2_cs_n_sdram[0+(NUM_COMP*r)]),
+                        .ras_n   (ddr2_ras_n_sdram),
+                        .cas_n   (ddr2_cas_n_sdram),
+                        .we_n    (ddr2_we_n_sdram),
+                        .dm_rdqs (ddr2_dm_sdram[(2*(i+1)-1):(2*i)]),
+                        .ba      (ddr2_ba_sdram),
+                        .addr    (ddr2_addr_sdram),
+                        .dq      (ddr2_dq_sdram[16*(i+1)-1:16*(i)]),
+                        .dqs     (ddr2_dqs_p_sdram[(2*(i+1)-1):(2*i)]),
+                        .dqs_n   (ddr2_dqs_n_sdram[(2*(i+1)-1):(2*i)]),
+                        .rdqs_n  (),
+                        .odt     (ddr2_odt_sdram[0+(NUM_COMP*r)])
+                    );
+                end
+            end
+        end
+    endgenerate
+
+    // ========================================================================
+    // Hex Preload into DDR2 Model via memory_write task
+    // ========================================================================
+    //
+    // DDR2 model memory_write(bank, row, col, data[BL_MAX*DQ_BITS-1:0])
+    // For x1Gb x16: BL_MAX=8, DQ_BITS=16, data = 128 bits = 16 bytes
+    // addr = {bank, row, col}/BL_MAX
+    //
+    // MIG address mapping (BANK_ROW_COLUMN, x16 DDR2, 64-bit AXI):
+    // AXI byte address → DDR2 address. With 16-bit DDR2, each byte address
+    // increment of 2 is one column. BL=8 gives 16 bytes per burst.
+    //
+    // For linear preload: We write 16 bytes at a time into the DDR2 model.
+    // The column advances by BL_MAX (8) each memory_write call.
+    // With COL_WIDTH=10, there are 1024 columns. After 1024/8=128 writes,
+    // we advance to the next row.
+    //
+    // memory_write address = sequential_index
+    // where sequential_index = byte_offset / 16
+    //
+    // To decompose into {bank, row, col}:
+    //   col = (sequential_index * BL_MAX) % (1 << COL_WIDTH)
+    //       = (sequential_index * 8) & 10'h3FF
+    //   Remaining = sequential_index / (1 << COL_WIDTH / BL_MAX)
+    //             = sequential_index / 128
+    //   row = remaining % (1 << ROW_WIDTH)
+    //   bank = remaining / (1 << ROW_WIDTH)
+    //
+    // BANK_ROW_COLUMN means address increments go through columns first,
+    // then rows, then banks. This matches the decomposition above.
+    // ========================================================================
+
+    // Temporary storage for hex data
+    localparam int IMEM_BYTES_TB = 1 << 15;       // 32KB instruction space
+    localparam int DMEM_BYTES_TB = DMEM_DEPTH * 8; // data hex size  
+    localparam int UNIFIED_MEM_BYTES = 1 << 16;    // 64KB total
+
+    reg [7:0] initial_imem [0:IMEM_BYTES_TB-1];
+    reg [7:0] initial_dmem [0:DMEM_BYTES_TB-1];
+    reg [7:0] unified_mem  [0:UNIFIED_MEM_BYTES-1];
+
+    // Task to preload hex files into DDR2 model
+    task preload_ddr2;
+        reg [BL_MAX*DQ_BITS-1:0] wr_data;  // 128 bits = 16 bytes
+        reg [BA_BITS-1:0]  bank;
+        reg [ROW_BITS-1:0] row;
+        reg [COL_BITS-1:0] col;
+        integer byte_addr;
+        integer seq_idx;
+        integer remaining;
+        integer num_writes;
+        integer w;
+        integer b;
+        begin
+            // Load hex files
+            $readmemh("tb/inst_formatted.hex", initial_imem);
+            $readmemh("tb/data_formatted.hex", initial_dmem);
+
+            // Zero-initialize
+            for (int idx = 0; idx < UNIFIED_MEM_BYTES; idx++)
+                unified_mem[idx] = 8'h00;
+
+            // Copy instructions at offset 0x0000 (AXI 0x80000000 & 0xFFFF)
+            for (int idx = 0; idx < IMEM_BYTES_TB; idx++)
+                unified_mem[idx] = initial_imem[idx];
+
+            // Copy data at offset 0x8000 (AXI 0x80008000 & 0xFFFF)
+            for (int idx = 0; idx < DMEM_BYTES_TB; idx++)
+                unified_mem[32'h8000 + idx] = initial_dmem[idx];
+
+            // Write to DDR2 model in 16-byte chunks
+            num_writes = UNIFIED_MEM_BYTES / 16;  // 64K / 16 = 4096 writes
+
+            for (w = 0; w < num_writes; w = w + 1) begin
+                byte_addr = w * 16;
+
+                // Pack 16 bytes into 128-bit wr_data (little-endian)
+                // DDR2 memory_write stores BL_MAX beats of DQ_BITS
+                // Beat 0 is the lowest DQ_BITS, which is the lowest address
+                wr_data = 128'd0;
+                for (b = 0; b < 16; b = b + 1) begin
+                    wr_data[b*8 +: 8] = unified_mem[byte_addr + b];
+                end
+
+                // Decompose linear address into {bank, row, col}
+                // col increments by BL_MAX per write
+                // writes_per_row = (1 << COL_WIDTH) / BL_MAX = 1024/8 = 128
+                seq_idx = w;
+                col  = (seq_idx % ((1 << COL_WIDTH) / BL_MAX)) * BL_MAX;
+                remaining = seq_idx / ((1 << COL_WIDTH) / BL_MAX);
+                row  = remaining % (1 << ROW_BITS);
+                bank = remaining / (1 << ROW_BITS);
+
+                mem_rnk[0].mem.gen_mem[0].u_comp_ddr2.memory_write(bank, row, col, wr_data);
+            end
+
+            $display("[TB_MIG] DDR2 preload complete: %0d x 16-byte writes (%0d KB)", 
+                     num_writes, UNIFIED_MEM_BYTES/1024);
+            
+            // Display first few bytes for verification
+            for (int a = 0; a < 55; a++)
+                $display("[TB_MIG] MEM[%0d] = %h", a, unified_mem[a]);
+        end
+    endtask
+
+    // ========================================================================
+    // Initialization sequence
+    // ========================================================================
+    initial begin
+        I_UART_RX_PAD = 1'b1;
+        I_TCK_PAD     = 1'b0;
+        I_TMS_PAD     = 1'b0;
+        I_TDI_PAD     = 1'b0;
+        i_gpio        = '0;
+        i_gpio[9]     = 1'b1;
+    end
+
+    // Preload DDR2 memory before calibration starts (at time 0)
+    // The memory_write task writes directly to the model's internal array,
+    // it doesn't need the DDR2 protocol to be active.
+    initial begin
+        #1;  // Small delay to let model initialize
+        preload_ddr2();
+    end
+
+    // ========================================================================
+    // Tracer Instance (generates trace_core_00000001.log)
+    // ========================================================================
+    `ifdef tracer
+        tracer tracer_inst (
+            .clk_i(ui_clk),
+            .rst_ni(soc_reset_n),
+            .hart_id_i(1),
+            .rvfi_insn_t(`DATA_PATH.rvfi_insn),
+            .rvfi_rs1_addr_t(`DATA_PATH.rvfi_rs1_addr),
+            .rvfi_rs2_addr_t(`DATA_PATH.rvfi_rs2_addr),
+            .rvfi_rs3_addr_t(),
+            .rvfi_rs3_rdata_t(),
+            .rvfi_mem_rmask(),
+            .rvfi_mem_wmask(),
+            .rvfi_rs1_rdata_t(`DATA_PATH.rvfi_rs1_rdata),
+            .rvfi_rs2_rdata_t(`DATA_PATH.rvfi_rs2_rdata),
+            .rvfi_rd_addr_t  (`DATA_PATH.rvfi_rd_addr),
+            .rvfi_rd_wdata_t (`DATA_PATH.rvfi_rd_wdata),
+            .rvfi_pc_rdata_t (`DATA_PATH.rvfi_pc_rdata),
+            .rvfi_pc_wdata_t (`DATA_PATH.rvfi_pc_wdata),
+            .rvfi_mem_addr   (`DATA_PATH.rvfi_mem_addr),
+            .rvfi_mem_wdata  (`DATA_PATH.rvfi_mem_wdata),
+            .rvfi_mem_rdata  (`DATA_PATH.rvfi_mem_rdata),
+            .rvfi_valid( (`DATA_PATH.rvfi_valid) && ~&`DATA_PATH.rvfi_pc_rdata[31:12])
+        );
+    `endif
+
+    // ========================================================================
+    // Simulation Control & Register Display
+    // ========================================================================
+    initial begin : sim_control
+        // Wait for calibration
+        fork
+            begin : wait_calib
+                wait (init_calib_complete);
+                $display("[TB_MIG] ============================================");
+                $display("[TB_MIG] MIG Calibration Complete at time %0t", $time);
+                $display("[TB_MIG] ============================================");
+            end
+            begin : calib_timeout
+                #1000000000;  // 1ms timeout
+                if (!init_calib_complete) begin
+                    $display("[TB_MIG] ERROR: Calibration did not complete within 1ms");
+                    $finish;
+                end
+            end
+        join_any
+        disable calib_timeout;
+        disable wait_calib;
+
+        // Re-preload DDR2 model to fix calibration corruption
+        // MIG calibration writes test patterns (9999,3333,7777...) to bank 0, row 0
+        $display("[TB_MIG] Re-preloading DDR2 after calibration to fix corruption...");
+        preload_ddr2();
+        $display("[TB_MIG] Re-preload complete");
+
+        // Monitor first N committed instructions
+        fork
+            begin : early_monitor
+                integer mon_count;
+                mon_count = 0;
+                forever begin
+                    @(posedge ui_clk);
+                    if (`DATA_PATH.rvfi_valid) begin
+                        $display("[TB_MIG] COMMIT #%0d: PC=%h INSN=%h RD=%0d WDATA=%h",
+                                 mon_count,
+                                 `DATA_PATH.rvfi_pc_rdata,
+                                 `DATA_PATH.rvfi_insn,
+                                 `DATA_PATH.rvfi_rd_addr,
+                                 `DATA_PATH.rvfi_rd_wdata);
+                        mon_count = mon_count + 1;
+                        if (mon_count >= 50) disable early_monitor;
+                    end
+                end
+            end
+        join_none
+
+        // ========== DEBUG: Monitor uncached AXI transactions ==========
+        fork
+            begin : uc_axi_monitor
+                forever begin
+                    @(posedge ui_clk);
+                    // Monitor uncached AXI write
+                    if (`DATA_PATH.uncached_axi_awvalid_o && `DATA_PATH.uncached_axi_awready_i)
+                        $display("[UC_AXI] t=%0t AW handshake: addr=%h", $time, `DATA_PATH.uncached_axi_awaddr_o);
+                    if (`DATA_PATH.uncached_axi_wvalid_o && `DATA_PATH.uncached_axi_wready_i)
+                        $display("[UC_AXI] t=%0t W handshake: data=%h strb=%h", $time, `DATA_PATH.uncached_axi_wdata_o, `DATA_PATH.uncached_axi_wstrb_o);
+                    if (`DATA_PATH.uncached_axi_bvalid_i && `DATA_PATH.uncached_axi_bready_o)
+                        $display("[UC_AXI] t=%0t B response: resp=%b", $time, `DATA_PATH.uncached_axi_bresp_i);
+                    // Monitor uncached AXI read
+                    if (`DATA_PATH.uncached_axi_arvalid_o && `DATA_PATH.uncached_axi_arready_i)
+                        $display("[UC_AXI] t=%0t AR handshake: addr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
+                    if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
+                        $display("[UC_AXI] t=%0t R response: data=%h resp=%b", $time, `DATA_PATH.uncached_axi_rdata_i, `DATA_PATH.uncached_axi_rresp_i);
+                    // Monitor FSM state
+                    if (`DATA_PATH.uncached_rd_req || `DATA_PATH.uncached_wr_req)
+                        $display("[UC_AXI] t=%0t UC req: rd=%b wr=%b cacheable=%b addr=%h state=%0d",
+                                 $time, `DATA_PATH.uncached_rd_req, `DATA_PATH.uncached_wr_req,
+                                 `DATA_PATH.is_dcacheable, `DATA_PATH.mem_addr_mem[31:0],
+                                 `DATA_PATH.uc_state_q);
+                end
+            end
+        join_none
+
+        // Wait for test completion (ecall) or timeout
+        // riscv-dv tests end with ecall instruction.
+        // NOTE: ROB has a port width bug (exception_code_mem is 1-bit instead of 6-bit),
+        // so commit_exception_code never reaches 11. Instead, detect ecall via the
+        // pipeline ecall signal (exe_mem_bus_o.ecall / ecall_mem) which pulses when
+        // ecall reaches the memory stage.
+        fork
+            begin : wait_ecall
+                // Wait until reset is done and core starts
+                wait(soc_reset_n === 1'b1);
+                // Then wait for ecall to fire
+                @(posedge `DATA_PATH.ecall_mem);
+                @(posedge ui_clk);
+                $display("[TB_MIG] ============================================");
+                $display("[TB_MIG] Test ECALL detected at time %0t", $time);
+                $display("[TB_MIG] ============================================");
+                // Allow a few more cycles for tracer to flush
+                repeat(200) @(posedge ui_clk);
+            end
+            begin : sim_timeout
+                // Safety timeout: 100K cycles after calibration (generous for ~1740 instructions)
+                repeat(100000) @(posedge ui_clk);
+                $display("[TB_MIG] WARNING: Simulation timeout reached (100K cycles)");
+            end
+        join_any
+        disable wait_ecall;
+        disable sim_timeout;
+
+        // Display register file
+        $display("[TB_MIG] ============================================");
+        $display("[TB_MIG] Register File Contents:");
+        $display("[TB_MIG] ============================================");
+        for (int i = 0; i < 32; i++) begin
+            $display("reg_file[%02d] = 0x%016h", i, `DATA_PATH.reg_file_inst.reg_file[i]);
+        end
+
+        $finish;
+    end
+
+    // ========================================================================
+    // Waveform dump (disabled for speed — enable with +define+DUMP_VCD)
+    // ========================================================================
+`ifdef DUMP_VCD
+     initial begin
+        $dumpfile("tb_mig_top.vcd");
+         $dumpvars(0, tb_mig_top);
+     end
+`endif
+
+`ifdef AXI_DEBUG_MON
+    // ========================================================================
+    // AXI Debug Monitors - watch crossbar→adapter transactions
+    // ========================================================================
+
+    // Monitor adapter FIFO pop — what decision was made for each entry
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.ar_fifo_pop && !DUT.u_id_adapter.ar_fifo_empty)
+            $display("[AXI_MON] t=%0t FIFO_POP: addr=0x%08h id=%0d len=%0d is_x=%0b is_dup=%0b discard=%0b inflight={v=%0b addr=0x%08h id=%0d}",
+                     $time, DUT.u_id_adapter.fifo_ar_addr,
+                     DUT.u_id_adapter.fifo_ar_id, DUT.u_id_adapter.fifo_ar_len,
+                     DUT.u_id_adapter.fifo_is_x_addr,
+                     DUT.u_id_adapter.fifo_is_dup,
+                     DUT.u_id_adapter.fifo_needs_discard,
+                     DUT.u_id_adapter.inflight_valid_q,
+                     DUT.u_id_adapter.inflight_addr_q,
+                     DUT.u_id_adapter.inflight_id_q);
+    end
+
+    // Monitor adapter state transitions
+    reg [1:0] prev_ar_state;
+    always @(posedge ui_clk) begin
+        prev_ar_state <= DUT.u_id_adapter.ar_state_q;
+        if (init_calib_complete && DUT.u_id_adapter.ar_state_q != prev_ar_state)
+            $display("[AXI_MON] t=%0t AR_STATE: %0d → %0d (m_arv=%0b m_arr=%0b s_rv=%0b s_rr=%0b m_rlast=%0b)",
+                     $time, prev_ar_state, DUT.u_id_adapter.ar_state_q,
+                     DUT.u_id_adapter.m_arvalid, DUT.u_id_adapter.m_arready,
+                     DUT.u_id_adapter.s_rvalid, DUT.u_id_adapter.s_rready,
+                     DUT.u_id_adapter.m_rlast);
+    end
+
+    // Monitor crossbar RAM AR output (what the crossbar sends to adapter)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.ram_arvalid)
+            $display("[AXI_MON] t=%0t XBAR_RAM_AR: arv=%0b arr=%0b addr=0x%08h id=%0d",
+                     $time, DUT.ram_arvalid,
+                     DUT.u_id_adapter.s_arready,
+                     DUT.ram_araddr, DUT.ram_arid);
+    end
+
+    // Monitor AR (Read Address) channel - crossbar side (s_ar)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.s_arvalid && DUT.u_id_adapter.s_arready)
+            $display("[AXI_MON] t=%0t AR_IN:  addr=0x%08h id=%0d len=%0d (crossbar→adapter) fifo_full=%0b",
+                     $time, DUT.u_id_adapter.s_araddr,
+                     DUT.u_id_adapter.s_arid, DUT.u_id_adapter.s_arlen,
+                     DUT.u_id_adapter.ar_fifo_full);
+    end
+
+    // Monitor AR (Read Address) channel - MIG side (m_ar)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.m_arvalid && DUT.u_id_adapter.m_arready)
+            $display("[AXI_MON] t=%0t AR_MIG: addr=0x%08h id=%0d len=%0d (adapter→MIG) state=%0d",
+                     $time, DUT.u_id_adapter.m_araddr,
+                     DUT.u_id_adapter.m_arid, DUT.u_id_adapter.m_arlen,
+                     DUT.u_id_adapter.ar_state_q);
+    end
+
+    // Monitor duplicate/X-address detection (now silently discarded, no fake R)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.ar_state_q == 2'd0 && !DUT.u_id_adapter.ar_fifo_empty) begin
+            if (DUT.u_id_adapter.fifo_needs_discard)
+                $display("[AXI_MON] t=%0t AR_DISCARD: Duplicate/X AR silently discarded! addr=0x%08h id=%0d (is_x=%0b is_dup=%0b)",
+                         $time, DUT.u_id_adapter.fifo_ar_addr,
+                         DUT.u_id_adapter.fifo_ar_id,
+                         DUT.u_id_adapter.fifo_is_x_addr,
+                         DUT.u_id_adapter.fifo_is_dup);
+        end
+    end
+
+    // Monitor R (Read Data) channel
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.s_rvalid && DUT.u_id_adapter.s_rready)
+            $display("[AXI_MON] t=%0t R:  data=0x%016h id=%0d resp=%0d last=%0b",
+                     $time, DUT.u_id_adapter.s_rdata, DUT.u_id_adapter.s_rid,
+                     DUT.u_id_adapter.s_rresp, DUT.u_id_adapter.s_rlast);
+    end
+
+    // Monitor AW (Write Address) channel
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.u_id_adapter.s_awvalid && DUT.u_id_adapter.s_awready)
+            $display("[AXI_MON] t=%0t AW: addr=0x%08h → MIG addr=0x%08h id=%0d len=%0d",
+                     $time, DUT.u_id_adapter.s_awaddr, DUT.u_id_adapter.m_awaddr,
+                     DUT.u_id_adapter.s_awid, DUT.u_id_adapter.s_awlen);
+    end
+
+    // Monitor SoC reset (one-shot)
+    reg soc_reset_n_prev;
+    always @(posedge ui_clk) begin
+        soc_reset_n_prev <= soc_reset_n;
+        if (soc_reset_n === 1'b1 && soc_reset_n_prev === 1'b0)
+            $display("[TB_MIG] t=%0t SoC reset deasserted (soc_reset_n=1)", $time);
+    end
+
+    // Monitor IFU slave port AR (crossbar input)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.axi_intercon.axi_xbar.slv_ports_req_i[0].ar_valid)
+            $display("[XBAR_IFU_AR] t=%0t arv=%0b arr=%0b addr=0x%08h id=%0d",
+                $time,
+                DUT.axi_intercon.axi_xbar.slv_ports_req_i[0].ar_valid,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].ar_ready,
+                DUT.axi_intercon.axi_xbar.slv_ports_req_i[0].ar.addr,
+                DUT.axi_intercon.axi_xbar.slv_ports_req_i[0].ar.id);
+    end
+
+    // Monitor IFU R response (crossbar output to IFU)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete &&
+            DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].r_valid &&
+            DUT.axi_intercon.axi_xbar.slv_ports_req_i[0].r_ready)
+            $display("[XBAR_IFU_R] t=%0t rid=%0d data=0x%016h last=%0b resp=%0d",
+                $time,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].r.id,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].r.data,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].r.last,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[0].r.resp);
+    end
+
+    // Monitor LSU R response (crossbar output to LSU) 
+    always @(posedge ui_clk) begin
+        if (init_calib_complete &&
+            DUT.axi_intercon.axi_xbar.slv_ports_resp_o[1].r_valid &&
+            DUT.axi_intercon.axi_xbar.slv_ports_req_i[1].r_ready)
+            $display("[XBAR_LSU_R] t=%0t rid=%0d data=0x%016h last=%0b resp=%0d",
+                $time,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[1].r.id,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[1].r.data,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[1].r.last,
+                DUT.axi_intercon.axi_xbar.slv_ports_resp_o[1].r.resp);
+    end
+
+    // ====================================================================
+    // D-Cache / LSU debug monitors
+    // ====================================================================
+
+    // Monitor D-Cache AXI AR (dcache → crossbar LSU port)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.dcache_axi_arvalid_o)
+            $display("[DCACHE_AR] t=%0t arvalid=%0b arready=%0b araddr=0x%08h arid=%0d arlen=%0d",
+                     $time, DUT.dcache_axi_arvalid_o, DUT.dcache_axi_arready_i,
+                     DUT.dcache_axi_araddr_o, DUT.dcache_axi_arid_o, DUT.dcache_axi_arlen_o);
+    end
+
+    // Monitor D-Cache AXI AW (dcache writes → crossbar LSU port)
+    always @(posedge ui_clk) begin
+        if (init_calib_complete && DUT.dcache_axi_awvalid_o)
+            $display("[DCACHE_AW] t=%0t awvalid=%0b awready=%0b awaddr=0x%08h awid=%0d awlen=%0d",
+                     $time, DUT.dcache_axi_awvalid_o, DUT.dcache_axi_awready_i,
+                     DUT.dcache_axi_awaddr_o, DUT.dcache_axi_awid_o, DUT.dcache_axi_awlen_o);
+    end
+
+    // Monitor core mem read/write requests entering the dcache path (limited)
+    integer core_mem_cnt;
+    always @(posedge ui_clk) begin
+        if (!init_calib_complete) core_mem_cnt <= 0;
+        else if (`DATA_PATH.core_mem_read || `DATA_PATH.core_mem_write) begin
+            core_mem_cnt <= core_mem_cnt + 1;
+            if (core_mem_cnt < 5 || (core_mem_cnt % 500 == 0))
+                $display("[CORE_MEM] t=%0t cnt=%0d core_mem_read=%0b core_mem_write=%0b addr=0x%016h dcache_rd_gated=%0b dcache_wr_gated=0x%02h DTLBMissM=%0b sel_hptw=%0b dcache_accept=%0b dcache_ack=%0b",
+                         $time, core_mem_cnt, `DATA_PATH.core_mem_read, `DATA_PATH.core_mem_write,
+                         `DATA_PATH.mem_addr_mem, `DATA_PATH.dcache_rd_gated,
+                         `DATA_PATH.dcache_wr_gated, `DATA_PATH.DTLBMissM,
+                         `DATA_PATH.sel_hptw, `DATA_PATH.dcache_cpu_accept_o,
+                         `DATA_PATH.dcache_ack_o);
+        end
+    end
+
+    // Monitor the dcache L2 cache core VIPT internal state
+    reg [3:0] prev_l2_state;
+    always @(posedge ui_clk) begin
+        prev_l2_state <= `DATA_PATH.dcache_inst.u_core.state_q;
+        if (init_calib_complete && `DATA_PATH.dcache_inst.u_core.state_q != prev_l2_state)
+            $display("[DCACHE_L2] t=%0t l2_state: %0d -> %0d rd_m_q=%0b wr_m_q=0x%02h tag_hit=%0b evict=%0b addr_m=0x%08h paddr_m=0x%08h",
+                     $time, prev_l2_state, `DATA_PATH.dcache_inst.u_core.state_q,
+                     `DATA_PATH.dcache_inst.u_core.inport_rd_m_q,
+                     `DATA_PATH.dcache_inst.u_core.inport_wr_m_q,
+                     `DATA_PATH.dcache_inst.u_core.tag_hit_any_m_w,
+                     `DATA_PATH.dcache_inst.u_core.evict_way_w,
+                     `DATA_PATH.dcache_inst.u_core.inport_addr_m_q,
+                     `DATA_PATH.dcache_inst.u_core.inport_paddr_m_q);
+    end
+
+    // Monitor dcache wrapper FSM in data_path
+    reg [1:0] prev_dp_state;
+    always @(posedge ui_clk) begin
+        prev_dp_state <= `DATA_PATH.state_q;
+        if (init_calib_complete && `DATA_PATH.state_q != prev_dp_state)
+            $display("[DCACHE_WRAP] t=%0t dp_state: %0d -> %0d dummy_ack=%0b hptw_req_active=%0b lsu_stall=%0b",
+                     $time, prev_dp_state, `DATA_PATH.state_q,
+                     `DATA_PATH.dummy_ack, `DATA_PATH.hptw_req_active,
+                     `DATA_PATH.lsu_stall);
+    end
+
+    // Continuous dcache internal state monitor
+    integer dc_cyc_cnt;
+    always @(posedge ui_clk) begin
+        if (!init_calib_complete)
+            dc_cyc_cnt <= 0;
+        else begin
+            dc_cyc_cnt <= dc_cyc_cnt + 1;
+            if (dc_cyc_cnt < 50 || (dc_cyc_cnt % 500 == 0) || 
+                (`DATA_PATH.dcache_inst.u_core.inport_rd_m_q) ||
+                (`DATA_PATH.dcache_inst.u_core.state_q != 4'd3)) begin // Not STATE_LOOKUP
+                $display("[DC_DBG] cyc=%0d l2st=%0d ram0[0]=%b ram_rd0_q=%b addr0_i=%b clk1=%b rst1=%b wr1=%b addr1=%b",
+                         dc_cyc_cnt,
+                         `DATA_PATH.dcache_inst.u_core.state_q,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.ram[0],
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.ram_read0_q,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.addr0_i,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.clk1_i,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.rst1_i,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.wr1_i,
+                         `DATA_PATH.dcache_inst.u_core.u_tag0.addr1_i);
+            end
+        end
+    end
+`endif // AXI_DEBUG_MON
+
+endmodule

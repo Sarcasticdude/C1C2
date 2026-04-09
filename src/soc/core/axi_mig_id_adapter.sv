@@ -1,0 +1,400 @@
+// =============================================================================
+// AXI MIG Adapter: Address Masking + AR Duplicate Filtering
+// =============================================================================
+// Now that the MIG supports 6-bit AXI IDs (matching the crossbar output),
+// no ID width conversion is needed. IDs pass through 6-bit → 6-bit.
+//
+// This adapter still provides:
+//   1. Address masking (strip upper bits for MIG's physical address space)
+//   2. AR duplicate filtering via internal FIFO
+//
+// AR CHANNEL: Always-ready design with internal FIFO.
+// The crossbar (with CUT_SLV_AX spill registers) may produce duplicate
+// AR transactions. The demux's spill register causes the mux to output
+// 2 identical ARs for a single IFU/LSU request. However, the demux only
+// pushes ONCE to its ID counter. Sending 2 R responses would cause the
+// counter to underflow, permanently blocking the channel.
+//
+// This adapter:
+//   1. Keeps s_arready=1 most of the time (FIFO-backed) to prevent
+//      ready-signal feedback from regenerating duplicates
+//   2. Detects duplicate ARs (same addr+id as in-flight request)
+//   3. For originals: forwards to MIG, waits for R rlast
+//   4. For duplicates/X-addr: SILENTLY DISCARDS (no R response!)
+//      The demux only pushed once, so only 1 R is needed (from MIG).
+// =============================================================================
+
+module axi_mig_id_adapter (
+    input  logic        clk,
+    input  logic        rst,
+
+    // === Slave side (from crossbar, 6-bit IDs) ===
+    // Write Address
+    input  logic [5:0]  s_awid,
+    input  logic [31:0] s_awaddr,
+    input  logic [7:0]  s_awlen,
+    input  logic [2:0]  s_awsize,
+    input  logic [1:0]  s_awburst,
+    input  logic        s_awlock,
+    input  logic [3:0]  s_awcache,
+    input  logic [2:0]  s_awprot,
+    input  logic [3:0]  s_awqos,
+    input  logic        s_awvalid,
+    output logic        s_awready,
+
+    // Write Data
+    input  logic [63:0] s_wdata,
+    input  logic [7:0]  s_wstrb,
+    input  logic        s_wlast,
+    input  logic        s_wvalid,
+    output logic        s_wready,
+
+    // Write Response
+    output logic [5:0]  s_bid,
+    output logic [1:0]  s_bresp,
+    output logic        s_bvalid,
+    input  logic        s_bready,
+
+    // Read Address
+    input  logic [5:0]  s_arid,
+    input  logic [31:0] s_araddr,
+    input  logic [7:0]  s_arlen,
+    input  logic [2:0]  s_arsize,
+    input  logic [1:0]  s_arburst,
+    input  logic        s_arlock,
+    input  logic [3:0]  s_arcache,
+    input  logic [2:0]  s_arprot,
+    input  logic [3:0]  s_arqos,
+    input  logic        s_arvalid,
+    output logic        s_arready,
+
+    // Read Data
+    output logic [5:0]  s_rid,
+    output logic [63:0] s_rdata,
+    output logic [1:0]  s_rresp,
+    output logic        s_rlast,
+    output logic        s_rvalid,
+    input  logic        s_rready,
+
+    // === Master side (to MIG, 6-bit IDs) ===
+    // Write Address
+    output logic [5:0]  m_awid,
+    output logic [31:0] m_awaddr,
+    output logic [7:0]  m_awlen,
+    output logic [2:0]  m_awsize,
+    output logic [1:0]  m_awburst,
+    output logic        m_awlock,
+    output logic [3:0]  m_awcache,
+    output logic [2:0]  m_awprot,
+    output logic [3:0]  m_awqos,
+    output logic        m_awvalid,
+    input  logic        m_awready,
+
+    // Write Data (pass-through)
+    output logic [63:0] m_wdata,
+    output logic [7:0]  m_wstrb,
+    output logic        m_wlast,
+    output logic        m_wvalid,
+    input  logic        m_wready,
+
+    // Write Response
+    input  logic [5:0]  m_bid,
+    input  logic [1:0]  m_bresp,
+    input  logic        m_bvalid,
+    output logic        m_bready,
+
+    // Read Address
+    output logic [5:0]  m_arid,
+    output logic [31:0] m_araddr,
+    output logic [7:0]  m_arlen,
+    output logic [2:0]  m_arsize,
+    output logic [1:0]  m_arburst,
+    output logic        m_arlock,
+    output logic [3:0]  m_arcache,
+    output logic [2:0]  m_arprot,
+    output logic [3:0]  m_arqos,
+    output logic        m_arvalid,
+    input  logic        m_arready,
+
+    // Read Data
+    input  logic [5:0]  m_rid,
+    input  logic [63:0] m_rdata,
+    input  logic [1:0]  m_rresp,
+    input  logic        m_rlast,
+    input  logic        m_rvalid,
+    output logic        m_rready
+);
+
+    // ---------------------------------------------------------------
+    // Write Address Channel: Registered AW (address masking only)
+    // ---------------------------------------------------------------
+    // No ID conversion needed — 6-bit pass-through
+
+    // Registered AW channel
+    logic [5:0]  aw_id_r;
+    logic [31:0] aw_addr_r;
+    logic [7:0]  aw_len_r;
+    logic [2:0]  aw_size_r;
+    logic [1:0]  aw_burst_r;
+    logic        aw_lock_r;
+    logic [3:0]  aw_cache_r;
+    logic [2:0]  aw_prot_r;
+    logic [3:0]  aw_qos_r;
+
+    // AW state machine
+    localparam AW_IDLE    = 1'd0;
+    localparam AW_PENDING = 1'd1;
+
+    logic aw_state_q, aw_state_d;
+
+    always_ff @(posedge clk) begin
+        if (rst)
+            aw_state_q <= AW_IDLE;
+        else
+            aw_state_q <= aw_state_d;
+    end
+
+    // Capture AW on crossbar handshake
+    always_ff @(posedge clk) begin
+        if (s_awvalid && s_awready) begin
+            aw_id_r    <= s_awid;
+            aw_addr_r  <= s_awaddr & 32'h07FFFFFF;
+            aw_len_r   <= s_awlen;
+            aw_size_r  <= s_awsize;
+            aw_burst_r <= s_awburst;
+            aw_lock_r  <= s_awlock;
+            aw_cache_r <= s_awcache;
+            aw_prot_r  <= s_awprot;
+            aw_qos_r   <= s_awqos;
+        end
+    end
+
+    // AW state machine transitions
+    always_comb begin
+        aw_state_d = aw_state_q;
+        case (aw_state_q)
+            AW_IDLE: begin
+                if (s_awvalid)
+                    aw_state_d = AW_PENDING;
+            end
+            AW_PENDING: begin
+                if (m_awready)
+                    aw_state_d = AW_IDLE;
+            end
+            default: aw_state_d = AW_IDLE;
+        endcase
+    end
+
+    // Crossbar-side: accept AW only in IDLE state
+    assign s_awready = (aw_state_q == AW_IDLE);
+
+    // MIG-side: present registered AW only in PENDING state (6-bit ID, no truncation)
+    assign m_awid    = aw_id_r;
+    assign m_awaddr  = aw_addr_r;
+    assign m_awlen   = aw_len_r;
+    assign m_awsize  = aw_size_r;
+    assign m_awburst = aw_burst_r;
+    assign m_awlock  = aw_lock_r;
+    assign m_awcache = aw_cache_r;
+    assign m_awprot  = aw_prot_r;
+    assign m_awqos   = aw_qos_r;
+    assign m_awvalid = (aw_state_q == AW_PENDING);
+
+    // Write Data: pure pass-through
+    assign m_wdata  = s_wdata;
+    assign m_wstrb  = s_wstrb;
+    assign m_wlast  = s_wlast;
+    assign m_wvalid = s_wvalid;
+    assign s_wready = m_wready;
+
+    // Write Response: pure pass-through (6-bit ID, no table lookup needed)
+    assign s_bid    = m_bid;
+    assign s_bresp  = m_bresp;
+    assign s_bvalid = m_bvalid;
+    assign m_bready = s_bready;
+
+    // ---------------------------------------------------------------
+    // Read Address Channel: Always-ready with internal AR FIFO
+    // ---------------------------------------------------------------
+    // Strategy: Accept ARs as fast as possible (s_arready = !fifo_full)
+    // to prevent the crossbar's spill register ready-signal feedback
+    // from regenerating infinite duplicates. Duplicates are detected
+    // and silently discarded (no R response generated).
+    // ---------------------------------------------------------------
+    // --- AR FIFO: 4-entry, stores packed AR fields ---
+    // Pack: {id[5:0], addr[31:0], len[7:0], size[2:0], burst[1:0], lock, cache[3:0], prot[2:0], qos[3:0]}
+    // Total: 6+32+8+3+2+1+4+3+4 = 63 bits
+    localparam AR_FIFO_W = 63;
+    localparam AR_FIFO_DEPTH = 4;
+    localparam AR_FIFO_AW = 2;
+
+    logic [AR_FIFO_W-1:0] ar_fifo_mem [0:AR_FIFO_DEPTH-1];
+    logic [AR_FIFO_AW:0]  ar_fifo_wptr_q, ar_fifo_rptr_q;  // extra bit for full/empty
+    logic                 ar_fifo_push, ar_fifo_pop;
+    logic                 ar_fifo_full, ar_fifo_empty;
+    logic [AR_FIFO_W-1:0] ar_fifo_din, ar_fifo_dout;
+
+    assign ar_fifo_full  = (ar_fifo_wptr_q[AR_FIFO_AW] != ar_fifo_rptr_q[AR_FIFO_AW]) &&
+                           (ar_fifo_wptr_q[AR_FIFO_AW-1:0] == ar_fifo_rptr_q[AR_FIFO_AW-1:0]);
+    assign ar_fifo_empty = (ar_fifo_wptr_q == ar_fifo_rptr_q);
+    assign ar_fifo_dout  = ar_fifo_mem[ar_fifo_rptr_q[AR_FIFO_AW-1:0]];
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            ar_fifo_wptr_q <= '0;
+            ar_fifo_rptr_q <= '0;
+        end else begin
+            if (ar_fifo_push && !ar_fifo_full) begin
+                ar_fifo_mem[ar_fifo_wptr_q[AR_FIFO_AW-1:0]] <= ar_fifo_din;
+                ar_fifo_wptr_q <= ar_fifo_wptr_q + 1;
+            end
+            if (ar_fifo_pop && !ar_fifo_empty) begin
+                ar_fifo_rptr_q <= ar_fifo_rptr_q + 1;
+            end
+        end
+    end
+
+    // --- AR input: always ready when FIFO has space ---
+    // Mask address on input, also capture X-detection flag as MSB of addr field
+    wire ar_input_is_x = (^s_araddr === 1'bx);
+    wire [31:0] ar_masked_addr = ar_input_is_x ? 32'hDEAD_DEAD : (s_araddr & 32'h07FFFFFF);
+
+    assign ar_fifo_din = {s_arid, ar_masked_addr, s_arlen, s_arsize, s_arburst,
+                          s_arlock, s_arcache, s_arprot, s_arqos};
+    assign ar_fifo_push = s_arvalid && s_arready;
+    assign s_arready = !ar_fifo_full;
+
+    // --- Unpack FIFO output ---
+    logic [5:0]  fifo_ar_id;
+    logic [31:0] fifo_ar_addr;
+    logic [7:0]  fifo_ar_len;
+    logic [2:0]  fifo_ar_size;
+    logic [1:0]  fifo_ar_burst;
+    logic        fifo_ar_lock;
+    logic [3:0]  fifo_ar_cache;
+    logic [2:0]  fifo_ar_prot;
+    logic [3:0]  fifo_ar_qos;
+
+    assign {fifo_ar_id, fifo_ar_addr, fifo_ar_len, fifo_ar_size, fifo_ar_burst,
+            fifo_ar_lock, fifo_ar_cache, fifo_ar_prot, fifo_ar_qos} = ar_fifo_dout;
+
+    // Detect if FIFO head is X-address (sentinel) or duplicate
+    wire fifo_is_x_addr = (fifo_ar_addr == 32'hDEAD_DEAD);
+
+    // Duplicate detection: compare FIFO head with LAST REAL request
+    // (not cleared on rlast - stays valid until a new DIFFERENT request is sent)
+    logic [31:0] inflight_addr_q;
+    logic [5:0]  inflight_id_q;
+    logic        inflight_valid_q;  // true once any real request has been sent
+
+    wire fifo_is_dup = inflight_valid_q &&
+                       (fifo_ar_addr == inflight_addr_q) &&
+                       (fifo_ar_id   == inflight_id_q);
+
+    // Should this FIFO entry be silently discarded (no R response)?
+    wire fifo_needs_discard = fifo_is_x_addr || fifo_is_dup;
+
+    // --- AR processing state machine ---
+    localparam AR_IDLE    = 2'd0;  // Check FIFO head, decide real vs discard
+    localparam AR_MIG     = 2'd1;  // Present real AR to MIG
+    localparam AR_WAIT_R  = 2'd2;  // Wait for MIG R rlast
+    // State 3 unused (was AR_FAKE_R, removed)
+
+    logic [1:0] ar_state_q, ar_state_d;
+
+    // Registered AR for MIG output
+    logic [5:0]  ar_out_id_r;
+    logic [31:0] ar_out_addr_r;
+    logic [7:0]  ar_out_len_r;
+    logic [2:0]  ar_out_size_r;
+    logic [1:0]  ar_out_burst_r;
+    logic        ar_out_lock_r;
+    logic [3:0]  ar_out_cache_r;
+    logic [2:0]  ar_out_prot_r;
+    logic [3:0]  ar_out_qos_r;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            ar_state_q       <= AR_IDLE;
+            inflight_valid_q <= 1'b0;
+            inflight_addr_q  <= 32'd0;
+            inflight_id_q    <= 6'd0;
+        end else begin
+            ar_state_q <= ar_state_d;
+
+            case (ar_state_q)
+                AR_IDLE: begin
+                    if (!ar_fifo_empty && !fifo_needs_discard) begin
+                        // Real request: capture for MIG and track in-flight
+                        ar_out_id_r    <= fifo_ar_id;
+                        ar_out_addr_r  <= fifo_ar_addr;
+                        ar_out_len_r   <= fifo_ar_len;
+                        ar_out_size_r  <= fifo_ar_size;
+                        ar_out_burst_r <= fifo_ar_burst;
+                        ar_out_lock_r  <= fifo_ar_lock;
+                        ar_out_cache_r <= fifo_ar_cache;
+                        ar_out_prot_r  <= fifo_ar_prot;
+                        ar_out_qos_r   <= fifo_ar_qos;
+                        inflight_valid_q <= 1'b1;
+                        inflight_addr_q  <= fifo_ar_addr;
+                        inflight_id_q    <= fifo_ar_id;
+                    end
+                    // Duplicates/X-addr: nothing to capture, just pop & stay IDLE
+                end
+                AR_WAIT_R: begin
+                    // Do NOT clear inflight_valid_q here - keep it valid
+                    // so that the next FIFO entry with same addr/id is detected
+                    // as a duplicate. It will be updated when a new DIFFERENT
+                    // real request is sent from AR_IDLE.
+                end
+                default: ;
+            endcase
+        end
+    end
+
+    // AR state transitions (combinational)
+    always_comb begin
+        ar_state_d  = ar_state_q;
+        ar_fifo_pop = 1'b0;
+        case (ar_state_q)
+            AR_IDLE: begin
+                if (!ar_fifo_empty) begin
+                    ar_fifo_pop = 1'b1;  // Pop from FIFO
+                    if (!fifo_needs_discard)
+                        ar_state_d = AR_MIG;
+                    // else: duplicate/X-addr — stay in IDLE, just pop & discard
+                end
+            end
+            AR_MIG: begin
+                if (m_arready)
+                    ar_state_d = AR_WAIT_R;
+            end
+            AR_WAIT_R: begin
+                if (m_rvalid && m_rready && m_rlast)
+                    ar_state_d = AR_IDLE;
+            end
+            default: ar_state_d = AR_IDLE;
+        endcase
+    end
+
+    // MIG-side AR: present only in AR_MIG state (6-bit ID, no truncation)
+    assign m_arid    = ar_out_id_r;
+    assign m_araddr  = ar_out_addr_r;
+    assign m_arlen   = ar_out_len_r;
+    assign m_arsize  = ar_out_size_r;
+    assign m_arburst = ar_out_burst_r;
+    assign m_arlock  = ar_out_lock_r;
+    assign m_arcache = ar_out_cache_r;
+    assign m_arprot  = ar_out_prot_r;
+    assign m_arqos   = ar_out_qos_r;
+    assign m_arvalid = (ar_state_q == AR_MIG);
+
+    // Read Data: straight pass-through (6-bit ID, no table lookup)
+    assign s_rid    = m_rid;
+    assign s_rdata  = m_rdata;
+    assign s_rresp  = m_rresp;
+    assign s_rlast  = m_rlast;
+    assign s_rvalid = m_rvalid;
+    assign m_rready = s_rready;
+
+endmodule

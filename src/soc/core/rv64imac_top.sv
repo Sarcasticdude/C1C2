@@ -104,7 +104,43 @@ module rv64imac_top import cvw::*; #(
     input  logic [63:0]  icache_axi_rdata_i,
     input  logic [1:0]   icache_axi_rresp_i,
     input  logic [3:0]   icache_axi_rid_i,
-    input  logic         icache_axi_rlast_i
+    input  logic         icache_axi_rlast_i,
+
+    // --------------------------------------------------------
+    // UNCACHED AXI MASTER INTERFACE (peripheral bypass D-cache)
+    // --------------------------------------------------------
+    // AXI Write Address Channel
+    output logic         uncached_axi_awvalid_o,
+    input  logic         uncached_axi_awready_i,
+    output logic [31:0]  uncached_axi_awaddr_o,
+    output logic [3:0]   uncached_axi_awid_o,
+    output logic [7:0]   uncached_axi_awlen_o,
+    output logic [1:0]   uncached_axi_awburst_o,
+    // AXI Write Data Channel
+    output logic         uncached_axi_wvalid_o,
+    input  logic         uncached_axi_wready_i,
+    output logic [63:0]  uncached_axi_wdata_o,
+    output logic [7:0]   uncached_axi_wstrb_o,
+    output logic         uncached_axi_wlast_o,
+    // AXI Write Response Channel
+    input  logic         uncached_axi_bvalid_i,
+    output logic         uncached_axi_bready_o,
+    input  logic [1:0]   uncached_axi_bresp_i,
+    input  logic [3:0]   uncached_axi_bid_i,
+    // AXI Read Address Channel
+    output logic         uncached_axi_arvalid_o,
+    input  logic         uncached_axi_arready_i,
+    output logic [31:0]  uncached_axi_araddr_o,
+    output logic [3:0]   uncached_axi_arid_o,
+    output logic [7:0]   uncached_axi_arlen_o,
+    output logic [1:0]   uncached_axi_arburst_o,
+    // AXI Read Data Channel
+    input  logic         uncached_axi_rvalid_i,
+    output logic         uncached_axi_rready_o,
+    input  logic [63:0]  uncached_axi_rdata_i,
+    input  logic [1:0]   uncached_axi_rresp_i,
+    input  logic [3:0]   uncached_axi_rid_i,
+    input  logic         uncached_axi_rlast_i
 );
 
     // if_id_reg_en is implicitly declared via output port

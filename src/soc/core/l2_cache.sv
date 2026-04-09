@@ -26,7 +26,18 @@ module l2_cache
     ,output          inport_ack_o
     ,output          inport_error_o
 
-    // --- OUTPORT: AXI master interface (unchanged - top exposes these)
+`ifdef USE_MIG_DDR2
+    // --- CACHE CORE OUTPORT (256-bit wide, exposed for external l2_cache_outport)
+    ,output          mem_out_wr_o
+    ,output          mem_out_rd_o
+    ,output [ 31:0]  mem_out_addr_o
+    ,output [255:0]  mem_out_write_data_o
+    ,input           mem_out_accept_i
+    ,input           mem_out_ack_i
+    ,input           mem_out_error_i
+    ,input  [255:0]  mem_out_read_data_i
+`else
+    // --- OUTPORT: AXI master interface (l2_cache_outport inside this module)
     ,output          outport_awvalid_o
     ,output [ 31:0]  outport_awaddr_o
     ,output [  3:0]  outport_awid_o
@@ -55,8 +66,10 @@ module l2_cache
     ,input  [  1:0]  outport_rresp_i
     ,input  [  3:0]  outport_rid_i
     ,input           outport_rlast_i
+`endif
 );
 
+`ifndef USE_MIG_DDR2
 // Internal wires between core <-> outport
 wire          mem_out_wr_w;
 wire          mem_out_rd_w;
@@ -66,6 +79,7 @@ wire          mem_out_accept_w;
 wire          mem_out_ack_w;
 wire          mem_out_error_w;
 wire [255:0]  mem_out_read_data_w;
+`endif
 
 reg dbg_mode_q;
 
@@ -76,10 +90,6 @@ else
     dbg_mode_q <= dbg_mode_i;
 
 wire flush_w = !dbg_mode_i & dbg_mode_q;
-
-// NOTE: l2_cache_inport removed. The top now exposes the core inport
-//       signals directly (inport_* ports above) so your CPU/Wishbone
-//       can drive the cache core.
 
 l2_cache_core_vipt
 u_core
@@ -101,6 +111,17 @@ u_core
     ,.inport_ack_o(inport_ack_o)
     ,.inport_error_o(inport_error_o)
 
+`ifdef USE_MIG_DDR2
+    // Core outport - exposed at top level (l2_cache_outport instantiated externally)
+    ,.outport_wr_o(mem_out_wr_o)
+    ,.outport_rd_o(mem_out_rd_o)
+    ,.outport_addr_o(mem_out_addr_o)
+    ,.outport_write_data_o(mem_out_write_data_o)
+    ,.outport_accept_i(mem_out_accept_i)
+    ,.outport_ack_i(mem_out_ack_i)
+    ,.outport_error_i(mem_out_error_i)
+    ,.outport_read_data_i(mem_out_read_data_i)
+`else
     // Core outport <-> local wires to connect to outport module
     ,.outport_wr_o(mem_out_wr_w)
     ,.outport_rd_o(mem_out_rd_w)
@@ -110,8 +131,10 @@ u_core
     ,.outport_ack_i(mem_out_ack_w)
     ,.outport_error_i(mem_out_error_w)
     ,.outport_read_data_i(mem_out_read_data_w)
+`endif
 );
 
+`ifndef USE_MIG_DDR2
 l2_cache_outport
 #(
      .AXI_ID(AXI_ID)
@@ -162,6 +185,6 @@ u_egress
     ,.outport_rid_i(outport_rid_i)
     ,.outport_rlast_i(outport_rlast_i)
 );
+`endif
 
 endmodule
-

@@ -127,6 +127,8 @@ always_comb begin
       7'b0001111: begin // MISC-MEM
         misc_mem      = 1'b1;
       end
+      7'b0000000: begin // flushed instruction
+      end
       default: begin
         illegal_inst = 1'b1;
       end

@@ -1,0 +1,427 @@
+-------------------------------------------------------------------------------
+-- (c) Copyright 2012 Xilinx, Inc. All rights reserved.
+--
+-- This file contains confidential and proprietary information
+-- of Xilinx, Inc. and is protected under U.S. and
+-- international copyright and other intellectual property
+-- laws.
+--
+-- DISCLAIMER
+-- This disclaimer is not a license and does not grant any
+-- rights to the materials distributed herewith. Except as
+-- otherwise provided in a valid license issued to you by
+-- Xilinx, and to the maximum extent permitted by applicable
+-- law: (1) THESE MATERIALS ARE MADE AVAILABLE "AS IS" AND
+-- WITH ALL FAULTS, AND XILINX HEREBY DISCLAIMS ALL WARRANTIES
+-- AND CONDITIONS, EXPRESS, IMPLIED, OR STATUTORY, INCLUDING
+-- BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, NON-
+-- INFRINGEMENT, OR FITNESS FOR ANY PARTICULAR PURPOSE; and
+-- (2) Xilinx shall not be liable (whether in contract or tort,
+-- including negligence, or under any other theory of
+-- liability) for any loss or damage of any kind or nature
+-- related to, arising under or in connection with these
+-- materials, including for any direct, or any indirect,
+-- special, incidental, or consequential loss or damage
+-- (including loss of data, profits, goodwill, or any type of
+-- loss or damage suffered as a result of any action brought
+-- by a third party) even if such damage or loss was
+-- reasonably foreseeable or Xilinx had been advised of the
+-- possibility of the same.
+--
+-- CRITICAL APPLICATIONS
+-- Xilinx products are not designed or intended to be fail-
+-- safe, or for use in any application requiring fail-safe
+-- performance, such as life-support or safety devices or
+-- systems, Class III medical devices, nuclear facilities,
+-- applications related to the deployment of airbags, or any
+-- other applications that could lead to death, personal
+-- injury, or severe property or environmental damage
+-- (individually and collectively, "Critical
+-- Applications"). Customer assumes the sole risk and
+-- liability of any use of Xilinx products in Critical
+-- Applications, subject only to applicable laws and
+-- regulations governing limitations on product liability.
+--
+-- THIS COPYRIGHT NOTICE AND DISCLAIMER MUST BE RETAINED AS
+-- PART OF THIS FILE AT ALL TIMES.
+--
+-------------------------------------------------------------------------------
+--   ____  ____
+--  /   /\/   /
+-- /___/  \  /    Vendor             : Xilinx
+-- \   \   \/     Version            : 4.1
+--  \   \         Application	     : MIG
+--  /   /         Filename           : xsim_files.prj
+-- /___/   /\     Date Last Modified : $Date: 2011/06/02 08:31:16 $
+-- \   \  /  \    Date Created       : Tue Jun 05 2012
+--  \___\/\___\
+--
+-- Device          : 7 Series
+-- Design Name     : DDR2 SDRAM
+-- Purpose         : Contains a list of all the files associated with a design
+-- Assumptions:
+--      - Simulation takes place in \sim folder of MIG output directory
+-- Reference       :
+-- Revision History:
+-------------------------------------------------------------------------------
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/AND2B1L.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/AUTOBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BIBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BITSLICE_CONTROL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BSCANE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFCE_LEAF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFCE_ROW.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFG.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGCE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGCE_DIV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGCTRL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGMUX.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGMUX_1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFGP.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFG_GT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFG_GT_SYNC.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFG_PS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFH.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFHCE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFIO.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFMR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFMRCE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/BUFR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CAPTUREE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CARRY4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CARRY8.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CFGLUT5.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CMAC.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/CMACE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DCIRESET.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DCM_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DCM_SP.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DIFFINBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DNA_PORT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DNA_PORTE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DPHY_DIFFINBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP48E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP48E2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_ALU.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_A_B_DATA.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_C_DATA.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_MULTIPLIER.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_M_DATA.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_OUTPUT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_PREADD.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/DSP_PREADD_DATA.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/EFUSE_USR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FDCE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FDPE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FDRE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FDSE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FIFO18E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FIFO18E2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FIFO36E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FIFO36E2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_AND2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_AND3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_AND4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_INV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_MUX2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_RAMD128.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_RAMD16.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FORMAL_RAMS128.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FRAME_ECCE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FRAME_ECCE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/FRAME_ECCE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GND.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE2_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE2_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE3_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE3_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE4_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTHE4_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTPE2_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTPE2_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTXE2_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTXE2_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTYE3_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTYE3_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTYE4_CHANNEL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTYE4_COMMON.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/GTZE2_OCTAL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/HARD_SYNC.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/HPIO_VREF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFCTRL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDSE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_DIFF_OUT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_DIFF_OUT_IBUFDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_DIFF_OUT_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_DPHY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_GTE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_GTE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_GTE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_IBUFDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_IBUFDISABLE_INT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFDS_INTERMDISABLE_INT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFG.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFGDS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUFGDS_DIFF_OUT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUF_ANALOG.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUF_IBUFDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IBUF_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ICAPE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ICAPE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDDR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDDR2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDDRE1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDDR_2CLK.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDELAYCTRL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDELAYE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDELAYE2_FINEDELAY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IDELAYE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ILKN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ILKNE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/INBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/INV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IN_FIFO.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDSE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS_DCIEN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS_DIFF_OUT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS_DIFF_OUT_DCIEN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS_DIFF_OUT_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFDS_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUFE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUF_DCIEN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/IOBUF_INTERMDISABLE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ISERDES.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ISERDESE1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ISERDESE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ISERDESE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ISERDES_NODELAY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/JTAG_SIME2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/KEEPER.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LDCE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LDPE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT5.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT6.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/LUT6_2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MASTER_JTAG.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME2_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME2_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME3_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME3_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME4_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCME4_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCM_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MMCM_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MUXCY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MUXF7.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MUXF8.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/MUXF9.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS_DPHY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS_GTE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS_GTE3_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS_GTE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFDS_GTE4_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFTDS.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFTDS_DCIEN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OBUFT_DCIEN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ODDR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ODDRE1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ODELAYE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ODELAYE2_FINEDELAY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ODELAYE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OR2L.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OSERDES.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OSERDESE1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OSERDESE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OSERDESE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/OUT_FIFO.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PCIE40E4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PCIE_2_1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PCIE_3_0.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PCIE_3_1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHASER_IN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHASER_IN_PHY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHASER_OUT.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHASER_OUT_PHY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHASER_REF.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PHY_CONTROL.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE2_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE2_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE3_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE3_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE4_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLLE4_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PLL_ADV.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PS7.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PS8.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PULLDOWN.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/PULLUP.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM128X1D.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM128X1S.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM256X1D.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM256X1S.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM32M.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM32M16.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM32X1D.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM32X1S.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM512X1S.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM64M.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM64M8.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM64X1D.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM64X1S.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAM64X8SW.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMB18E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMB18E2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMB36E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMB36E2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMD32.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMD64E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMS32.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMS64E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RAMS64E1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RIU_OR.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RXTX_BITSLICE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/RX_BITSLICE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SIM_CONFIGE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SIM_CONFIGE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SRL16E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SRL32E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SRLC16E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SRLC32E.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/STARTUPE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/STARTUPE3.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SYSMONE1.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/SYSMONE4.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/TX_BITSLICE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/TX_BITSLICE_TRI.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/URAM288.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/URAM288_BASE.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/USR_ACCESSE2.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/VCC.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/VCU.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/XADC.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/XORCY.v
+verilog work /home/ali/work_fc/project_1/project_1.srcs/sources_1/ip/mig_7series_0/mig_7series_0/example_design/rtl/xeclib/xeclib/ZHOLD_DELAY.v
+verilog work ../rtl/traffic_gen/mig_7series_v4_1_axi4_tg.v
+verilog work ../rtl/traffic_gen/mig_7series_v4_1_axi4_wrapper.v
+verilog work ../rtl/traffic_gen/mig_7series_v4_1_cmd_prbs_gen_axi.v
+verilog work ../rtl/traffic_gen/mig_7series_v4_1_data_gen_chk.v
+verilog work ../rtl/traffic_gen/mig_7series_v4_1_tg.v
+verilog work ../rtl/example_top.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_addr_decode.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_read.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_reg_bank.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_reg.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_top.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_ctrl_write.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_ar_channel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_aw_channel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_b_channel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_cmd_arbiter.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_cmd_fsm.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_wr_cmd_fsm.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_cmd_translator.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_incr_cmd.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_r_channel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_simple_fifo.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_fifo.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_w_channel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_axi_mc_wrap_cmd.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_a_upsizer.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_axi_register_slice.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_axi_upsizer.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_axic_register_slice.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_carry_and.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_carry_latch_and.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_carry_latch_or.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_carry_or.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_command_fifo.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_comparator.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_comparator_sel.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_comparator_sel_static.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_r_upsizer.v
+verilog work ../../user_design/rtl/axi/mig_7series_v4_1_ddr_w_upsizer.v
+verilog work ../../user_design/rtl/clocking/mig_7series_v4_1_clk_ibuf.v
+verilog work ../../user_design/rtl/clocking/mig_7series_v4_1_infrastructure.v
+verilog work ../../user_design/rtl/clocking/mig_7series_v4_1_iodelay_ctrl.v
+verilog work ../../user_design/rtl/clocking/mig_7series_v4_1_tempmon.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_compare.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_arb_row_col.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_arb_select.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_arb_mux.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_common.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_cntrl.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_mach.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_queue.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_bank_state.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_col_mach.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_mc.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_rank_cntrl.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_rank_common.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_rank_mach.v
+verilog work ../../user_design/rtl/controller/mig_7series_v4_1_round_robin_arb.v
+verilog work ../../user_design/rtl/ecc/mig_7series_v4_1_ecc_buf.v
+verilog work ../../user_design/rtl/ecc/mig_7series_v4_1_ecc_dec_fix.v
+verilog work ../../user_design/rtl/ecc/mig_7series_v4_1_ecc_gen.v
+verilog work ../../user_design/rtl/ecc/mig_7series_v4_1_ecc_merge_enc.v
+verilog work ../../user_design/rtl/ecc/mig_7series_v4_1_fi_xor.v
+verilog work ../../user_design/rtl/ip_top/mig_7series_v4_1_mem_intfc.v
+verilog work ../../user_design/rtl/ip_top/mig_7series_v4_1_memc_ui_top_axi.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_byte_group_io.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_byte_lane.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_calib_top.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_if_post_fifo.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_mc_phy.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_mc_phy_wrapper.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_of_pre_fifo.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_4lanes.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ck_addr_cmd_delay.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_dqs_found_cal.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_dqs_found_cal_hr.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_init.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_cntlr.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_data.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_edge.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_lim.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_mux.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_po_cntlr.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_samp.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_oclkdelay_cal.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_prbs_rdlvl.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_rdlvl.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_tempmon.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_top.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_wrcal.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_wrlvl.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_phy_wrlvl_off_delay.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_ddr_prbs_gen.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_cc.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_edge_store.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_meta.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_pd.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_tap_base.v
+verilog work ../../user_design/rtl/phy/mig_7series_v4_1_poc_top.v
+verilog work ../../user_design/rtl/ui/mig_7series_v4_1_ui_cmd.v
+verilog work ../../user_design/rtl/ui/mig_7series_v4_1_ui_rd_data.v
+verilog work ../../user_design/rtl/ui/mig_7series_v4_1_ui_top.v
+verilog work ../../user_design/rtl/ui/mig_7series_v4_1_ui_wr_data.v
+verilog work ../../user_design/rtl/mig_7series_0.v
+verilog work ../../user_design/rtl/mig_7series_0_mig_sim.v
+verilog work  $XILINX_VIVADO/data/verilog/src/glbl.v
+verilog work sim_tb_top.v
+verilog work wiredly.v
+verilog  work ddr2_model.v -d x1Gb -d sg25E -d x16 

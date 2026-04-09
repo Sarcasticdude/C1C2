@@ -253,6 +253,42 @@ module soc_top import cvw::*; #(
     wire         icache_axi_rlast_i;
 
     // ============================================
+    //   Uncached AXI Signals (from rv64imac_top)
+    // ============================================
+    // Write Address Channel
+    wire         uncached_axi_awvalid_o;
+    wire         uncached_axi_awready_i;
+    wire  [31:0] uncached_axi_awaddr_o;
+    wire   [3:0] uncached_axi_awid_o;
+    wire   [7:0] uncached_axi_awlen_o;
+    wire   [1:0] uncached_axi_awburst_o;
+    // Write Data Channel
+    wire         uncached_axi_wvalid_o;
+    wire         uncached_axi_wready_i;
+    wire  [63:0] uncached_axi_wdata_o;
+    wire   [7:0] uncached_axi_wstrb_o;
+    wire         uncached_axi_wlast_o;
+    // Write Response Channel
+    wire         uncached_axi_bvalid_i;
+    wire         uncached_axi_bready_o;
+    wire   [1:0] uncached_axi_bresp_i;
+    wire   [3:0] uncached_axi_bid_i;
+    // Read Address Channel
+    wire         uncached_axi_arvalid_o;
+    wire         uncached_axi_arready_i;
+    wire  [31:0] uncached_axi_araddr_o;
+    wire   [3:0] uncached_axi_arid_o;
+    wire   [7:0] uncached_axi_arlen_o;
+    wire   [1:0] uncached_axi_arburst_o;
+    // Read Data Channel
+    wire         uncached_axi_rvalid_i;
+    wire         uncached_axi_rready_o;
+    wire  [63:0] uncached_axi_rdata_i;
+    wire   [1:0] uncached_axi_rresp_i;
+    wire   [3:0] uncached_axi_rid_i;
+    wire         uncached_axi_rlast_i;
+
+    // ============================================
     //              RISC-V Processor Core
     // ============================================ 
     rv64imac_top #(
@@ -278,11 +314,11 @@ module soc_top import cvw::*; #(
     assign lsu_awaddr   = dcache_axi_awaddr_o;
     assign lsu_awid     = dcache_axi_awid_o;
     assign lsu_awlen    = dcache_axi_awlen_o;
-    assign lsu_awsize   = dcache_axi_awsize_o;
+    assign lsu_awsize   = 3'b011;  // 8 bytes (64-bit data width)
     assign lsu_awburst  = dcache_axi_awburst_o;
-    assign lsu_awlock   = dcache_axi_awlock_o;
-    assign lsu_awcache  = dcache_axi_awcache_o;
-    assign lsu_awprot   = dcache_axi_awprot_o;
+    assign lsu_awlock   = 1'b0;
+    assign lsu_awcache  = 4'b0;
+    assign lsu_awprot   = 3'b0;
     assign lsu_awregion = 4'b0;
     assign lsu_awqos    = 4'b0;
     
@@ -305,11 +341,11 @@ module soc_top import cvw::*; #(
     assign lsu_araddr   = dcache_axi_araddr_o;
     assign lsu_arid     = dcache_axi_arid_o;
     assign lsu_arlen    = dcache_axi_arlen_o;
-    assign lsu_arsize   = dcache_axi_arsize_o;
+    assign lsu_arsize   = 3'b011;  // 8 bytes (64-bit data width)
     assign lsu_arburst  = dcache_axi_arburst_o;
-    assign lsu_arlock   = dcache_axi_arlock_o;
-    assign lsu_arcache  = dcache_axi_arcache_o;
-    assign lsu_arprot   = dcache_axi_arprot_o;
+    assign lsu_arlock   = 1'b0;
+    assign lsu_arcache  = 4'b0;
+    assign lsu_arprot   = 3'b0;
     assign lsu_arregion = 4'b0;
     assign lsu_arqos    = 4'b0;
     
