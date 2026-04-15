@@ -1892,8 +1892,42 @@ module data_path import cvw::*; #(
     assign dcache_addr_muxed = sel_hptw ? hptw_muxed_addr[63:0] : mem_addr_mem;
 
     // --------------------------------------------------------
-    // D-CACHE: Direct l2_cache instantiation with AXI exposed
+    // D-CACHE: l2_cache instantiation (cache core only, outport moved here)
     // --------------------------------------------------------
+    // Cache core outport wires (256-bit wide, connects to l2_cache_outport)
+    wire          cache_mem_out_wr;
+    wire          cache_mem_out_rd;
+    wire [ 31:0]  cache_mem_out_addr;
+    wire [255:0]  cache_mem_out_write_data;
+    wire          cache_mem_out_accept;
+    wire          cache_mem_out_ack;
+    wire          cache_mem_out_error;
+    wire [255:0]  cache_mem_out_read_data;
+
+    // Internal AXI signals from l2_cache_outport (cache line bursts)
+    wire          cache_axi_awvalid, cache_axi_awready;
+    wire [31:0]   cache_axi_awaddr;
+    wire [3:0]    cache_axi_awid;
+    wire [7:0]    cache_axi_awlen;
+    wire [1:0]    cache_axi_awburst;
+    wire          cache_axi_wvalid, cache_axi_wready;
+    wire [63:0]   cache_axi_wdata;
+    wire [7:0]    cache_axi_wstrb;
+    wire          cache_axi_wlast;
+    wire          cache_axi_bvalid, cache_axi_bready;
+    wire [1:0]    cache_axi_bresp;
+    wire [3:0]    cache_axi_bid;
+    wire          cache_axi_arvalid, cache_axi_arready;
+    wire [31:0]   cache_axi_araddr;
+    wire [3:0]    cache_axi_arid;
+    wire [7:0]    cache_axi_arlen;
+    wire [1:0]    cache_axi_arburst;
+    wire          cache_axi_rvalid, cache_axi_rready;
+    wire [63:0]   cache_axi_rdata;
+    wire [1:0]    cache_axi_rresp;
+    wire [3:0]    cache_axi_rid;
+    wire          cache_axi_rlast;
+
     l2_cache #(
         .AXI_ID(0)
     )
@@ -1913,37 +1947,100 @@ module data_path import cvw::*; #(
         .inport_ack_o(dcache_ack_o),
         .inport_error_o(),
 
-        // AXI master out (cache → interconnect)
-        .outport_awvalid_o(dcache_axi_awvalid_o),
-        .outport_awaddr_o(dcache_axi_awaddr_o),
-        .outport_awid_o(dcache_axi_awid_o),
-        .outport_awlen_o(dcache_axi_awlen_o),
-        .outport_awburst_o(dcache_axi_awburst_o),
-        .outport_wvalid_o(dcache_axi_wvalid_o),
-        .outport_wdata_o(dcache_axi_wdata_o),
-        .outport_wstrb_o(dcache_axi_wstrb_o),
-        .outport_wlast_o(dcache_axi_wlast_o),
-        .outport_bready_o(dcache_axi_bready_o),
-        .outport_arvalid_o(dcache_axi_arvalid_o),
-        .outport_araddr_o(dcache_axi_araddr_o),
-        .outport_arid_o(dcache_axi_arid_o),
-        .outport_arlen_o(dcache_axi_arlen_o),
-        .outport_arburst_o(dcache_axi_arburst_o),
-        .outport_rready_o(dcache_axi_rready_o),
-
-        // AXI master in (interconnect → cache)
-        .outport_awready_i(dcache_axi_awready_i),
-        .outport_wready_i(dcache_axi_wready_i),
-        .outport_bvalid_i(dcache_axi_bvalid_i),
-        .outport_bresp_i(dcache_axi_bresp_i),
-        .outport_bid_i(dcache_axi_bid_i),
-        .outport_arready_i(dcache_axi_arready_i),
-        .outport_rvalid_i(dcache_axi_rvalid_i),
-        .outport_rdata_i(dcache_axi_rdata_i),
-        .outport_rresp_i(dcache_axi_rresp_i),
-        .outport_rid_i(dcache_axi_rid_i),
-        .outport_rlast_i(dcache_axi_rlast_i)
+        // Cache core outport (256-bit, goes to l2_cache_outport)
+        .mem_out_wr_o(cache_mem_out_wr),
+        .mem_out_rd_o(cache_mem_out_rd),
+        .mem_out_addr_o(cache_mem_out_addr),
+        .mem_out_write_data_o(cache_mem_out_write_data),
+        .mem_out_accept_i(cache_mem_out_accept),
+        .mem_out_ack_i(cache_mem_out_ack),
+        .mem_out_error_i(cache_mem_out_error),
+        .mem_out_read_data_i(cache_mem_out_read_data)
     );
+
+    // --------------------------------------------------------
+    // l2_cache_outport: Converts 256-bit cache line ops to 64-bit AXI bursts
+    // (Moved here from inside l2_cache wrapper)
+    // --------------------------------------------------------
+    l2_cache_outport #(
+        .AXI_ID(0)
+    )
+    dcache_outport_inst (
+        .clk_i(clk),
+        .rst_i(~reset_n),
+
+        // Cache core <-> outport
+        .inport_wr_i(cache_mem_out_wr),
+        .inport_rd_i(cache_mem_out_rd),
+        .inport_addr_i(cache_mem_out_addr),
+        .inport_write_data_i(cache_mem_out_write_data),
+        .inport_accept_o(cache_mem_out_accept),
+        .inport_ack_o(cache_mem_out_ack),
+        .inport_error_o(cache_mem_out_error),
+        .inport_read_data_o(cache_mem_out_read_data),
+
+        // AXI master out (cache line bursts)
+        .outport_awvalid_o(cache_axi_awvalid),
+        .outport_awaddr_o(cache_axi_awaddr),
+        .outport_awid_o(cache_axi_awid),
+        .outport_awlen_o(cache_axi_awlen),
+        .outport_awburst_o(cache_axi_awburst),
+        .outport_wvalid_o(cache_axi_wvalid),
+        .outport_wdata_o(cache_axi_wdata),
+        .outport_wstrb_o(cache_axi_wstrb),
+        .outport_wlast_o(cache_axi_wlast),
+        .outport_bready_o(cache_axi_bready),
+        .outport_arvalid_o(cache_axi_arvalid),
+        .outport_araddr_o(cache_axi_araddr),
+        .outport_arid_o(cache_axi_arid),
+        .outport_arlen_o(cache_axi_arlen),
+        .outport_arburst_o(cache_axi_arburst),
+        .outport_rready_o(cache_axi_rready),
+
+        .outport_awready_i(cache_axi_awready),
+        .outport_wready_i(cache_axi_wready),
+        .outport_bvalid_i(cache_axi_bvalid),
+        .outport_bresp_i(cache_axi_bresp),
+        .outport_bid_i(cache_axi_bid),
+        .outport_arready_i(cache_axi_arready),
+        .outport_rvalid_i(cache_axi_rvalid),
+        .outport_rdata_i(cache_axi_rdata),
+        .outport_rresp_i(cache_axi_rresp),
+        .outport_rid_i(cache_axi_rid),
+        .outport_rlast_i(cache_axi_rlast)
+    );
+
+    // --------------------------------------------------------
+    // Connect cache AXI directly to dcache_axi output ports
+    // (Cache line bursts go to AXI interconnect lsu master port)
+    // --------------------------------------------------------
+    assign dcache_axi_awvalid_o  = cache_axi_awvalid;
+    assign cache_axi_awready     = dcache_axi_awready_i;
+    assign dcache_axi_awaddr_o   = cache_axi_awaddr;
+    assign dcache_axi_awid_o     = cache_axi_awid;
+    assign dcache_axi_awlen_o    = cache_axi_awlen;
+    assign dcache_axi_awburst_o  = cache_axi_awburst;
+    assign dcache_axi_wvalid_o   = cache_axi_wvalid;
+    assign cache_axi_wready      = dcache_axi_wready_i;
+    assign dcache_axi_wdata_o    = cache_axi_wdata;
+    assign dcache_axi_wstrb_o    = cache_axi_wstrb;
+    assign dcache_axi_wlast_o    = cache_axi_wlast;
+    assign cache_axi_bvalid      = dcache_axi_bvalid_i;
+    assign dcache_axi_bready_o   = cache_axi_bready;
+    assign cache_axi_bresp       = dcache_axi_bresp_i;
+    assign cache_axi_bid         = dcache_axi_bid_i;
+    assign dcache_axi_arvalid_o  = cache_axi_arvalid;
+    assign cache_axi_arready     = dcache_axi_arready_i;
+    assign dcache_axi_araddr_o   = cache_axi_araddr;
+    assign dcache_axi_arid_o     = cache_axi_arid;
+    assign dcache_axi_arlen_o    = cache_axi_arlen;
+    assign dcache_axi_arburst_o  = cache_axi_arburst;
+    assign cache_axi_rvalid      = dcache_axi_rvalid_i;
+    assign dcache_axi_rready_o   = cache_axi_rready;
+    assign cache_axi_rdata       = dcache_axi_rdata_i;
+    assign cache_axi_rresp       = dcache_axi_rresp_i;
+    assign cache_axi_rid         = dcache_axi_rid_i;
+    assign cache_axi_rlast       = dcache_axi_rlast_i;
 
     // ================================================================
     // UNCACHED AXI MASTER - For peripheral (non-cacheable) accesses

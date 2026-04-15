@@ -32,13 +32,13 @@ finally:
 
 
 INSTR_RE = re.compile(
-    r"^\s*(?P<time>\d+(?:\.\d+)?)(?:\s+ns)?\s+(?P<cycle>\d+)\s+"
+    r"^\s*(?P<time>\d+(?:\.\d+)?)(?:\s+(?:ns|ps|us|fs))?\s+(?P<cycle>\d+)\s+"
     r"(?P<pc>[0-9a-f]{1,16})\s+(?P<bin>[0-9a-f]{8,16})\s+(?P<instr>\S+(?:\s+\S+)?)\s*"
 )
 RD_RE = re.compile(r"(x(?P<rd>[1-9]\d*)=0x(?P<rd_val>[0-9a-f]+))")
 ADDR_RE = re.compile(r"(?P<imm>[\-0-9]+?)\((?P<rs1>.*)\)")
 OPERANDS_RE = re.compile(r"(?P<reg1>\w+),(?P<imm>[0-9a-fA-F-]+)\((?P<reg2>\w+)\)")
-ECALL_RE = re.compile(r"^\s*(?P<time>\d+)\s+(?P<cycle>\d+)\s+(?P<pc>[0-9a-f]+)\s+(?P<bin>[0-9a-f]+)\s+ecall")
+ECALL_RE = re.compile(r"^\s*(?P<time>\d+(?:\.\d+)?)(?:\s+(?:ns|ps|us|fs))?\s+(?P<cycle>\d+)\s+(?P<pc>[0-9a-f]+)\s+(?P<bin>[0-9a-f]+)\s+ecall")
 
 def _process_core_sim_log_fd(log_fd, csv_fd, full_trace=True):
     """Process core simulation log.
