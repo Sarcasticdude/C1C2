@@ -32,11 +32,43 @@ module soc_top import cvw::*; #(
     input logic         i_uart1_rx
     
 `ifndef USE_FPGA_JTAG
-    , 
+    ,
     input logic tck_i,
     input logic tdi_i,
     input logic tms_i,
     output logic tdo_o
+`endif
+
+`ifdef USE_MIG_DDR2
+    // DDR2 physical interface (directly to DDR2 model in testbench)
+    ,
+    inout  wire [15:0]  ddr2_dq,
+    inout  wire [1:0]   ddr2_dqs_p,
+    inout  wire [1:0]   ddr2_dqs_n,
+    output wire [12:0]  ddr2_addr,
+    output wire [2:0]   ddr2_ba,
+    output wire         ddr2_ras_n,
+    output wire         ddr2_cas_n,
+    output wire         ddr2_we_n,
+    output wire [0:0]   ddr2_ck_p,
+    output wire [0:0]   ddr2_ck_n,
+    output wire [0:0]   ddr2_cke,
+    output wire [0:0]   ddr2_cs_n,
+    output wire [1:0]   ddr2_dm,
+    output wire [0:0]   ddr2_odt,
+
+    // MIG system interface
+    input  wire         sys_clk_p,
+    input  wire         sys_clk_n,
+    input  wire         clk_ref_p,
+    input  wire         clk_ref_n,
+    input  wire         sys_rst,
+
+    // MIG status
+    output wire         init_calib_complete,
+    output wire         ui_clk_o,
+    output wire         ui_clk_sync_rst_o,
+    output wire         mmcm_locked_o
 `endif
 );
 
@@ -383,8 +415,250 @@ module soc_top import cvw::*; #(
     assign icache_axi_rresp_i  = ifu_rresp;
 
     // ============================================
-    //    AXI Memory Slave (unified IMEM + DMEM)
+    //    AXI Memory Slave / MIG DDR2 Controller
     // ============================================
+
+`ifdef USE_MIG_DDR2
+    // --- MIG DDR2 mode: ID adapter + MIG controller ---
+
+    // Internal AXI wires between ID adapter and MIG (6-bit IDs)
+    wire [5:0]  mig_awid;
+    wire [31:0] mig_awaddr;
+    wire [7:0]  mig_awlen;
+    wire [2:0]  mig_awsize;
+    wire [1:0]  mig_awburst;
+    wire        mig_awlock;
+    wire [3:0]  mig_awcache;
+    wire [2:0]  mig_awprot;
+    wire [3:0]  mig_awqos;
+    wire        mig_awvalid;
+    wire        mig_awready;
+
+    wire [63:0] mig_wdata;
+    wire [7:0]  mig_wstrb;
+    wire        mig_wlast;
+    wire        mig_wvalid;
+    wire        mig_wready;
+
+    wire [5:0]  mig_bid;
+    wire [1:0]  mig_bresp;
+    wire        mig_bvalid;
+    wire        mig_bready;
+
+    wire [5:0]  mig_arid;
+    wire [31:0] mig_araddr;
+    wire [7:0]  mig_arlen;
+    wire [2:0]  mig_arsize;
+    wire [1:0]  mig_arburst;
+    wire        mig_arlock;
+    wire [3:0]  mig_arcache;
+    wire [2:0]  mig_arprot;
+    wire [3:0]  mig_arqos;
+    wire        mig_arvalid;
+    wire        mig_arready;
+
+    wire [5:0]  mig_rid;
+    wire [63:0] mig_rdata;
+    wire [1:0]  mig_rresp;
+    wire        mig_rlast;
+    wire        mig_rvalid;
+    wire        mig_rready;
+
+    // MIG application signals
+    wire        ui_clk;
+    wire        ui_clk_sync_rst;
+    wire        mmcm_locked;
+    wire        aresetn;
+    wire        app_sr_active;
+    wire        app_ref_ack;
+    wire        app_zq_ack;
+
+    assign ui_clk_o          = ui_clk;
+    assign ui_clk_sync_rst_o = ui_clk_sync_rst;
+    assign mmcm_locked_o     = mmcm_locked;
+
+    // Generate aresetn from ui_clk_sync_rst
+    reg aresetn_r;
+    always @(posedge ui_clk)
+        aresetn_r <= ~ui_clk_sync_rst;
+    assign aresetn = aresetn_r;
+
+    // AXI Adapter (address masking + AR duplicate filtering)
+    axi_mig_id_adapter u_id_adapter (
+        .clk        (ui_clk),
+        .rst        (ui_clk_sync_rst),
+
+        // Slave side (from crossbar, 6-bit IDs)
+        .s_awid     (ram_awid),
+        .s_awaddr   (ram_awaddr),
+        .s_awlen    (ram_awlen),
+        .s_awsize   (ram_awsize),
+        .s_awburst  (ram_awburst),
+        .s_awlock   (ram_awlock),
+        .s_awcache  (ram_awcache),
+        .s_awprot   (ram_awprot),
+        .s_awqos    (ram_awqos),
+        .s_awvalid  (ram_awvalid),
+        .s_awready  (ram_awready),
+
+        .s_wdata    (ram_wdata),
+        .s_wstrb    (ram_wstrb),
+        .s_wlast    (ram_wlast),
+        .s_wvalid   (ram_wvalid),
+        .s_wready   (ram_wready),
+
+        .s_bid      (ram_bid),
+        .s_bresp    (ram_bresp),
+        .s_bvalid   (ram_bvalid),
+        .s_bready   (ram_bready),
+
+        .s_arid     (ram_arid),
+        .s_araddr   (ram_araddr),
+        .s_arlen    (ram_arlen),
+        .s_arsize   (ram_arsize),
+        .s_arburst  (ram_arburst),
+        .s_arlock   (ram_arlock),
+        .s_arcache  (ram_arcache),
+        .s_arprot   (ram_arprot),
+        .s_arqos    (ram_arqos),
+        .s_arvalid  (ram_arvalid),
+        .s_arready  (ram_arready),
+
+        .s_rid      (ram_rid),
+        .s_rdata    (ram_rdata),
+        .s_rresp    (ram_rresp),
+        .s_rlast    (ram_rlast),
+        .s_rvalid   (ram_rvalid),
+        .s_rready   (ram_rready),
+
+        // Master side (to MIG, 6-bit IDs)
+        .m_awid     (mig_awid),
+        .m_awaddr   (mig_awaddr),
+        .m_awlen    (mig_awlen),
+        .m_awsize   (mig_awsize),
+        .m_awburst  (mig_awburst),
+        .m_awlock   (mig_awlock),
+        .m_awcache  (mig_awcache),
+        .m_awprot   (mig_awprot),
+        .m_awqos    (mig_awqos),
+        .m_awvalid  (mig_awvalid),
+        .m_awready  (mig_awready),
+
+        .m_wdata    (mig_wdata),
+        .m_wstrb    (mig_wstrb),
+        .m_wlast    (mig_wlast),
+        .m_wvalid   (mig_wvalid),
+        .m_wready   (mig_wready),
+
+        .m_bid      (mig_bid),
+        .m_bresp    (mig_bresp),
+        .m_bvalid   (mig_bvalid),
+        .m_bready   (mig_bready),
+
+        .m_arid     (mig_arid),
+        .m_araddr   (mig_araddr),
+        .m_arlen    (mig_arlen),
+        .m_arsize   (mig_arsize),
+        .m_arburst  (mig_arburst),
+        .m_arlock   (mig_arlock),
+        .m_arcache  (mig_arcache),
+        .m_arprot   (mig_arprot),
+        .m_arqos    (mig_arqos),
+        .m_arvalid  (mig_arvalid),
+        .m_arready  (mig_arready),
+
+        .m_rid      (mig_rid),
+        .m_rdata    (mig_rdata),
+        .m_rresp    (mig_rresp),
+        .m_rlast    (mig_rlast),
+        .m_rvalid   (mig_rvalid),
+        .m_rready   (mig_rready)
+    );
+
+    // MIG 7-Series DDR2 Controller
+    mig_7series_0 u_mig (
+        // DDR2 Physical Interface
+        .ddr2_addr              (ddr2_addr),
+        .ddr2_ba                (ddr2_ba),
+        .ddr2_cas_n             (ddr2_cas_n),
+        .ddr2_ck_n              (ddr2_ck_n),
+        .ddr2_ck_p              (ddr2_ck_p),
+        .ddr2_cke               (ddr2_cke),
+        .ddr2_ras_n             (ddr2_ras_n),
+        .ddr2_we_n              (ddr2_we_n),
+        .ddr2_dq                (ddr2_dq),
+        .ddr2_dqs_n             (ddr2_dqs_n),
+        .ddr2_dqs_p             (ddr2_dqs_p),
+        .ddr2_cs_n              (ddr2_cs_n),
+        .ddr2_dm                (ddr2_dm),
+        .ddr2_odt               (ddr2_odt),
+        .init_calib_complete    (init_calib_complete),
+
+        // Application Interface
+        .ui_clk                 (ui_clk),
+        .ui_clk_sync_rst        (ui_clk_sync_rst),
+        .mmcm_locked            (mmcm_locked),
+        .aresetn                (aresetn),
+        .app_sr_req             (1'b0),
+        .app_ref_req            (1'b0),
+        .app_zq_req             (1'b0),
+        .app_sr_active          (app_sr_active),
+        .app_ref_ack            (app_ref_ack),
+        .app_zq_ack             (app_zq_ack),
+
+        // AXI Slave Interface (6-bit IDs from adapter)
+        .s_axi_awid             (mig_awid),
+        .s_axi_awaddr           (mig_awaddr),
+        .s_axi_awlen            (mig_awlen),
+        .s_axi_awsize           (mig_awsize),
+        .s_axi_awburst          (mig_awburst),
+        .s_axi_awlock           (mig_awlock),
+        .s_axi_awcache          (mig_awcache),
+        .s_axi_awprot           (mig_awprot),
+        .s_axi_awqos            (mig_awqos),
+        .s_axi_awvalid          (mig_awvalid),
+        .s_axi_awready          (mig_awready),
+
+        .s_axi_wdata            (mig_wdata),
+        .s_axi_wstrb            (mig_wstrb),
+        .s_axi_wlast            (mig_wlast),
+        .s_axi_wvalid           (mig_wvalid),
+        .s_axi_wready           (mig_wready),
+
+        .s_axi_bid              (mig_bid),
+        .s_axi_bresp            (mig_bresp),
+        .s_axi_bvalid           (mig_bvalid),
+        .s_axi_bready           (mig_bready),
+
+        .s_axi_arid             (mig_arid),
+        .s_axi_araddr           (mig_araddr),
+        .s_axi_arlen            (mig_arlen),
+        .s_axi_arsize           (mig_arsize),
+        .s_axi_arburst          (mig_arburst),
+        .s_axi_arlock           (mig_arlock),
+        .s_axi_arcache          (mig_arcache),
+        .s_axi_arprot           (mig_arprot),
+        .s_axi_arqos            (mig_arqos),
+        .s_axi_arvalid          (mig_arvalid),
+        .s_axi_arready          (mig_arready),
+
+        .s_axi_rid              (mig_rid),
+        .s_axi_rdata            (mig_rdata),
+        .s_axi_rresp            (mig_rresp),
+        .s_axi_rlast            (mig_rlast),
+        .s_axi_rvalid           (mig_rvalid),
+        .s_axi_rready           (mig_rready),
+
+        // System Clock & Reset
+        .sys_clk_p              (sys_clk_p),
+        .sys_clk_n              (sys_clk_n),
+        .clk_ref_p              (clk_ref_p),
+        .clk_ref_n              (clk_ref_n),
+        .sys_rst                (sys_rst)
+    );
+
+`else
+    // --- Behavioral memory mode (original axi_mem_slave) ---
     // 256KB (1<<18) contiguous memory, addr masking gives:
     //   IMEM 0x80000000 & 0x3FFFF = offset 0x00000
     //   DMEM 0x80020000 & 0x3FFFF = offset 0x20000
@@ -431,6 +705,7 @@ module soc_top import cvw::*; #(
         .rlast      (ram_rlast),
         .rresp      (ram_rresp)
     );
+`endif
 
     // ============================================
     //       Wishbone Controller & Interconnect
@@ -595,8 +870,175 @@ module soc_top import cvw::*; #(
     wire        wb_s2m_plic_rty;
 
 
+`ifdef USE_MIG_DDR2
+    // ============================================
+    //  AXI-to-WB Bridge (replaces wishbone_controller)
+    //  IO slave of AXI interconnect -> axim2wbsp -> wb_intercon
+    // ============================================
+
+    // Tie off legacy mem bus inputs to core (no longer used - peripheral access is via uncached AXI)
+    assign mem_rdata_mem = 64'b0;
+    assign mem_ack_mem   = 1'b0;
+    assign mem_err_mem   = 1'b0;
+    assign stall_pipl    = 1'b0;
+
+    // Bridge WB master signals (29-bit word address for 64-bit data width)
+    wire [28:0] bridge_wb_addr;    // Word address from bridge (32 - log2(8) = 29 bits)
+    wire [63:0] bridge_wb_data_o;
+    wire  [7:0] bridge_wb_sel;
+    wire        bridge_wb_we;
+    wire        bridge_wb_cyc;
+    wire        bridge_wb_stb;
+    wire [63:0] bridge_wb_data_i;
+    wire        bridge_wb_ack;
+    wire        bridge_wb_err;
+    wire        bridge_wb_stall;
+
+    // No stall for simple WB classic peripherals
+    assign bridge_wb_stall = 1'b0;
+
+    axim2wbsp #(
+        .C_AXI_ID_WIDTH(6),         // IO slave has 6-bit IDs
+        .C_AXI_DATA_WIDTH(64),      // 64-bit data bus
+        .C_AXI_ADDR_WIDTH(32),      // 32-bit address
+        .LGFIFO(4)
+    ) axi2wb_bridge_inst (
+        .S_AXI_ACLK(clk),
+        .S_AXI_ARESETN(reset_n & ~dbg_ndmreset),
+
+        // AXI slave port (connected to IO slave of AXI interconnect)
+        .S_AXI_AWVALID(io_awvalid),
+        .S_AXI_AWREADY(io_awready),
+        .S_AXI_AWID(io_awid),
+        .S_AXI_AWADDR(io_awaddr),
+        .S_AXI_AWLEN(io_awlen),
+        .S_AXI_AWSIZE(io_awsize),
+        .S_AXI_AWBURST(io_awburst),
+        .S_AXI_AWLOCK(io_awlock),
+        .S_AXI_AWCACHE(io_awcache),
+        .S_AXI_AWPROT(io_awprot),
+        .S_AXI_AWQOS(io_awqos),
+
+        .S_AXI_WVALID(io_wvalid),
+        .S_AXI_WREADY(io_wready),
+        .S_AXI_WDATA(io_wdata),
+        .S_AXI_WSTRB(io_wstrb),
+        .S_AXI_WLAST(io_wlast),
+
+        .S_AXI_BVALID(io_bvalid),
+        .S_AXI_BREADY(io_bready),
+        .S_AXI_BID(io_bid),
+        .S_AXI_BRESP(io_bresp),
+
+        .S_AXI_ARVALID(io_arvalid),
+        .S_AXI_ARREADY(io_arready),
+        .S_AXI_ARID(io_arid),
+        .S_AXI_ARADDR(io_araddr),
+        .S_AXI_ARLEN(io_arlen),
+        .S_AXI_ARSIZE(io_arsize),
+        .S_AXI_ARBURST(io_arburst),
+        .S_AXI_ARLOCK(io_arlock),
+        .S_AXI_ARCACHE(io_arcache),
+        .S_AXI_ARPROT(io_arprot),
+        .S_AXI_ARQOS(io_arqos),
+
+        .S_AXI_RVALID(io_rvalid),
+        .S_AXI_RREADY(io_rready),
+        .S_AXI_RID(io_rid),
+        .S_AXI_RDATA(io_rdata),
+        .S_AXI_RLAST(io_rlast),
+        .S_AXI_RRESP(io_rresp),
+
+        // WB master port
+        .o_reset(),
+        .o_wb_cyc(bridge_wb_cyc),
+        .o_wb_stb(bridge_wb_stb),
+        .o_wb_we(bridge_wb_we),
+        .o_wb_addr(bridge_wb_addr),
+        .o_wb_data(bridge_wb_data_o),
+        .o_wb_sel(bridge_wb_sel),
+        .i_wb_stall(bridge_wb_stall),
+        .i_wb_ack(bridge_wb_ack),
+        .i_wb_data(bridge_wb_data_i),
+        .i_wb_err(bridge_wb_err)
+    );
+
+    // Capture full AXI byte address when IO AW/AR handshakes occur.
+    // The bridge drops the lower 3 bits (64-bit word address), but WB
+    // peripherals expect the full byte address for sub-word register selection.
+    reg [31:0] io_captured_addr;
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            io_captured_addr <= 32'd0;
+        end else begin
+            if (io_awvalid & io_awready)
+                io_captured_addr <= io_awaddr;
+            else if (io_arvalid & io_arready)
+                io_captured_addr <= io_araddr;
+        end
+    end
+
+    // Use captured full byte address instead of bridge word address
+    wire [31:0] bridge_wb_byte_addr = io_captured_addr;
+
+    // ============================================
+    //  Debug Unit WB Access (when core_halted)
+    //  MUX between AXI bridge WB master and debug WB master
+    // ============================================
+
+    // Debug WB master signals
+    wire [63:0] dbg_wb_aligned_wdata;
+    wire  [7:0] dbg_wb_sel;
+    wire [63:0] dbg_wb_aligned_rdata;
+
+    store_aligner dbg_store_align (
+        .wdata      (dbg_am_do),
+        .store_type (store_t'(dbg_am_st[1:0])),
+        .addr       (dbg_am_ad[2:0]),
+        .mem_write  (dbg_am_wr),
+        .wsel       (dbg_wb_sel),
+        .aligned_data(dbg_wb_aligned_wdata)
+    );
+
+    load_aligner dbg_load_align (
+        .addr       (dbg_am_ad[2:0]),
+        .fun3       (dbg_am_st[2:0]),
+        .rdata      (wb_s2m_io_dat),
+        .aligned_data(dbg_wb_aligned_rdata)
+    );
+
+    assign dbg_am_di   = dbg_wb_aligned_rdata;
+    assign dbg_am_done = core_halted ? (wb_s2m_io_ack | wb_s2m_io_err) : 1'b0;
+
+    // MUX: debug takes WB bus when core is halted
+    assign wb_m2s_io_adr = core_halted ? dbg_am_ad            : bridge_wb_byte_addr;
+    assign wb_m2s_io_we  = core_halted ? dbg_am_wr            : bridge_wb_we;
+    assign wb_m2s_io_cyc = core_halted ? dbg_am_en            : bridge_wb_cyc;
+    assign wb_m2s_io_stb = core_halted ? dbg_am_en            : bridge_wb_stb;
+
+    // Data alignment for 32-bit peripherals on 64-bit WB bus:
+    // When address bit [2]=1, the 32-bit data is in the upper half of the 64-bit
+    // word (bytes 4-7), but 32-bit peripherals only see the lower 32 bits.
+    // Swap halves so peripheral always sees data in lower 32 bits.
+    wire bridge_upper_word = bridge_wb_byte_addr[2];
+    wire [63:0] bridge_wb_data_swizzled = bridge_upper_word ?
+        {bridge_wb_data_o[31:0], bridge_wb_data_o[63:32]} : bridge_wb_data_o;
+    wire  [7:0] bridge_wb_sel_swizzled = bridge_upper_word ?
+        {bridge_wb_sel[3:0], bridge_wb_sel[7:4]} : bridge_wb_sel;
+    wire [63:0] wb_rdata_deswizzled = bridge_upper_word ?
+        {wb_s2m_io_dat[31:0], wb_s2m_io_dat[63:32]} : wb_s2m_io_dat;
+
+    assign wb_m2s_io_dat = core_halted ? dbg_wb_aligned_wdata : bridge_wb_data_swizzled;
+    assign wb_m2s_io_sel = core_halted ? dbg_wb_sel           : bridge_wb_sel_swizzled;
+
+    // WB responses go back to both (only one is active at a time)
+    assign bridge_wb_data_i = core_halted ? wb_s2m_io_dat : wb_rdata_deswizzled;
+    assign bridge_wb_ack    = core_halted ? 1'b0 : wb_s2m_io_ack;
+    assign bridge_wb_err    = core_halted ? 1'b0 : wb_s2m_io_err;
+
+`else
     wishbone_controller wishbone_master (
-   
+
         .proc_addr  (mem_addr_mem[31:0]),           // feeding lower 32 bits of the address generated by core (as our address space is not that big!)
         .proc_wdata (mem_wdata_mem),
         .proc_write (mem_write_mem),
@@ -624,10 +1066,11 @@ module soc_top import cvw::*; #(
         .wb_we_o    (wb_m2s_io_we ),
         .wb_cyc_o   (wb_m2s_io_cyc),
         .wb_stb_o   (wb_m2s_io_stb),
-        .wb_dat_i   (wb_s2m_io_dat),  
-        .wb_ack_i   (wb_s2m_io_ack),  
+        .wb_dat_i   (wb_s2m_io_dat),
+        .wb_ack_i   (wb_s2m_io_ack),
         .wb_err_i   (wb_s2m_io_err)
     );
+`endif
 
 
     // wishbone interconnect, // later we should use interfaces to reduces number of lines

@@ -205,7 +205,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
 	      -f filelist-synth.f -o simv -l compile.log
 else
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_top -l compile.log $(SIM_DEBUG_FLAG)
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_mig_top -top glbl -l compile.log $(SIM_DEBUG_FLAG)
 endif
 endif
 

@@ -21,7 +21,7 @@ VCS_FLAGS   := -f filelist.f \
                 -debug_all -debug_pp -debug_access+all+xrw \
                 -kdb +vcs+lic+wait \
                 -cm line+cond+fsm \
-                -top tb_top \
+                -top tb_mig_top -top glbl \
                 $(SIM_DEBUG_FLAG) \
                 -o simv
 
