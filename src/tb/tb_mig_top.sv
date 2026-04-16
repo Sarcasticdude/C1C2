@@ -359,9 +359,11 @@ module tb_mig_top;
     // ========================================================================
 
     // Temporary storage for hex data
-    localparam int IMEM_BYTES_TB = 1 << 15;       // 32KB instruction space
-    localparam int DMEM_BYTES_TB = DMEM_DEPTH * 8; // data hex size  
-    localparam int UNIFIED_MEM_BYTES = 1 << 16;    // 64KB total
+    // NOTE: sized to match riscv-dv link.ld layout: .text @ 0x80000000, .data @ 0x80020000
+    localparam int IMEM_BYTES_TB = 1 << 17;        // 128KB instruction space (max .text seen: ~67KB)
+    localparam int DMEM_BYTES_TB = 1 << 15;        // 32KB data+bss+stacks
+    localparam int DMEM_OFFSET   = 32'h20000;      // .data base = 0x80020000
+    localparam int UNIFIED_MEM_BYTES = 1 << 18;    // 256KB total (covers text + gap + data/stacks)
 
     reg [7:0] initial_imem [0:IMEM_BYTES_TB-1];
     reg [7:0] initial_dmem [0:DMEM_BYTES_TB-1];
@@ -388,13 +390,13 @@ module tb_mig_top;
             for (int idx = 0; idx < UNIFIED_MEM_BYTES; idx++)
                 unified_mem[idx] = 8'h00;
 
-            // Copy instructions at offset 0x0000 (AXI 0x80000000 & 0xFFFF)
+            // Copy instructions at offset 0x0 (AXI 0x80000000)
             for (int idx = 0; idx < IMEM_BYTES_TB; idx++)
                 unified_mem[idx] = initial_imem[idx];
 
-            // Copy data at offset 0x8000 (AXI 0x80008000 & 0xFFFF)
+            // Copy data at DMEM_OFFSET (AXI 0x80020000 — matches riscv-dv link.ld)
             for (int idx = 0; idx < DMEM_BYTES_TB; idx++)
-                unified_mem[32'h8000 + idx] = initial_dmem[idx];
+                unified_mem[DMEM_OFFSET + idx] = initial_dmem[idx];
 
             // Write to DDR2 model in 16-byte chunks
             num_writes = UNIFIED_MEM_BYTES / 16;  // 64K / 16 = 4096 writes
@@ -576,9 +578,9 @@ module tb_mig_top;
                 repeat(200) @(posedge ui_clk);
             end
             begin : sim_timeout
-                // Safety timeout: 100K cycles after calibration (generous for ~1740 instructions)
-                repeat(100000) @(posedge ui_clk);
-                $display("[TB_MIG] WARNING: Simulation timeout reached (100K cycles)");
+                // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests)
+                repeat(2000000) @(posedge ui_clk);
+                $display("[TB_MIG] WARNING: Simulation timeout reached (2M cycles)");
             end
         join_any
         disable wait_ecall;

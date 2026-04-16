@@ -2012,7 +2012,6 @@ module data_path import cvw::*; #(
 
     // --------------------------------------------------------
     // Connect cache AXI directly to dcache_axi output ports
-    // (Cache line bursts go to AXI interconnect lsu master port)
     // --------------------------------------------------------
     assign dcache_axi_awvalid_o  = cache_axi_awvalid;
     assign cache_axi_awready     = dcache_axi_awready_i;

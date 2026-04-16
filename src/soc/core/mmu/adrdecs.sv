@@ -39,8 +39,8 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
   // localparam logic [63 : 0] DMEM_MASK = P.DMEM_END_ADDRESS - P.DMEM_BASE_ADDRESS;
   // localparam logic [63 : 0] IMEM_MASK = P.IMEM_END_ADDRESS - P.IMEM_BASE_ADDRESS;
-  localparam logic [63 : 0] DMEM_MASK  = 'h00003fff;
-  localparam logic [63 : 0] IMEM_MASK  = 'h00007fff;
+  localparam logic [63 : 0] DMEM_MASK  = 'h0003ffff;
+  localparam logic [63 : 0] IMEM_MASK  = 'h0003ffff;
   localparam logic [63 : 0] UART1_MASK = 'h0000007F;
   localparam logic [63 : 0] UART2_MASK = 'h0000007F;
   localparam logic [64 : 0] GPIO_MASK  = 'h000000FF;
