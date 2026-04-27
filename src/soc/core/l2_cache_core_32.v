@@ -41,7 +41,7 @@ wire tag3_hit_m_w;
 // The cache is a write back cache, with allocate on read and write.
 //-----------------------------------------------------------------
 // Number of ways
-localparam L2_CACHE_NUM_WAYS           = 4;
+localparam L2_CACHE_NUM_WAYS           = 2;
 
 // Number of cache lines
 localparam L2_CACHE_NUM_LINES          = 128;

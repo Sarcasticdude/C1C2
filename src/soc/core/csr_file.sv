@@ -773,6 +773,7 @@ assign stip = mip_reg[5];  assign stie = mie_reg[5];
 assign seip = mip_reg[9];  assign seie = mie_reg[9];
 
 // Delegation (only valid for supervisor-level interrupts)
+logic deleg_s_soft, deleg_s_timer, deleg_s_ext;
 assign deleg_s_soft  = mideleg_reg[1];
 assign deleg_s_timer = mideleg_reg[5];
 assign deleg_s_ext   = mideleg_reg[9];

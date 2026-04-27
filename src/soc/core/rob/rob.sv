@@ -201,6 +201,7 @@ module rob #(
       tail <= '0;
       num_entries <= '0;
       head <= '0;
+      trap_flush_prev <= 1'b0;
       `ifdef SIM_DEBUG
       dbg_cyc <= 0;
       ebreak_watch <= 0;
@@ -298,22 +299,17 @@ module rob #(
         end
       end
 
-    end
-
-    // Track trap_flush for one extra cycle to suppress stale MEM-stage signals
-    if (!reset_n)
-      trap_flush_prev <= 1'b0;
-    else
+      // Track trap_flush for one extra cycle to suppress stale MEM-stage signals
       trap_flush_prev <= trap_flush;
 
-    `ifdef SIM_DEBUG
-    dbg_cyc <= dbg_cyc + 1;
-    `endif
+      `ifdef SIM_DEBUG
+      dbg_cyc <= dbg_cyc + 1;
+      `endif
 
-    // count logic (skip when flush or trap_flush sets num_entries directly)
-    // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
-    // Must also skip on sfencevmaM/fenceiM which trigger the same flush path
-    if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM | trap_flush | trap_flush_prev)) begin
+      // count logic (skip when flush or trap_flush sets num_entries directly)
+      // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
+      // Must also skip on sfencevmaM/fenceiM which trigger the same flush path
+      if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM | trap_flush | trap_flush_prev)) begin
       if(commit) begin
         if(~valid_id | rob_full) begin
           num_entries <= num_entries - 1; // one out
@@ -329,8 +325,9 @@ module rob #(
           end // else no change
         end
       end
-    end
-  end
+    end   // close count logic if
+  end     // close else begin
+end       // close always_ff
 
 
 

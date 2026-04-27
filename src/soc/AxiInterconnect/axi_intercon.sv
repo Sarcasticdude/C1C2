@@ -477,3 +477,5 @@ axi_xbar
     .default_mst_port_i    ('0));
 
 endmodule
+
+`default_nettype wire

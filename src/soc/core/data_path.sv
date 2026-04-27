@@ -367,6 +367,7 @@ module data_path import cvw::*; #(
         bit [ 1 : 0] PreLSURWM, LSUAtomicM;
         bit DTLBWriteM, ITLBWriteF;
 
+        bit DataUpdateDAM;
         bit DTLBMissOrUpdateDAM;
         bit [63 : 0] mem_addr_mem_virt;
         bit LSULoadAccessFaultM, LSUStoreAmoAccessFaultM;

@@ -45,11 +45,11 @@ module pipeline_controller (
 );
 
 
-    assign load_hazard_ = load_hazard | load_hazard_id;
+    wire load_hazard_ = load_hazard | load_hazard_id;
     assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                  trap | trap_ret;
     assign id_exe_reg_clr  =                 core_halted | branch_hazard | sfencevmaM | fenceiM | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_id | rob_stall_id))   | trap | trap_ret;
-    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                | trap | trap_ret;
-    assign mem_wb_reg_clr  =                 core_halted |                                                                                | trap;
+    assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                  trap | trap_ret;
+    assign mem_wb_reg_clr  =                 core_halted |                                                                                  trap;
 
     wire redirect_override = branch_hazard | trap | trap_ret | dbg_ret | sfencevmaM | fenceiM;
 
