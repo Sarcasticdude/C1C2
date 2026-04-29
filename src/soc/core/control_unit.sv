@@ -55,9 +55,9 @@ module control_unit(
     input wire rst_rs2_valid,
 
     // ROB ID signals for WB forwarding guard
-    input wire [5:0] rob_id_wb,
-    input wire [5:0] rs1_rob_id,
-    input wire [5:0] rs2_rob_id,
+    input wire [4:0] rob_id_wb,
+    input wire [4:0] rs1_rob_id,
+    input wire [4:0] rs2_rob_id,
 
     output wire [2:0] forward_rd1_id,
     output wire [2:0] forward_rd2_id,

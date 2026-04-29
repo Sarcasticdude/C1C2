@@ -1,5 +1,5 @@
 module forwarding_unit #(
-    parameter ROB_DEPTH = 64
+    parameter ROB_DEPTH = 32
 )(
     input wire [4:0] rs1_id,
     input wire [4:0] rs2_id,

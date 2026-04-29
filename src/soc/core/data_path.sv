@@ -4,7 +4,7 @@ module data_path import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024,
-    parameter ROB_DEPTH = 64
+    parameter ROB_DEPTH = 32
 )(
     input logic clk, 
     input logic reset_n,
@@ -156,9 +156,9 @@ module data_path import cvw::*; #(
     output logic rst_rs2_valid,
 
     // ROB ID signals for WB forwarding guard (needed by forwarding unit)
-    output logic [5:0] rs1_rob_id,
-    output logic [5:0] rs2_rob_id,
-    output logic [5:0] rob_id_wb,
+    output logic [4:0] rs1_rob_id,
+    output logic [4:0] rs2_rob_id,
+    output logic [4:0] rob_id_wb,
 
     // PORTS FOR I-CACHE CONTROL
     output logic [63:0] SATP_REGW_o,          // Expose SATP
@@ -515,8 +515,8 @@ module data_path import cvw::*; #(
         bit ITLBMissOrUpdateAF;
         bit ITLBMissF;
         bit InstrUpdateAF;
-        var bit [7 : 0] PMPCFG_ARRAY_REGW [63 : 0];
-        var bit [53 : 0] PMPADDR_ARRAY_REGW [63:0];
+        var bit [7 : 0] PMPCFG_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
+        var bit [53 : 0] PMPADDR_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
         logic [1:0] current_priv_mode;
 
         bit hptw_instr_page_fault;
@@ -1303,7 +1303,7 @@ module data_path import cvw::*; #(
     // ============================================
     //               Two Stage Multiplier
     // ============================================
-    mul_unit #(64) mul_inst (
+    mul_unit #(64, ROB_DEPTH) mul_inst (
         .clk(clk),
         .reset_n(reset_n),
         .valid_i(is_mul_exe & ~exe_mem_reg_clr & exe_mem_reg_en),

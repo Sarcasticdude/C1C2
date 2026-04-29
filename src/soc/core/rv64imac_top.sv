@@ -212,9 +212,9 @@ module rv64imac_top import cvw::*; #(
     wire        reg_write_exe;
     wire        rst_rs1_valid;
     wire        rst_rs2_valid;
-    wire [5:0]  rs1_rob_id;
-    wire [5:0]  rs2_rob_id;
-    wire [5:0]  rob_id_wb;
+    wire [4:0]  rs1_rob_id;
+    wire [4:0]  rs2_rob_id;
+    wire [4:0]  rob_id_wb;
     wire        mem_to_reg_wb;
     wire        is_atomic_wb;
 

@@ -93,8 +93,8 @@ localparam logic SSTC_SUPPORTED = 1; // Supervisor-mode timer interrupts
 
 // Hardware performance counters
 localparam logic ZICNTR_SUPPORTED = 1;
-localparam logic ZIHPM_SUPPORTED  = 1;
-localparam COUNTERS = 12'd32;
+localparam logic ZIHPM_SUPPORTED  = 0;
+localparam COUNTERS = 12'd4;
 
 // Cache-management operation extensions
 localparam logic ZICBOM_SUPPORTED = 1;
@@ -217,8 +217,8 @@ localparam logic [63 : 0] I2C_BASE_ADDRESS   = 32'h20000300;
 localparam logic [63 : 0] I2C_END_ADDRESS    = 32'h200003FF;
 localparam logic [63 : 0] PTC_BASE_ADDRESS   = 32'h20000400;
 localparam logic [63 : 0] PTC_END_ADDRESS    = 32'h200004FF;
-localparam logic [63 : 0] CLINT_BASE_ADDRESS = 32'h20000C00;
-localparam logic [63 : 0] CLINT_END_ADDRESS  = 32'h20000C0F;
+localparam logic [63 : 0] CLINT_BASE_ADDRESS = 32'h20010000;
+localparam logic [63 : 0] CLINT_END_ADDRESS  = 32'h2001FFFF;
 localparam logic [63 : 0] PLIC_BASE_ADDRESS  = 32'h21000000;
 localparam logic [63 : 0] PLIC_END_ADDRESS   = 32'h24FFFFFC;
 

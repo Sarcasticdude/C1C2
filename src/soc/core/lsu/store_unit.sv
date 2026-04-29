@@ -260,7 +260,7 @@ module store_unit #(
     integer i;
     `ifdef tracer
     logic assert_fail_dbg;
-    logic [5:0] comp_q_head_rob_id;
+    logic [4:0] comp_q_head_rob_id;
     always_comb comp_q_head_rob_id = comp_q[comp_head_ptr].rob_id;
     `endif
     always_ff @(posedge clk or negedge rst_n) begin

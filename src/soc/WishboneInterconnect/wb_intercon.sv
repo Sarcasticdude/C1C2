@@ -156,8 +156,8 @@ assign imem_dat_o = {32'b0, wb_imem_dat_i[31:0]};
 wb_mux
   #(.num_slaves (11),
 	`ifdef tracer
-	   	 .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h80020000, 32'h80000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000080, 32'h20000c00, 32'h20000400, 32'h21000000}),
-	   	 .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffe0000, 32'hfffe0000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffffff00, 32'hffffff00, 32'hff000000}))
+	   	 .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h80020000, 32'h80000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000080, 32'h20010000, 32'h20000400, 32'h21000000}),
+	   	 .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffe0000, 32'hfffe0000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffff0000, 32'hffffff00, 32'hff000000}))
 	      	//  .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h00000000, 32'h10000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000c00, 32'h20000400}),
 	      	//  .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffc0000, 32'hfffc0000, 32'hffffff00, 32'hffffff00, 32'hffffff00, 32'hffffff00, 32'hffffff00}))
 	`else
@@ -165,8 +165,8 @@ wb_mux
 	   	//  .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffc0000, 32'hfffc0000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffffff00, 32'hffffff00, 32'hff000000}))
 	   	//  .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h80040000, 32'h80000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000080, 32'h20000c00, 32'h20000400, 32'h21000000}),    original one before dcache
 	   	//  .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hffffc000, 32'hffff8000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffffff00, 32'hffffff00, 32'hff000000})
-       .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h80020000, 32'h80000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000080, 32'h20000c00, 32'h20000400, 32'h21000000}),
-	   	 .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffe0000, 32'hfffe0000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffffff00, 32'hffffff00, 32'hff000000}))
+       .MATCH_ADDR ({32'h20000200, 32'h20000280,  32'h80020000, 32'h80000000, 32'h20000100, 32'h20000300, 32'h20000000, 32'h20000080, 32'h20010000, 32'h20000400, 32'h21000000}),
+	   	 .MATCH_MASK ({32'hffffff80, 32'hffffff80,  32'hfffe0000, 32'hfffe0000, 32'hffffff00, 32'hffffff00, 32'hffffff80, 32'hffffff80, 32'hffff0000, 32'hffffff00, 32'hff000000}))
 
 	`endif
 	

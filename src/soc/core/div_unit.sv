@@ -1,6 +1,6 @@
 // changed widths for pc in inputs, outputs
 module div_unit #(parameter XLEN = 32,
-                  parameter ROB_DEPTH = 64)(
+                  parameter ROB_DEPTH = 32)(
     input  logic             clk,
     input  logic             reset_n,
     input  logic             start_i,

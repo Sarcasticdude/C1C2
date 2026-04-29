@@ -541,7 +541,7 @@
     initial begin
         `ifdef VCS_SIM    
             $dumpfile("waveform.vcd");
-            $dumpvars(0);
+            $dumpvars(0, DUT.soc_inst.rv64imac_core_inst);
         `endif 
     end
 

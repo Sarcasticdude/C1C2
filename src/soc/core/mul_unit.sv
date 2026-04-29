@@ -16,7 +16,7 @@
 /////////////////////////////////////////////////////////////////////////////
 
 module mul_unit #(parameter XLEN = 64,
-                  parameter ROB_DEPTH = 64)(
+                  parameter ROB_DEPTH = 32)(
     input  logic             clk,
     input logic              valid_i,
     input logic              is_word_i,
