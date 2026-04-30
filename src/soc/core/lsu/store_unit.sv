@@ -534,24 +534,27 @@ module store_unit #(
     assign fwd_data_o[63:56] = fwd_bsel_comp[7] ? fwd_data_comp[63:56] : fwd_data_comm[63:56];
 
 
-    // Byte select signals
-    assign fwd_bsel_comp     =  {8{comp_addr_match[0]}} & comp_q[0].bsel |
-                                {8{comp_addr_match[1]}} & comp_q[1].bsel |
-                                {8{comp_addr_match[2]}} & comp_q[2].bsel |
-                                {8{comp_addr_match[3]}} & comp_q[3].bsel |
-                                {8{comp_addr_match[4]}} & comp_q[4].bsel |
-                                {8{comp_addr_match[5]}} & comp_q[5].bsel |
-                                {8{comp_addr_match[6]}} & comp_q[6].bsel |
-                                {8{comp_addr_match[7]}} & comp_q[7].bsel ;
+    // Byte select signals — parameterized, works for any DEPTH.
+    // Previously hardcoded to 8 entries; accessing comp_q[4..7]/comm_q[4..7]
+    // was out-of-bounds when DEPTH=4, producing X on fwd_bsel and fwd_hit.
+    logic [7:0] fwd_bsel_comp_bits [DEPTH];
+    logic [7:0] fwd_bsel_comm_bits [DEPTH];
+    genvar bk;
+    generate
+        for (bk = 0; bk < DEPTH; bk++) begin : GEN_FWD_BSEL_BITS
+            assign fwd_bsel_comp_bits[bk] = {8{comp_addr_match[bk]}} & comp_q[bk].bsel;
+            assign fwd_bsel_comm_bits[bk] = {8{comm_addr_match[bk]}} & comm_q[bk].bsel;
+        end
+    endgenerate
 
-    assign fwd_bsel_comm     =  {8{comm_addr_match[0]}} & comm_q[0].bsel |
-                                {8{comm_addr_match[1]}} & comm_q[1].bsel |
-                                {8{comm_addr_match[2]}} & comm_q[2].bsel |
-                                {8{comm_addr_match[3]}} & comm_q[3].bsel |
-                                {8{comm_addr_match[4]}} & comm_q[4].bsel |
-                                {8{comm_addr_match[5]}} & comm_q[5].bsel |
-                                {8{comm_addr_match[6]}} & comm_q[6].bsel |
-                                {8{comm_addr_match[7]}} & comm_q[7].bsel ;
+    always_comb begin
+        fwd_bsel_comp = '0;
+        fwd_bsel_comm = '0;
+        for (int bi = 0; bi < DEPTH; bi++) begin
+            fwd_bsel_comp = fwd_bsel_comp | fwd_bsel_comp_bits[bi];
+            fwd_bsel_comm = fwd_bsel_comm | fwd_bsel_comm_bits[bi];
+        end
+    end
     assign fwd_bsel_o      = (fwd_bsel_comp | fwd_bsel_comm);
     assign fwd_hit_o       = |fwd_bsel_o;
     assign fwd_comp_o      = ((fwd_bsel_comp | fwd_bsel_comm) & fwd_ld_bsel_i) == fwd_ld_bsel_i;

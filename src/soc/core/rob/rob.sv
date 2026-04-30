@@ -52,6 +52,7 @@ module rob #(
 
     input logic                      lsu_complete,
     input logic [$clog2(DEPTH) -1:0] lsu_rob_id,
+    input logic [$clog2(DEPTH) -1:0] lsu_st_rob_id,  // always comp_q head rob_id; used for store commit check
     input logic [63:0]               lsu_rd_data,
     input logic                      lsu_rob_stall,
     input logic                      lsu_st_comp_valid,
@@ -171,7 +172,7 @@ module rob #(
   logic commit;
   assign commit = num_entries > 0
                   && rob_entries[head].valid
-                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))
+                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_st_rob_id == head && lsu_st_comp_valid))
                   && ~lsu_rob_stall;
 
   // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
@@ -345,7 +346,7 @@ end       // close always_ff
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_rob_id == head && lsu_st_comp_valid))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_st_rob_id == head && lsu_st_comp_valid))) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
@@ -369,7 +370,7 @@ end       // close always_ff
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_mtval          = rob_entries[head].mtval_value;
-        commit_store          = rob_entries[head].is_store && (lsu_rob_id == head) && lsu_st_comp_valid;
+        commit_store          = rob_entries[head].is_store && (lsu_st_rob_id == head) && lsu_st_comp_valid;
         commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin

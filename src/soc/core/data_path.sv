@@ -1665,6 +1665,7 @@ module data_path import cvw::*; #(
 
     logic lsu_rob_complete_mem;
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
+    logic [$clog2(ROB_DEPTH)-1:0] lsu_st_rob_id_mem;
     logic [$clog2(ROB_DEPTH)-1:0] st_comm_rob_id_o;
     logic [63:0] lsu_rob_data_mem;
     logic        lsu_rob_stall;
@@ -1708,6 +1709,7 @@ module data_path import cvw::*; #(
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_comm_rob_id_o  (st_comm_rob_id_o),
         .lsu_rob_id_o       (lsu_rob_id_mem),
+        .lsu_st_rob_id_o    (lsu_st_rob_id_mem),
         .lsu_rob_data_o     (lsu_rob_data_mem),
 
         // AMO ROB interface
@@ -2710,6 +2712,7 @@ module data_path import cvw::*; #(
 
         .lsu_complete   (lsu_rob_complete_mem),
         .lsu_rob_id     (lsu_rob_id_mem ),
+        .lsu_st_rob_id  (lsu_st_rob_id_mem),
         .lsu_rd_data    (lsu_rob_data_mem ),
         .lsu_rob_stall  (lsu_rob_stall),
         .lsu_st_comp_valid(lsu_st_comp_valid),

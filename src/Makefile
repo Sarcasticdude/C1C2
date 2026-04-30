@@ -12,6 +12,13 @@ else
 SIM_DEBUG_FLAG :=
 endif
 
+DUMP_VCD ?= 1
+ifeq ($(DUMP_VCD),1)
+DUMP_VCD_FLAG := +define+DUMP_VCD
+else
+DUMP_VCD_FLAG :=
+endif
+
 VCS         := vcs -full64 -sverilog
 VCS_FLAGS   := -f filelist.f \
                 tb/SimJTAG.cc tb/remote_bitbang.cc \
@@ -23,6 +30,7 @@ VCS_FLAGS   := -f filelist.f \
                 -cm line+cond+fsm \
                 -top tb_mig_top -top glbl \
                 $(SIM_DEBUG_FLAG) \
+                $(DUMP_VCD_FLAG) \
                 -o simv
 
 VCS_FLAGS_SYNTH   := -sdf typ:rv32i_soc_tb.DUT:post_synth/post_syn.sdf -f filelist-synth.f \

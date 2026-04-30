@@ -509,10 +509,10 @@
                     `endif // SIM_DEBUG
                 `ifdef POST_SYNTH
                     if (`DATA_PATH.exe_mem_bus_o_ecall_)
-                        cycle_count = 300000; // break
+                        cycle_count = 3000000; // break
                 `else
                     if (`DATA_PATH.commit_exception_code == 5'd11)
-                        cycle_count = 300000; // break
+                        cycle_count = 3000000; // break
                 `endif
                 end
             end

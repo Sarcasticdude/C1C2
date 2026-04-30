@@ -232,32 +232,21 @@ module load_unit #(
     assign rs1_exe_zero = (ld_rs1_i == 5'd0);
     assign rs2_exe_zero = (ld_rs2_i == 5'd0);
 
-    // genvar j;
-    // generate 
-    //     assign load_hazard_o = 1'b0;  
-    //     for (j = 0; j < DEPTH; j=j+1) begin : GEN_LD_HAZARD_CHECK
-    //         assign load_hazard_o = load_hazard_o || ((ld_q[j].rd == ld_rs1_i && !rs1_exe_zero & ld_q[j].valid) || (ld_q[j].rd == ld_rs2_i && !rs2_exe_zero & ld_q[j].valid));              
-    //     end
-    // endgenerate
+    // Parameterized load-use hazard check — works for any DEPTH.
+    // Previously this was hardcoded to 8 entries; when DEPTH was reduced to 4
+    // the accesses to ld_q[4..7] were out-of-bounds and returned X in simulation.
+    wire [DEPTH-1:0] ld_hazard_rs1, ld_hazard_rs2;
+    genvar j;
+    generate
+        for (j = 0; j < DEPTH; j++) begin : GEN_LD_HAZARD
+            assign ld_hazard_rs1[j] = (ld_q[j].rd == ld_rs1_i) & !rs1_exe_zero & ld_q[j].valid;
+            assign ld_hazard_rs2[j] = (ld_q[j].rd == ld_rs2_i) & !rs2_exe_zero & ld_q[j].valid;
+        end
+    endgenerate
 
-    assign load_hazard_o = ld_q[0].rd == ld_rs1_i && !rs1_exe_zero & ld_q[0].valid ||
-                           ld_q[0].rd == ld_rs2_i && !rs2_exe_zero & ld_q[0].valid ||
-                           ld_q[1].rd == ld_rs1_i && !rs1_exe_zero & ld_q[1].valid ||
-                           ld_q[1].rd == ld_rs2_i && !rs2_exe_zero & ld_q[1].valid ||
-                           ld_q[2].rd == ld_rs1_i && !rs1_exe_zero & ld_q[2].valid ||
-                           ld_q[2].rd == ld_rs2_i && !rs2_exe_zero & ld_q[2].valid ||
-                           ld_q[3].rd == ld_rs1_i && !rs1_exe_zero & ld_q[3].valid ||
-                           ld_q[3].rd == ld_rs2_i && !rs2_exe_zero & ld_q[3].valid ||
-                           ld_q[4].rd == ld_rs1_i && !rs1_exe_zero & ld_q[4].valid ||
-                           ld_q[4].rd == ld_rs2_i && !rs2_exe_zero & ld_q[4].valid ||
-                           ld_q[5].rd == ld_rs1_i && !rs1_exe_zero & ld_q[5].valid ||
-                           ld_q[5].rd == ld_rs2_i && !rs2_exe_zero & ld_q[5].valid ||
-                           ld_q[6].rd == ld_rs1_i && !rs1_exe_zero & ld_q[6].valid ||
-                           ld_q[6].rd == ld_rs2_i && !rs2_exe_zero & ld_q[6].valid ||
-                           ld_q[7].rd == ld_rs1_i && !rs1_exe_zero & ld_q[7].valid ||
-                           ld_q[7].rd == ld_rs2_i && !rs2_exe_zero & ld_q[7].valid || 
-                           ld_rd_i == ld_rs1_i && !rs1_exe_zero & do_enq ||
-                           ld_rd_i == ld_rs2_i && !rs2_exe_zero & do_enq ;
+    assign load_hazard_o = |ld_hazard_rs1 | |ld_hazard_rs2 |
+                           (ld_rd_i == ld_rs1_i && !rs1_exe_zero & do_enq) |
+                           (ld_rd_i == ld_rs2_i && !rs2_exe_zero & do_enq);
 
 
                         

@@ -568,14 +568,15 @@ module tb_mig_top;
             begin : wait_ecall
                 // Wait until reset is done and core starts
                 wait(soc_reset_n === 1'b1);
-                // Then wait for ecall to fire
-                @(posedge `DATA_PATH.ecall_mem);
+                // Sample ecall_mem on clock edges to avoid posedge delta-cycle issues
+                // (ecall_mem is combinationally driven from exe_mem pipeline register)
+                forever @(posedge ui_clk) if (`DATA_PATH.ecall_mem) break;
                 @(posedge ui_clk);
                 $display("[TB_MIG] ============================================");
                 $display("[TB_MIG] Test ECALL detected at time %0t", $time);
                 $display("[TB_MIG] ============================================");
                 // Allow a few more cycles for tracer to flush
-                repeat(200) @(posedge ui_clk);
+                // repeat(200) @(posedge ui_clk);
             end
             begin : sim_timeout
                 // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests)
@@ -601,10 +602,10 @@ module tb_mig_top;
     // Waveform dump (disabled for speed — enable with +define+DUMP_VCD)
     // ========================================================================
 `ifdef DUMP_VCD
-     initial begin
-        $dumpfile("tb_mig_top.vcd");
-         $dumpvars(0, tb_mig_top);
-     end
+    initial begin
+        $dumpfile("waveform.vcd");
+        $dumpvars(0, DUT.rv64imac_core_inst);
+    end
 `endif
 
 `ifdef AXI_DEBUG_MON

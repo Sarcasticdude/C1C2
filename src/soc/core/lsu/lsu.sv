@@ -50,6 +50,7 @@ module lsu #(
     output logic                  lsu_rob_complete_o,
     output logic [ROB_BITS-1:0]   lsu_rob_id_o,
     output logic [ROB_BITS-1:0]   lsu_comm_rob_id_o,
+    output logic [ROB_BITS-1:0]   lsu_st_rob_id_o,   // always comp_q head rob_id (for store commit check)
     output logic [DATA_WIDTH-1:0] lsu_rob_data_o,
 
     // AMO → ROB: signal to flip is_store bit (no longer used, kept for interface compat)
@@ -405,6 +406,7 @@ module lsu #(
     assign lsu_rob_complete_o = (mem_ack_mem_i & load_in_progress) | (st_fwd_hit & ~amo_active) | amo_complete;
     assign lsu_comm_rob_id_o  = (load_in_progress | st_fwd_hit | amo_complete) ? ld_rob_id_o : st_comm_rob_id_o;
     assign lsu_rob_id_o       = (load_in_progress | st_fwd_hit | amo_complete) ? ld_rob_id_o : st_rob_id_o;
+    assign lsu_st_rob_id_o    = st_rob_id_o;  // always comp_q head; not overridden by in-progress load
 
     // ROB data: normal load path or AMO result
     assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
