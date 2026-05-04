@@ -16,6 +16,7 @@
 
 `define DUT_PATH DUT
 `define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
+`define CTRL_UNIT `DUT_PATH.rv64imac_core_inst.controller_inst
 
 import cvw::*;
 
@@ -558,6 +559,226 @@ module tb_mig_top;
             end
         join_none
 
+        // ---- Per-cycle SIM_DEBUG monitors (ported from tb_top.sv) ----
+`ifdef SIM_DEBUG
+        fork
+            begin : sim_debug_monitor
+                integer trap_countdown;
+                integer stall_cycles;
+                integer stall_print_next;
+                integer cycle_count;
+                trap_countdown   = 0;
+                stall_cycles     = 0;
+                stall_print_next = 0;
+                cycle_count      = 0;
+                // Wait until core is out of reset
+                wait(soc_reset_n === 1'b1);
+                forever @(posedge ui_clk) begin
+                    cycle_count = cycle_count + 1;
+
+                    if (`DATA_PATH.exception_mem)
+                        $display("DBG @%0t cyc=%0d: exception_mem! code=%0d pc=%h rob_id=%0d | entry_pc=%h entry_valid=%b entry_exc=%b",
+                            $time, cycle_count, `DATA_PATH.e_code_mem, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].pc,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_id_mem].exception);
+
+                    if (`DATA_PATH.commit_exception)
+                        $display("DBG @%0t cyc=%0d: commit_exception! code=%0d pc=%h rob_head_pc=%h commit_mtval=%h",
+                            $time, cycle_count, `DATA_PATH.commit_exception_code, `DATA_PATH.commit_exception_pc,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc, `DATA_PATH.commit_mtval);
+
+                    if (`DATA_PATH.trap)
+                        $display("DBG @%0t cyc=%0d: TRAP fired! trap_pc=%h tvec=%h cinst_pc=%h",
+                            $time, cycle_count, `DATA_PATH.trap_pc, `DATA_PATH.tvec, `DATA_PATH.commit_exception_pc);
+
+                    if (`DATA_PATH.trap) trap_countdown = 10;
+                    if (trap_countdown > 0) begin
+                        $display("DBG @%0t cyc=%0d: POST-TRAP[%0d] mepc=%h fetch_pc=%h | rob h=%0d t=%0d n=%0d full=%b empty=%b | head_v=%b head_c=%b head_e=%b | trap=%b no_jump=%b",
+                            $time, cycle_count, trap_countdown,
+                            `DATA_PATH.csr_file_inst.mepc_reg, `DATA_PATH.current_pc_if,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_stall, `DATA_PATH.rob_empty,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.trap, `DATA_PATH.no_jump);
+                        trap_countdown = trap_countdown - 1;
+                    end
+
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.do_enq)
+                        $display("ST_ENQ @cyc=%0d: comp_cnt=%0d->%0d rob_id=%0d pc_mem=%h rob_valid=%b rob_is_store=%b rob_head=%0d rob_n=%0d flush_stale=%b",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count + 1,
+                            `DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i,
+                            `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.lsu_inst.store_unit_inst.st_rob_id_i].is_store,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.flush_stale_mem);
+
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.do_commit_move)
+                        $display("ST_COMMIT @cyc=%0d: comp_cnt=%0d->%0d rob_id=%0d",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count - 1,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_q_head_rob_id);
+
+                    if (`DATA_PATH.lsu_inst.store_unit_inst.flush_i && `DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0)
+                        $display("COMP_FLUSH @cyc=%0d: flush_i=%b trap_i=%b comp_cnt=%0d flush_cnt=%0d flush_rob_id=%0d rob_head=%0d",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.flush_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.trap_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_flush_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.flush_rob_id_i,
+                            `DATA_PATH.lsu_inst.store_unit_inst.rob_head_i);
+
+                    if ((`DATA_PATH.rob_inst.flush_rst || `DATA_PATH.trap) && `DATA_PATH.rob_inst.num_entries > 0)
+                        $display("ROB_FLUSH @cyc=%0d: flush_rst=%b trap=%b rob_n=%0d rob_head=%0d rob_tail=%0d rob_id_mem=%0d comp_cnt=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.flush_rst, `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.num_entries, `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail,
+                            `DATA_PATH.rob_id_mem,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
+
+                    if (`DATA_PATH.rob_inst.commit && (`DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0 || `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store))
+                        $display("ROB_CMT @cyc=%0d: head=%0d is_store=%b commit_store=%b complete=%b exception=%b comp_cnt=%0d comp_head_rob=%0d rob_n=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store,
+                            `DATA_PATH.rob_inst.commit_store,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_q[`DATA_PATH.lsu_inst.store_unit_inst.comp_head_ptr].rob_id,
+                            `DATA_PATH.rob_inst.num_entries);
+
+                    if (`DATA_PATH.rob_inst.num_entries == 0 && `DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0)
+                        $display("ROB_EMPTY_COMPQ @cyc=%0d: comp_cnt=%0d flush_rst=%b trap=%b commit=%b",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.flush_rst, `DATA_PATH.trap, `DATA_PATH.rob_inst.commit);
+
+                    if (`DATA_PATH.rob_inst.num_entries == 1 && (`DATA_PATH.rob_inst.commit || `DATA_PATH.trap))
+                        $display("ROB_GOING_EMPTY @cyc=%0d: head=%0d is_store=%b complete=%b exception=%b commit=%b commit_store=%b trap=%b flush_rst=%b lsu_comp=%b comp_cnt=%0d",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.rob_inst.commit, `DATA_PATH.rob_inst.commit_store,
+                            `DATA_PATH.trap, `DATA_PATH.rob_inst.flush_rst,
+                            `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
+
+                    if (`DATA_PATH.flush_stale_mem && `DATA_PATH.lsu_inst.mem_write_i == 0 && `DATA_PATH.mem_write_req_mem)
+                        $display("FLUSH_STALE_BLOCKED @cyc=%0d: pc_mem=%h rob_id=%0d",
+                            cycle_count, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem);
+
+                    if (`DATA_PATH.rob_inst.num_entries == 0 && stall_cycles == 0)
+                        $display("ROB_EMPTY @cyc=%0d: comp_cnt=%0d flush_rst=%b trap=%b pc_sel_mem=%b exception_mem=%b pc_mem=%h",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.flush_rst, `DATA_PATH.trap,
+                            `DATA_PATH.rob_inst.pc_sel_mem, `DATA_PATH.rob_inst.exception_mem,
+                            `DATA_PATH.current_pc_mem);
+
+                    if (`DATA_PATH.lsu_stall && stall_cycles == 0)
+                        $display("LSU_STALL_START @cyc=%0d: mem_write_i=%b st_ready=%b comp_cnt=%0d rob_n=%0d trap=%b pc_mem=%h",
+                            cycle_count,
+                            `DATA_PATH.lsu_inst.mem_write_i, `DATA_PATH.lsu_inst.st_ready,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.rob_inst.num_entries, `DATA_PATH.trap,
+                            `DATA_PATH.current_pc_mem);
+
+                    if (`DATA_PATH.rob_inst.commit) begin
+                        stall_cycles     = 0;
+                        stall_print_next = 0;
+                    end else
+                        stall_cycles = stall_cycles + 1;
+
+                    if (stall_cycles > 100 && cycle_count >= stall_print_next) begin
+                        $display("STALL @cyc=%0d stall_for=%0d: if_id=%b rob_empty=%b rob_n=%0d fetch_pc=%h | lsu=%b mul=%b div=%b icache=%b atomic=%b rob_stall_id=%b load_haz=%b exception_inflight=%b",
+                            cycle_count, stall_cycles,
+                            `DATA_PATH.if_id_reg_en, `DATA_PATH.rob_empty, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.current_pc_if,
+                            `DATA_PATH.lsu_stall, `CTRL_UNIT.mul_hazard, `CTRL_UNIT.div_hazard,
+                            `CTRL_UNIT.icache_stall, `DATA_PATH.atomic_unit_stall,
+                            `DATA_PATH.rob_stall_id, `DATA_PATH.load_hazard,
+                            `DATA_PATH.exception_inflight);
+                        if (`DATA_PATH.lsu_stall)
+                            $display("  LSU_DETAIL: mem_read_i=%b ld_ready=%b mem_write_i=%b st_ready=%b amo_active=%b amo_at_head=%b ld_has_entry=%b | ld_in_prog=%b st_in_prog=%b comm_empty=%b amo_state=%0d | ld_full=%b txn_in_prog=%b mem_to_reg=%b st_comp_full=%b",
+                                `DATA_PATH.lsu_inst.mem_read_i, `DATA_PATH.lsu_inst.ld_ready,
+                                `DATA_PATH.lsu_inst.mem_write_i, `DATA_PATH.lsu_inst.st_ready,
+                                `DATA_PATH.lsu_inst.amo_active, `DATA_PATH.lsu_inst.ld_is_amo,
+                                `DATA_PATH.lsu_inst.ld_has_entry,
+                                `DATA_PATH.lsu_inst.load_in_progress, `DATA_PATH.lsu_inst.store_in_progress,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.comm_empty_i,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.amo_state,
+                                `DATA_PATH.lsu_inst.load_unit_inst.full_o,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.transaction_in_progress,
+                                `DATA_PATH.mem_to_reg_req_mem,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_full);
+                        if (`DATA_PATH.rob_stall_id && !`DATA_PATH.rob_stall) begin
+                            for (int ri = 0; ri < 3; ri++) begin
+                                automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 32;
+                                $display("  ROB_STUCK[%0d] id=%0d: valid=%b complete=%b is_store=%b exception=%b pc=%h",
+                                    ri, idx,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].valid,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].complete,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].is_store,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].exception,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].pc);
+                            end
+                            $display("  CSR_STALL: csr_inst_id=%b rob_empty=%b rob_read_stall=%b",
+                                `DATA_PATH.csr_inst_id, `DATA_PATH.rob_empty, `DATA_PATH.rob_read_stall);
+                            $display("  STORE_UNIT: comp_cnt=%0d comm_cnt=%0d lsu_rob_id=%0d lsu_st_comp_valid=%b commit_store=%b",
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comm_count,
+                                `DATA_PATH.lsu_inst.lsu_rob_id_o,
+                                `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
+                                `DATA_PATH.commit_store);
+                        end
+                        stall_print_next = cycle_count + 10000;
+                    end
+
+                    if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
+                        $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",
+                            cycle_count,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_stall,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                            `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
+
+                    if (`DATA_PATH.rob_inst.mul_complete &&
+                        !((((`DATA_PATH.rob_inst.mul_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
+                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid &&
+                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete)))
+                        $display("STALE_MUL_BLOCKED @cyc=%0d: mul_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
+                            cycle_count, `DATA_PATH.rob_inst.mul_rob_id,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete);
+
+                    if (`DATA_PATH.rob_inst.div_complete &&
+                        !((((`DATA_PATH.rob_inst.div_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
+                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid &&
+                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete)))
+                        $display("STALE_DIV_BLOCKED @cyc=%0d: div_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
+                            cycle_count, `DATA_PATH.rob_inst.div_rob_id,
+                            `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid,
+                            `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete);
+                end
+            end
+        join_none
+`endif // SIM_DEBUG
+
         // Wait for test completion (ecall) or timeout
         // riscv-dv tests end with ecall instruction.
         // NOTE: ROB has a port width bug (exception_code_mem is 1-bit instead of 6-bit),
@@ -579,9 +800,9 @@ module tb_mig_top;
                 // repeat(200) @(posedge ui_clk);
             end
             begin : sim_timeout
-                // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests)
-                repeat(2000000) @(posedge ui_clk);
-                $display("[TB_MIG] WARNING: Simulation timeout reached (2M cycles)");
+                // Safety timeout: 500,000 ns after calibration
+                #500_000_000;
+                $display("[TB_MIG] WARNING: Simulation timeout reached (500us)");
             end
         join_any
         disable wait_ecall;

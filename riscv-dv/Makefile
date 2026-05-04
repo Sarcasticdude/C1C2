@@ -26,8 +26,11 @@ VERILATOR       ?= 0
 
 # Set SIM_DEBUG=1 to enable exception/trap/stall debug prints in tb_top.sv.
 # Default 0 for quiet regression runs.
-SIM_DEBUG       ?= 0
+SIM_DEBUG       ?= 1
 SIM_DEBUG_FLAG  := $(if $(filter 1,$(SIM_DEBUG)),+define+SIM_DEBUG,)
+
+DUMP_VCD        ?= 1
+DUMP_VCD_FLAG   := $(if $(filter 1,$(DUMP_VCD)),+define+DUMP_VCD,)
 
 # Your directed-ASM source
 # ASM_TEST        := $(DV_DIR)/../src/tb/assembly_tests/crypto_tests/riscv_crypto_test_0.S
@@ -205,7 +208,7 @@ else ifeq ($(POST_ROUTE),1)
 	      -sdf max:rv32i_soc_tb.DUT:post_synth_route/post_route.sdf \
 	      -f filelist-synth.f -o simv -l compile.log
 else
-	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_mig_top -top glbl -l compile.log $(SIM_DEBUG_FLAG)
+	cd $(SIM_DIR) && vcs -full64 -f filelist.f -o simv -top tb_mig_top -top glbl -l compile.log $(SIM_DEBUG_FLAG) $(DUMP_VCD_FLAG)
 endif
 endif
 
@@ -228,7 +231,7 @@ sim:
 	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
 	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
 	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
-	    cd $(SIM_DIR) && ./obj_dir/Vtb_top > /dev/null; \
+	    cd $(SIM_DIR) && ./obj_dir/Vtb_top $(if $(filter 1,$(SIM_DEBUG)),> $(OUT_DIR)/$$test/sim_dbg_$$i.log,> /dev/null); \
 	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
 	  done \
 	done
@@ -248,7 +251,7 @@ sim: build_sim
 	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
 	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
 	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
-	    cd $(SIM_DIR) && ./simv > /dev/null; \
+	    cd $(SIM_DIR) && ./simv $(if $(filter 1,$(SIM_DEBUG)),> $(OUT_DIR)/$$test/sim_dbg_$$i.log,> /dev/null); \
 	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
 	  done \
 	done
@@ -326,10 +329,11 @@ run_hex: build_sim
 
 	@# 5. Run Verilator
 	@echo "Executing Verilator sim..."
-	cd $(SIM_DIR) && ./obj_dir/Vtb_top
+	cd $(SIM_DIR) && ./obj_dir/Vtb_top$(if $(filter 1,$(SIM_DEBUG)), > $(OUT_DIR)/run_dbg.log,)
 
 	@echo "\n Run Complete."
 	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"
+	$(if $(filter 1,$(SIM_DEBUG)),@echo "   Debug log: $(OUT_DIR)/run_dbg.log",)
 	@echo "   Disassembly: $(OUT_DIR)/disasm.s"
 	@rm -f $(OUT_DIR)/temp.elf
 else
@@ -359,10 +363,11 @@ run_hex: build_sim
 
 	@# 5. Run VCS
 	@echo "Executing simv..."
-	cd $(SIM_DIR) && ./simv
+	cd $(SIM_DIR) && ./simv$(if $(filter 1,$(SIM_DEBUG)), > $(OUT_DIR)/run_dbg.log,)
 
 	@echo "\n Run Complete."
 	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"
+	$(if $(filter 1,$(SIM_DEBUG)),@echo "   Debug log: $(OUT_DIR)/run_dbg.log",)
 	@echo "   Disassembly: $(OUT_DIR)/disasm.s"
 	@rm -f $(OUT_DIR)/temp.elf
 endif
