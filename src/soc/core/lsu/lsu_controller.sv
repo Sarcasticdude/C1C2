@@ -2,6 +2,7 @@ module lsu_controller (
 
     input logic clk,
     input logic reset_n,
+    input logic flush_i,          // pipeline flush (used to detect when AMO was flushed)
 
     // from load unit
     input logic ld_has_entry_i,
@@ -69,6 +70,9 @@ module lsu_controller (
     logic store_in_progress;
     logic load_in_progress;
 
+    // Track flush to detect when AMO is orphaned after a pipeline redirect
+    logic flush_prev;
+
     // AMO active when in any AMO state except IDLE
     assign amo_active_o = (amo_state != IDLE);
 
@@ -82,6 +86,10 @@ module lsu_controller (
     // FSM to track load/store transaction in progress
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
+            store_in_progress       <= 1'b0;
+            load_in_progress        <= 1'b0;
+        end else if (flush_prev && !amo_at_head_i && amo_state != IDLE) begin
+            // AMO was flushed; clear any in-progress tracking from the AMO load
             store_in_progress       <= 1'b0;
             load_in_progress        <= 1'b0;
         end else begin
@@ -129,8 +137,19 @@ module lsu_controller (
     // =========================================
     // AMO FSM
     // =========================================
+    // Track whether a flush just happened to detect stale AMO state
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) flush_prev <= 1'b0;
+        else          flush_prev <= flush_i;
+    end
+
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
+            amo_state <= IDLE;
+        else if (flush_prev && !amo_at_head_i && amo_state != IDLE)
+            // The AMO was flushed away: a pipeline flush fired last cycle
+            // AND this cycle the load queue head is no longer an AMO.
+            // Abort the in-progress AMO to avoid phantom D-cache transactions.
             amo_state <= IDLE;
         else
             amo_state <= amo_state_next;

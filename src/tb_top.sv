@@ -453,6 +453,7 @@
                                 `DATA_PATH.lsu_inst.lsu_controller_inst.transaction_in_progress,
                                 `DATA_PATH.mem_to_reg_req_mem,
                                 `DATA_PATH.lsu_inst.store_unit_inst.comp_full);
+                        // Bypass/direct_valid debug moved to tb_mig_top.sv (actual simulation top)
                         // Show stuck ROB head entries when rob_stall_id && !rob_full
                         if (`DATA_PATH.rob_stall_id && !`DATA_PATH.rob_stall) begin
                             for (int ri = 0; ri < 3; ri++) begin

@@ -107,7 +107,13 @@ module rob #(
     output logic                      flush_rst,
 
     // ROB head pointer — exposed for LSU selective comp_q flush
-    output logic [PTR_WIDTH-1:0]      rob_head_o
+    output logic [PTR_WIDTH-1:0]      rob_head_o,
+    // ROB current occupancy — exposed so LSU can validate store rob_ids are live
+    output logic [$clog2(DEPTH):0]    rob_n_o,
+    // Head-is-store signal: 1 when ROB head is a valid store (not yet committed)
+    output logic                      rob_head_is_store_o,
+    // Direct valid from LSU: store is at MEM and matches ROB head (bypass comp_q case)
+    input  logic                      lsu_st_direct_valid
 );
 
 
@@ -160,7 +166,9 @@ module rob #(
   assign next_rob_id     = tail;
   assign flush_reg_id    = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
   assign flush_rst       = pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM;
-  assign rob_head_o      = head;
+  assign rob_head_o           = head;
+  assign rob_n_o              = num_entries;
+  assign rob_head_is_store_o  = (num_entries > 0) && rob_entries[head].valid && rob_entries[head].is_store;
 
   // Distance from head for mul/div completion validation.
   // Explicit PTR_WIDTH to prevent Verilog width promotion (the comparison
@@ -172,7 +180,7 @@ module rob #(
   logic commit;
   assign commit = num_entries > 0
                   && rob_entries[head].valid
-                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_st_rob_id == head && lsu_st_comp_valid))
+                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid)))
                   && ~lsu_rob_stall;
 
   // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
@@ -346,7 +354,7 @@ end       // close always_ff
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && lsu_st_rob_id == head && lsu_st_comp_valid))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid)))) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
@@ -370,7 +378,7 @@ end       // close always_ff
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_mtval          = rob_entries[head].mtval_value;
-        commit_store          = rob_entries[head].is_store && (lsu_st_rob_id == head) && lsu_st_comp_valid;
+        commit_store          = rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid);
         commit_is_atomic      = rob_entries[head].is_atomic;
 
       end else begin

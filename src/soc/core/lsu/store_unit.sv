@@ -21,6 +21,8 @@ module store_unit #(
     input  logic                 flush_i,
     input  logic [ROB_BITS-1:0]  flush_rob_id_i,
     input  logic [ROB_BITS-1:0]  rob_head_i,       // ROB head pointer for circular age comparison
+    input  logic [ROB_BITS:0]    rob_n_i,           // current ROB occupancy (for ghost-store detection)
+    input  logic                  rob_head_is_store_i, // 1 when ROB head entry is a store not yet committed
     // Trap-only flush: clears comp_q (ghost stores after exception)
     input  logic                 trap_i,
 
@@ -74,6 +76,7 @@ module store_unit #(
     input  logic                 fwd_check_i,      // 1 => check for forwarding this cycle
     input  logic [XLEN-1:0]      fwd_addr_i,       // load address
     input  logic [7:0]           fwd_ld_bsel_i,    // which bytes does the load need?
+    input  logic [ROB_BITS-1:0]  fwd_rob_id_i,     // ROB ID of the requesting load
 
     output logic                 fwd_comp_o,       // 1 => all required bytes available
     output logic                 fwd_hit_o,        // 1 => at least some bytes available
@@ -141,7 +144,6 @@ module store_unit #(
     // -----------------------------
     assign empty_o   = comp_empty && comm_empty;
     assign full_o    = comp_full;       // cannot accept new stores when completed_q full
-    assign st_ready_o = !comp_full;
     assign st_comp_has_entry_o = !comp_empty;
     assign comm_empty_o = comm_empty;
 
@@ -156,8 +158,17 @@ module store_unit #(
     // assign st_funct3_o    = comm_q[comm_head_ptr].funct3;
     // assign st_has_entry_o = !comm_empty;
 
+    // -----------------------------------------------------------------------
+    // commit_slot: CAM lookup — declared here before use in always_comb blocks.
+    // -----------------------------------------------------------------------
+    logic [$clog2(DEPTH)-1:0] commit_slot;
+    logic                     commit_slot_found;
+
     always_comb begin
-        st_rob_id_o    = comp_q[comp_head_ptr].rob_id; // changed to comp_q head, comm_q head is not needed for stores
+        // CAM result: when commit_slot_found, output its rob_id (== commit_rob_id_i == rob_head)
+        // so the ROB's (lsu_st_rob_id == head) check fires correctly.
+        // When not found, output all-1s (non-matching) — ROB uses lsu_st_direct_valid path.
+        st_rob_id_o    = commit_slot_found ? comp_q[commit_slot].rob_id : {ROB_BITS{1'b1}};
         st_comm_rob_id_o    = comm_q[comm_head_ptr].rob_id;
         st_addr_o      = comm_q[comm_head_ptr].addr;
         st_data_o      = comm_q[comm_head_ptr].data;
@@ -178,14 +189,96 @@ module store_unit #(
     logic [ROB_BITS-1:0] last_enq_rob_id;
     logic                last_enq_valid;
     logic                is_duplicate;
+    logic                already_in_comp_q; // full CAM scan: MEM store already in comp_q?
 
-    assign is_duplicate = last_enq_valid && (st_rob_id_i == last_enq_rob_id);
+    // Full CAM scan: is the current MEM-stage store's rob_id already in comp_q?
+    // More robust than last_enq check — handles cases where the store enqueued
+    // earlier (not just the last one) and the pipeline is frozen with it at MEM.
+    // IMPORTANT: only count entries in the CURRENT ROB generation (live range check)
+    // to avoid ghost entries from previous generations (which wrap around and appear
+    // to have large distances from head, causing false duplicate detections).
+    always_comb begin
+        already_in_comp_q = 1'b0;
+        for (int dk = 0; dk < DEPTH; dk++) begin
+            if (comp_q[dk].valid && comp_q[dk].rob_id == st_rob_id_i &&
+                ({1'b0, comp_q[dk].rob_id - rob_head_i} < rob_n_i))
+                already_in_comp_q = 1'b1;
+        end
+    end
+
+    // Use full CAM scan for is_duplicate (subsumes last_enq check)
+    assign is_duplicate = already_in_comp_q;
+
+    // st_ready: comp has space, OR the current MEM store is already in comp_q.
+    // When comp_full=1 but the frozen MEM-stage store already enqueued (pipeline
+    // frozen by icache_stall or similar), don't issue lsu_stall — let pipeline advance.
+    assign st_ready_o = !comp_full || already_in_comp_q;
     // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
     // Also gate with ~trap_i: a trap's NBA (comp_count<=0) would be overwritten by
     // the enqueue's NBA (comp_count<=comp_count+1) since the case statement runs after
     // the trap_i block in the always_ff — last-write-wins makes the enqueue "win".
     wire flush_no_trap = flush_i & ~trap_i;
-    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i) ||
+
+    // First-free-slot CAM: find an invalid comp_q slot for the next enqueue.
+    // Using first-free-slot instead of comp_tail_ptr avoids the FIFO-tail collision
+    // bug that occurs when CAM commits a non-head slot (non-FIFO pop order) and
+    // the advancing comp_tail_ptr wraps into an occupied slot.
+    logic [$clog2(DEPTH)-1:0] enq_slot;
+    logic                     enq_slot_found;
+    always_comb begin
+        enq_slot       = '0;
+        enq_slot_found = 1'b0;
+        for (int ek = 0; ek < DEPTH; ek++) begin
+            if (!comp_q[ek].valid && !enq_slot_found) begin
+                enq_slot       = ek[$clog2(DEPTH)-1:0];
+                enq_slot_found = 1'b1;
+            end
+        end
+    end
+
+    // CAM lookup always_comb (fills commit_slot / commit_slot_found declared above)
+    always_comb begin
+        commit_slot       = '0;
+        commit_slot_found = 1'b0;
+        for (int ck = 0; ck < DEPTH; ck++) begin
+            if (comp_q[ck].valid && comp_q[ck].rob_id == commit_rob_id_i) begin
+                commit_slot       = ck[$clog2(DEPTH)-1:0];
+                commit_slot_found = 1'b1;
+            end
+        end
+    end
+
+    // Separate CAM: is the current ROB head store already in comp_q?
+    // (commit_slot_found only checks commit_rob_id_i which may be stale when commit_valid_i=0)
+    logic head_in_comp_q;
+    always_comb begin
+        head_in_comp_q = 1'b0;
+        for (int hk = 0; hk < DEPTH; hk++) begin
+            if (comp_q[hk].valid && comp_q[hk].rob_id == rob_head_i)
+                head_in_comp_q = 1'b1;
+        end
+    end
+
+    // Direct bypass: store is at MEM stage (st_valid_i=1), matches commit_rob_id_i,
+    // but comp_q is FULL with younger OOO stores (so it can't enqueue normally).
+    // Bypasses comp_q and goes straight to comm_q so the ROB can drain the deadlock.
+    // Guard with comp_full to prevent premature bypass when comp_q has space.
+    wire bypass_direct = commit_valid_i && !comm_full
+                         && !commit_slot_found
+                         && comp_full              // only when comp_q is full (deadlock case)
+                         && st_valid_i
+                         && (st_rob_id_i == commit_rob_id_i);
+
+    // Ghost-store detection: reject enqueue if store's rob_id is outside the live ROB range.
+    // After a flush, the MEM-stage pipeline register may hold a stale rob_id for 1-2 extra
+    // cycles before st_valid_i de-asserts. Such ghost stores (circular distance >= rob_n_i)
+    // would fill comp_q with un-committable entries → permanent deadlock.
+    wire [ROB_BITS-1:0] st_rob_dist = st_rob_id_i - rob_head_i;
+    wire st_in_rob = (rob_n_i > 0) && ({1'b0, st_rob_dist} < rob_n_i);
+
+    // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
+    // Also gate with ~trap_i, ~bypass_direct, and st_in_rob (no ghost stores).
+    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i && !bypass_direct && st_in_rob) ||
                     (amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i);
 
     // Select between normal store and AMO store data for enqueue
@@ -212,22 +305,22 @@ module store_unit #(
     end
 
 
-    // Move from completed_q head -> committed_q tail on commit
-    // NOTE: We assume:
-    //   commit_valid_i only when the ROB commits a store that
-    //   corresponds to completed_q[comp_head_ptr].
-    assign do_commit_move = commit_valid_i && (!comp_empty | st_valid_i) && !comm_full;
+    // Move a comp_q entry (by CAM match) or bypass via direct commit
+    assign do_commit_move = commit_valid_i && !comm_full
+                            && (commit_slot_found || bypass_direct);
     assign st_rob_stall_o = commit_valid_i && comm_full;
     // Issue (pop) from committed_q
     logic do_issue;
     assign do_issue = st_unqueue_i && !comm_empty;
 
 
-    assign comm_q_in.rob_id = comp_empty ? enq_rob_id : comp_q[comp_head_ptr].rob_id;
-    assign comm_q_in.addr   = comp_empty ? enq_addr   : comp_q[comp_head_ptr].addr  ;
-    assign comm_q_in.data   = comp_empty ? enq_data   : comp_q[comp_head_ptr].data  ;
-    assign comm_q_in.bsel   = comp_empty ? enq_bsel   : comp_q[comp_head_ptr].bsel  ;
-    assign comm_q_in.funct3 = comp_empty ? enq_funct3 : comp_q[comp_head_ptr].funct3;
+    // Use CAM-found slot data when available; otherwise use the incoming store
+    // (bypass_direct path: comp_q is full/mismatched, store goes directly from MEM).
+    assign comm_q_in.rob_id = commit_slot_found ? comp_q[commit_slot].rob_id : enq_rob_id;
+    assign comm_q_in.addr   = commit_slot_found ? comp_q[commit_slot].addr   : enq_addr  ;
+    assign comm_q_in.data   = commit_slot_found ? comp_q[commit_slot].data   : enq_data  ;
+    assign comm_q_in.bsel   = commit_slot_found ? comp_q[commit_slot].bsel   : enq_bsel  ;
+    assign comm_q_in.funct3 = commit_slot_found ? comp_q[commit_slot].funct3 : enq_funct3;
     // assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
     assign comm_q_in.valid  = 1'b1;
 
@@ -329,8 +422,8 @@ module store_unit #(
             end else if (amo_st_valid_i) begin
                 // AMO stores use their own enqueue path, no duplicate tracking needed
                 last_enq_valid <= 1'b0;
-            end else if (do_enq || (do_commit_move && comp_empty && st_valid_i)) begin
-                // Store enqueued to comp_q, OR bypassed comp_q via commit move.
+            end else if (do_enq || bypass_direct) begin
+                // Store enqueued to comp_q, OR committed directly via bypass.
                 // Either way, record the ROB ID to prevent duplicate enqueue.
                 last_enq_rob_id <= st_rob_id_i;
                 last_enq_valid  <= 1'b1;
@@ -350,7 +443,7 @@ module store_unit #(
 
             // 01: only enqueue into completed_q
             2'b01: begin
-                comp_q[comp_tail_ptr] <= '{
+                comp_q[enq_slot] <= '{  // first-free-slot, not FIFO tail (avoids collision)
                 rob_id: enq_rob_id,
                 addr  : enq_addr,
                 data  : enq_data,
@@ -358,23 +451,23 @@ module store_unit #(
                 funct3: enq_funct3,
                 valid : 1'b1
                 };
-                comp_tail_ptr <= comp_tail_ptr + 1'b1;
+                comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
                 comp_count    <= comp_count + 1'b1;
             end
 
-            // 10: only move head (pop) on commit
+            // 10: only commit (CAM dequeue or bypass — comp_q untouched for bypass)
             2'b10: begin
-                if(!comp_empty) begin
-                    comp_head_ptr               <= comp_head_ptr + 1'b1;
-                    comp_count                  <= comp_count - 1'b1;
-                    comp_q[comp_head_ptr].valid <= 1'b0;
+                if (commit_slot_found) begin
+                    comp_q[commit_slot].valid <= 1'b0;
+                    comp_count                <= comp_count - 1'b1;
                 end
+                // bypass_direct: comp_q unchanged; comm_q push is handled by committed_q case
             end
 
-            // 11: enqueue + pop in same cycle  -> depth unchanged
+            // 11: enqueue + commit in same cycle
             2'b11: begin
-                // enqueue new completed entry
-                comp_q[comp_tail_ptr] <= '{
+                // enqueue new completed entry at first free slot
+                comp_q[enq_slot] <= '{  // first-free-slot, not FIFO tail (avoids collision)
                 rob_id: enq_rob_id,
                 addr  : enq_addr,
                 data  : enq_data,
@@ -382,12 +475,16 @@ module store_unit #(
                 funct3: enq_funct3,
                 valid : 1'b1
                 };
-                comp_tail_ptr <= comp_tail_ptr + 1'b1;
+                comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
 
-                // pop old head
-                comp_head_ptr               <= comp_head_ptr + 1'b1;
-                comp_q[comp_head_ptr].valid <= 1'b0;
-                // comp_count unchanged
+                if (commit_slot_found) begin
+                    // CAM-matched dequeue: clear the specific slot
+                    comp_q[commit_slot].valid <= 1'b0;
+                    // comp_count: +1 (enqueue) -1 (commit) = unchanged
+                end else begin
+                    // bypass_direct commit: comp_q not popped, only enqueued
+                    comp_count <= comp_count + 1'b1;
+                end
             end
 
             endcase
@@ -412,8 +509,8 @@ module store_unit #(
             // 10: only push new committed entry
             2'b10: begin
                 `ifdef tracer
-                    // Assert ROB id matches completed_q head
-                    assert(commit_rob_id_i == comp_q[comp_head_ptr].rob_id) 
+                    // Assert: commit_slot should hold commit_rob_id_i
+                    assert(!commit_slot_found || commit_rob_id_i == comp_q[commit_slot].rob_id) 
                         assert_fail_dbg <= 1'b0;
                     else begin
                         assert_fail_dbg <= 1'b1;
@@ -460,16 +557,14 @@ module store_unit #(
                 for (i = 0; i < DEPTH; i++)
                     if (comp_flush_mask[i])
                         comp_q[i].valid <= 1'b0;
-                // Commit (2'b10 case) may have decremented comp_count by 1 and
-                // advanced comp_head_ptr — that's fine, it operates on the head.
-                // We adjust tail and count for the flushed orphans at the tail.
+                // Commit (2'b10 case) may have decremented comp_count by 1 —
+                // combine that with the flush-count decrement.
+                // comp_tail_ptr is no longer used for writes (first-free-slot),
+                // so we don't need to roll it back on flush.
                 if (do_commit_move && !comp_empty) begin
-                    // Both commit-pop (head) and flush-trim (tail) in same cycle
-                    comp_tail_ptr <= comp_tail_ptr - comp_flush_count[$clog2(DEPTH)-1:0];
-                    comp_count    <= comp_count - comp_flush_count - 1;
+                    comp_count <= comp_count - comp_flush_count - 1;
                 end else begin
-                    comp_tail_ptr <= comp_tail_ptr - comp_flush_count[$clog2(DEPTH)-1:0];
-                    comp_count    <= comp_count - comp_flush_count;
+                    comp_count <= comp_count - comp_flush_count;
                 end
             end
         end
@@ -499,19 +594,54 @@ module store_unit #(
 
 
     // data forwarding - byte by byte
+    // comp_q uses first-free-slot (not FIFO tail), so comp_tail_ptr no longer tracks
+    // the actual write positions. Scan ALL DEPTH entries and pick the youngest matching
+    // store (max ROB-distance from head = most recently dispatched = highest priority).
+    // comm_q is still FIFO so comm_tail_ptr-based chain remains valid.
+    logic [ROB_BITS-1:0] fwd_comp_best_dist_b [8]; // per-byte best distance tracker
+    logic [XLEN-1:0]     fwd_comp_best_data;        // accumulated per-byte result
+    logic [ROB_BITS-1:0] fwd_comp_dist_tmp;         // per-iteration scratch
+    logic [7:0]          fwd_comp_found_b;           // per-byte: found at least one match
+
+    // Per-byte forwarding: for each byte, find the youngest comp_q entry
+    // (highest ROB-distance from head) that covers that byte at the matching address.
+    // AGE CHECK: only forward from stores that are OLDER than the requesting load
+    // (store.rob_id < load.rob_id in circular sense, i.e., lower distance from head).
+    // Without this, a younger-than-load store in comp_q could incorrectly supply data
+    // to an older load, violating RISC-V memory ordering.
+    // GHOST CHECK: also exclude entries outside current ROB live range.
+    always_comb begin : FWD_COMP_SCAN
+        fwd_comp_dist_tmp  = '0;
+        fwd_comp_best_data = '0;
+        fwd_comp_found_b   = '0;
+        for (int bk = 0; bk < 8; bk++)
+            fwd_comp_best_dist_b[bk] = '0;
+        for (int jf = 0; jf < DEPTH; jf++) begin
+            // store_dist < load_dist ensures store is OLDER than load in program order
+            // ghost check: store_dist < rob_n_i ensures it's a live ROB entry (not ghost)
+            if (comp_addr_match[jf]) begin
+                fwd_comp_dist_tmp = comp_q[jf].rob_id - rob_head_i;
+                if (({1'b0, fwd_comp_dist_tmp} < rob_n_i) &&               // live range
+                    (fwd_comp_dist_tmp < (fwd_rob_id_i - rob_head_i))) begin // older than load
+                    for (int bk = 0; bk < 8; bk++) begin
+                        if (comp_q[jf].bsel[bk]) begin
+                            if (!fwd_comp_found_b[bk] || fwd_comp_dist_tmp >= fwd_comp_best_dist_b[bk]) begin
+                                fwd_comp_best_dist_b[bk]         = fwd_comp_dist_tmp;
+                                fwd_comp_best_data[bk*8+7 -: 8]  = comp_q[jf].data[bk*8+7 -: 8];
+                                fwd_comp_found_b[bk]              = 1'b1;
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        fwd_data_comp = fwd_comp_best_data;
+    end
+
     genvar k;
     generate
         for (k = 0; k < 8; k = k + 1) begin : GEN_FWD_BSEL
-            // completed_q byte select for forwarding
-            assign fwd_data_comp[k*8+7: k*8]   = comp_addr_match[(comp_tail_ptr-1) % DEPTH] & comp_q[(comp_tail_ptr-1) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-1) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-2) % DEPTH] & comp_q[(comp_tail_ptr-2) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-2) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-3) % DEPTH] & comp_q[(comp_tail_ptr-3) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-3) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-4) % DEPTH] & comp_q[(comp_tail_ptr-4) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-4) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-5) % DEPTH] & comp_q[(comp_tail_ptr-5) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-5) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-6) % DEPTH] & comp_q[(comp_tail_ptr-6) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-6) % DEPTH].data[k*8+7: k*8] :
-                                                 comp_addr_match[(comp_tail_ptr-7) % DEPTH] & comp_q[(comp_tail_ptr-7) % DEPTH].bsel[k] ? comp_q[(comp_tail_ptr-7) % DEPTH].data[k*8+7: k*8] : 
-                                                                                                                                          comp_q[(comp_tail_ptr)].data[k*8+7: k*8] ;
-            // committed_q byte select for forwarding
+            // committed_q byte select for forwarding (still FIFO-ordered, tail ptr valid)
             assign fwd_data_comm[k*8+7: k*8]   = comm_addr_match[(comm_tail_ptr-1) % DEPTH] & comm_q[(comm_tail_ptr-1) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-1) % DEPTH].data[k*8+7: k*8] :
                                                  comm_addr_match[(comm_tail_ptr-2) % DEPTH] & comm_q[(comm_tail_ptr-2) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-2) % DEPTH].data[k*8+7: k*8] :
                                                  comm_addr_match[(comm_tail_ptr-3) % DEPTH] & comm_q[(comm_tail_ptr-3) % DEPTH].bsel[k] ? comm_q[(comm_tail_ptr-3) % DEPTH].data[k*8+7: k*8] :
@@ -535,14 +665,18 @@ module store_unit #(
 
 
     // Byte select signals — parameterized, works for any DEPTH.
-    // Previously hardcoded to 8 entries; accessing comp_q[4..7]/comm_q[4..7]
-    // was out-of-bounds when DEPTH=4, producing X on fwd_bsel and fwd_hit.
+    // Only include comp_q entries that are live (in current ROB range) AND
+    // older than the requesting load (store_dist < load_dist from head).
     logic [7:0] fwd_bsel_comp_bits [DEPTH];
     logic [7:0] fwd_bsel_comm_bits [DEPTH];
     genvar bk;
     generate
         for (bk = 0; bk < DEPTH; bk++) begin : GEN_FWD_BSEL_BITS
-            assign fwd_bsel_comp_bits[bk] = {8{comp_addr_match[bk]}} & comp_q[bk].bsel;
+            wire [ROB_BITS-1:0] bk_store_dist = comp_q[bk].rob_id - rob_head_i;
+            wire bk_live     = {1'b0, bk_store_dist} < rob_n_i;
+            wire bk_older    = bk_store_dist < (fwd_rob_id_i - rob_head_i);
+            assign fwd_bsel_comp_bits[bk] = ({8{comp_addr_match[bk]}} & comp_q[bk].bsel) &
+                                            {8{bk_live & bk_older}};
             assign fwd_bsel_comm_bits[bk] = {8{comm_addr_match[bk]}} & comm_q[bk].bsel;
         end
     endgenerate

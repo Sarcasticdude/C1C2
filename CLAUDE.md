@@ -6,10 +6,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) pipelined core with out-of-order execution support. The design includes a Reorder Buffer (ROB), Load/Store Unit (LSU) with queue-based memory operations, MMU with TLBs, L2 cache, and a complete SoC with peripherals connected via Wishbone and AXI buses.
 
-## Current Status (as of 2026-05-04)
+## Current Status (as of 2026-05-05)
 
-**Active branch:** `lsu_amo_issue` — investigating AMO / store-commit deadlock
+**Active branch:** `lsu_amo_issue` — investigating remaining 2/7 failing riscv-dv tests
 **Stable branch:** `imac_virt_exc` — 70/70 regression tests PASSED
+
+### riscv-dv Test Status (7 tests in `TEST_LIST`)
+
+| Test | Status | Instructions |
+|------|--------|-------------|
+| `riscv_arithmetic_basic_test` | ✅ PASS | 4927 |
+| `riscv_jump_stress_test` | ✅ PASS | 494 |
+| `riscv_loop_test` | ✅ PASS | 4650 |
+| `riscv_rand_jump_test` | ✅ PASS | 4205 |
+| `riscv_mmu_stress_test` | ✅ PASS | 800 |
+| `riscv_amo_test` | ❌ UNKNOWN | stalls after 10973 instr |
+| `riscv_ebreak_test` | ❌ UNKNOWN | stalls at 0x80010032 |
 
 ### Completed work
 - AMO support (LR/SC, all RV64A operations) via dedicated AMO FSM in LSU
@@ -18,71 +30,179 @@ Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) p
 - DDR2 integration merged (l2_cache dual-mode via `USE_MIG_DDR2` ifdef, uncached AXI master FSM)
 - MEM-stage pmachecker for fast access-fault detection
 
-### In-progress: Store-commit deadlock — OOO store bypass (branch `lsu_amo_issue`)
+---
+
+## Debug History: Store-Commit Deadlock (RESOLVED)
+
+> This was the first major issue on this branch. It is now fixed. Documented here for reference.
+
+### Symptom
+`riscv_amo_test` / custom tests would deadlock with `commit_store` never firing.
+
+### Root cause (identified 2026-05-04)
+Out-of-order store execution caused comp_q to fill with **younger** stores while an **older** store at ROB head hadn't enqueued yet.
+
+**Fix applied — lsu_rob_id_o split:**
+The `lsu_rob_id_o` shared-mux bug was the original cause. `lsu_st_rob_id_o = st_rob_id_o` (always comp_q head) is now **separate** from `lsu_rob_id_o` (load completion path). Do **NOT** revert or merge these signals.
+
+**Additional fixes applied in this phase:**
+1. **Ghost-store detection in `store_unit.sv`:** `st_in_rob = ({1'b0, st_rob_dist} < rob_n_i)` gate in `do_enq` — prevents stale pipeline registers from enqueuing phantom stores
+2. **Age-ordered forwarding:** Added `fwd_rob_id_i` with `bk_live & bk_older` check in `fwd_bsel_comp_bits` — prevents younger store from forwarding to older load
+3. **`already_in_comp_q` live-range check:** Added check so a store can only be "already in comp_q" if its slot is actually live (not a recycled entry from a previous wrap-around)
+4. **`STORE_QUEUE_DEPTH` 4→8:** Increased to give more headroom
+5. **`rob_n` propagation chain:** Added `rob_n_o` ([$clog2(DEPTH):0]) output from `rob.sv`, wired through `data_path.sv` → `lsu.sv` → `store_unit.sv` as `rob_n_i`
+6. **`rob_head_is_store_o`:** Added to `rob.sv`, wired through `data_path.sv` to `lsu.sv`
+
+### Key gotcha about `commit_store` vs `commit`
+In `rob.sv`, the actual advance signal is gated by `~lsu_rob_stall`, but `commit_store` output is NOT. `lsu_rob_stall = commit_store && comm_full`. When `comm_q` is full, the ROB stalls but `commit_store` stays 1. The `do_commit_move` in `store_unit.sv` is correctly gated by `!comm_full` — this path is safe.
+
+---
+
+## Debug History: I-Cache Deadlock After ROB_FLUSH (ACTIVE — NOT YET FIXED)
+
+> This is the current blocking issue for `riscv_amo_test` and `riscv_ebreak_test`.
+
+### Symptom
+Both tests execute all instructions correctly (confirmed via trace comparison), then hang at the final function call:
+- `riscv_amo_test`: stalls at `jal ra, 0x8000b4a4` (entry of `sub_2`) after 10973 instructions
+- `riscv_ebreak_test`: stalls at `0x80010032`
+
+All 10973 `riscv_amo_test` instructions match Spike perfectly — there is **no functional mismatch**, only a liveness failure (simulation never terminates).
+
+### Evidence from PC_MON debug prints (added to `tb_mig_top.sv`)
+
+`PC_MON` prints every 20 cycles after cyc=121700:
+```
+PC_MON @cyc=121860: fetch_pc=000000008000b4a4 icache=1 rob_n=0 comp_cnt=0
+  ar_state=0 fifo_empty=0 inflight_v=1 inflight_addr=00002f80
+  m_arv=0 m_arr=1 m_rv=0 m_rr=0 m_rl=0
+```
+
+Key observations:
+- `fetch_pc=0x8000b4a4` — correct new PC after the JAL
+- `icache=1` — I-cache stall is permanently asserted
+- `rob_n=0, comp_cnt=0` — ROB and comp_q are empty (no deadlock in LSU)
+- `ar_state=0` (AR_IDLE), `fifo_empty=0` — AXI adapter has a pending request at 0x8000b4a4
+- `m_arr=1` — MIG is ready to accept the AR channel
+- `inflight_addr=00002f80` — this is the **previous** fetch address (0x80002f80), showing the old request is still tracked as in-flight
+
+The AXI adapter is NOT the bottleneck. The MIG is ready. The I-cache FSM (`ic_state_q`) is stuck.
+
+### Sequence of events causing the deadlock
+
+1. Core is fetching from 0x80002f80 (ic_state_q = IC_WAIT_ACK)
+2. ROB issues a flush (`rob_flush_i`) to redirect to 0x8000b4a4
+3. `redirect_now = 1` fires — sets `redirect_pending_q = 1`
+4. The AXI response for 0x80002f80 arrives on the same or next cycle
+5. In IC_WAIT_ACK: `if (icache_ack && redirect_active)` → treated as **stale ACK** → `icache_stall=1`, `ic_state_d = IC_IDLE`
+6. Next cycle: IC_IDLE, new request for 0x8000b4a4, `icache_accept=1` → IC_WAIT_ACCEPT or IC_WAIT_ACK
+7. **But `redirect_pending_q` has NOT cleared yet** — it only clears when `ic_state_q == IC_IDLE` (registered), so the NEXT state is already IC_WAIT_ACK but `redirect_pending_q` is still 1
+8. When the new request's ACK arrives, `redirect_active=1` again → new ACK is also treated as stale
+9. **Permanent deadlock**: every ACK for 0x8000b4a4 is classified as stale; fetch never completes
+
+### Root cause in `rv64imac_top.sv`
+
+```systemverilog
+// redirect_pending_q only clears when ic_state_q == IC_IDLE (REGISTERED current state)
+always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+        redirect_pending_q <= 1'b0;
+    else if (redirect_now)
+        redirect_pending_q <= 1'b1;
+    else if (ic_state_q == IC_IDLE)    // ← uses current (registered) state
+        redirect_pending_q <= 1'b0;
+end
+```
+
+The problem: when `ic_state` transitions `IC_WAIT_ACK → IC_IDLE` (stale ACK dismissed), `redirect_pending_q` stays 1 for that cycle. On the very next clock, a new request for 0x8000b4a4 transitions to IC_WAIT_ACK. When its ACK arrives, `redirect_pending_q` is still 1 (because `ic_state_q == IC_IDLE` was true only for one cycle, and by then `ic_state_q` has already moved to IC_WAIT_ACK again). Result: permanent stale-ACK loop.
+
+### Proposed fix (NOT YET APPLIED)
+
+In `rv64imac_top.sv`, change the `redirect_pending_q` clear condition to use the **next state** (`ic_state_d`) instead of the current state:
+
+```systemverilog
+// BEFORE (buggy):
+else if (ic_state_q == IC_IDLE)
+    redirect_pending_q <= 1'b0;
+
+// AFTER (proposed fix):
+else if (ic_state_d == IC_IDLE)    // clear when ENTERING IC_IDLE, not when IN IC_IDLE
+    redirect_pending_q <= 1'b0;
+```
+
+This ensures `redirect_pending_q` is cleared in the same cycle that `ic_state` enters IC_IDLE (i.e., when the stale ACK is dismissed), so that by the time the new request's ACK arrives, `redirect_pending_q` is already 0 and `redirect_active = 0`.
+
+### AMO FSM flush fix (attempted, did NOT fix this bug but kept for correctness)
+
+**What was tried:** Added `flush_i` port to `lsu_controller.sv` and conditional AMO FSM reset.
+
+**First attempt (blanket flush — FAILED):** Reset the entire AMO FSM on every `flush_i` rising edge. This broke other tests (`comp_cnt` stall). Too aggressive.
+
+**Second attempt (smart conditional flush — KEPT):** Reset only when the AMO was actually orphaned:
+```systemverilog
+// In lsu_controller.sv:
+input logic flush_i,    // new port — connected to rob_flush_i in lsu.sv
+
+logic flush_prev;       // detects rising edge of flush
+always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) flush_prev <= 1'b0;
+    else          flush_prev <= flush_i;
+end
+
+// AMO FSM reset condition (added to existing always_ff):
+if (flush_prev && !amo_at_head_i && amo_state != IDLE)
+    amo_state <= IDLE;   // AMO was flushed away — reset FSM
+
+// Also reset load/store in-progress flags under same condition:
+end else if (flush_prev && !amo_at_head_i && amo_state != IDLE) begin
+    store_in_progress <= 1'b0;
+    load_in_progress  <= 1'b0;
+end
+```
+
+**Result:** Test still UNKNOWN with same icache stall pattern. The AMO FSM was not the root cause of the I-cache deadlock, but the fix is correct for preventing a phantom AMO from holding up the LSU after a flush.
+
+**Compilation errors encountered and fixed:**
+- Duplicate `amo_at_head_i` port declaration — removed one copy
+- `flush_prev` declared after its use in sensitivity list — moved declaration earlier
+
+### Debugging tools added to `tb_mig_top.sv`
+
+Under `ifdef SIM_DEBUG`, every 20 cycles after cyc=121700 (`amo_test` deadlock window):
+```systemverilog
+if (cycle_count > 121700 && (cycle_count % 20) == 0)
+    $display("PC_MON @cyc=%0d: fetch_pc=%h ... icache=%b ... ar_state=%0d fifo_empty=%b inflight_v=%b inflight_addr=%h | m_arv=%b m_arr=%b m_rv=%b m_rr=%b m_rl=%b | ic_state=%0d redir_pend=%b redir_now=%b",
+        ...,
+        DUT.rv64imac_core_inst.ic_state_q,
+        DUT.rv64imac_core_inst.redirect_pending_q,
+        DUT.rv64imac_core_inst.redirect_now);
+```
+
+**IMPORTANT hierarchy note:** `ic_state_q`, `redirect_pending_q`, and `redirect_now` live in `rv64imac_top.sv` which is instantiated as `DUT.rv64imac_core_inst`. The `CTRL_UNIT` macro points to `DUT.rv64imac_core_inst.controller_inst` (i.e., `control_unit.sv`) — **do NOT use `CTRL_UNIT` for these signals**.
+
+### Next steps to confirm and fix
+
+1. **Run amo_test** with current `tb_mig_top.sv` to see `ic_state_q` and `redirect_pending_q` at cyc=121860
+   ```bash
+   cd riscv-dv && make resim TEST_LIST="riscv_amo_test" SIM_DEBUG=1 OUT_DIR=.../out_2026-05-04
+   grep "PC_MON" .../riscv_amo_test/sim_dbg_0.log | tail -10
+   ```
+   Expected: `ic_state=2 redir_pend=1` — confirms the hypothesis
+
+2. **Apply fix to `rv64imac_top.sv`:** Change `ic_state_q == IC_IDLE` → `ic_state_d == IC_IDLE` in the `redirect_pending_q` register
+
+3. **Run full 7-test regression** and confirm all PASS
+
+4. **Clean up** `PC_MON` debug prints from `tb_mig_top.sv` (or guard with `ifdef PC_MON_DEBUG`)
+
+---
+
+## In-progress: Store-commit deadlock — OOO store bypass (branch `lsu_amo_issue`)
+
+> Kept for historical reference of the original problem statement before the above debug sessions.
 
 **Previous fix (applied, confirmed working):**
 The `lsu_rob_id_o` shared-mux bug was real and the fix is correct. `lsu_st_rob_id_o = st_rob_id_o` (always comp_q head) is now separate from `lsu_rob_id_o` (load completion path). That fix resolved the original AMO-specific deadlock. Do NOT revert or merge these signals.
-
-**NEW root cause (identified 2026-05-04 via waveform + SIM_DEBUG log):**
-
-Out-of-order store execution causes comp_q to fill with **younger** stores while an **older** store at ROB head hasn't enqueued yet — `commit_store` can never fire → permanent deadlock.
-
-**Exact sequence observed in `riscv_amo_test_apr30.S`:**
-1. ROB entry #4 holds a store at PC `0x80002a18` with a **multiply data dependency** (rs2 not ready)
-2. Younger stores at PC `0x2a1c` (rob_id=5), `0x2a28` (#8), `0x2a30` (#10), `0x2a70` (#26) have ready operands — they execute first and enqueue to comp_q
-3. comp_q fills: `[#5, #8, #10, #26]` (depth=4 with synthesis reduction)
-4. Store #4 finally resolves its multiply dependency and arrives at MEM stage (`mem_write_i=1` confirmed in LSU_DETAIL) — but comp_q is full, so it stalls
-5. `commit_store = is_store[head=4] && (lsu_st_rob_id==5) && lsu_st_comp_valid` → **5 ≠ 4 → commit_store=0**
-6. comp_q cannot drain → `lsu_stall=1` → pipeline frozen → deadlock
-
-**Key evidence from `riscv-dv/out_2026-05-04/custom_test/sim_dbg_0.log`:**
-- `ST_COMMIT @cyc=29956 rob_id=4` — first pass of entry #4 committed fine
-- ROB went empty at cyc=30061 and 30153 (ring buffer rotation)
-- `ST_ENQ rob_id=5 rob_head=4 comp_cnt=0→1 @cyc=30300` — store #5 bypassed store #4
-- `STALL @cyc=30398 stall_for=101: mul=1` — store #4 was waiting for multiply
-- `STALL @cyc=40398 stall_for=10101: lsu=1 st_comp_full=1 mem_write_i=1` — deadlock: store #4 at MEM, comp_q full
-
-**Why `commit_store` and `commit` can diverge (important gotcha):**
-In `rob.sv`, the actual advance signal is:
-```systemverilog
-assign commit = num_entries > 0 && rob_entries[head].valid
-                && (complete | exception | (is_store && lsu_st_rob_id==head && lsu_st_comp_valid))
-                && ~lsu_rob_stall;          // ← gated by lsu_rob_stall
-```
-But `commit_store` output (fed to store_unit as `commit_valid_i`) is:
-```systemverilog
-commit_store = rob_entries[head].is_store && (lsu_st_rob_id == head) && lsu_st_comp_valid;
-// NOT gated by ~lsu_rob_stall
-```
-`lsu_rob_stall = commit_store && comm_full` (from `store_unit.sv`). When `comm_q` is full, the ROB is stalled via `lsu_rob_stall` but `commit_store` stays 1. The `do_commit_move` in store_unit is correctly gated by `!comm_full` so comp_q doesn't spuriously dequeue. This path is safe.
-
-**Required fix — enforce in-order store enqueue to comp_q:**
-
-The `comp_q` FIFO assumes stores enqueue in program order. The OOO execution engine violates this. Fix: block a younger store from entering comp_q when there is an older store (at ROB head, not yet in comp_q) still waiting.
-
-**Implementation plan:**
-1. Add output `rob_head_is_store_o` from `rob.sv` = `rob_entries[head].is_store` (1-bit)
-2. Wire it through `data_path.sv` to `lsu.sv` as a new input (e.g. `rob_head_is_store_i`)
-3. In `store_unit.sv`, add stall condition to `do_enq`:
-   ```systemverilog
-   // Block younger store if older store at ROB head hasn't enqueued yet
-   wire older_store_pending = rob_head_is_store_i
-                              && (enq_rob_id != rob_head_i)  // this store is not the ROB head's store
-                              && (comp_empty || (comp_q[comp_head_ptr].rob_id != rob_head_i));
-   // Then add: && !older_store_pending  to the do_enq condition
-   ```
-   This ensures: if ROB head is a store, ONLY that store can be the first to enqueue. Younger stores stall at the MEM/LSU interface until the older one enqueues.
-
-**Band-aid (not a fix, just reduces probability):** Increase `STORE_QUEUE_DEPTH` back to 8 (was reduced to 4 for synthesis). With 8 slots the scenario requires 8 younger stores to bypass before deadlock.
-
-**Failing test:** `riscv-dv/custom_tests/failed_tests/riscv_amo_test_apr30.S`
-
-**Signals to watch (waveform / SIM_DEBUG):**
-- `rob_entries[head].is_store` — is ROB head a store?
-- `lsu_st_rob_id_o` vs `rob_inst.head` — must match for commit_store=1
-- `store_unit_inst.comp_count` — fills with younger stores
-- `LSU_DETAIL` print: `mem_write_i=1 st_ready=0 st_comp_full=1` = deadlock signature
-- `ST_ENQ` print: watch for `rob_id != rob_head` when enqueuing — that's the bypass event
 
 ### Synthesis changes for Nexys A7-100T (on `lsu_amo_issue`)
 - ROB_DEPTH reduced: 64 → 32 (in `data_path.sv` parameter)
@@ -261,7 +381,8 @@ Enabled via `+define+crypto` and `+define+pqc`:
 
 ### Testbench (src/tb/)
 
-- `tb_top.sv`: Top-level testbench (note: at `src/tb_top.sv`, not inside `tb/`)
+- **`src/tb/tb_mig_top.sv`**: The **actual simulation top** used by `make resim` / VCS. All `SIM_DEBUG` debug `$display` prints live here. Do NOT edit `src/tb_top.sv` for simulation debug — it is NOT used by the riscv-dv flow.
+- `src/tb_top.sv`: Legacy testbench at top level — NOT used by the VCS regression flow (riscv-dv/Makefile).
 - `tb/core_logger.sv`: Logs instruction execution
 - `tb/tracer.sv`: Detailed trace generation (enabled with `+define+tracer`)
 - `tb/SimJTAG.sv/cc`: JTAG simulation interface
@@ -288,7 +409,7 @@ Key defines in `filelist.f` and `verilator.f`:
 | `tracer` | Enable instruction tracing |
 | `crypto` / `pqc` | Cryptographic / post-quantum extensions |
 | `JTAG` | Enable JTAG debug interface |
-| `SIM_DEBUG` | Enable debug `$display` prints in tb_top.sv |
+| `SIM_DEBUG` | Enable debug `$display` prints in `src/tb/tb_mig_top.sv` (the actual sim top; NOT `src/tb_top.sv`) |
 | `USE_MIG_DDR2` | Use MIG DDR2 controller (FPGA builds); exposes raw 256-bit outport from l2_cache |
 | `POST_SYNTH` / `POST_ROUTE` | Post-synthesis/route simulation |
 

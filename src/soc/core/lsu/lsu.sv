@@ -3,7 +3,7 @@ module lsu #(
     parameter DATA_WIDTH = 64,
     parameter ROB_BITS    = 5,
     parameter LOAD_QUEUE_DEPTH  = 4,
-    parameter STORE_QUEUE_DEPTH = 4
+    parameter STORE_QUEUE_DEPTH = 8
 
 ) (
     input logic clk,
@@ -69,7 +69,11 @@ module lsu #(
     // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
     output logic                 lsu_rob_stall_o,
-    output logic                 lsu_st_comp_valid_o
+    output logic                 lsu_st_comp_valid_o,
+    // Direct commit valid: store at MEM matches ROB head and can bypass comp_q
+    output logic                 lsu_st_direct_valid_o,
+    input  logic                 rob_head_is_store_i,
+    input  logic [ROB_BITS:0]    rob_n_i
 );
 
     logic ld_has_entry;
@@ -256,6 +260,8 @@ module lsu #(
         .flush_i(rob_flush_i),
         .flush_rob_id_i(rob_flush_rob_id_i),
         .rob_head_i(rob_head_i),
+        .rob_n_i(rob_n_i),
+        .rob_head_is_store_i(rob_head_is_store_i),
         .trap_i(trap_i),
 
         .st_valid_i(mem_write_i & ~amo_active),
@@ -285,6 +291,7 @@ module lsu #(
         .fwd_check_i    (mem_read_i),     // check for forwrding when a load enters the lsu
         .fwd_addr_i     (mem_addr_mem_i),
         .fwd_ld_bsel_i  (ld_bsel),
+        .fwd_rob_id_i   (mem_rob_id_mem_i),   // load's ROB ID — for store-age ordering check
         .fwd_data_o     (st_fwd_data),
         .fwd_bsel_o     (fwd_bsel),
         .st_rob_stall_o (lsu_rob_stall_o),
@@ -327,6 +334,7 @@ module lsu #(
     lsu_controller lsu_controller_inst (
         .clk(clk),
         .reset_n(reset_n),
+        .flush_i(rob_flush_i),
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),
@@ -433,5 +441,12 @@ module lsu #(
     // AMO → ROB: no longer used (AMO stores bypass store queue)
     assign lsu_amo_set_store_o = 1'b0;
     assign lsu_amo_rob_id_o    = '0;
+
+    // Direct commit: store is at MEM stage, comp_q is FULL (deadlock scenario).
+    // Only fire when comp_q is full (!st_ready) AND the store isn't already in comp_q.
+    // This allows the older store to bypass comp_q and go straight to comm_q.
+    // Must NOT fire when comp_q has space — let the store enqueue normally.
+    assign lsu_st_direct_valid_o = mem_write_i && !amo_active && !st_ready
+                                   && (mem_rob_id_mem_i == rob_head_i);
 
 endmodule

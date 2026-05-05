@@ -384,6 +384,9 @@ module data_path import cvw::*; #(
         logic rob_stall;
         logic rob_empty;
         logic [$clog2(ROB_DEPTH)-1:0] rob_head;
+        logic lsu_st_direct_valid;
+        logic rob_head_is_store;  // store at MEM matching ROB head, bypass comp_q
+        logic [$clog2(ROB_DEPTH):0] rob_n;  // current ROB occupancy
         logic commit_store;
         logic [$clog2(ROB_DEPTH)-1:0] commit_rob_id;
         logic [63:0] commit_data;
@@ -1723,6 +1726,9 @@ module data_path import cvw::*; #(
         .rob_flush_i(flush_rst | trap),
         .rob_flush_rob_id_i(rob_id_mem),
         .rob_head_i(rob_head),
+        .rob_n_i(rob_n),
+        .rob_head_is_store_i(rob_head_is_store),
+        .lsu_st_direct_valid_o(lsu_st_direct_valid),
         .trap_i(trap),
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller 
 
@@ -2762,7 +2768,10 @@ module data_path import cvw::*; #(
         .rob_rs2_data   (rob_rs2_data   ),
         .flush_reg_id   (flush_reg_id   ),
         .flush_rst      (flush_rst      ),
-        .rob_head_o     (rob_head       )
+        .rob_head_o          (rob_head          ),
+        .rob_n_o             (rob_n             ),
+        .rob_head_is_store_o (rob_head_is_store ),
+        .lsu_st_direct_valid (lsu_st_direct_valid)
     );
 
     // exceptions signals can be added here TODO:

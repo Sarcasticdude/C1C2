@@ -637,12 +637,13 @@ module tb_mig_top;
                             `DATA_PATH.lsu_inst.store_unit_inst.rob_head_i);
 
                     if ((`DATA_PATH.rob_inst.flush_rst || `DATA_PATH.trap) && `DATA_PATH.rob_inst.num_entries > 0)
-                        $display("ROB_FLUSH @cyc=%0d: flush_rst=%b trap=%b rob_n=%0d rob_head=%0d rob_tail=%0d rob_id_mem=%0d comp_cnt=%0d",
+                        $display("ROB_FLUSH @cyc=%0d: flush_rst=%b trap=%b rob_n=%0d rob_head=%0d rob_tail=%0d rob_id_mem=%0d comp_cnt=%0d next_pc=%h",
                             cycle_count,
                             `DATA_PATH.rob_inst.flush_rst, `DATA_PATH.trap,
                             `DATA_PATH.rob_inst.num_entries, `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail,
                             `DATA_PATH.rob_id_mem,
-                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            `DATA_PATH.pc_jump_mem);
 
                     if (`DATA_PATH.rob_inst.commit && (`DATA_PATH.lsu_inst.store_unit_inst.comp_count > 0 || `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store))
                         $display("ROB_CMT @cyc=%0d: head=%0d is_store=%b commit_store=%b complete=%b exception=%b comp_cnt=%0d comp_head_rob=%0d rob_n=%0d",
@@ -722,6 +723,17 @@ module tb_mig_top;
                                 `DATA_PATH.lsu_inst.lsu_controller_inst.transaction_in_progress,
                                 `DATA_PATH.mem_to_reg_req_mem,
                                 `DATA_PATH.lsu_inst.store_unit_inst.comp_full);
+                        // Bypass/direct path debug for store-commit deadlock
+                        if (`DATA_PATH.lsu_stall && `DATA_PATH.lsu_inst.mem_write_i && `DATA_PATH.lsu_inst.store_unit_inst.comp_full)
+                            $display("  BYPASS_DBG: mem_rob_id=%0d rob_head=%0d direct_valid=%b commit_store=%b bypass_direct=%b commit_slot_found=%b commit_rob_id_i=%0d comp_cnt=%0d",
+                                `DATA_PATH.rob_id_mem,
+                                `DATA_PATH.rob_inst.head,
+                                `DATA_PATH.lsu_inst.lsu_st_direct_valid_o,
+                                `DATA_PATH.commit_store,
+                                `DATA_PATH.lsu_inst.store_unit_inst.bypass_direct,
+                                `DATA_PATH.lsu_inst.store_unit_inst.commit_slot_found,
+                                `DATA_PATH.lsu_inst.store_unit_inst.commit_rob_id_i,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
                         if (`DATA_PATH.rob_stall_id && !`DATA_PATH.rob_stall) begin
                             for (int ri = 0; ri < 3; ri++) begin
                                 automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 32;
@@ -742,8 +754,34 @@ module tb_mig_top;
                                 `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
                                 `DATA_PATH.commit_store);
                         end
-                        stall_print_next = cycle_count + 10000;
+                        stall_print_next = cycle_count + 1000;
                     end
+
+                    // Periodic PC monitor: fire every 20 cycles after cycle 121700
+                    if (cycle_count > 121700 && (cycle_count % 20) == 0)
+                        $display("PC_MON @cyc=%0d: fetch_pc=%h mem_pc=%h if_id=%b lsu=%b amo_active=%b icache=%b atomic=%b rob_n=%0d comp_cnt=%0d | ar_state=%0d fifo_empty=%b inflight_v=%b inflight_addr=%h | m_arv=%b m_arr=%b m_rv=%b m_rr=%b m_rl=%b | ic_state=%0d redir_pend=%b redir_now=%b",
+                            cycle_count,
+                            `DATA_PATH.current_pc_if,
+                            `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.if_id_reg_en,
+                            `DATA_PATH.lsu_stall,
+                            `DATA_PATH.lsu_inst.amo_active,
+                            `CTRL_UNIT.icache_stall,
+                            `DATA_PATH.atomic_unit_stall,
+                            `DATA_PATH.rob_inst.num_entries,
+                            `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                            DUT.u_id_adapter.ar_state_q,
+                            DUT.u_id_adapter.ar_fifo_empty,
+                            DUT.u_id_adapter.inflight_valid_q,
+                            DUT.u_id_adapter.inflight_addr_q,
+                            DUT.u_id_adapter.m_arvalid,
+                            DUT.u_id_adapter.m_arready,
+                            DUT.u_id_adapter.m_rvalid,
+                            DUT.u_id_adapter.m_rready,
+                            DUT.u_id_adapter.m_rlast,
+                            DUT.rv64imac_core_inst.ic_state_q,
+                            DUT.rv64imac_core_inst.redirect_pending_q,
+                            DUT.rv64imac_core_inst.redirect_now);
 
                     if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
                         $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",
@@ -800,9 +838,12 @@ module tb_mig_top;
                 // repeat(200) @(posedge ui_clk);
             end
             begin : sim_timeout
-                // Safety timeout: 500,000 ns after calibration
-                #500_000_000;
-                $display("[TB_MIG] WARNING: Simulation timeout reached (500us)");
+                // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests).
+                // amo/ebreak tests have ~17k-23k instructions; at the core's typical IPC
+                // (~0.10 with DDR2 MIG latency + ROB_DEPTH=32 + LSU queues=4), they need
+                // ~170k-230k cycles. 2M cycles gives ~10x headroom.
+                repeat(2000000) @(posedge ui_clk);
+                $display("[TB_MIG] WARNING: Simulation timeout reached (2M cycles)");
             end
         join_any
         disable wait_ecall;
