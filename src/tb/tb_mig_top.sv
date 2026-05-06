@@ -833,35 +833,6 @@ module tb_mig_top;
                             DUT.rv64imac_core_inst.redirect_pending_q,
                             DUT.rv64imac_core_inst.redirect_now);
 
-                    // ROB16_TRACE: trace the load at rob_id=16 (deadlock culprit) every cycle it's in MEM
-                    if (`DATA_PATH.rob_id_mem == 6'd16 && `DATA_PATH.current_pc_mem == 64'h800056d4)
-                        $display("ROB16_MEM @cyc=%0d: pc=%h inst_v=%b mem_to_reg=%b mem_write=%b is_amo=%b | mem_read_i=%b mem_write_i=%b lsu_stall=%b ld_ready=%b ld_full=%b ld_count=%0d | malign_ld=%b acc_ld=%b zicclsm=%b cacheable=%b flush_stale=%b exc=%b | exe_en=%b mem_en=%b | amo_active=%b amo_at_head=%b amo_state=%0d ld_valid_i=%b is_dup=%b",
-                            cycle_count,
-                            `DATA_PATH.current_pc_mem,
-                            `DATA_PATH.inst_valid_mem,
-                            `DATA_PATH.mem_to_reg_req_mem,
-                            `DATA_PATH.mem_write_req_mem,
-                            `DATA_PATH.is_atomic_mem,
-                            `DATA_PATH.lsu_inst.mem_read_i,
-                            `DATA_PATH.lsu_inst.mem_write_i,
-                            `DATA_PATH.lsu_stall,
-                            `DATA_PATH.lsu_inst.ld_ready,
-                            `DATA_PATH.lsu_inst.load_unit_inst.full_o,
-                            `DATA_PATH.lsu_inst.load_unit_inst.count,
-                            `DATA_PATH.load_addr_malign_mem,
-                            `DATA_PATH.load_access_fault_mem,
-                            `DATA_PATH.zicclsm_suppress,
-                            `DATA_PATH.mem_stage_cacheable,
-                            `DATA_PATH.flush_stale_mem,
-                            `DATA_PATH.exception_mem,
-                            `DATA_PATH.exe_mem_reg_en,
-                            `DATA_PATH.mem_wb_reg_en,
-                            `DATA_PATH.lsu_inst.amo_active,
-                            `DATA_PATH.lsu_inst.ld_is_amo,
-                            `DATA_PATH.lsu_inst.lsu_controller_inst.amo_state,
-                            `DATA_PATH.lsu_inst.load_unit_inst.ld_valid_i,
-                            `DATA_PATH.lsu_inst.load_unit_inst.is_duplicate);
-
                     // LOST_LOAD: a load is in MEM but mem_read_i is 0 with no exception.
                     // Also catch the corresponding store case. Limited to test code region.
                     if (`DATA_PATH.inst_valid_mem &&
