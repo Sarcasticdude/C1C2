@@ -6,22 +6,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) pipelined core with out-of-order execution support. The design includes a Reorder Buffer (ROB), Load/Store Unit (LSU) with queue-based memory operations, MMU with TLBs, L2 cache, and a complete SoC with peripherals connected via Wishbone and AXI buses.
 
-## Current Status (as of 2026-05-05)
+## Current Status (as of 2026-05-06)
 
-**Active branch:** `lsu_amo_issue` — investigating remaining 2/7 failing riscv-dv tests
+**Active branch:** `imac_main` — all 7/7 riscv-dv tests PASSED; pivoting to Yocto Linux boot enablement
 **Stable branch:** `imac_virt_exc` — 70/70 regression tests PASSED
 
-### riscv-dv Test Status (7 tests in `TEST_LIST`)
+### riscv-dv Test Status (7 tests in `TEST_LIST`) — ALL PASS
 
-| Test | Status | Instructions |
-|------|--------|-------------|
-| `riscv_arithmetic_basic_test` | ✅ PASS | 4927 |
-| `riscv_jump_stress_test` | ✅ PASS | 494 |
-| `riscv_loop_test` | ✅ PASS | 4650 |
-| `riscv_rand_jump_test` | ✅ PASS | 4205 |
-| `riscv_mmu_stress_test` | ✅ PASS | 800 |
-| `riscv_amo_test` | ❌ UNKNOWN | stalls after 10973 instr |
-| `riscv_ebreak_test` | ❌ UNKNOWN | stalls at 0x80010032 |
+| Test | Status |
+|------|--------|
+| `riscv_arithmetic_basic_test` | ✅ PASS |
+| `riscv_jump_stress_test` | ✅ PASS |
+| `riscv_loop_test` | ✅ PASS |
+| `riscv_rand_jump_test` | ✅ PASS |
+| `riscv_mmu_stress_test` | ✅ PASS |
+| `riscv_amo_test` | ✅ PASS |
+| `riscv_ebreak_test` | ✅ PASS |
+
+The amo/ebreak "stalls" reported on 2026-05-05 were a **simulation timeout artifact**, not an RTL bug. The 100T-shrink commit converted `tb_mig_top.sv`'s timeout from a 2M-cycle counter to a 1500us hard cap (~16× shorter). Restored cycle-based timeout (`repeat(2000000) @(posedge ui_clk)`) at `src/tb/tb_mig_top.sv:840`. The "I-cache deadlock after ROB_FLUSH" hypothesis previously documented here was incorrect — the real PC log showed `redir_pend` clearing and PC advancing normally, just slowly.
 
 ### Completed work
 - AMO support (LR/SC, all RV64A operations) via dedicated AMO FSM in LSU
@@ -29,6 +31,64 @@ Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) p
 - comp_q selective flush, stale mul/div guard, FENCE.I/SFENCE.VMA ROB fixes
 - DDR2 integration merged (l2_cache dual-mode via `USE_MIG_DDR2` ifdef, uncached AXI master FSM)
 - MEM-stage pmachecker for fast access-fault detection
+- Sim-timeout regression fix; 7/7 riscv-dv tests now passing on `imac_main`
+- **Load-queue duplicate-tracking fix (2026-05-06)** — see "Debug History: load_unit duplicate tracking across ROB wrap-around" below
+
+---
+
+## Yocto Linux Boot Enablement Plan (active workstream, 2026-05-06)
+
+Source of truth for required RTL changes: `~/RTL_CHANGES_REQUIRED.md` (audited against actual RTL on 2026-05-06). The audit revised the doc — some of its claims are wrong; see notes per issue.
+
+### Phase 1 — small, surgical fixes (DONE 2026-05-06; 7/7 tests still PASS)
+
+**Issue 6 — mtime tick rate (10 MHz from 50 MHz core clock)** ✅
+- File: `src/soc/uncore/clint/clint_wb.sv` (replaced `assign mtime_tick = 1'b1;`)
+- Fix applied: ÷5 prescaler — `reg [2:0] tick_div` rolls 0→4 each core cycle; `mtime_tick = (tick_div == 3'd4)`.
+
+**Issue 1 — SATP WARL legalizer** ✅
+- File: `src/soc/core/csr_file.sv` (replaced the SATP write `always_ff` block)
+- Fix applied: compute `next_satp_pre` from `csr_cmd` against `SATP_WR_MASK` as before; if `next_satp_pre[63:60]` is `4'd0` (Bare) or `4'd8` (Sv39) commit it whole; else commit `{satp_reg[63:60], next_satp_pre[59:0]}` so MODE is WARL-preserved while ASID/PPN still update. `SATP_WR_MASK` left unchanged (legalizer enforces the policy).
+
+**Issue 2 — wire PLIC `irq_o` to the core** ✅
+- File: `src/soc/soc_top.sv` around the PLIC instantiation
+- Fix applied: introduced `localparam int PLIC_NUM_CONTEXTS = 1;`, declared `logic [PLIC_NUM_CONTEXTS-1:0] irq_mode_vec;`, drove `assign external_irq = |irq_mode_vec;`. Core inst at `:336` picks up `external_irq` via `.*` as before.
+- CSR side (M↔S routing via `mideleg[11]`) untouched — no CSR change needed yet.
+
+**Side fix:** `src/verilator.f` — moved an inline `# keep:` comment off the `crypto_bitmanip_lib.sv` line. Verilator's `-f` filelist parser does not accept `#` as an inline comment (only as a line-leading one), so the build was broken on the Verilator path pre-existing. VCS path was unaffected.
+
+**Validation:** `make resim` on `OUT_DIR=out_2026-05-06` (seeded from out_2026-05-05) — all 7 tests PASS, no regression.
+
+### Phase 2 — bigger, but still local
+
+**Issue 5 — ACLINT-compliant CLINT decode**
+- File: `src/soc/uncore/clint/clint_wb.sv:3-7` parameters.
+- Today: 16-byte flat layout (MSIP=+0xC10, MTIMECMP=+0xC00, MTIME=+0xC08). OpenSBI/Linux expect ACLINT (MSWI block + MTIMER block): MSIP at base+0x0000, MTIMECMP at base+0x4000, MTIME at base+0xBFF8.
+- Fix: re-decode within the existing 64KB CLINT window (`wb_intercon.sv:168` MATCH_MASK `0xffff0000` already provides the room). Adjust parameter constants and case statements; no new ports.
+
+**Issue 3 — PLIC S-mode context**
+- File: `src/soc/uncore/plic/plic_pkg.sv` (`NUM_CONTEXTS = 1`), `src/soc/uncore/plic/plic_core.sv` (single `thr_reg`/`en_reg`/`irq_o`, decode only at `0x080000`/`0x080001`).
+- Today: only M-mode context exists. SEIP can never come from PLIC.
+- Fix: bump `NUM_CONTEXTS = 2`, parameterize `thr_reg`/`en_reg`/claim/complete per context, decode S-mode context block at `0x201000`/`0x201004`, expose `irq_o[1]` as `s_external_irq`. Wire to core to drive SEIP path (the CSR demux on `mideleg[11]` already handles M-vs-S routing — extend to take a true S-side input).
+
+### Removed from plan
+
+**Issue 4 (sv57 HPTW handling) — DROPPED.**
+The doc's recommended fix references a non-existent `L4_ADR` FSM state. Audit:
+- `src/soc/core/mmu/hptw.sv:72-77`: FSM only has `L0_ADR..L3_ADR` (sv48 max). `:270`: `InitialWalkerState = (SvMode == P.SV48) ? L3_ADR : L2_ADR;` — sv57 falls through to sv39 walk and corrupts.
+- `src/soc/core/shared/config-shared.vh:11-14`: `VPN_BITS = 36`, `PPN_BITS = 44`, `PA_BITS = 56` — sv48-bounded throughout TLB CAM key and PTE pipeline.
+- `src/soc/core/mmu/tlb/vm64check.sv` only validates SV39 upper bits; no sv57 path.
+- `SV57` localparam isn't defined.
+
+The right fix is the SATP WARL clamp from Issue 1 — reject sv57 at the CSR rather than retrofit it through HPTW/TLB/vm64check/params. Sv48 isn't in the legal set either (untested); add it later if Yocto needs it.
+
+### Deferred
+
+**Issue 7 (ASID-selective TLB flush) — deferred.** The TLB CAM (`src/soc/core/mmu/tlb/tlbcamline.sv:60-77`) does have ASID tagging (`MatchASID = (SATP_ASID == Key_ASID) | PTE_G;`), so the doc's "no ASID tag" claim is wrong. The current flush is conservatively-broad but functionally safe; revisit only if SFENCE.VMA churn shows up as a perf bottleneck during boot.
+
+### Validation cadence
+
+After each phase, run `make resim TEST_LIST="riscv_arithmetic_basic_test riscv_jump_stress_test riscv_loop_test riscv_rand_jump_test riscv_mmu_stress_test riscv_amo_test riscv_ebreak_test"` to confirm no regression. Then attempt OpenSBI + kernel boot through the existing DDR2/UART path.
 
 ---
 
@@ -58,9 +118,9 @@ In `rob.sv`, the actual advance signal is gated by `~lsu_rob_stall`, but `commit
 
 ---
 
-## Debug History: I-Cache Deadlock After ROB_FLUSH (ACTIVE — NOT YET FIXED)
+## Debug History: I-Cache Deadlock After ROB_FLUSH (MISDIAGNOSIS — DROPPED 2026-05-06)
 
-> This is the current blocking issue for `riscv_amo_test` and `riscv_ebreak_test`.
+> This narrative turned out to be **wrong**. amo/ebreak were not deadlocked — the simulation `tb_mig_top.sv` timeout had been shortened ~16× during the 100T-shrink commit (cycle-counted → 1500us hard cap). After restoring `repeat(2000000) @(posedge ui_clk)` at `src/tb/tb_mig_top.sv:840`, both tests pass. The PC log on a clean run shows `redir_pend` clearing and PC advancing — there is no permanent stale-ACK loop. Do NOT change `ic_state_q == IC_IDLE` to `ic_state_d == IC_IDLE` based on this section. Kept below for archaeology; the rest of the debug content is now superseded.
 
 ### Symptom
 Both tests execute all instructions correctly (confirmed via trace comparison), then hang at the final function call:
@@ -194,6 +254,68 @@ if (cycle_count > 121700 && (cycle_count % 20) == 0)
 3. **Run full 7-test regression** and confirm all PASS
 
 4. **Clean up** `PC_MON` debug prints from `tb_mig_top.sv` (or guard with `ifdef PC_MON_DEBUG`)
+
+---
+
+## Debug History: load_unit duplicate tracking across ROB wrap-around (RESOLVED 2026-05-06)
+
+### Symptom
+After Phase 1 of the Yocto enablement, the user re-ran the regression and `riscv_amo_test` deadlocked with this signature (captured via new `ROB_FULL_STUCK` / `LSU_FULL` debug prints in `tb_mig_top.sv`):
+
+```
+ROB_FULL_STUCK[0] id=16: valid=1 complete=0 is_store=0 is_atomic=0 exception=0 reg_write=1 rd=2 pc=0x800056d4
+LSU_FULL: ld_has_entry=0 ld_full=0 comp_cnt=7 comm_cnt=0 | ld_in_prog=0 st_in_prog=0 amo_state=0 | mem_read=0 mem_write=0 lsu_stall=0 mem_ack=0
+```
+
+ROB head is the load `lhu sp, 89(t0)`. The load was never completed. Load queue is empty. No exception.
+
+### Root cause
+A targeted per-cycle trace at `rob_id_mem==16 && pc==0x800056d4` showed:
+
+```
+ROB16_MEM @cyc=40239: ... mem_read_i=1 ld_ready=1 ld_count=0 ... ld_valid_i=1 is_dup=1 last_enq_v=1 last_enq_id=16
+ROB16_MEM @cyc=40240: ... mem_read_i=1 ld_ready=1 ld_count=0 ... ld_valid_i=1 is_dup=1 last_enq_v=1 last_enq_id=16
+```
+
+The load did reach MEM with `mem_read_i=1` and `ld_valid_i=1`, but `is_duplicate=1` blocked enqueue (`do_enq=0`). The CAUSE: `last_enq_rob_id=16` and `last_enq_valid=1` were set by an earlier instance of `rob_id=16` (same numeric ID, different instruction, before ROB wrap-around).
+
+The original `load_unit.sv` duplicate-prevention only cleared `last_enq_valid` on flush or when a NEW load with a DIFFERENT `rob_id` arrived. If the post-pop sequence was non-loads or stores, the latch never cleared. After 32 ROB allocations the same `rob_id=16` came back assigned to a fresh, different instruction, but the stale latch matched and silently dropped it. The load never completed → ROB head stuck → ROB filled → IF stalled (icache_stall=1) → mem_wb_reg_en=0 → permanent deadlock.
+
+### Fix (`src/soc/core/lsu/load_unit.sv`)
+Two-part replacement of the historical `last_enq_*` tracking:
+
+1. **CAM scan over `ld_q[*].valid && ld_q[*].rob_id == ld_rob_id_i`** — combinational, self-corrects on ROB wrap (a popped slot has `valid=0`, so a new same-numeric `rob_id` is correctly admitted).
+2. **`last_pop_*` shadow latch** — set on `do_deq`, cleared on a gap (`!ld_valid_i`) or a different incoming `rob_id`. Closes the 1-cycle race where the just-popped instance is still in `exe_mem_reg` while CAM already shows `valid=0`.
+
+```systemverilog
+// is_duplicate = (CAM-match in queue) OR (just-popped same rob_id, instance still in MEM)
+wire is_duplicate = is_duplicate_cam ||
+                    (last_pop_valid && (ld_rob_id_i == last_pop_rob_id));
+```
+
+### First-attempt regression (DO NOT RE-INTRODUCE)
+The first attempt was a one-line tweak to also clear `last_enq_valid` on `!ld_valid_i`. That regressed the AMO path: `ld_valid_i = mem_read_i & ~amo_active`, so during AMO FSM execution (`amo_active=1`) the latch wrongly cleared, the AMO re-enqueued itself the cycle after pop, and the FSM looped forever cycling states 0→1→2→3→4→5→0 with `amo_at_head=1` permanently asserted. The CAM + just-popped combo replaces both knobs and handles both ends correctly.
+
+### Validation
+`make resim` on `out_2026-05-06` — all 7/7 riscv-dv tests PASSED:
+
+```
+riscv_amo_test               PASSED 10104
+riscv_arithmetic_basic_test  PASSED  4725
+riscv_ebreak_test            PASSED 10452
+riscv_jump_stress_test       PASSED  2342
+riscv_loop_test              PASSED  1245
+riscv_mmu_stress_test        PASSED  2354
+riscv_rand_jump_test         PASSED  5105
+```
+
+### Debug-print additions kept in `src/tb/tb_mig_top.sv`
+- `ROB_FULL_STUCK[0..3]` + `LSU_FULL` — fires whenever `rob_inst.num_entries == 32` (overrides the older `rob_stall_id && !rob_stall` gate which never triggered while ROB was full).
+- `MEM_STAGE` — dumps the full MEM-stage gating set (`load_addr_malign`, `pma_load_fault`, `zicclsm_suppress`, `flush_stale_mem`, etc.) when ROB is full.
+- `LOST_OP` — fires when an in-MEM load/store has `mem_read_i=mem_write_i=0` with no exception (caught the false-duplicate case after we ruled out flush_stale_mem).
+- `ROB16_MEM` — instance-targeted trace; can be repurposed by editing the rob_id and PC literals.
+
+These remain enabled under `SIM_DEBUG=1` and are useful for any future ROB/LSU deadlock diagnosis.
 
 ---
 
@@ -438,6 +560,8 @@ Key defines in `filelist.f` and `verilator.f`:
 11. **`lsu_rob_id_o` vs `lsu_st_rob_id_o`**: Two separate signals exist post-fix. `lsu_rob_id_o` is used by ROB to mark load/AMO completions (load's ROB ID when in-flight). `lsu_st_rob_id_o` is always `comp_q[head].rob_id` — used only for `commit_store` check. **Never merge these back into one signal.**
 
 12. **`commit_store` requires `lsu_st_comp_valid`**: `lsu_st_comp_valid = !comp_empty` (comp_q has entries). If comp_q is empty when a store is at ROB head, `commit_store=0` → deadlock. AMO instructions complete via the `complete` bit path, NOT via `commit_store`, so they need `is_store=0` OR `complete=1` in the ROB entry.
+
+13. **load_unit duplicate detection** (`src/soc/core/lsu/load_unit.sv`): uses a CAM scan over `ld_q[*].valid && ld_q[*].rob_id == ld_rob_id_i` PLUS a 1-cycle `last_pop_*` shadow latch. Do NOT replace this with a stateful `last_enq_rob_id` register — that scheme suppresses fresh loads after ROB wrap-around when the same numeric `rob_id` recurs. Do NOT clear `last_pop_valid` on `!ld_valid_i` alone without also keeping the CAM check (during AMO execution `ld_valid_i=0` because of the `& ~amo_active` gate, and a too-aggressive clear lets the AMO re-enqueue itself the cycle after pop and infinite-loop the AMO FSM). See "Debug History: load_unit duplicate tracking across ROB wrap-around" above.
 
 ## File Organization
 

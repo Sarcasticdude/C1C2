@@ -91,7 +91,8 @@ soc/core/lsu/lsu_controller.sv
 soc/core/lsu/lsu.sv
 
 soc/core/exception_encoder.sv
-soc/core/crypto/crypto_bitmanip_lib.sv   # keep: alu.sv unconditionally instantiates clmul/xperm/zip
+# keep crypto_bitmanip_lib.sv: alu.sv unconditionally instantiates clmul/xperm/zip
+soc/core/crypto/crypto_bitmanip_lib.sv
 # soc/core/crypto/aes_unit.sv             # disabled — matches 100T FPGA build
 # soc/core/crypto/crypto_unit.sv          # disabled — matches 100T FPGA build
 # soc/core/pqc/adder_16x16.v             # disabled — matches 100T FPGA build

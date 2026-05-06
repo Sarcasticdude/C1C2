@@ -529,17 +529,29 @@ end
     end
     
     // SATP // S-Mode Address Translation and Protection Register
-    // This register is used for virtual memory management in S-mode.
+    // WARL on MODE: only Bare (0) and Sv39 (8) are legal in this configuration.
+    // An illegal MODE write preserves the previous MODE field; other fields update normally.
+    logic [63:0] next_satp_pre;
+    logic [3:0]  next_satp_mode;
+    always_comb begin
+        case (csr_cmd)
+            2'b01:   next_satp_pre = csr_wdata & SATP_WR_MASK;
+            2'b10:   next_satp_pre = satp_reg | (csr_wdata & SATP_WR_MASK);
+            2'b11:   next_satp_pre = satp_reg & (~csr_wdata & SATP_WR_MASK);
+            default: next_satp_pre = satp_reg;
+        endcase
+        next_satp_mode = next_satp_pre[63:60];
+    end
+
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) satp_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_SATP && priv_lvl >= PRIV_S) begin
-                case (csr_cmd)
-                    2'b01: satp_reg <= csr_wdata & SATP_WR_MASK;
-                    2'b10: satp_reg <= satp_reg | (csr_wdata & SATP_WR_MASK);
-                    2'b11: satp_reg <= satp_reg & (~csr_wdata & SATP_WR_MASK);
-                endcase
-            end
+            if (next_satp_mode == 4'd0 || next_satp_mode == 4'd8)
+                satp_reg <= next_satp_pre;
+            else
+                satp_reg <= {satp_reg[63:60], next_satp_pre[59:0]};
         end
+    end
     // -------------------------------------------------------------
     // PMP Write Legalization Logic
     // -------------------------------------------------------------

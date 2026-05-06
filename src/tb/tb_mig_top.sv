@@ -754,6 +754,56 @@ module tb_mig_top;
                                 `DATA_PATH.lsu_inst.lsu_st_comp_valid_o,
                                 `DATA_PATH.commit_store);
                         end
+                        // ROB_FULL_STUCK: diagnose deadlock when ROB stays full for >1k cycles.
+                        // The existing ROB_STUCK gate (rob_stall_id && !rob_stall) never fires when
+                        // rob_n==DEPTH because rob_stall=rob_full=1 then.
+                        if (`DATA_PATH.rob_inst.num_entries == 32) begin
+                            for (int ri = 0; ri < 4; ri++) begin
+                                automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 32;
+                                $display("  ROB_FULL_STUCK[%0d] id=%0d: valid=%b complete=%b is_store=%b is_atomic=%b exception=%b reg_write=%b rd=%0d pc=%h",
+                                    ri, idx,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].valid,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].complete,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].is_store,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].is_atomic,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].exception,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].reg_write,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].rd,
+                                    `DATA_PATH.rob_inst.rob_entries[idx].pc);
+                            end
+                            $display("  LSU_FULL: ld_has_entry=%b ld_full=%b ld_rob=%0d ld_addr=%h | st_has_entry=%b comp_cnt=%0d comm_cnt=%0d | ld_in_prog=%b st_in_prog=%b amo_state=%0d | mem_read=%b mem_write=%b lsu_stall=%b mem_ack=%b",
+                                `DATA_PATH.lsu_inst.ld_has_entry,
+                                `DATA_PATH.lsu_inst.load_unit_inst.full_o,
+                                `DATA_PATH.lsu_inst.ld_rob_id_o,
+                                `DATA_PATH.lsu_inst.ld_addr_o,
+                                `DATA_PATH.lsu_inst.st_has_entry,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                                `DATA_PATH.lsu_inst.store_unit_inst.comm_count,
+                                `DATA_PATH.lsu_inst.load_in_progress,
+                                `DATA_PATH.lsu_inst.store_in_progress,
+                                `DATA_PATH.lsu_inst.lsu_controller_inst.amo_state,
+                                `DATA_PATH.lsu_inst.mem_read_i,
+                                `DATA_PATH.lsu_inst.mem_write_i,
+                                `DATA_PATH.lsu_stall,
+                                `DATA_PATH.lsu_inst.mem_ack_mem_i);
+                            $display("  MEM_STAGE: rob_id_mem=%0d mem_pc=%h mem_to_reg_req=%b mem_write_req=%b is_atomic_mem=%b ld_misalign_raw=%b st_misalign_raw=%b zicclsm_suppress=%b mem_stage_cacheable=%b | load_addr_malign=%b load_access_fault=%b store_amo_addr_malign=%b store_amo_access_fault=%b flush_stale_mem=%b exception_mem=%b inst_valid_mem=%b",
+                                `DATA_PATH.rob_id_mem,
+                                `DATA_PATH.current_pc_mem,
+                                `DATA_PATH.mem_to_reg_req_mem,
+                                `DATA_PATH.mem_write_req_mem,
+                                `DATA_PATH.is_atomic_mem,
+                                `DATA_PATH.ld_misalign_raw,
+                                `DATA_PATH.st_misalign_raw,
+                                `DATA_PATH.zicclsm_suppress,
+                                `DATA_PATH.mem_stage_cacheable,
+                                `DATA_PATH.load_addr_malign_mem,
+                                `DATA_PATH.load_access_fault_mem,
+                                `DATA_PATH.store_amo_addr_malign_mem,
+                                `DATA_PATH.store_amo_access_fault_mem,
+                                `DATA_PATH.flush_stale_mem,
+                                `DATA_PATH.exception_mem,
+                                `DATA_PATH.inst_valid_mem);
+                        end
                         stall_print_next = cycle_count + 1000;
                     end
 
@@ -782,6 +832,60 @@ module tb_mig_top;
                             DUT.rv64imac_core_inst.ic_state_q,
                             DUT.rv64imac_core_inst.redirect_pending_q,
                             DUT.rv64imac_core_inst.redirect_now);
+
+                    // ROB16_TRACE: trace the load at rob_id=16 (deadlock culprit) every cycle it's in MEM
+                    if (`DATA_PATH.rob_id_mem == 6'd16 && `DATA_PATH.current_pc_mem == 64'h800056d4)
+                        $display("ROB16_MEM @cyc=%0d: pc=%h inst_v=%b mem_to_reg=%b mem_write=%b is_amo=%b | mem_read_i=%b mem_write_i=%b lsu_stall=%b ld_ready=%b ld_full=%b ld_count=%0d | malign_ld=%b acc_ld=%b zicclsm=%b cacheable=%b flush_stale=%b exc=%b | exe_en=%b mem_en=%b | amo_active=%b amo_at_head=%b amo_state=%0d ld_valid_i=%b is_dup=%b",
+                            cycle_count,
+                            `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.inst_valid_mem,
+                            `DATA_PATH.mem_to_reg_req_mem,
+                            `DATA_PATH.mem_write_req_mem,
+                            `DATA_PATH.is_atomic_mem,
+                            `DATA_PATH.lsu_inst.mem_read_i,
+                            `DATA_PATH.lsu_inst.mem_write_i,
+                            `DATA_PATH.lsu_stall,
+                            `DATA_PATH.lsu_inst.ld_ready,
+                            `DATA_PATH.lsu_inst.load_unit_inst.full_o,
+                            `DATA_PATH.lsu_inst.load_unit_inst.count,
+                            `DATA_PATH.load_addr_malign_mem,
+                            `DATA_PATH.load_access_fault_mem,
+                            `DATA_PATH.zicclsm_suppress,
+                            `DATA_PATH.mem_stage_cacheable,
+                            `DATA_PATH.flush_stale_mem,
+                            `DATA_PATH.exception_mem,
+                            `DATA_PATH.exe_mem_reg_en,
+                            `DATA_PATH.mem_wb_reg_en,
+                            `DATA_PATH.lsu_inst.amo_active,
+                            `DATA_PATH.lsu_inst.ld_is_amo,
+                            `DATA_PATH.lsu_inst.lsu_controller_inst.amo_state,
+                            `DATA_PATH.lsu_inst.load_unit_inst.ld_valid_i,
+                            `DATA_PATH.lsu_inst.load_unit_inst.is_duplicate);
+
+                    // LOST_LOAD: a load is in MEM but mem_read_i is 0 with no exception.
+                    // Also catch the corresponding store case. Limited to test code region.
+                    if (`DATA_PATH.inst_valid_mem &&
+                        (`DATA_PATH.mem_to_reg_req_mem || `DATA_PATH.mem_write_req_mem) &&
+                        !`DATA_PATH.lsu_inst.mem_read_i && !`DATA_PATH.lsu_inst.mem_write_i &&
+                        !`DATA_PATH.exception_mem &&
+                        `DATA_PATH.current_pc_mem[63:32] == 32'h0 &&
+                        `DATA_PATH.current_pc_mem[31:28] == 4'h8)
+                        $display("LOST_OP @cyc=%0d: pc_mem=%h rob_id=%0d mem_to_reg=%b mem_write=%b is_amo=%b | malign_ld=%b malign_st=%b acc_ld=%b acc_st=%b zicclsm=%b cacheable=%b flush_stale=%b ld_mis=%b st_mis=%b",
+                            cycle_count,
+                            `DATA_PATH.current_pc_mem,
+                            `DATA_PATH.rob_id_mem,
+                            `DATA_PATH.mem_to_reg_req_mem,
+                            `DATA_PATH.mem_write_req_mem,
+                            `DATA_PATH.is_atomic_mem,
+                            `DATA_PATH.load_addr_malign_mem,
+                            `DATA_PATH.store_amo_addr_malign_mem,
+                            `DATA_PATH.load_access_fault_mem,
+                            `DATA_PATH.store_amo_access_fault_mem,
+                            `DATA_PATH.zicclsm_suppress,
+                            `DATA_PATH.mem_stage_cacheable,
+                            `DATA_PATH.flush_stale_mem,
+                            `DATA_PATH.ld_misalign_raw,
+                            `DATA_PATH.st_misalign_raw);
 
                     if (`DATA_PATH.exception_mem || `DATA_PATH.commit_exception || `DATA_PATH.trap)
                         $display("DBG cyc=%0d: rob head=%0d tail=%0d entries=%0d rob_full=%b | head_valid=%b head_complete=%b head_exception=%b | dont_trap=%b no_jump=%b",

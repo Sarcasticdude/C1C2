@@ -124,13 +124,26 @@ module load_unit #(
             // -----------------------------
             // Enqueue when producer has a valid load and we are ready.
             logic do_enq;
-            // Track last enqueued ROB ID to prevent duplicate enqueues
-            logic [ROB_BITS-1:0] last_enq_rob_id;
-            logic                last_enq_valid;
-            logic                is_duplicate;
-        
-            assign is_duplicate = last_enq_valid && (ld_rob_id_i == last_enq_rob_id);
-            assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate;    
+            // Duplicate prevention: CAM-scan ld_q for the incoming rob_id (handles
+            // mid-stall multi-cycle re-presentation), AND a 1-cycle "just-popped"
+            // shadow latch (handles the race where the same instance is still in
+            // exe_mem_reg the cycle after pop but before exe_mem advances).
+            // CAM-based replaces the prior last_enq_* tracking so duplicate detection
+            // self-corrects across ROB wrap-around (popped slot has valid=0, so a new
+            // distinct instance with the same numeric rob_id is correctly admitted).
+            logic is_duplicate_cam;
+            logic [ROB_BITS-1:0] last_pop_rob_id;
+            logic                last_pop_valid;
+            always_comb begin
+                is_duplicate_cam = 1'b0;
+                for (int dk = 0; dk < DEPTH; dk++) begin
+                    if (ld_q[dk].valid && ld_q[dk].rob_id == ld_rob_id_i)
+                        is_duplicate_cam = 1'b1;
+                end
+            end
+            wire is_duplicate = is_duplicate_cam ||
+                                (last_pop_valid && (ld_rob_id_i == last_pop_rob_id));
+            assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate;
         // Dequeue when:
         //  - controller selected us (ld_unqueue_i)
         //  - we are not empty
@@ -147,24 +160,25 @@ module load_unit #(
                 head_ptr <= '0;
                 tail_ptr <= '0;
                 count    <= '0;
-                last_enq_rob_id <= '0;
-                last_enq_valid  <= 1'b0;
+                last_pop_rob_id <= '0;
+                last_pop_valid  <= 1'b0;
                 for (i = 0; i < DEPTH; i++) begin
                     ld_q[i] <= '0;
                 end
             end else begin
+                // Just-popped shadow latch: remember the rob_id of the entry popped
+                // this cycle so the next cycle's CAM (which sees valid=0) doesn't admit
+                // a re-enqueue of the same instance still sitting in exe_mem_reg.
+                // Cleared when no load is presented (gap), or when a different rob_id
+                // arrives in MEM (the prior instance has truly left).
                 if (flush_i) begin
-                    // On pipeline flush (branch mispredict/exception), clear duplicate tracking.
-                    // Do NOT clear the load queue itself — all loads in the queue are from
-                    // pre-branch instructions (in-order issue guarantees post-branch loads
-                    // haven't reached MEM yet). They should complete to update their ROB entries.
-                    last_enq_rob_id <= '0;
-                    last_enq_valid  <= 1'b0;
-                end else if (do_enq) begin
-                    last_enq_rob_id <= ld_rob_id_i;
-                    last_enq_valid  <= 1'b1;
-                end else if (ld_valid_i && (ld_rob_id_i != last_enq_rob_id)) begin
-                     last_enq_valid <= 1'b0;
+                    last_pop_rob_id <= '0;
+                    last_pop_valid  <= 1'b0;
+                end else if (do_deq) begin
+                    last_pop_rob_id <= ld_q[head_ptr].rob_id;
+                    last_pop_valid  <= 1'b1;
+                end else if (!ld_valid_i || (ld_rob_id_i != last_pop_rob_id)) begin
+                    last_pop_valid  <= 1'b0;
                 end
                 
                 unique case ({do_enq, do_deq})

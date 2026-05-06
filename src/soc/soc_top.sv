@@ -1624,11 +1624,14 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     // ============================================
     //                      PLIC
     // ============================================
-    logic external_irq; // TODO update its length to match len(NUM_CONTEXTS_P)
-    // Platform Level Interrupt Controller, according the riscv spec 
+    localparam int PLIC_NUM_CONTEXTS = 1;
+    logic [PLIC_NUM_CONTEXTS-1:0] irq_mode_vec;
+    logic external_irq;
+    assign external_irq = |irq_mode_vec; // M-mode external interrupt to core (MEIP)
+    // Platform Level Interrupt Controller, according the riscv spec
     plic_top #(
         .NUM_SOURCES_P (7),
-        .NUM_CONTEXTS_P(1)
+        .NUM_CONTEXTS_P(PLIC_NUM_CONTEXTS)
     ) plic_inst (
         .wb_clk_i    (clk             ),
         .wb_rst_i    (wb_rst          ),

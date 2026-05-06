@@ -34,28 +34,15 @@ module clint_wb #(
   wire mtime_tick;
   reg [31:0] msip;    // Software interruts reg
 
-  // //-------------------------------------------------------------------------
-  // // Synchronize clk_mtime into the core clock domain and detect a rising edge.
-  // //-------------------------------------------------------------------------
-  // reg clk_mtime_sync0, clk_mtime_sync1;
-  // reg clk_mtime_prev;
-
-  // // Two-stage synchronization of the slow clock, plus one register to hold
-  // // the previous sample. All these registers are updated on the core clock.
-  // always @(posedge clk_i or posedge rst_i) begin
-  //   if (rst_i) begin
-  //     clk_mtime_sync0 <= 1'b0;
-  //     clk_mtime_sync1 <= 1'b0;
-  //     clk_mtime_prev  <= 1'b0;
-  //   end else begin
-  //     clk_mtime_sync0 <= clk_mtime;
-  //     clk_mtime_sync1 <= clk_mtime_sync0;
-  //     clk_mtime_prev  <= clk_mtime_sync1;
-  //   end
-  // end
-
-  // Always count (previously it was set to count at slow rate)
-  assign mtime_tick = 1'b1;
+  // ÷5 prescaler: core clock is 50 MHz; mtime must tick at 10 MHz to match
+  // the DTS timebase-frequency = 10000000 advertised to OpenSBI/Linux.
+  reg [2:0] tick_div;
+  always @(posedge clk_i or posedge rst_i) begin
+    if (rst_i)              tick_div <= 3'd0;
+    else if (tick_div == 3'd4) tick_div <= 3'd0;
+    else                    tick_div <= tick_div + 3'd1;
+  end
+  assign mtime_tick = (tick_div == 3'd4);
 
   //-------------------------------------------------------------------------
   // Core clock domain: Update mtime and mtimecmp registers and handle Wishbone accesses.
