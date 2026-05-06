@@ -4,8 +4,8 @@
 package plic_pkg;
   // Number of interrupt sources (1..NUM_SOURCES)
   parameter int NUM_SOURCES     = 6;               // Example: 6 sources
-  // Number of hart contexts (only machine mode)
-  parameter int NUM_CONTEXTS    = 1;               // Single machine context
+  // Number of hart contexts: M-mode (0) and S-mode (1)
+  parameter int NUM_CONTEXTS    = 2;
   // Widths
   localparam int SOURCE_ID_WIDTH = $clog2(NUM_SOURCES+1);
   localparam int PRIORITY_WIDTH  = SOURCE_ID_WIDTH;

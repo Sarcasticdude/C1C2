@@ -23,7 +23,8 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
   
     input  wire          irq_timer,
-    input  logic         irq_mode_vec,
+    input  logic         m_external_irq, // PLIC M-context (drives MEIP)
+    input  logic         s_external_irq, // PLIC S-context (drives SEIP)
     input  wire          msip_out,
 
     output logic         trap,
@@ -438,8 +439,10 @@ end
    
     assign irq_m_timer = (~mideleg_reg[5]) & irq_timer;
     assign irq_s_timer = (mideleg_reg[5])  & irq_timer; // stimecmp can be added
-    assign irq_m_ext = ~mideleg_reg[11] && irq_mode_vec;
-    assign irq_s_ext =  mideleg_reg[11] && irq_mode_vec;
+    // External IRQs come from PLIC contexts directly; no mideleg demux needed.
+    // mideleg[11] still controls trap-delegation routing in the trap-vector logic.
+    assign irq_m_ext = m_external_irq;
+    assign irq_s_ext = s_external_irq;
     // MIP logic:
     
     assign mip_reg[1]  = mip_SSIP || (msip_out & (mideleg_reg[1]));// SSIP (Software interrupt pending)

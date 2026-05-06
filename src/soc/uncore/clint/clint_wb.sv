@@ -1,10 +1,14 @@
 module clint_wb #(
-  // Define offsets within the CLINT address space
-  parameter MTIMECMP_LOW_ADDR  = 32'h20000c00,
-  parameter MTIMECMP_HIGH_ADDR = 32'h20000c04,
-  parameter MTIME_LOW_ADDR     = 32'h20000c08,
-  parameter MTIME_HIGH_ADDR    = 32'h20000c0c,
-  parameter MSIP               = 32'h20000c10  // For Software Interrupts
+  // ACLINT layout (RISC-V ACLINT spec: MSWI block + MTIMER block).
+  // CLINT_BASE = 0x20010000 (per wb_intercon.sv MATCH_ADDR/MASK 0xffff0000).
+  // MSIP    @ base + 0x0000   (MSWI block, 1 hart)
+  // MTIMECMP @ base + 0x4000/0x4004 (low/high)
+  // MTIME    @ base + 0xBFF8/0xBFFC (low/high)
+  parameter MSIP               = 32'h20010000,
+  parameter MTIMECMP_LOW_ADDR  = 32'h20014000,
+  parameter MTIMECMP_HIGH_ADDR = 32'h20014004,
+  parameter MTIME_LOW_ADDR     = 32'h2001BFF8,
+  parameter MTIME_HIGH_ADDR    = 32'h2001BFFC
 )(
   // Core (Wishbone) interface using core clock clk_i
   input  wire        clk_i,    // Core clock

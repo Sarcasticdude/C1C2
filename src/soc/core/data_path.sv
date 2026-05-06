@@ -119,7 +119,8 @@ module data_path import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic external_irq,
+    input logic m_external_irq,
+    input logic s_external_irq,
     input logic msip_out,
 
     output logic trap,
@@ -2503,7 +2504,8 @@ module data_path import cvw::*; #(
         .exception_i     (commit_exception         ),
         .e_code          (commit_exception_code    ),
         .irq_timer       (timer_irq),
-        .irq_mode_vec    (external_irq),
+        .m_external_irq  (m_external_irq),
+        .s_external_irq  (s_external_irq),
         .priv_lvl        (current_priv_mode),
         .trap            (trap          ),
         .tvec            (tvec          ),

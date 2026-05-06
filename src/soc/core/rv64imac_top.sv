@@ -33,7 +33,8 @@ module rv64imac_top import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
-    input logic external_irq,
+    input logic m_external_irq,
+    input logic s_external_irq,
     input logic msip_out,
 
     // Debug Signals 
@@ -309,8 +310,9 @@ module rv64imac_top import cvw::*; #(
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) data_path_inst (
-        `ifdef tracer 
-            .external_irq(external_irq | tracer_aggregate),
+        `ifdef tracer
+            .m_external_irq(m_external_irq | tracer_aggregate),
+            .s_external_irq(s_external_irq),
         `endif
         .mem_addr_mem_o(mem_addr_mem),
         .mem_wdata_mem_o(mem_wdata_mem),
