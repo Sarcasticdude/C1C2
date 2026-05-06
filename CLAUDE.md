@@ -92,6 +92,77 @@ After each phase, run `make resim TEST_LIST="riscv_arithmetic_basic_test riscv_j
 
 ---
 
+## Next-step Plan (start here in a fresh session, 2026-05-06)
+
+**State at handoff:** Phase 1 (mtime ÷5, SATP WARL, PLIC `external_irq` wiring) shipped in commit `f56d20d`. Load_unit duplicate-tracking deadlock fixed in the same commit. 7/7 riscv-dv tests PASS on `imac_main`.
+
+Tackle the items below in this order — risk-ordered, each step keeps the 7-test regression green, each step is independently bisectable if something breaks.
+
+### Step 1 — Sanity (~5 min)
+
+Re-run the 7-test regression on a clean checkout to confirm `f56d20d` still passes locally:
+
+```bash
+cd /mnt/storage/hammad/Concordia-2/riscv-dv
+make resim
+```
+
+Expected: all 7 ✅ in `regression_summary.csv`. If anything fails, **stop** and bisect — don't layer Phase 2 on top of a broken base.
+
+### Step 2 — Phase 2, Issue 5: ACLINT-compliant CLINT decode (smallest first)
+
+- File: `src/soc/uncore/clint/clint_wb.sv` — change the 5 parameter constants only.
+- Today (flat 16-byte layout):
+  - MSIP @ +0xC10, MTIMECMP @ +0xC00, MTIME @ +0xC08
+- Target (ACLINT, MSWI block + MTIMER block):
+  - MSIP   @ base + 0x0000
+  - MTIMECMP @ base + 0x4000 (low) / 0x4004 (high)
+  - MTIME    @ base + 0xBFF8 (low) / 0xBFFC (high)
+- The existing 64KB CLINT window in `wb_intercon.sv:168` already provides the address space (MATCH_MASK `0xffff0000`). No new ports, no new modules. Just adjust the case statements to match the new offsets.
+- **Smoke test (custom):** write/read each ACLINT address from M-mode and verify mtime advances at ~10 MHz (now that the ÷5 prescaler is in). A one-page asm test in `riscv-dv/custom_tests/` is enough.
+- **Regression:** all 7 should still PASS — the riscv-dv suite doesn't poke CLINT directly.
+
+### Step 3 — Phase 2, Issue 3: PLIC S-mode context (more invasive but isolated)
+
+Files: `src/soc/uncore/plic/plic_pkg.sv`, `src/soc/uncore/plic/plic_core.sv`, `src/soc/uncore/plic/plic_top.sv`, `src/soc/soc_top.sv`, `src/soc/core/csr_file.sv`.
+
+1. `plic_pkg.sv`: bump `NUM_CONTEXTS = 2`.
+2. `plic_core.sv`: parameterize `thr_reg`, `en_reg`, claim/complete logic per context (today they're scalar; make them `[NUM_CONTEXTS_P-1:0]` arrays).
+3. `plic_core.sv`: add address decode for the S-mode context block — threshold @ `0x201000`, claim/complete @ `0x201004`. M-mode is already at `0x080000`/`0x080001`.
+4. `plic_top.sv`: expose `irq_o[1]` (S-mode context output) as `s_external_irq`.
+5. `soc_top.sv`: declare `m_external_irq` and `s_external_irq` separately, drive them from `irq_mode_vec[0]` and `irq_mode_vec[1]`. Replace the current single `external_irq = |irq_mode_vec` with the two-bit form. (Phase 1's `PLIC_NUM_CONTEXTS` localparam should now be 2.)
+6. `csr_file.sv`: the existing M↔S routing on `mideleg[11]` (`csr_file.sv:441-450`) currently demuxes a single external_irq input into MEIP/SEIP. Extend it to take the true S-side input (`s_external_irq`) directly into SEIP rather than demuxing by mideleg.
+7. Wire `s_external_irq` into the core through `rv64imac_top.sv` (it currently only takes `external_irq` via `.*`).
+
+- **Smoke test:** write a non-zero priority/threshold/enable for the S-mode context, raise an interrupt source, claim from S-mode, verify SEIP toggles. Custom asm test or a dedicated unit-test bench.
+- **Regression:** all 7 should still PASS — riscv-dv tests don't exercise PLIC contexts; M-mode path is unchanged structurally, just newly array-indexed.
+
+### Step 4 — Optional cleanup before kernel boot
+
+- `src/tb/tb_mig_top.sv`: drop the now-obsolete `ROB16_MEM` instance-specific trace (PC `0x800056d4` was the one-off; future deadlocks will be different). Keep the generic `ROB_FULL_STUCK` / `LSU_FULL` / `MEM_STAGE` / `LOST_OP` prints — they're useful diagnostic infra, gated by the existing `stall_cycles>100 && cycle_count>=stall_print_next` (~1 print per 1000 cycles).
+- Optionally guard the new prints behind a separate `+define+ROB_DEADLOCK_DBG` instead of `SIM_DEBUG` so casual SIM_DEBUG runs are quieter.
+
+### Step 5 — OpenSBI + Linux boot attempt
+
+With the mtime cadence (Phase 1), PLIC wired (Phase 1), ACLINT layout (Step 2), and S-mode PLIC context (Step 3) all in place:
+
+- Build OpenSBI fw_jump for the SoC's memory map (DRAM @ `0x80000000`, UART @ existing wb_intercon offset).
+- Build a minimal kernel + initramfs (Yocto) targeting RV64IMAC + Sv39 + ACLINT.
+- Boot through the DDR2/UART path. Watch `tracer` output and the existing UART for kernel printk.
+
+Likely first issues to expect (start a debug-history section as you hit them):
+- DTS mismatch with the fixed-up CLINT/PLIC layouts.
+- TLB / Sv39 corner cases the riscv-dv `mmu_stress` test doesn't cover (e.g., A/D bit handling under hardware update if Linux probes `menvcfg.HADE`).
+- OpenSBI ecall handling at PC offsets the existing `riscv_ebreak_test` doesn't reach.
+
+### What NOT to do
+
+- Do NOT add Sv48 or sv57 to the SATP WARL legal set without first extending HPTW/TLB/vm64check/params (see "Removed from plan: Issue 4" above) — clamping to Sv39 is correct for now.
+- Do NOT revert the `load_unit.sv` CAM + `last_pop_*` duplicate scheme back to a stateful `last_enq_rob_id` register (see Common Issues #13 and "Debug History: load_unit duplicate tracking across ROB wrap-around").
+- Do NOT enable ASID-selective TLB flush yet (Issue 7 deferred — current broad flush is functionally safe).
+
+---
+
 ## Debug History: Store-Commit Deadlock (RESOLVED)
 
 > This was the first major issue on this branch. It is now fixed. Documented here for reference.
