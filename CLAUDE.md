@@ -8,7 +8,7 @@ Concordia-2 is a RISC-V processor implementation featuring a 64-bit (RV64IMAC) p
 
 ## Current Status (as of 2026-05-07)
 
-**Active branch:** `imac_main` (HEAD = `a537a3a`) — Phase 1 + Phase 2 done; 7/7 riscv-dv PASS at ITER=1; **70/70 PASS at ITER=10** (~32 min wallclock). Regression flow now parallelized; ECALL premature-exit testbench bug fixed. Awaiting OpenSBI + Yocto image to start Step 5 (Linux boot attempt).
+**Active branch:** `imac_main` (HEAD = `dcc2505`) — Phase 1 + Phase 2 done; 7/7 riscv-dv PASS at ITER=1; **70/70 PASS at ITER=10** (~32 min wallclock). Regression flow now parallelized; ECALL premature-exit testbench bug fixed (via trap-wait drain); `STALE_*_BLOCKED` debug-print width-promotion bug fixed. Awaiting OpenSBI + Yocto image to start Step 5 (Linux boot attempt).
 **Stable branch:** `imac_virt_exc` — 70/70 regression tests PASSED
 
 ### riscv-dv Test Status (7 tests in `TEST_LIST`) — ALL PASS
@@ -36,6 +36,7 @@ The amo/ebreak "stalls" reported on 2026-05-05 were a **simulation timeout artif
 - **Phase 2 (2026-05-06, commit `eece5fc`)** — ACLINT-compliant CLINT decode + PLIC S-mode context; see "Phase 2" section below
 - **Step 4 cleanup (2026-05-06, commit `82b0f41`)** — dropped one-off `ROB16_MEM` trace from `tb_mig_top.sv`
 - **Regression flow + ECALL drain fix (2026-05-07, commit `a537a3a`)** — parallelized the riscv-dv sim phase via per-test scratch dirs, parallelized VCS dv_gen, flipped `SIM_DEBUG`/`DUMP_VCD` defaults to 0, bumped `ISS_TIMEOUT` 30→300, hardened trace/format/compare against stale-CSV poisoning. **Also fixed a real testbench bug** where `tb_mig_top.sv`'s ECALL detection cut off in-flight long divs mid-compute; see "Debug History: ECALL premature-exit causing div false-fail" below. ITER=10 wallclock dropped from ~70 min (with two false-fails) to ~32 min (70/70 PASS).
+- **Testbench cleanup (2026-05-07, commit `dcc2505`)** — replaced the fixed-cycle `repeat(500)` ECALL drain with a `fork` that waits for `DATA_PATH.trap` to fire (the actual ecall-retire signal), capped at 2000 cycles. Drain now exits ~60 cycles after `ecall_mem` on normal tests instead of paying the full 500. Also fixed the `STALE_DIV_BLOCKED` / `STALE_MUL_BLOCKED` debug prints' width-promotion bug — they now use `rob_inst.{mul,div}_rob_dist` directly (matching the rtl guard at `rob.sv:295-299`) so they no longer fire on every normal completion. See Common Issues #14 and #15.
 
 ---
 
@@ -142,7 +143,7 @@ With the mtime cadence (Phase 1), PLIC wired (Phase 1), ACLINT layout (Phase 2),
 - Do NOT enable ASID-selective TLB flush yet (Issue 7 deferred — current broad flush is functionally safe).
 - Do NOT re-merge `m_external_irq` and `s_external_irq` back into a single `external_irq` port, and do NOT restore the `mideleg[11]`-based external-IRQ demux in `csr_file.sv`. PLIC contexts must drive MEIP/SEIP directly; `mideleg[11]` only routes trap *delegation*, not the IRQ source. See "Phase 2 — Issue 3" above.
 - Do NOT change CLINT's ACLINT parameter constants in `clint_wb.sv` back to the legacy `0x20000Cxx` flat layout — those addresses lie outside the wishbone window the intercon routes to CLINT (window is `0x20010000`/`0xffff0000`), so any access would silently fall to the default case (writes NOP, reads return 0). See "Phase 2 — Issue 5" above.
-- Do NOT remove or shrink the `repeat(500) @(posedge ui_clk)` drain loop at `src/tb/tb_mig_top.sv:909-921`. It exists to let in-flight multi-cycle div_unit ops retire after the test's terminating ecall reaches MEM. Without it, random-jump tests that draw a long-divide seed in their final instructions report a phantom FAILED. See "Debug History: ECALL premature-exit causing div false-fail" and Common Issue #14.
+- Do NOT regress the ECALL trap-wait drain at `src/tb/tb_mig_top.sv:907-933` back to a bare `if (ecall_mem) break;` followed by `$finish`, and do NOT remove the 2000-cycle `drain_cap` from the `fork`/`join_any`. The wait-for-`trap` semantic ensures in-flight multi-cycle div_unit ops can retire after ecall reaches MEM. Without it, random-jump tests that draw a long-divide seed in their final instructions report a phantom FAILED. See "Debug History: ECALL premature-exit causing div false-fail" and Common Issue #14.
 - Do NOT "fix" `div_unit.sv` `start_ff` carry-over with a clear-on-`ready_o` (or any similar gating). The original logic is correct — `start_ff` legitimately carries over so back-to-back divs latch their data at the right cycle (the latch fires at edge K+1 with cycle K's `is_div_exe=1` data, which IS the new div because EXE register stalls during `div_conflict`). Adding a clear breaks the FIRST div in the test by preventing `divu_int.start` from firing. The "back-to-back div hangs" symptom that previously suggested this fix was actually the ECALL premature-exit bug above; the real div_unit logic is fine.
 
 ---
@@ -398,19 +399,26 @@ Concrete sequence at the iter 2 hang:
 So divu_int was on track to complete normally. Pipeline drain was on track. **The hardware was fine.** The testbench was just impatient — it terminated before in-flight ops retired, leaving the div mid-compute, ROB head wedged on `divw`, and ecall (younger in ROB) unable to retire.
 
 ### Fix
-`src/tb/tb_mig_top.sv:909-921` — restored the previously-commented `repeat(N) @(posedge ui_clk)` drain loop, extended to 500 cycles:
+`src/tb/tb_mig_top.sv:907-933` — wait for `trap` to fire (the actual ecall-retire signal), with a 2000-cycle cap as a safety net:
 
 ```systemverilog
 forever @(posedge ui_clk) if (`DATA_PATH.ecall_mem) break;
 @(posedge ui_clk);
 $display("[TB_MIG] Test ECALL detected at time %0t", $time);
-// Drain grace period: in-flight ops (esp. multi-cycle div_unit
-// with up to ~32 iterations on word/64-bit operands) need time
-// to complete after ecall reaches MEM. ...
-repeat(500) @(posedge ui_clk);
+fork : drain_grace
+    begin : wait_trap
+        forever @(posedge ui_clk) if (`DATA_PATH.trap) break;
+        $display("[TB_MIG] ECALL trap fired at time %0t", $time);
+    end
+    begin : drain_cap
+        repeat(2000) @(posedge ui_clk);
+        $display("[TB_MIG] WARNING: 2000-cycle drain cap hit without trap — pipeline may be stuck");
+    end
+join_any
+disable drain_grace;
 ```
 
-500 cycles covers the worst-case 64-bit signed divide (~64 iter) plus pipeline drain. Negligible wallclock cost on tests that complete cleanly. The outer `sim_timeout` fork still catches genuine multi-million-cycle hangs.
+Initial fix (commit `a537a3a`) used a fixed `repeat(500)` drain. Refined in commit `dcc2505` to the trap-wait approach above — drain now exits the moment ecall actually retires (~60 cycles after `ecall_mem` on normal tests, vs paying the full 500). The outer `sim_timeout` fork (2 M cycles) still catches genuine multi-million-cycle hangs.
 
 ### Validation
 - `riscv_jump_stress_test/iter1` (previously FAILED 3704/1) → **PASSED 3708 matched** (gained the 4 cut-off instructions).
@@ -686,9 +694,9 @@ Key defines in `filelist.f` and `verilator.f`:
 
 13. **load_unit duplicate detection** (`src/soc/core/lsu/load_unit.sv`): uses a CAM scan over `ld_q[*].valid && ld_q[*].rob_id == ld_rob_id_i` PLUS a 1-cycle `last_pop_*` shadow latch. Do NOT replace this with a stateful `last_enq_rob_id` register — that scheme suppresses fresh loads after ROB wrap-around when the same numeric `rob_id` recurs. Do NOT clear `last_pop_valid` on `!ld_valid_i` alone without also keeping the CAM check (during AMO execution `ld_valid_i=0` because of the `& ~amo_active` gate, and a too-aggressive clear lets the AMO re-enqueue itself the cycle after pop and infinite-loop the AMO FSM). See "Debug History: load_unit duplicate tracking across ROB wrap-around" above.
 
-14. **Test-end detection requires a drain grace period** (`src/tb/tb_mig_top.sv:909-921`): the `wait_ecall` fork uses `if (`DATA_PATH.ecall_mem) break;` which fires when ecall reaches MEM stage, NOT when ecall retires. After the break, a `repeat(500) @(posedge ui_clk)` drain loop is REQUIRED so in-flight multi-cycle ops (especially `div_unit` with up to ~64 iterations on signed 64-bit operands) can finish and retire. Without it, a long-running div in flight when ecall arrives gets cut off mid-compute, ROB head wedges on the in-flight div, ecall never retires, and the test reports FAILED with `5 instructions left in trace spike` — even though the hardware would have passed cleanly given a few more cycles. Do NOT remove or shrink the `repeat(500)` line. See "Debug History: ECALL premature-exit causing div false-fail" above.
+14. **Test-end detection requires waiting for the trap, not just `ecall_mem`** (`src/tb/tb_mig_top.sv:907-933`): `ecall_mem` pulses when ecall reaches MEM stage, NOT when ecall retires. After breaking out of the `ecall_mem` wait, the testbench enters a `fork`/`join_any` that waits for `DATA_PATH.trap` (the actual ecall-trap-fired signal) with a 2000-cycle cap as safety net. **Do NOT regress this back to a bare `if (ecall_mem) break;` followed by an immediate `$finish`** — it cuts off in-flight multi-cycle ops (esp. `div_unit` up to ~64 iter on signed 64-bit operands), ROB head wedges on the unfinished op, and ecall (younger in ROB) never retires. The test then reports FAILED with `5 instructions left in trace spike` even though the hardware would have passed cleanly. Outer `sim_timeout` fork (2M cycles) is the ultimate net for genuine hangs. See "Debug History: ECALL premature-exit causing div false-fail" above. Originally fixed with a fixed `repeat(500)` drain (commit `a537a3a`); replaced with the smarter trap-wait in commit `dcc2505`.
 
-15. **`STALE_DIV_BLOCKED` debug print false positives** (`src/tb/tb_mig_top.sv:881-889`): the print expression recomputes `(div_rob_id - head) < num_entries` inline, which Verilog widens to the comparison's max width (6b from `num_entries`), so the subtraction wraps differently than the actual ROB rtl which uses an explicit 5b `div_rob_dist` wire. As a result the print fires on every normal div completion where `div_rob_id < head` numerically (post-wrap). The actual ROB guard at `rob.sv:295-299` is correct. Do NOT take `STALE_DIV_BLOCKED` log noise as evidence of a real div issue without also confirming the actual ROB guard failed.
+15. **`STALE_*_BLOCKED` debug print width-promotion bug — FIXED in commit `dcc2505`** (`src/tb/tb_mig_top.sv:871-895`): pre-fix the print recomputed `(rob_id - head) < num_entries` inline, which Verilog widened to the comparison's max width (6b from `num_entries`), wrapping differently than the rtl guard at `rob.sv:295-299` which uses explicit 5b `*_rob_dist` wires. As a result the print fired on every normal completion where `rob_id < head` numerically (post-wrap). Fix references `rob_inst.mul_rob_dist` / `rob_inst.div_rob_dist` directly, mirroring the rtl guard. After the fix, the print only fires on actual stale completions (e.g., a flushed div whose `rob_id` was re-allocated). Do NOT revert to the inline subtraction.
 
 ## File Organization
 
