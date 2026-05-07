@@ -27,6 +27,7 @@ Concordia-2 is a RISC-V RV64IMAC pipelined core with OOO execution: ROB, queue-b
 - Regression flow parallelized (commit `a537a3a`): per-test scratch dirs, parallel VCS dv_gen, `SIM_DEBUG`/`DUMP_VCD` default 0, `ISS_TIMEOUT` 30→300, hardened compare against stale-CSV poisoning.
 - ECALL drain fix (commits `a537a3a`/`dcc2505`): `tb_mig_top.sv` now waits for `DATA_PATH.trap` (not just `ecall_mem`) with 2000-cycle cap. See Common Issue #14.
 - `STALE_*_BLOCKED` debug-print width-promotion bug fixed (`dcc2505`). See Common Issue #15.
+- **Verilator regression enabled (branch `verilator_fix`): 70/70 PASS at ITER=10 in ~90s.** Four RTL/build fixes: (1) `l2_cache.sv` always exposes `mem_out_*` (was `USE_MIG_DDR2`-gated, broke non-MIG path); (2) `verilator.f` adds 7 axi2wb_bridge files + `l2_cache_core_vipt.sv`; (3) `axi_mem_slave_inst` 64KB→256KB so `.text @ 0x80000000` and `.data @ 0x80020000` don't alias under 16-bit mask (Common Issue #16); (4) `csr_file.sv` ORs in `mstatus[35:32] = 4'b1010` (RV64 SXL/UXL hardwire) on read so Spike compare matches (Common Issue #17). Pyflow porting attempted but pyvsc 0.9.4 has too many compat gaps — see Common Issue #18.
 
 ---
 
@@ -79,6 +80,9 @@ Source of truth for required RTL changes: `~/RTL_CHANGES_REQUIRED.md` (audited 2
 - Do NOT change CLINT's ACLINT params back to legacy `0x20000Cxx`.
 - Do NOT regress the ECALL trap-wait drain at `tb_mig_top.sv:907-933` (2000-cycle `drain_cap` + wait-for-`DATA_PATH.trap`). See Common Issue #14.
 - Do NOT "fix" `div_unit.sv` `start_ff` carry-over with a clear-on-`ready_o`. The original logic is correct (back-to-back divs latch at the right cycle because EXE register stalls during `div_conflict`). The "back-to-back div hangs" symptom was the ECALL premature-exit bug, not div_unit.
+- Do NOT shrink `axi_mem_slave_inst.MEM_BYTES` below 256KB in `soc_top.sv` (Common Issue #16) or remove the `mstatus[35:32]` SXL/UXL OR-in at `csr_file.sv:940` (Common Issue #17).
+- Do NOT re-gate `l2_cache.sv`'s `mem_out_*` ports behind `USE_MIG_DDR2`. `data_path.sv` always uses them and instantiates the external `l2_cache_outport` for both flows.
+- Do NOT enable pyflow generation in the Verilator regression flow without `timeout 60` on Spike — pyflow can produce non-terminating assembly that fills disk with multi-GB trace logs (Common Issue #18).
 
 ---
 
@@ -99,6 +103,17 @@ Symptom: at ITER=10, `riscv_jump_stress_test` iters 1/2 reported `FAILED N match
 ### `STALE_*_BLOCKED` debug-print width-promotion bug — FIXED in `dcc2505`
 At `tb_mig_top.sv:871-895`, the print recomputed `(rob_id - head) < num_entries` inline; Verilog widened to the comparison's max width (6b from `num_entries`), wrapping differently than the rtl guard at `rob.sv:295-299` (explicit 5b `*_rob_dist` wires). Result: print fired on every normal completion where `rob_id < head` numerically (post-wrap). Fix references `rob_inst.{mul,div}_rob_dist` directly, mirroring the rtl guard. **Do NOT revert** to inline subtraction.
 
+### Verilator regression brought up — RESOLVED 2026-05-07 (branch `verilator_fix`)
+Three independent bugs hidden behind each other gated the Verilator path; all now fixed.
+
+(1) **Build broken silently:** `data_path.sv` was refactored to instantiate `l2_cache_outport` externally and unconditionally wire `l2_cache.mem_out_*`, but `l2_cache.sv` only exposed those ports under `USE_MIG_DDR2`. VCS regression (always defines `USE_MIG_DDR2`) was unaffected; Verilator (no MIG) couldn't build. Fix: drop the `USE_MIG_DDR2` ifdef in `l2_cache.sv` — `mem_out_*` always exposed, internal `l2_cache_outport` instance removed (now lives in `data_path.sv` for both paths). Plus `verilator.f` was missing 7 axi2wb_bridge files and `l2_cache_core_vipt.sv` (the latter excluded with a stale "not used by 32-bit I-cache" comment, but `l2_cache.sv` instantiates it for D-cache).
+
+(2) **Test executes but registers stay 0 / no trace emitted:** `axi_mem_slave_inst` in `soc_top.sv` was 64KB. riscv-dv's `link.ld` puts `.text @ 0x80000000` and `.data @ 0x80020000` — under 16-bit address mask both map to offset 0. Data writes corrupt instructions; PC advances through garbage, ROB never allocates valid entries, no commits, no `trace_core_*.log` produced. Fix: `MEM_BYTES = 1<<18` (256KB) so `0x80000000` → 0 and `0x80020000` → `0x20000` are distinct. See Common Issue #16.
+
+(3) **`riscv_ebreak_test` fails 4/10 with `mstatus` SXL/UXL mismatch:** Spike returns `mstatus[35:32] = 4'b1010` on RV64 (SXL=2, UXL=2 per spec — XLEN=64 markers); `csr_file.sv` had no SXL/UXL bits in `mstatus_reg`, returning 0. Fix: OR-in `64'h0000_000a_0000_0000` on the mstatus read path. Same RTL gap was always present in VCS path too — older test seeds (`out_2026-04-16`) just didn't `csrr mstatus` enough to expose it. See Common Issue #17.
+
+Result: 7 tests × 10 iters = 70/70 PASS, end-to-end ~90s with VCS-generated `.S` files. Pyflow self-generation was attempted (multiple try/except fallbacks for pyvsc 0.9.4 compat) but abandoned — the constraint relaxations can produce infinite-loop assembly that hangs Spike (saw 100+ GB trace dumps before disk fill). Use VCS-generated `.S` files; see Common Issue #18.
+
 ### Synthesis (Nexys A7-100T, branch `lsu_amo_issue`)
 ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8 — change `LOAD_QUEUE_DEPTH`/`STORE_QUEUE_DEPTH` if needed); `ZIHPM_SUPPORTED=0`, `COUNTERS=12'd4`; crypto/PQC disabled in `filelist.f`/`verilator.f` (but `crypto_bitmanip_lib.sv` kept — `alu.sv` needs it unconditionally); `+define+crypto`/`+define+pqc` commented out. PMP_ENTRIES still at 64 — reducing to 16 needs `csr_file.sv` array edits (see `synthesis_100t.md`).
 
@@ -117,11 +132,35 @@ make kill                 # kill running sims
 
 ### Verilator
 ```bash
-cd src && make -f verilator.mk           # build + run
+cd src && make -f verilator.mk           # build + run (just Vtb_top, no test)
 make -f verilator.mk build_verilator_sim
 make -f verilator.mk run
 make -f verilator.mk clean
 ```
+
+**Verilator full regression — 70/70 PASS at ITER=10 in ~90s** (branch `verilator_fix`).
+Use VCS-generated `.S` files (pyflow can't reliably generate all 7 tests under
+pyvsc 0.9.4 — see Common Issue #18). Workflow:
+```bash
+# 1) Build Vtb_top
+cd src && make -f verilator.mk build_verilator_sim
+# 2) Stage .S files from VCS regression (ITER=10 needs 70 files)
+cd ../riscv-dv && rm -rf out_2026-MM-DD && \
+  for t in riscv_arithmetic_basic_test riscv_jump_stress_test riscv_loop_test \
+           riscv_rand_jump_test riscv_mmu_stress_test riscv_ebreak_test riscv_amo_test; do
+    mkdir -p out_2026-MM-DD/$t/asm_test
+    cp /mnt/storage/hammad/Concordia-2/riscv-dv/out_2026-04-16/$t/asm_test/${t}_*.S \
+       out_2026-MM-DD/$t/asm_test/
+  done
+# 3) Run post-gen pipeline
+make compile_tests spike_gen build_sim sim trace format_csvs compare summarize \
+     VERILATOR=1 ITER=10 OUT_DIR=$(pwd)/out_2026-MM-DD \
+     TEST_LIST="riscv_arithmetic_basic_test riscv_jump_stress_test riscv_loop_test \
+                riscv_rand_jump_test riscv_mmu_stress_test riscv_ebreak_test riscv_amo_test"
+```
+Tooling: `~/local/bin/verilator` (5.028), `/opt/riscv/bin/spike`,
+`/opt/riscv/bin/riscv64-unknown-linux-gnu-gcc`, `riscv-dv/.venv` (pyvsc, pandas,
+bitstring — symlink to other worktree's venv).
 
 ### riscv-dv full regression
 ```bash
@@ -265,6 +304,9 @@ RISC-V Debug Module + JTAG: `dtm.sv`→`dm.sv`→core; `core_dbg_fsm.sv`. OpenOC
 13. **load_unit duplicate detection** (`load_unit.sv`) — CAM over `ld_q[*].valid && ld_q[*].rob_id == ld_rob_id_i` PLUS `last_pop_*` shadow latch. **Do NOT** revert to stateful `last_enq_rob_id` (suppresses fresh loads after ROB wrap-around). **Do NOT** clear `last_pop_valid` on `!ld_valid_i` alone without keeping the CAM (during AMO `ld_valid_i=0` and a too-aggressive clear lets the AMO re-enqueue and infinite-loop). See Debug History.
 14. **Test-end detection requires waiting for trap, not just `ecall_mem`** (`tb_mig_top.sv:907-933`) — `ecall_mem` pulses when ecall reaches MEM, NOT when it retires. After breaking on `ecall_mem`, enter `fork`/`join_any` waiting for `DATA_PATH.trap` with 2000-cycle cap. **Do NOT revert** to bare `if (ecall_mem) break;` then `$finish` — cuts off in-flight multi-cycle ops (esp. `div_unit` ~64 iter on signed 64-bit), wedges ROB on unfinished op, ecall never retires → phantom FAILED with "5 instructions left in trace spike". Outer `sim_timeout` (2M cycles) is the ultimate net. See Debug History.
 15. **`STALE_*_BLOCKED` width-promotion** (`tb_mig_top.sv:871-895`) — print uses `rob_inst.{mul,div}_rob_dist` directly to mirror rtl guard at `rob.sv:295-299`. **Do NOT revert** to inline `(rob_id - head) < num_entries` (Verilog widens to 6b, wrapping differently than the explicit 5b `*_rob_dist`).
+16. **`axi_mem_slave_inst` size in non-MIG path** (`soc/soc_top.sv:671`) — `MEM_BYTES = 1<<18` (256KB), NOT 64KB. riscv-dv `link.ld` puts `.text @ 0x80000000` and `.data @ 0x80020000`. Under a 16-bit address mask (64KB mem) both alias to offset 0 — data writes corrupt instructions, sim runs to cycle cap with empty registers and no trace. Only affects Verilator/non-MIG path; VCS uses MIG DDR2 model, unaffected. **Do NOT shrink** below 256KB.
+17. **`mstatus[35:32]` SXL/UXL hardwire** (`csr_file.sv:940`) — RV64 hardwires SXL[33:32]=2 and UXL[35:34]=2. `mstatus_reg` itself doesn't track these; OR-in `64'h0000_000a_0000_0000` on the `ADDR_MSTATUS` read path so Spike-vs-core compare matches. **Do NOT remove** — without it `riscv_ebreak_test` fails 4/10 with `mstatus` mismatches on `csrr` reads.
+18. **Pyflow generation is NOT self-sufficient under pyvsc 0.9.4** (`riscv-dv/pygen/`). Multiple constraint-solver compat issues; `riscv-dv/pygen/pygen_src/{riscv_amo_instr_lib,riscv_callstack_gen,riscv_instr_stream,riscv_asm_program_gen}.py` and `test/riscv_instr_base_test.py` carry try/except fallbacks + recursion-limit bump (50k). Even with those, **pyflow constraint relaxations can produce semantically-broken assembly** — saw infinite loops in pyflow-generated `riscv_arithmetic_basic_test_3/_5/_8.S` that hung Spike for 1+ hours each, dumping 100+ GB trace logs (filled disk). **Workflow:** copy VCS-generated `.S` files from `Concordia-2/riscv-dv/out_2026-04-16/` and run from `compile_tests` onward (see Build and Simulation → Verilator). If you DO use pyflow, wrap Spike with a `timeout 60` to prevent runaway traces.
 
 ---
 
