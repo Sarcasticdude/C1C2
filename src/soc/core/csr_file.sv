@@ -176,7 +176,7 @@ end
     localparam ADDR_SATP      = 12'h180;
     localparam ADDR_MEDELEG   = 12'h302;
     localparam ADDR_MIDELEG   = 12'h303;
-    localparam ADDR_MENVCFG   = 12'h31A;
+    localparam ADDR_MENVCFG   = 12'h30A;  // RISC-V Privileged spec: menvcfg @ 0x30A in RV64. (0x31A is menvcfgh, RV32-only.) Assemblers emit `csrs menvcfg, ...` as csrs 0x30A — fixing this avoids an illegal-instruction trap on every menvcfg access.
 
     localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
     localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
@@ -447,7 +447,7 @@ end
     
     assign mip_reg[1]  = mip_SSIP || (msip_out & (mideleg_reg[1]));// SSIP (Software interrupt pending)
     assign mip_reg[3]  = msip_out & (~mideleg_reg[1]);      // MSIP  
-    assign mip_reg[5]  = irq_s_timer_ff;                 // STIP (from CLINT)
+    assign mip_reg[5]  = irq_s_timer_ff || mip_STIP;     // STIP: CLINT-driven (via mideleg[5] demux) OR software-injected via M-mode write to mip[5]. Mirrors mip_reg[9] (SEIP) — required so OpenSBI's MTIP→STIP promotion flow works without relying on mtimecmp clear.
     assign mip_reg[7]  = irq_m_timer_ff;                 // MTIP
     assign mip_reg[9]  = irq_s_ext_ff || mip_SEIP;      // SEIP
     assign mip_reg[11] = irq_m_ext_ff;                  // MEIP
@@ -741,7 +741,8 @@ end
             case(trap_priv)
                 PRIV_M: begin
                     mepc_reg <= cinst_pc;
-                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d", cinst_pc, exception_i, trap_priv, e_code);
+                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mie=%h mip=%h mstatus=%h",
+                             cinst_pc, exception_i, trap_priv, e_code, trap_cause, mie_reg, mip_reg, mstatus_reg);
                 end
                 PRIV_S: sepc_reg <= cinst_pc;
             endcase

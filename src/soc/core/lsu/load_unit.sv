@@ -14,6 +14,8 @@ module load_unit #(
 
     // Flush interface (from ROB/pipeline flush)
     input  logic                 flush_i,
+    input  logic [ROB_BITS-1:0]  flush_rob_id_i,   // ROB id of the flush point (branch mispredict / trap)
+    input  logic [ROB_BITS-1:0]  rob_head_i,       // current ROB head, for circular age comparison
 
     // -----------------------------
     // Enqueue interface (from MEM stage)
@@ -143,7 +145,31 @@ module load_unit #(
             end
             wire is_duplicate = is_duplicate_cam ||
                                 (last_pop_valid && (ld_rob_id_i == last_pop_rob_id));
-            assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate;
+            // Gate enqueue with ~flush_i: don't admit a load from the flushed
+            // path. Mirrors store_unit.sv's `!flush_no_trap` gate at do_enq.
+            assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate && !flush_i;
+
+            // ---------------------------------------------------------------
+            // Selective flush mask: identify ld_q entries strictly younger than
+            // the flush point (branch mispredict / trap). Same circular-distance
+            // age comparison as store_unit.sv's comp_flush_mask. Entries are in
+            // program order, so flushed entries are contiguous at the tail —
+            // we can roll tail_ptr back by the flush count.
+            // ---------------------------------------------------------------
+            logic [DEPTH-1:0]      ld_flush_mask;
+            logic [$clog2(DEPTH):0] ld_flush_count;
+            always_comb begin
+                ld_flush_count = '0;
+                for (int f = 0; f < DEPTH; f++) begin
+                    if (ld_q[f].valid &&
+                        ((ld_q[f].rob_id - rob_head_i) > (flush_rob_id_i - rob_head_i))) begin
+                        ld_flush_mask[f] = 1'b1;
+                        ld_flush_count   = ld_flush_count + 1;
+                    end else begin
+                        ld_flush_mask[f] = 1'b0;
+                    end
+                end
+            end
         // Dequeue when:
         //  - controller selected us (ld_unqueue_i)
         //  - we are not empty
@@ -233,6 +259,30 @@ module load_unit #(
                         // 2'b00 -> no change
                     end
                 endcase
+
+                // ---------------------------------------------------------
+                // Selective flush on branch-mispredict / trap.
+                // Runs AFTER the case statement so its NBA wins on
+                // count/tail_ptr (mirrors store_unit's pattern). do_enq is
+                // already gated with ~flush_i, so the only conflict is
+                // count/tail_ptr from a simultaneous do_deq (which is fine —
+                // the dequeue is for a still-valid entry at the head, and
+                // the flush only touches the tail).
+                // ---------------------------------------------------------
+                if (flush_i && |ld_flush_count) begin
+                    for (i = 0; i < DEPTH; i++)
+                        if (ld_flush_mask[i])
+                            ld_q[i].valid <= 1'b0;
+                    // Combine with a simultaneous do_deq (which would have
+                    // decremented count by 1 in 2'b01 path).
+                    if (do_deq) begin
+                        count    <= count    - ld_flush_count - 1;
+                        tail_ptr <= tail_ptr - ld_flush_count[$clog2(DEPTH)-1:0];
+                    end else begin
+                        count    <= count    - ld_flush_count;
+                        tail_ptr <= tail_ptr - ld_flush_count[$clog2(DEPTH)-1:0];
+                    end
+                end
             end
         end
 

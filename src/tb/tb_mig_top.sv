@@ -425,12 +425,68 @@ module tb_mig_top;
                 mem_rnk[0].mem.gen_mem[0].u_comp_ddr2.memory_write(bank, row, col, wr_data);
             end
 
-            $display("[TB_MIG] DDR2 preload complete: %0d x 16-byte writes (%0d KB)", 
+            $display("[TB_MIG] DDR2 preload complete: %0d x 16-byte writes (%0d KB)",
                      num_writes, UNIFIED_MEM_BYTES/1024);
-            
+
             // Display first few bytes for verification
             for (int a = 0; a < 55; a++)
                 $display("[TB_MIG] MEM[%0d] = %h", a, unified_mem[a]);
+        end
+    endtask
+
+    // ========================================================================
+    // Boot-mode preload: stream a binary file directly to the DDR2 model at
+    // a given offset (DDR2 base = AXI 0x80000000). Uses chunked $fread so we
+    // don't need a giant unified_mem buffer for multi-MB files (kernel image,
+    // initramfs, etc.). Address decomposition matches preload_ddr2.
+    // ========================================================================
+    task automatic preload_file(input string path, input int byte_base);
+        int fd;
+        int bytes_read;
+        reg [7:0] chunk_buf [0:15];
+        reg [BL_MAX*DQ_BITS-1:0] wr_data;
+        int byte_addr;
+        int seq_idx;
+        int remaining;
+        int b;
+        int chunk_count;
+        reg [BA_BITS-1:0]  bank;
+        reg [ROW_BITS-1:0] row;
+        reg [COL_BITS-1:0] col;
+        begin
+            fd = $fopen(path, "rb");
+            if (fd == 0) begin
+                $display("[TB_MIG] FATAL: cannot open boot file %s", path);
+                $fatal;
+            end
+            byte_addr   = byte_base;
+            chunk_count = 0;
+            forever begin
+                // Zero-fill chunk so a partial last read yields 0 padding.
+                for (b = 0; b < 16; b++) chunk_buf[b] = 8'h00;
+                bytes_read = $fread(chunk_buf, fd);
+                if (bytes_read == 0) break;  // EOF
+
+                // Pack 16 bytes (little-endian byte order — matches preload_ddr2).
+                wr_data = '0;
+                for (b = 0; b < 16; b++)
+                    wr_data[b*8 +: 8] = chunk_buf[b];
+
+                // Address decompose: same scheme as preload_ddr2.
+                seq_idx   = byte_addr / 16;
+                col       = (seq_idx % ((1 << COL_WIDTH) / BL_MAX)) * BL_MAX;
+                remaining = seq_idx / ((1 << COL_WIDTH) / BL_MAX);
+                row       = remaining % (1 << ROW_BITS);
+                bank      = remaining / (1 << ROW_BITS);
+
+                mem_rnk[0].mem.gen_mem[0].u_comp_ddr2.memory_write(bank, row, col, wr_data);
+                byte_addr   += 16;
+                chunk_count += 1;
+                if (bytes_read < 16) break;  // last partial chunk
+            end
+            $fclose(fd);
+            $display("[TB_MIG] preload %s -> DDR offset 0x%08h: %0d chunks (~%0d KB)",
+                     path, byte_base, chunk_count, (chunk_count * 16) / 1024);
         end
     endtask
 
@@ -446,12 +502,129 @@ module tb_mig_top;
         i_gpio[9]     = 1'b1;
     end
 
+    // Plusarg-controlled boot mode. Pass +boot_image_dir=/abs/path to load
+    // OpenSBI fw_jump + Linux Image-initramfs + DTB at the standard offsets
+    // instead of the riscv-dv-style 256 KB inst/data hex pair.
+    string  boot_image_dir;
+    bit     boot_mode;
+
+    initial boot_mode = $value$plusargs("boot_image_dir=%s", boot_image_dir);
+
+    // OpenSBI's fw_jump expects: a0 = hartid (0), a1 = DTB physical address.
+    // Renode's boot.resc sets these via SetRegister; do the equivalent in
+    // simulation by forcing the regfile shortly after reset deasserts in
+    // boot mode. We force-then-release on the next cycle so the core is free
+    // to use the registers normally afterwards.
+    initial begin
+        if ($value$plusargs("boot_image_dir=%s", boot_image_dir)) begin
+            wait(soc_reset_n === 1'b1);
+            @(posedge ui_clk);
+            force `DATA_PATH.reg_file_inst.reg_file[10] = 64'h0000_0000_0000_0000; // a0 = hartid
+            force `DATA_PATH.reg_file_inst.reg_file[11] = 64'h0000_0000_87F0_0000; // a1 = DTB PA
+            @(posedge ui_clk);
+            release `DATA_PATH.reg_file_inst.reg_file[10];
+            release `DATA_PATH.reg_file_inst.reg_file[11];
+            $display("[TB_MIG] BOOT_MODE: a0=0 a1=0x87F00000 (DTB) injected after reset");
+        end
+    end
+
+    // ====================================================================
+    // PLIC source injection hook — Plan F A4 / B-series tests.
+    // +plic_inject_source=N picks PLIC source 1..7 (1=ptc, ..., 7=uart2 per
+    // soc_top.sv:1648 wire order). +plic_inject_at=cycles delays the
+    // injection N cycles after soc_reset_n deasserts.
+    // We force `gateway_pending[N]` for one cycle; the plic_core's ip_reg
+    // ff samples and latches it into the persistent pending register.
+    // After release the gateway resumes its normal value (0 for an idle
+    // peripheral); the core sees mip.MEIP rise and traps to mtvec when
+    // mie.MEIE+mstatus.MIE allow it. The handler claims+completes, which
+    // clears ip_reg through the normal claim path.
+    // ====================================================================
+    int plic_inject_src, plic_inject_at;
+    logic [7:1] plic_inject_mask;
+    bit plic_inject_have_src, plic_inject_have_at;
+    initial begin
+        plic_inject_have_src = $value$plusargs("plic_inject_source=%d", plic_inject_src);
+        plic_inject_have_at  = $value$plusargs("plic_inject_at=%d",     plic_inject_at);
+        $display("[TB_MIG] plic_inject probe: have_src=%b src=%0d  have_at=%b at=%0d",
+                 plic_inject_have_src, plic_inject_src, plic_inject_have_at, plic_inject_at);
+        if (plic_inject_have_src && plic_inject_have_at) begin
+            plic_inject_mask = '0;
+            plic_inject_mask[plic_inject_src] = 1'b1;
+            wait (soc_reset_n === 1'b1);
+            repeat (plic_inject_at) @(posedge ui_clk);
+            force DUT.plic_inst.gateway_pending = plic_inject_mask;
+            @(posedge ui_clk);
+            release DUT.plic_inst.gateway_pending;
+            $display("[TB_MIG] PLIC source %0d injected after %0d cycles",
+                     plic_inject_src, plic_inject_at);
+        end
+    end
+
+    // ====================================================================
+    // PLIC state monitor — print transitions on irq_o[0] (M-context) and
+    // dump ip_reg / max_id when irq_o[0] rises. Active in any test; only
+    // produces output when PLIC actually reports an IRQ.
+    // ====================================================================
+    logic plic_irq0_prev;
+    initial plic_irq0_prev = 1'b0;
+    always @(posedge ui_clk) begin
+        automatic logic irq0_now = DUT.plic_inst.core_i.irq_o[0];
+        if (irq0_now && !plic_irq0_prev) begin
+            $display("[TB_PLIC] @t=%0t irq_o[0] RISE: ip_reg=%b en_reg[0]=%b max_id[0]=%0d max_priority[0]=%0d thr[0]=%0d",
+                     $time,
+                     DUT.plic_inst.core_i.ip_reg,
+                     DUT.plic_inst.core_i.en_reg[0],
+                     DUT.plic_inst.core_i.max_id[0],
+                     DUT.plic_inst.core_i.max_priority[0],
+                     DUT.plic_inst.core_i.thr_reg[0]);
+        end else if (!irq0_now && plic_irq0_prev) begin
+            $display("[TB_PLIC] @t=%0t irq_o[0] FALL: ip_reg=%b en_reg[0]=%b",
+                     $time,
+                     DUT.plic_inst.core_i.ip_reg,
+                     DUT.plic_inst.core_i.en_reg[0]);
+        end
+        plic_irq0_prev <= irq0_now;
+    end
+
+    // ====================================================================
+    // UART TX monitor — print every byte the core writes to the UART THR
+    // register (offset 0 of the UART16550 at 0x20000000). Hook is at the
+    // wishbone interconnect output to the UART so we see the data after
+    // address-decode + byte-swizzle have already run. Only fires on a
+    // completed wishbone transfer (cyc & stb & we & ack & sel[0]) with
+    // adr[3:0]==0 (THR / RBR), so it ignores writes to LCR/IER/etc.
+    // Active in any mode (boot or test) — no extra plusarg needed; Plan E
+    // tests don't touch UART so they get no spurious output.
+    // ====================================================================
+    always @(posedge ui_clk) begin
+        if (DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
+            DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
+            (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
+            DUT.wb_m2s_uart1_sel[0]) begin
+            $write("%c", DUT.wb_m2s_uart1_dat[7:0]);
+            $fflush();
+            // Also tag in the simlog with a known prefix for `grep -E '^\[UART\]'`
+            // recovery; keep the raw write so terminal-style emission works.
+        end
+    end
+
     // Preload DDR2 memory before calibration starts (at time 0)
     // The memory_write task writes directly to the model's internal array,
     // it doesn't need the DDR2 protocol to be active.
     initial begin
         #1;  // Small delay to let model initialize
-        preload_ddr2();
+        if (boot_mode) begin
+            $display("[TB_MIG] BOOT_MODE: loading from %s", boot_image_dir);
+            // OpenSBI fw_jump @ DDR offset 0x00000000 (= AXI 0x80000000)
+            preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
+            // Linux kernel + embedded initramfs @ DDR offset 0x00200000 (= AXI 0x80200000)
+            preload_file({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
+            // Flat device tree @ DDR offset 0x07F00000 (= AXI 0x87F00000)
+            preload_file({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
+        end else begin
+            preload_ddr2();
+        end
     end
 
     // ========================================================================
@@ -506,9 +679,17 @@ module tb_mig_top;
         disable wait_calib;
 
         // Re-preload DDR2 model to fix calibration corruption
-        // MIG calibration writes test patterns (9999,3333,7777...) to bank 0, row 0
+        // MIG calibration writes test patterns (9999,3333,7777...) to bank 0, row 0.
+        // In boot mode, re-stream the boot files (not the riscv-dv 256 KB unified
+        // hex pair, which would clobber the OpenSBI image with stale test code).
         $display("[TB_MIG] Re-preloading DDR2 after calibration to fix corruption...");
-        preload_ddr2();
+        if (boot_mode) begin
+            preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
+            preload_file({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
+            preload_file({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
+        end else begin
+            preload_ddr2();
+        end
         $display("[TB_MIG] Re-preload complete");
 
         // Monitor first N committed instructions
@@ -942,12 +1123,16 @@ module tb_mig_top;
                 disable drain_grace;
             end
             begin : sim_timeout
-                // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests).
-                // amo/ebreak tests have ~17k-23k instructions; at the core's typical IPC
-                // (~0.10 with DDR2 MIG latency + ROB_DEPTH=32 + LSU queues=4), they need
-                // ~170k-230k cycles. 2M cycles gives ~10x headroom.
-                repeat(2000000) @(posedge ui_clk);
-                $display("[TB_MIG] WARNING: Simulation timeout reached (2M cycles)");
+                // Safety timeout. 2M cycles default covers full riscv-dv tests
+                // (amo/ebreak ~17k-23k instructions × ~10 cycles/instr at the core's
+                // typical IPC ~0.10 with DDR2 MIG + ROB_DEPTH=32 + LSU queues=4).
+                // Override with `+sim_timeout=N` for boot runs (Linux boot needs
+                // tens of millions of cycles).
+                int sim_to_cycles;
+                if (!$value$plusargs("sim_timeout=%d", sim_to_cycles))
+                    sim_to_cycles = 2_000_000;
+                repeat(sim_to_cycles) @(posedge ui_clk);
+                $display("[TB_MIG] WARNING: Simulation timeout reached (%0d cycles)", sim_to_cycles);
             end
         join_any
         disable wait_ecall;

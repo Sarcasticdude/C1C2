@@ -233,11 +233,16 @@ module axi_intercon
   `AXI_TYPEDEF_REQ_T(mst_req_t, aw_chan_slv_t, w_chan_t, ar_chan_slv_t)
   `AXI_TYPEDEF_RESP_T(mst_resp_t, b_chan_slv_t, r_chan_slv_t)
 
-  // Address Map (end_addr is EXCLUSIVE in PULP AXI)
-  // idx 0 = io slave, idx 1 = ram slave (unified memory 256KB)
-  // IMEM at 0x80000000, DMEM at 0x80020000 -> ram slave
+  // Address Map (end_addr is EXCLUSIVE in PULP AXI).
+  // idx 0 = IO slave (axi2wb_bridge → wb_intercon), idx 1 = RAM slave
+  // (axi_mig_id_adapter → MIG DDR2). DRAM is 128 MB starting at 0x80000000;
+  // OpenSBI / Linux place the kernel image at 0x80200000 and the device tree
+  // at 0x87F00000, well beyond the legacy 256 KB stub. Cover the full DRAM
+  // span so uncached LSU accesses to DRAM (rare, but used by OpenSBI for
+  // scratch/stack) route to MIG instead of falling into the IO slave's
+  // wishbone decoder which doesn't know about 0x80040000+.
   localparam rule_t [0:0] AddrMap = '{
-    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h80040000}}; // 256KB unified -> ram slave
+    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h88000000}}; // 128 MB DRAM → MIG
    slv_req_t  [2:0] masters_req;
    slv_resp_t [2:0] masters_resp;
    mst_req_t  [1:0] slaves_req;
@@ -473,7 +478,13 @@ axi_xbar
     .mst_ports_req_o       (slaves_req),
     .mst_ports_resp_i      (slaves_resp),
     .addr_map_i            (AddrMap),
-    .en_default_mst_port_i (3'd0),
+    // Route any address NOT matching the RAM rule (DDR2 stub @ 0x80000000+
+    // first 256KB) to the IO slave (idx 0 → axi2wb_bridge → wb_intercon).
+    // Required so MMIO accesses (CLINT, PLIC, UART, etc.) from the LSU's
+    // uncached AXI master reach the wishbone peripherals instead of falling
+    // into axi_err_slv (CA11AB1EBADCAB1E with SLVERR). 3'b111 enables the
+    // default port for all 3 master ports (ifu, lsu, sb).
+    .en_default_mst_port_i (3'b111),
     .default_mst_port_i    ('0));
 
 endmodule

@@ -215,6 +215,8 @@ module lsu #(
         .clk(clk),
         .rst_n(reset_n),
         .flush_i(rob_flush_i),
+        .flush_rob_id_i(rob_flush_rob_id_i),
+        .rob_head_i(rob_head_i),
         .ld_valid_i(mem_read_i & ~amo_active),
         .ld_ready_o(ld_ready),
         .ld_rob_id_i(mem_rob_id_mem_i),

@@ -2091,21 +2091,42 @@ module data_path import cvw::*; #(
     // Uncached AXI output registers
     logic        uc_awvalid_q, uc_wvalid_q, uc_arvalid_q;
 
-    // uc_done_q: prevents re-fire after transaction completes
-    // Set when ack pulses, cleared when instruction drains from MEM stage
+    // uc_done_q: prevents the same MEM-stage instruction from re-firing UC
+    // after its transaction completes. Latches the rob_id of the firing
+    // instruction so back-to-back uncached MMIO ops with no idle bubble in
+    // MEM (e.g. a load immediately followed by another load) still allow
+    // the next instruction to fire — the old `~uc_raw_rd_req & ~uc_raw_wr_req`
+    // clear required core_mem_read/mem_write_mem to drop, which doesn't
+    // happen when the LSU has the next load in queue ready right after ack.
     logic uc_raw_rd_req, uc_raw_wr_req;
     assign uc_raw_rd_req = ~sel_hptw & core_mem_read & ~DTLBMissM & ~is_dcacheable;
     assign uc_raw_wr_req = ~sel_hptw & mem_write_mem & ~DTLBMissM & ~is_dcacheable;
 
+    // Detect a UC fire this cycle (UC FSM transitioning out of IDLE because
+    // a new rd/wr request was accepted). Used to latch the firing rob_id.
+    wire uc_fire_now = (uc_state_q == UC_IDLE) & ~uc_ack_q &
+                       (uncached_rd_req | uncached_wr_req);
+
+    logic [$clog2(ROB_DEPTH)-1:0] uc_busy_rob_id_q;
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            uc_done_q <= 1'b0;
-        else if (flush_rst)
-            uc_done_q <= 1'b0;
-        else if (uc_ack_q)
-            uc_done_q <= 1'b1;   // Transaction completed, block re-fire
-        else if (~uc_raw_rd_req & ~uc_raw_wr_req)
-            uc_done_q <= 1'b0;   // Instruction drained, allow next
+        if (!reset_n) begin
+            uc_done_q        <= 1'b0;
+            uc_busy_rob_id_q <= '0;
+        end else if (flush_rst) begin
+            uc_done_q        <= 1'b0;
+            uc_busy_rob_id_q <= '0;
+        end else begin
+            // Latch firing rob_id when UC accepts a new request.
+            if (uc_fire_now)
+                uc_busy_rob_id_q <= rob_id_mem;
+            // uc_done_q transitions
+            if (uc_ack_q)
+                uc_done_q <= 1'b1;
+            else if (~uc_raw_rd_req & ~uc_raw_wr_req)
+                uc_done_q <= 1'b0;
+            else if (uc_done_q && (rob_id_mem != uc_busy_rob_id_q))
+                uc_done_q <= 1'b0;
+        end
     end
 
     always_ff @(posedge clk or negedge reset_n) begin

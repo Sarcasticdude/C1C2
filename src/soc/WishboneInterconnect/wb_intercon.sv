@@ -199,18 +199,17 @@ wb_mux
     );
     
 
-    //   x00000000 - 0x0FFFFFFF	  RAM (Data Memory - DMEM)
-    //   0x10000000 - 0x1FFFFFFF	Instruction Memory (IMEM)
-    //   0x20000000 - 0x20FFFFFF	Peripheral Memory (e.g., UART, GPIO, SPI)
     //   0x20000000 - 0x2000007f UART 1
     //   0x20000080 - 0x200000ff UART 2
     //   0x20000100 - 0x200001ff GPIO
-    //   0x20000200 - 0x2000027f SPI 1
-    //   0x20000280 - 0x200002ff SPI 2
+    //   0x20000200 - 0x2000027f SPI Flash
+    //   0x20000280 - 0x200002ff SPI
     //   0x20000300 - 0x200003ff I2C
-    //   0x20000400 - 0x200003ff PTC
-    //   0x20000c00 - 0x20000c0F CLINT (two registers)
-    //   0x30000000 - 0x3FFFFFFF	Boot ROM (*Not added in wishbone yet)
-    //   0x80000000 - 0xFFFFFFFF	External DRAM
+    //   0x20000400 - 0x200004ff PTC
+    //   0x20010000 - 0x2001ffff CLINT (ACLINT layout: MSIP@0x0000, MTIMECMP@0x4000, MTIME@0xBFF8)
+    //   0x21000000 - 0x21ffffff PLIC (M-mode ctx0, S-mode ctx1)
+    //   0x80000000 - 0x8001ffff IMEM window  (mask 0xfffe0000)
+    //   0x80020000 - 0x8003ffff DMEM window  (mask 0xfffe0000)
+    //   0x80000000 - 0x87ffffff External DRAM (DDR2, 128 MB)
 
 endmodule

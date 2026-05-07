@@ -233,20 +233,11 @@ assign uncached_axi_rvalid_i = sb_rvalid;
 assign sb_rready    = uncached_axi_rready_o;
 
 // ============================================
-// Tie-off unused IO slave port
-// Return decode error for any transaction
+// IO slave port — driven by axi2wb_bridge in soc_top.sv (lines ~899-...).
+// (Was previously tied off here, which double-drove these signals against
+// the bridge's outputs once the IO port became reachable. Removed so the
+// bridge is the sole driver.)
 // ============================================
-assign io_awready   = 1'b1;  // Accept addresses immediately
-assign io_arready   = 1'b1;  // Accept addresses immediately  
-assign io_wready    = 1'b1;  // Accept write data immediately
-assign io_bid       = 6'd0;
-assign io_bresp     = 2'b11; // DECERR - decode error
-assign io_bvalid    = 1'b0;  // No valid response (would need state machine for proper error response)
-assign io_rid       = 6'd0;
-assign io_rdata     = 64'd0;
-assign io_rresp     = 2'b11; // DECERR - decode error
-assign io_rlast     = 1'b1;
-assign io_rvalid    = 1'b0;  // No valid response
 
 axi_intercon axi_intercon
    (.clk_i          (clk),
