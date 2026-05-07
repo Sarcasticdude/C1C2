@@ -868,10 +868,17 @@ module tb_mig_top;
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
                             `DATA_PATH.dont_trap, `DATA_PATH.no_jump);
 
+                    // Use rob_inst's pre-truncated 5-bit *_rob_dist wires
+                    // instead of recomputing the subtraction inline. Inline
+                    // would widen the subtraction to 6 bits (the width of
+                    // num_entries on the < RHS), wrapping differently than
+                    // the 5-bit rtl guard at rob.sv:295-299 — firing this
+                    // print on every normal completion where rob_id < head
+                    // numerically (post-wrap).
                     if (`DATA_PATH.rob_inst.mul_complete &&
-                        !((((`DATA_PATH.rob_inst.mul_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
-                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid &&
-                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete)))
+                        !((`DATA_PATH.rob_inst.mul_rob_dist < `DATA_PATH.rob_inst.num_entries) &&
+                          `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].valid &&
+                          !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete))
                         $display("STALE_MUL_BLOCKED @cyc=%0d: mul_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
                             cycle_count, `DATA_PATH.rob_inst.mul_rob_id,
                             `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
@@ -879,9 +886,9 @@ module tb_mig_top;
                             `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.mul_rob_id].complete);
 
                     if (`DATA_PATH.rob_inst.div_complete &&
-                        !((((`DATA_PATH.rob_inst.div_rob_id - `DATA_PATH.rob_inst.head) < `DATA_PATH.rob_inst.num_entries) &&
-                           `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid &&
-                           !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete)))
+                        !((`DATA_PATH.rob_inst.div_rob_dist < `DATA_PATH.rob_inst.num_entries) &&
+                          `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].valid &&
+                          !`DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.div_rob_id].complete))
                         $display("STALE_DIV_BLOCKED @cyc=%0d: div_rob_id=%0d head=%0d tail=%0d entries=%0d valid=%b complete=%b",
                             cycle_count, `DATA_PATH.rob_inst.div_rob_id,
                             `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
@@ -909,16 +916,30 @@ module tb_mig_top;
                 $display("[TB_MIG] ============================================");
                 $display("[TB_MIG] Test ECALL detected at time %0t", $time);
                 $display("[TB_MIG] ============================================");
-                // Drain grace period: in-flight ops (esp. multi-cycle div_unit
-                // with up to ~32 iterations on word/64-bit operands) need time
-                // to complete after ecall reaches MEM. Without this, a div in
-                // flight gets cut off mid-compute, so its ROB entry never gets
-                // div_complete, ROB head wedges on it, and ecall (younger in
-                // ROB) can't retire — the test is marked FAILED even though
-                // the hardware was making forward progress and would have
-                // passed if given a few more cycles. 500 cycles covers the
-                // worst-case 64-bit signed divide plus pipeline drain.
-                repeat(500) @(posedge ui_clk);
+                // Drain wait: ecall reaching MEM does NOT mean it has retired.
+                // In-flight multi-cycle ops (esp. div_unit, up to ~64 iter on
+                // 64-bit signed operands) may still be computing. Without this
+                // wait, a div in flight gets cut off mid-compute, ROB head
+                // wedges on the in-flight div, and ecall (younger in ROB)
+                // can't retire — test reports FAILED even though the hardware
+                // would have passed cleanly given a few more cycles.
+                //
+                // We wait for `trap` to fire — that's the actual signal that
+                // the ecall (the only un-retired exception in ROB at this
+                // point) has reached the head and traps. Cap at 2000 ui_clk
+                // cycles as a safety net; the outer sim_timeout fork (2M
+                // cycles) is the ultimate net for genuine hangs.
+                fork : drain_grace
+                    begin : wait_trap
+                        forever @(posedge ui_clk) if (`DATA_PATH.trap) break;
+                        $display("[TB_MIG] ECALL trap fired at time %0t", $time);
+                    end
+                    begin : drain_cap
+                        repeat(2000) @(posedge ui_clk);
+                        $display("[TB_MIG] WARNING: 2000-cycle drain cap hit without trap — pipeline may be stuck");
+                    end
+                join_any
+                disable drain_grace;
             end
             begin : sim_timeout
                 // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests).
