@@ -16,6 +16,10 @@ import time
 import random
 import traceback
 import multiprocessing
+# pyvsc 0.9.4's copy.deepcopy on AMO/load_store stream classes recurses
+# deeper than Python's default 1000-frame stack. Bump to 50k — these
+# trees aren't actually circular, just deep.
+sys.setrecursionlimit(50000)
 sys.path.append("pygen/")
 from pygen_src.riscv_instr_pkg import *
 from pygen_src.riscv_instr_gen_config import cfg  # NOQA

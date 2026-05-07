@@ -173,7 +173,7 @@ soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv
 soc/core/l2_cache_axi.sv
-# l2_cache_core_vipt.sv excluded (64-bit variant with broken scope refs, not used by 32-bit I-cache)
+soc/core/l2_cache_core_vipt.sv
 soc/core/l2_cache_core.sv
 soc/core/l2_cache_data_ram.sv
 soc/core/l2_cache_outport.sv
@@ -185,6 +185,15 @@ soc/core/l2_cache_core_32.v
 soc/core/l2_cache_data_ram_32.v
 soc/core/l2_cache_outport_32.v
 soc/core/l2_cache_tag_ram_32.v
+
+# AXI -> Wishbone bridge (used by soc_top for peripheral decoder)
+soc/axi2wb_bridge/skidbuffer.v
+soc/axi2wb_bridge/sfifo.v
+soc/axi2wb_bridge/axi_addr.v
+soc/axi2wb_bridge/aximrd2wbsp.v
+soc/axi2wb_bridge/aximwr2wbsp.v
+soc/axi2wb_bridge/wbarbiter.v
+soc/axi2wb_bridge/axim2wbsp.v
 
 # SoC top
 soc/io_mux.sv

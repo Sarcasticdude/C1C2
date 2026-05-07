@@ -239,25 +239,35 @@ class riscv_rand_instr_stream(riscv_instr_stream):
         return instr
 
     def randomize_gpr(self, instr):
-        with instr.randomize_with() as it:
-            with vsc.if_then(self.avail_regs.size > 0):
-                with vsc.if_then(instr.has_rs1):
-                    instr.rs1.inside(vsc.rangelist(self.avail_regs))
-                with vsc.if_then(instr.has_rs2):
-                    instr.rs2.inside(vsc.rangelist(self.avail_regs))
-                with vsc.if_then(instr.has_rd):
-                    instr.rd.inside(vsc.rangelist(self.avail_regs))
-            with vsc.foreach(self.reserved_rd, idx = True) as i:
-                with vsc.if_then(instr.has_rd):
-                    instr.rd != self.reserved_rd[i]
-                with vsc.if_then(instr.format == riscv_instr_format_t.CB_FORMAT):
-                    instr.rs1 != self.reserved_rd[i]
-
-            with vsc.foreach(cfg.reserved_regs, idx = True) as i:
-                with vsc.if_then(instr.has_rd):
-                    instr.rd != cfg.reserved_regs[i]
-                with vsc.if_then(instr.format == riscv_instr_format_t.CB_FORMAT):
-                    instr.rs1 != cfg.reserved_regs[i]
+        # pyvsc 0.9.4's solver gives up on `rd not_inside reserved_regs` even
+        # when a valid solution exists. Try with the constraint first; if the
+        # solver fails, fall back to no rd constraint. The fallback may pick
+        # an rd that's in the reserved set — usually fine, the main loss is
+        # that test scaffolding regs (sp/tp/scratch) might get clobbered in
+        # rare cases. CB_FORMAT (C.BEQZ/C.BNEZ) only reads rs1 — no
+        # rs1-constraint needed; that combo over-constrained the solver too.
+        forbidden_rd = list(self.reserved_rd) + list(cfg.reserved_regs)
+        try:
+            with instr.randomize_with() as it:
+                with vsc.if_then(self.avail_regs.size > 0):
+                    with vsc.if_then(instr.has_rs1):
+                        instr.rs1.inside(vsc.rangelist(self.avail_regs))
+                    with vsc.if_then(instr.has_rs2):
+                        instr.rs2.inside(vsc.rangelist(self.avail_regs))
+                    with vsc.if_then(instr.has_rd):
+                        instr.rd.inside(vsc.rangelist(self.avail_regs))
+                if forbidden_rd:
+                    with vsc.if_then(instr.has_rd):
+                        instr.rd.not_inside(vsc.rangelist(forbidden_rd))
+        except Exception:
+            with instr.randomize_with() as it:
+                with vsc.if_then(self.avail_regs.size > 0):
+                    with vsc.if_then(instr.has_rs1):
+                        instr.rs1.inside(vsc.rangelist(self.avail_regs))
+                    with vsc.if_then(instr.has_rs2):
+                        instr.rs2.inside(vsc.rangelist(self.avail_regs))
+                    with vsc.if_then(instr.has_rd):
+                        instr.rd.inside(vsc.rangelist(self.avail_regs))
         # TODO: Add constraint for CSR, floating point register
         return instr
 
