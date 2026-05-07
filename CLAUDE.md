@@ -28,6 +28,7 @@ Concordia-2 is a RISC-V RV64IMAC pipelined core with OOO execution: ROB, queue-b
 - ECALL drain fix (commits `a537a3a`/`dcc2505`): `tb_mig_top.sv` now waits for `DATA_PATH.trap` (not just `ecall_mem`) with 2000-cycle cap. See Common Issue #14.
 - `STALE_*_BLOCKED` debug-print width-promotion bug fixed (`dcc2505`). See Common Issue #15.
 - **Verilator regression enabled (branch `verilator_fix`): 70/70 PASS at ITER=10 in ~90s.** Four RTL/build fixes: (1) `l2_cache.sv` always exposes `mem_out_*` (was `USE_MIG_DDR2`-gated, broke non-MIG path); (2) `verilator.f` adds 7 axi2wb_bridge files + `l2_cache_core_vipt.sv`; (3) `axi_mem_slave_inst` 64KB→256KB so `.text @ 0x80000000` and `.data @ 0x80020000` don't alias under 16-bit mask (Common Issue #16); (4) `csr_file.sv` ORs in `mstatus[35:32] = 4'b1010` (RV64 SXL/UXL hardwire) on read so Spike compare matches (Common Issue #17). Pyflow porting attempted but pyvsc 0.9.4 has too many compat gaps — see Common Issue #18.
+- **rvgen integrated as the default Verilator-flow generator (`RVGEN=1`, default).** Pure-Python (PyYAML only), no constraint solver. **70/70 PASS at ITER=10 in ~52s** (vs ~90s with VCS-staged `.S`). Setup is one-shot: `bash rvgen-patches/setup.sh` clones LogicX-Tatsu/rvgen, bootstraps Python 3.11 via `uv`, applies our patches, and installs the venv. Patches under `rvgen-patches/`: (a) `rv64imac.yaml` user target (rvgen ships `rv32imac` + `rv64imc` but not `rv64imac`); (b) `0001-amo-streams-distinct-base-dest.patch` — fix `LrScInstrStream` allowing `dest == base` so LR clobbers its own address register and the following SC takes a misalign/access fault. Pyflow path retained as `RVGEN=0` fallback. See Common Issue #19.
 
 ---
 
@@ -83,6 +84,7 @@ Source of truth for required RTL changes: `~/RTL_CHANGES_REQUIRED.md` (audited 2
 - Do NOT shrink `axi_mem_slave_inst.MEM_BYTES` below 256KB in `soc_top.sv` (Common Issue #16) or remove the `mstatus[35:32]` SXL/UXL OR-in at `csr_file.sv:940` (Common Issue #17).
 - Do NOT re-gate `l2_cache.sv`'s `mem_out_*` ports behind `USE_MIG_DDR2`. `data_path.sv` always uses them and instantiates the external `l2_cache_outport` for both flows.
 - Do NOT enable pyflow generation in the Verilator regression flow without `timeout 60` on Spike — pyflow can produce non-terminating assembly that fills disk with multi-GB trace logs (Common Issue #18).
+- Do NOT delete `rvgen-patches/` or `bash rvgen-patches/setup.sh` produces a non-functional rvgen. The patch fixing `LrScInstrStream` `dest != base` distinctness is essential — without it `riscv_amo_test_0` mismatches Spike on a misaligned-AMO trap (Common Issue #19).
 
 ---
 
@@ -138,13 +140,24 @@ make -f verilator.mk run
 make -f verilator.mk clean
 ```
 
-**Verilator full regression — 70/70 PASS at ITER=10 in ~90s** (branch `verilator_fix`).
-Use VCS-generated `.S` files (pyflow can't reliably generate all 7 tests under
-pyvsc 0.9.4 — see Common Issue #18). Workflow:
+**Verilator full regression — 70/70 PASS at ITER=10** (branch `verilator_fix`).
+
+**Default path: rvgen** — pure-Python generator, ~52s end-to-end, no constraint
+solver, no infinite-loop assembly. One-shot setup, then a single `make all`:
 ```bash
-# 1) Build Vtb_top
+# 0) One-time: clone + venv + apply our patches.
+bash rvgen-patches/setup.sh
+# 1) Build Vtb_top (needed once per RTL change).
 cd src && make -f verilator.mk build_verilator_sim
-# 2) Stage .S files from VCS regression (ITER=10 needs 70 files)
+# 2) Run regression. RVGEN=1 is the default when VERILATOR=1.
+cd ../riscv-dv && make all VERILATOR=1 ITER=10 OUT_DIR=$(pwd)/out_$(date +%F)
+```
+
+**Fallback path: VCS-staged `.S` files** — older approach, ~90s, used if rvgen
+is unavailable. Stage `.S` files from a VCS regression and run from
+`compile_tests` onward:
+```bash
+cd src && make -f verilator.mk build_verilator_sim
 cd ../riscv-dv && rm -rf out_2026-MM-DD && \
   for t in riscv_arithmetic_basic_test riscv_jump_stress_test riscv_loop_test \
            riscv_rand_jump_test riscv_mmu_stress_test riscv_ebreak_test riscv_amo_test; do
@@ -152,15 +165,19 @@ cd ../riscv-dv && rm -rf out_2026-MM-DD && \
     cp /mnt/storage/hammad/Concordia-2/riscv-dv/out_2026-04-16/$t/asm_test/${t}_*.S \
        out_2026-MM-DD/$t/asm_test/
   done
-# 3) Run post-gen pipeline
 make compile_tests spike_gen build_sim sim trace format_csvs compare summarize \
      VERILATOR=1 ITER=10 OUT_DIR=$(pwd)/out_2026-MM-DD \
      TEST_LIST="riscv_arithmetic_basic_test riscv_jump_stress_test riscv_loop_test \
                 riscv_rand_jump_test riscv_mmu_stress_test riscv_ebreak_test riscv_amo_test"
 ```
+
+**Pyflow path (`VERILATOR=1 RVGEN=0`)** — kept for reference but NOT recommended
+(see Common Issue #18 — pyvsc 0.9.4 produces non-terminating assembly).
+
 Tooling: `~/local/bin/verilator` (5.028), `/opt/riscv/bin/spike`,
 `/opt/riscv/bin/riscv64-unknown-linux-gnu-gcc`, `riscv-dv/.venv` (pyvsc, pandas,
-bitstring — symlink to other worktree's venv).
+bitstring — symlink to other worktree's venv); `rvgen/.venv` is python 3.11
+bootstrapped by `rvgen-patches/setup.sh` via `uv`.
 
 ### riscv-dv full regression
 ```bash
@@ -306,7 +323,9 @@ RISC-V Debug Module + JTAG: `dtm.sv`→`dm.sv`→core; `core_dbg_fsm.sv`. OpenOC
 15. **`STALE_*_BLOCKED` width-promotion** (`tb_mig_top.sv:871-895`) — print uses `rob_inst.{mul,div}_rob_dist` directly to mirror rtl guard at `rob.sv:295-299`. **Do NOT revert** to inline `(rob_id - head) < num_entries` (Verilog widens to 6b, wrapping differently than the explicit 5b `*_rob_dist`).
 16. **`axi_mem_slave_inst` size in non-MIG path** (`soc/soc_top.sv:671`) — `MEM_BYTES = 1<<18` (256KB), NOT 64KB. riscv-dv `link.ld` puts `.text @ 0x80000000` and `.data @ 0x80020000`. Under a 16-bit address mask (64KB mem) both alias to offset 0 — data writes corrupt instructions, sim runs to cycle cap with empty registers and no trace. Only affects Verilator/non-MIG path; VCS uses MIG DDR2 model, unaffected. **Do NOT shrink** below 256KB.
 17. **`mstatus[35:32]` SXL/UXL hardwire** (`csr_file.sv:940`) — RV64 hardwires SXL[33:32]=2 and UXL[35:34]=2. `mstatus_reg` itself doesn't track these; OR-in `64'h0000_000a_0000_0000` on the `ADDR_MSTATUS` read path so Spike-vs-core compare matches. **Do NOT remove** — without it `riscv_ebreak_test` fails 4/10 with `mstatus` mismatches on `csrr` reads.
-18. **Pyflow generation is NOT self-sufficient under pyvsc 0.9.4** (`riscv-dv/pygen/`). Multiple constraint-solver compat issues; `riscv-dv/pygen/pygen_src/{riscv_amo_instr_lib,riscv_callstack_gen,riscv_instr_stream,riscv_asm_program_gen}.py` and `test/riscv_instr_base_test.py` carry try/except fallbacks + recursion-limit bump (50k). Even with those, **pyflow constraint relaxations can produce semantically-broken assembly** — saw infinite loops in pyflow-generated `riscv_arithmetic_basic_test_3/_5/_8.S` that hung Spike for 1+ hours each, dumping 100+ GB trace logs (filled disk). **Workflow:** copy VCS-generated `.S` files from `Concordia-2/riscv-dv/out_2026-04-16/` and run from `compile_tests` onward (see Build and Simulation → Verilator). If you DO use pyflow, wrap Spike with a `timeout 60` to prevent runaway traces.
+18. **Pyflow generation is NOT self-sufficient under pyvsc 0.9.4** (`riscv-dv/pygen/`). Multiple constraint-solver compat issues; `riscv-dv/pygen/pygen_src/{riscv_amo_instr_lib,riscv_callstack_gen,riscv_instr_stream,riscv_asm_program_gen}.py` and `test/riscv_instr_base_test.py` carry try/except fallbacks + recursion-limit bump (50k). Even with those, **pyflow constraint relaxations can produce semantically-broken assembly** — saw infinite loops in pyflow-generated `riscv_arithmetic_basic_test_3/_5/_8.S` that hung Spike for 1+ hours each, dumping 100+ GB trace logs (filled disk). **Workflow:** prefer rvgen (`RVGEN=1`, default — see Common Issue #19); fallback to VCS-staged `.S` files. If you DO use pyflow, wrap Spike with a `timeout 60` to prevent runaway traces.
+
+19. **rvgen is the default Verilator generator** (`riscv-dv/Makefile`, `RVGEN=1` when `VERILATOR=1`). Pure-Python (PyYAML only), needs Python 3.11+ — `rvgen-patches/setup.sh` bootstraps via `uv`. Two patches under `rvgen-patches/`: (a) `rv64imac.yaml` user target (rvgen ships `rv32imac` + `rv64imc`/`rv64imcb` separately but no `rv64imac` — supplied as a YAML user target with `support_unaligned_load_store: true` matching the core); (b) `0001-amo-streams-distinct-base-dest.patch` — `LrScInstrStream.build()` allowed `dest == base`, letting the LR clobber its own address register; the following SC then took a misalign/access fault on the loaded data used as an address. Confirmed on `riscv_amo_test_0` ITER=10 — fixed by drawing `dest`/`status` from `pool \ {base}`. **Do NOT** drop the patch or remove the rv64imac yaml; the upstream `rvgen` repo has neither.
 
 ---
 
