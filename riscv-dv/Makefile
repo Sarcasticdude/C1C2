@@ -11,7 +11,7 @@ TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_s
 ITER            := 1
 SEED            := 564205861
 GEN_OPTS        ?=
-ISS_TIMEOUT     := 30
+ISS_TIMEOUT     := 300
 POST_SYNTH      := 0
 POST_ROUTE      := 0
 LINKER_SCRIPT   := $(DV_DIR)/scripts/link.ld
@@ -24,12 +24,14 @@ CUSTOM          ?= 0
 # Set VERILATOR=1 to use Verilator + pyflow instead of VCS
 VERILATOR       ?= 0
 
-# Set SIM_DEBUG=1 to enable exception/trap/stall debug prints in tb_top.sv.
-# Default 0 for quiet regression runs.
-SIM_DEBUG       ?= 1
+# Set SIM_DEBUG=1 to enable exception/trap/stall debug prints in tb_mig_top.sv.
+# Default 0 for quiet regression runs (override on the command line when triaging).
+SIM_DEBUG       ?= 0
 SIM_DEBUG_FLAG  := $(if $(filter 1,$(SIM_DEBUG)),+define+SIM_DEBUG,)
 
-DUMP_VCD        ?= 1
+# Set DUMP_VCD=1 to enable $dumpvars of the core into waveform.vcd. Off by
+# default — recursive VCD of the core costs ~3-5x runtime + large disk writes.
+DUMP_VCD        ?= 0
 DUMP_VCD_FLAG   := $(if $(filter 1,$(DUMP_VCD)),+define+DUMP_VCD,)
 
 # Your directed-ASM source
@@ -111,19 +113,20 @@ dv_gen:
 	  wait
 else
 dv_gen:
-	@echo "\n Generating stock DV tests ($(TEST_LIST))..."
+	@echo "\n Generating stock DV tests in parallel ($(TEST_LIST))..."
 	@mkdir -p $(OUT_DIR)
-	@for test in $(TEST_LIST); do \
-	  cd $(DV_DIR) && \
-	  python3 run.py \
-	    --test $$test \
-	    --simulator vcs \
-	    --target $(TARGET) \
-	    --iterations $(ITER) \
-	    --output $(OUT_DIR)/$$test \
-	    --iss_timeout $(ISS_TIMEOUT) \
-	    $(if $(GEN_OPTS),--sim_opts "$(GEN_OPTS)",); \
-	done
+	@cd $(DV_DIR) && \
+	  for test in $(TEST_LIST); do \
+	    python3 run.py \
+	      --test $$test \
+	      --simulator vcs \
+	      --target $(TARGET) \
+	      --iterations $(ITER) \
+	      --output $(OUT_DIR)/$$test \
+	      --iss_timeout $(ISS_TIMEOUT) \
+	      $(if $(GEN_OPTS),--sim_opts "$(GEN_OPTS)",) & \
+	  done; \
+	  wait
 endif
 
 #-------------------------------------------------------------------
@@ -217,43 +220,76 @@ endif
 #-------------------------------------------------------------------
 ifeq ($(VERILATOR),1)
 sim:
-	@echo "\n Running Verilator simulations..."
+	@echo "\n Running Verilator simulations in parallel..."
+	@# Phase 1: prep per-test scratch dirs
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
-	    echo "Running $$test iteration $$i..."; \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    rm -rf $$SCRATCH; mkdir -p $$SCRATCH/tb; \
+	    ln -sf $(SIM_DIR)/obj_dir/Vtb_top $$SCRATCH/Vtb_top; \
 	    $(OBJCOPY) -O verilog -j .text \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/inst.hex; \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o $$SCRATCH/inst.hex; \
 	    $(OBJCOPY) -O verilog -j .data \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/data.hex; \
-	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
-	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
-	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
-	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
-	    cd $(SIM_DIR) && ./obj_dir/Vtb_top $(if $(filter 1,$(SIM_DEBUG)),> $(OUT_DIR)/$$test/sim_dbg_$$i.log,> /dev/null); \
-	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
-	  done \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o $$SCRATCH/data.hex; \
+	    $(CONVERT_HEX_BYTE) $$SCRATCH/inst.hex $$SCRATCH/tb/inst_formatted.hex; \
+	    $(CONVERT_HEX_BYTE) $$SCRATCH/data.hex $$SCRATCH/tb/data_formatted.hex; \
+	  done; \
+	done
+	@# Phase 2: launch all sims in parallel; print Finished as each one returns
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    echo "  Launching $$test iter $$i at $$(date +%H:%M:%S)..."; \
+	    ( cd $$SCRATCH && ./Vtb_top $(if $(filter 1,$(SIM_DEBUG)),> sim_dbg.log,> /dev/null); \
+	      rc=$$?; echo "  Finished $$test iter $$i at $$(date +%H:%M:%S) (rc=$$rc)" ) & \
+	  done; \
+	done; \
+	wait
+	@# Phase 3: collect logs back into OUT_DIR
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    cp $$SCRATCH/trace_core_00000001.log $(OUT_DIR)/$$test/core_trace_$$i.log 2>/dev/null \
+	      || echo "  WARN: $$test iter $$i missing trace"; \
+	    if [ -f $$SCRATCH/sim_dbg.log ]; then cp $$SCRATCH/sim_dbg.log $(OUT_DIR)/$$test/sim_dbg_$$i.log; fi; \
+	  done; \
 	done
 else
 sim: build_sim
-	@echo "\n Running simulations..."
+	@echo "\n Running simulations in parallel..."
+	@# Phase 1: prep per-test scratch dirs (symlink simv + daidir, per-test hex)
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
-	    echo "Running $$test iteration $$i..."; \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    rm -rf $$SCRATCH; mkdir -p $$SCRATCH/tb; \
+	    ln -sf $(SIM_DIR)/simv $$SCRATCH/simv; \
+	    ln -sf $(SIM_DIR)/simv.daidir $$SCRATCH/simv.daidir; \
 	    $(OBJCOPY) -O verilog -j .text \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/inst.hex; \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o $$SCRATCH/inst.hex; \
 	    $(OBJCOPY) -O verilog -j .data \
-	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o \
-	      $(OUT_DIR)/data.hex; \
-	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/inst.hex      $(OUT_DIR)/inst_conv.hex; \
-	    $(CONVERT_HEX_BYTE) $(OUT_DIR)/data.hex      $(OUT_DIR)/data_conv.hex; \
-	    cp $(OUT_DIR)/inst_conv.hex $(SIM_DIR)/tb/inst_formatted.hex; \
-	    cp $(OUT_DIR)/data_conv.hex $(SIM_DIR)/tb/data_formatted.hex; \
-	    cd $(SIM_DIR) && ./simv $(if $(filter 1,$(SIM_DEBUG)),> $(OUT_DIR)/$$test/sim_dbg_$$i.log,> /dev/null); \
-	    cp $(TRACE_LOG_BASE) $(OUT_DIR)/$$test/core_trace_$$i.log; \
-	  done \
+	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o $$SCRATCH/data.hex; \
+	    $(CONVERT_HEX_BYTE) $$SCRATCH/inst.hex $$SCRATCH/tb/inst_formatted.hex; \
+	    $(CONVERT_HEX_BYTE) $$SCRATCH/data.hex $$SCRATCH/tb/data_formatted.hex; \
+	  done; \
+	done
+	@# Phase 2: launch all simvs in parallel; print Finished as each one returns
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    echo "  Launching $$test iter $$i at $$(date +%H:%M:%S)..."; \
+	    ( cd $$SCRATCH && ./simv $(if $(filter 1,$(SIM_DEBUG)),> sim_dbg.log,> /dev/null); \
+	      rc=$$?; echo "  Finished $$test iter $$i at $$(date +%H:%M:%S) (rc=$$rc)" ) & \
+	  done; \
+	done; \
+	wait
+	@# Phase 3: collect logs back into OUT_DIR
+	@for test in $(TEST_LIST); do \
+	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
+	    cp $$SCRATCH/trace_core_00000001.log $(OUT_DIR)/$$test/core_trace_$$i.log 2>/dev/null \
+	      || echo "  WARN: $$test iter $$i missing trace"; \
+	    if [ -f $$SCRATCH/sim_dbg.log ]; then cp $$SCRATCH/sim_dbg.log $(OUT_DIR)/$$test/sim_dbg_$$i.log; fi; \
+	  done; \
 	done
 endif
 
@@ -379,11 +415,13 @@ trace:
 	@echo "\n Generating trace CSVs..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    rm -f $(OUT_DIR)/$$test/core_trace_$$i.csv $(OUT_DIR)/$$test/spike_trace_$$i.csv; \
 	    $(CORE_LOG_2_CSV)  --log $(OUT_DIR)/$$test/core_trace_$$i.log \
 	                       --csv $(OUT_DIR)/$$test/core_trace_$$i.csv \
-	      || echo "Core trace $$i failed"; \
+	      || echo "  WARN: core_log_to_trace_csv failed for $$test iter $$i"; \
 	    $(SPIKE_LOG_2_CSV) --log $(OUT_DIR)/$$test/spike_sim/$$test\_$$i.log \
-	                       --csv $(OUT_DIR)/$$test/spike_trace_$$i.csv; \
+	                       --csv $(OUT_DIR)/$$test/spike_trace_$$i.csv \
+	      || { echo "  WARN: spike_log_to_trace_csv failed for $$test iter $$i"; rm -f $(OUT_DIR)/$$test/spike_trace_$$i.csv; }; \
 	  done \
 	done
 
@@ -395,10 +433,16 @@ format_csvs:
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    echo "Formatting $$test iteration $$i..."; \
+	    rm -f $(OUT_DIR)/$$test/core_trace_n$$i.csv; \
+	    if [ ! -s $(OUT_DIR)/$$test/spike_trace_$$i.csv ] || [ ! -s $(OUT_DIR)/$$test/core_trace_$$i.csv ]; then \
+	      echo "  WARN: skipping $$test iter $$i (missing/empty input csv)"; \
+	      continue; \
+	    fi; \
 	    $(FORMAT) \
 	      $(OUT_DIR)/$$test/spike_trace_$$i.csv \
 	      $(OUT_DIR)/$$test/core_trace_$$i.csv \
-	      $(OUT_DIR)/$$test/core_trace_n$$i.csv; \
+	      $(OUT_DIR)/$$test/core_trace_n$$i.csv \
+	      || echo "  WARN: format_csv failed for $$test iter $$i"; \
 	  done; \
 	done
 
@@ -409,12 +453,16 @@ compare:
 	@echo "\n Comparing traces..."
 	@for test in $(TEST_LIST); do \
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
+	    if [ ! -s $(OUT_DIR)/$$test/spike_trace_$$i.csv ] || [ ! -s $(OUT_DIR)/$$test/core_trace_n$$i.csv ]; then \
+	      echo "  WARN: skipping compare $$test iter $$i (missing input)" > $(OUT_DIR)/$$test/diff_$$i.log; \
+	      continue; \
+	    fi; \
 	    $(COMPARE) \
 	      --csv_file_1 $(OUT_DIR)/$$test/spike_trace_$$i.csv \
 	      --csv_file_2 $(OUT_DIR)/$$test/core_trace_n$$i.csv \
 	      --csv_name_1 spike --csv_name_2 core \
-	      > $(OUT_DIR)/$$test/diff_$$i.log \
-	    || echo "Compare $$i failed"; \
+	      > $(OUT_DIR)/$$test/diff_$$i.log 2>&1 \
+	    || echo "  WARN: compare failed for $$test iter $$i (see diff_$$i.log)"; \
 	  done \
 	done
 

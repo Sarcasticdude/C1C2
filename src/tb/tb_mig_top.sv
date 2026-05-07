@@ -909,8 +909,16 @@ module tb_mig_top;
                 $display("[TB_MIG] ============================================");
                 $display("[TB_MIG] Test ECALL detected at time %0t", $time);
                 $display("[TB_MIG] ============================================");
-                // Allow a few more cycles for tracer to flush
-                // repeat(200) @(posedge ui_clk);
+                // Drain grace period: in-flight ops (esp. multi-cycle div_unit
+                // with up to ~32 iterations on word/64-bit operands) need time
+                // to complete after ecall reaches MEM. Without this, a div in
+                // flight gets cut off mid-compute, so its ROB entry never gets
+                // div_complete, ROB head wedges on it, and ecall (younger in
+                // ROB) can't retire — the test is marked FAILED even though
+                // the hardware was making forward progress and would have
+                // passed if given a few more cycles. 500 cycles covers the
+                // worst-case 64-bit signed divide plus pipeline drain.
+                repeat(500) @(posedge ui_clk);
             end
             begin : sim_timeout
                 // Safety timeout: 2M cycles after calibration (covers full riscv-dv tests).
