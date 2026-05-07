@@ -34,6 +34,41 @@ cd riscv-dv && make all
 cd riscv-dv && make all CUSTOM=1 ASM_TEST=path/to/test.S
 ```
 
+## Verilator + rvgen regression (recommended)
+
+The Verilator flow uses [rvgen](https://github.com/LogicX-Tatsu/rvgen) — a pure-Python
+test generator (PyYAML only, no constraint solver) — as the default test
+generator when `VERILATOR=1`. End-to-end **70/70 PASS at ITER=10 in ~52s**.
+
+```bash
+# 0) One-time setup: clone rvgen, bootstrap python 3.11, apply patches.
+bash rvgen-patches/setup.sh
+
+# 1) Build Vtb_top once (re-run only after RTL changes).
+cd src && make -f verilator.mk build_verilator_sim
+
+# 2) Run the regression. RVGEN=1 is the default when VERILATOR=1.
+cd ../riscv-dv && make all VERILATOR=1 ITER=10 OUT_DIR=$(pwd)/out_$(date +%F)
+```
+
+Summary lands at `$OUT_DIR/regression_summary.csv`.
+
+**Useful overrides:**
+- `TEST_LIST="riscv_amo_test riscv_loop_test"` — run a subset
+- `ITER=N` — iterations per test
+- `SIM_DEBUG=1` — enable debug `$display`s in `tb_mig_top.sv`
+- `RVGEN=0` — fall back to pyflow (not recommended; see `CLAUDE.md` Common Issue #18)
+
+**Re-use an existing build** (skip Vtb_top rebuild + skip generation):
+```bash
+cd riscv-dv && make compile_tests spike_gen sim trace format_csvs compare summarize \
+     VERILATOR=1 ITER=10 OUT_DIR=$(pwd)/out_<date>
+```
+
+Local rvgen patches live under `rvgen-patches/` (rv64imac user target +
+`LrScInstrStream` distinct-rd fix). The cloned `rvgen/` directory is
+gitignored — re-running `rvgen-patches/setup.sh` is idempotent.
+
 ## Regression Status
 
 **70/70 tests PASSED** (branch `imac_virt_exc`)
