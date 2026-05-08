@@ -581,6 +581,93 @@ module soc_top import cvw::*; #(
         .m_rready   (mig_rready)
     );
 
+`ifdef BEHAVIORAL_DDR
+    // ================================================================
+    // SIM-ONLY behavioral memory path. Replaces the MIG protocol model
+    // and DDR2 timing model with a sparse-storage AXI slave so boot
+    // sims aren't bottlenecked by MIG/DDR2 (~3.5 cyc/sec → 1k+ cyc/sec).
+    // FPGA synthesis MUST NOT define BEHAVIORAL_DDR — see guard in
+    // nexys_a7_fpga_top.sv.
+    // ================================================================
+
+    // Use sys_clk_p directly as the SoC clock (sim only — no PLL).
+    assign ui_clk          = sys_clk_p;
+    assign mmcm_locked     = 1'b1;
+    assign ui_clk_sync_rst = ~sys_rst;       // sys_rst is active-low; sync_rst is active-high
+    assign app_sr_active   = 1'b0;
+    assign app_ref_ack     = 1'b0;
+    assign app_zq_ack      = 1'b0;
+
+    // Calibration delay so the SoC reset chain releases cleanly (mirrors MIG behaviour).
+    logic [6:0] behavioral_calib_cnt;
+    logic       behavioral_calib_done;
+    always_ff @(posedge ui_clk or posedge ui_clk_sync_rst) begin
+        if (ui_clk_sync_rst) begin
+            behavioral_calib_cnt  <= '0;
+            behavioral_calib_done <= 1'b0;
+        end else begin
+            if (behavioral_calib_cnt < 7'd64) behavioral_calib_cnt <= behavioral_calib_cnt + 1;
+            behavioral_calib_done <= (behavioral_calib_cnt >= 7'd50);
+        end
+    end
+    assign init_calib_complete = behavioral_calib_done;
+
+    // Tie off DDR2 physical pins (unused in sim).
+    assign ddr2_addr  = '0;
+    assign ddr2_ba    = '0;
+    assign ddr2_cas_n = 1'b1;
+    assign ddr2_ck_n  = '0;
+    assign ddr2_ck_p  = '0;
+    assign ddr2_cke   = '0;
+    assign ddr2_ras_n = 1'b1;
+    assign ddr2_we_n  = 1'b1;
+    assign ddr2_cs_n  = '1;
+    assign ddr2_dm    = '0;
+    assign ddr2_odt   = '0;
+    // ddr2_dq, ddr2_dqs_p, ddr2_dqs_n are inout — leave undriven.
+
+    // Behavioral AXI memory wired to the same mig_* nets the real MIG would have used.
+    // Note: axi_behavioral_mem ignores awsize/awcache/awprot/awqos/awlock and the
+    // matching ar* fields (subset port set, same as axi_mem_slave); they don't affect
+    // functional behavior of the memory.
+    axi_behavioral_mem u_behavioral_mem (
+        .clk         (ui_clk),
+        .rst         (ui_clk_sync_rst),
+        .init_calib_complete (),  // not used externally; provided for module symmetry
+
+        .awvalid     (mig_awvalid),
+        .awready     (mig_awready),
+        .awaddr      (mig_awaddr),
+        .awid        (mig_awid),
+        .awlen       (mig_awlen),
+        .awburst     (mig_awburst),
+
+        .wvalid      (mig_wvalid),
+        .wready      (mig_wready),
+        .wdata       (mig_wdata),
+        .wstrb       (mig_wstrb),
+        .wlast       (mig_wlast),
+
+        .bvalid      (mig_bvalid),
+        .bready      (mig_bready),
+        .bresp       (mig_bresp),
+        .bid         (mig_bid),
+
+        .arvalid     (mig_arvalid),
+        .arready     (mig_arready),
+        .araddr      (mig_araddr),
+        .arid        (mig_arid),
+        .arlen       (mig_arlen),
+        .arburst     (mig_arburst),
+
+        .rvalid      (mig_rvalid),
+        .rready      (mig_rready),
+        .rdata       (mig_rdata),
+        .rid         (mig_rid),
+        .rlast       (mig_rlast),
+        .rresp       (mig_rresp)
+    );
+`else
     // MIG 7-Series DDR2 Controller
     mig_7series_0 u_mig (
         // DDR2 Physical Interface
@@ -662,6 +749,7 @@ module soc_top import cvw::*; #(
         .clk_ref_n              (clk_ref_n),
         .sys_rst                (sys_rst)
     );
+`endif // BEHAVIORAL_DDR
 
 `else
     // --- Behavioral memory mode (original axi_mem_slave) ---

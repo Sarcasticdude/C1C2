@@ -81,24 +81,35 @@ module tb_mig_top;
     wire sys_rst;
 
     initial begin
+        $write("[TB_DBG] tb_mig_top initial entered at t=%0t\n", $time); $fflush;
         sys_rst_n = 1'b0;
+        $write("[TB_DBG] sys_rst_n=0 set\n"); $fflush;
+        #1;
+        $write("[TB_DBG] after #1 at t=%0t\n", $time); $fflush;
+        #100;
+        $write("[TB_DBG] after #100 at t=%0t\n", $time); $fflush;
         #RESET_PERIOD;
+        $write("[TB_DBG] post #RESET_PERIOD at t=%0t\n", $time); $fflush;
         sys_rst_n = 1'b1;
+        $write("[TB_DBG] sys_rst_n=1 set\n"); $fflush;
     end
 
     // RST_ACT_LOW=1 in MIG config, so sys_rst active-low → pass through
     assign sys_rst = sys_rst_n;
 
-    // MIG system clock (3077 ps period = ~325 MHz)
+    // MIG system clock (3077 ps period = ~325 MHz). Use the `always #N`
+    // form (proven under Verilator --timing in tb_top) rather than `always
+    // reg = #(N) ~reg` (intra-statement delay races initial under
+    // --timing — manifests as sys_clk_i stuck at X, all #delays hang).
     initial sys_clk_i = 1'b0;
-    always sys_clk_i = #(CLKIN_PERIOD/2.0) ~sys_clk_i;
+    always #(CLKIN_PERIOD/2.0) sys_clk_i = ~sys_clk_i;
 
     assign sys_clk_p =  sys_clk_i;
     assign sys_clk_n = ~sys_clk_i;
 
-    // Reference clock (200 MHz for IODELAYCTRL)
+    // Reference clock (200 MHz for IODELAYCTRL) — same form.
     initial clk_ref_i = 1'b0;
-    always clk_ref_i = #REFCLK_PERIOD ~clk_ref_i;
+    always #REFCLK_PERIOD clk_ref_i = ~clk_ref_i;
 
     assign clk_ref_p =  clk_ref_i;
     assign clk_ref_n = ~clk_ref_i;
@@ -217,8 +228,13 @@ module tb_mig_top;
     );
 
     // ========================================================================
-    // PCB Trace Delays (from sim_tb_top.v, all 0 for simulation)
+    // PCB Trace Delays (from sim_tb_top.v) — feed the DDR2 model with PCB
+    // skew. Only matters when the real DDR2 model is instantiated.
+    // Skipped under BEHAVIORAL_DDR. Verilator's --timing scheduler codegens
+    // `<= #(0) signal` always blocks as `while(1) { co_await delay(0); ... }`
+    // — tight-spins because the delay is 0; the entire sim hangs at t=0.
     // ========================================================================
+`ifndef BEHAVIORAL_DDR
     always @(*) begin
         ddr2_ck_p_sdram   <= #(TPROP_PCB_CTRL) ddr2_ck_p_fpga;
         ddr2_ck_n_sdram   <= #(TPROP_PCB_CTRL) ddr2_ck_n_fpga;
@@ -241,8 +257,12 @@ module tb_mig_top;
     always @(*)
         ddr2_odt_sdram_tmp <= #(TPROP_PCB_CTRL) ddr2_odt_fpga;
     assign ddr2_odt_sdram = ddr2_odt_sdram_tmp;
+`endif // !BEHAVIORAL_DDR
 
-    // Bidirectional DQ/DQS with WireDelay
+    // Bidirectional DQ/DQS with WireDelay — Vivado-targeted PCB-trace timing
+    // model. Skipped under BEHAVIORAL_DDR (no DDR2 model, no need for trace
+    // delay). Lets Verilator skip wiredly.v entirely.
+`ifndef BEHAVIORAL_DDR
     genvar dqwd;
     generate
         for (dqwd = 1; dqwd < DQ_WIDTH; dqwd = dqwd+1) begin : dq_delay
@@ -296,10 +316,17 @@ module tb_mig_top;
             );
         end
     endgenerate
+`endif // !BEHAVIORAL_DDR
 
     // ========================================================================
-    // DDR2 Memory Model
+    // DDR2 Memory Model — only instantiated when the real MIG is in the SoC.
+    // Under BEHAVIORAL_DDR, soc_top swaps MIG for axi_behavioral_mem, ddr2_*
+    // pins are tied off, and the Micron DDR2 model has nothing to talk to.
+    // Skipping the instance also lets Verilator skip the ddr2_model.v file
+    // entirely (it's a Vivado-targeted timing model with constructs Verilator
+    // doesn't handle).
     // ========================================================================
+`ifndef BEHAVIORAL_DDR
     genvar r, i;
     generate
         for (r = 0; r < CS_WIDTH; r = r + 1) begin: mem_rnk
@@ -326,6 +353,7 @@ module tb_mig_top;
             end
         end
     endgenerate
+`endif
 
     // ========================================================================
     // Hex Preload into DDR2 Model via memory_write task
@@ -370,7 +398,12 @@ module tb_mig_top;
     reg [7:0] initial_dmem [0:DMEM_BYTES_TB-1];
     reg [7:0] unified_mem  [0:UNIFIED_MEM_BYTES-1];
 
-    // Task to preload hex files into DDR2 model
+    // Task to preload hex files into DDR2 model.
+    // Body references mem_rnk[].mem.gen_mem[].u_comp_ddr2 hierarchically;
+    // those scopes are gated out under BEHAVIORAL_DDR, so the task itself
+    // would fail to elaborate. Wrap the whole task — the BEHAVIORAL path
+    // calls preload_behavioral instead.
+`ifndef BEHAVIORAL_DDR
     task preload_ddr2;
         reg [BL_MAX*DQ_BITS-1:0] wr_data;  // 128 bits = 16 bytes
         reg [BA_BITS-1:0]  bank;
@@ -433,13 +466,54 @@ module tb_mig_top;
                 $display("[TB_MIG] MEM[%0d] = %h", a, unified_mem[a]);
         end
     endtask
+`endif // !BEHAVIORAL_DDR
+
+`ifdef BEHAVIORAL_DDR
+    // ========================================================================
+    // Behavioral preload — same hex-load pipeline as preload_ddr2, but writes
+    // bytes directly into the behavioral memory's sparse assoc-array via
+    // hierarchical reference (no DDR2 protocol traffic). Sim-only.
+    // ========================================================================
+    task preload_behavioral;
+        begin
+            $readmemh("tb/inst_formatted.hex", initial_imem);
+            $readmemh("tb/data_formatted.hex", initial_dmem);
+            for (int idx = 0; idx < UNIFIED_MEM_BYTES; idx++)
+                unified_mem[idx] = 8'h00;
+            for (int idx = 0; idx < IMEM_BYTES_TB; idx++)
+                unified_mem[idx] = initial_imem[idx];
+            for (int idx = 0; idx < DMEM_BYTES_TB; idx++)
+                unified_mem[DMEM_OFFSET + idx] = initial_dmem[idx];
+            // axi_mig_id_adapter masks AXI addresses with 0x07FFFFFF before they
+            // reach the MIG (and our behavioral mem). So PA 0x80000000 arrives as
+            // offset 0x0. Preload at offset 0 to match.
+            for (int idx = 0; idx < UNIFIED_MEM_BYTES; idx++) begin
+                if (unified_mem[idx] != 8'h00)
+                    DUT.u_behavioral_mem.mem[idx] = unified_mem[idx];
+            end
+            $display("[TB_MIG] BEHAVIORAL preload complete: %0d KB hex -> u_behavioral_mem.mem",
+                     UNIFIED_MEM_BYTES/1024);
+            for (int a = 0; a < 24; a++)
+                $display("[TB_MIG] MEM[%0d] = %h", a, unified_mem[a]);
+        end
+    endtask
+
+    // Boot-mode behavioral preload: stream a binary file via hierarchical call
+    // into u_behavioral_mem.preload_from_hex (raw $fread → sparse assoc array).
+    // Mirrors preload_file but bypasses the DDR2 16-byte chunking.
+    task automatic preload_file_behavioral(input string path, input int byte_base);
+        // Adapter masks to 0x07FFFFFF — preload at byte_base (already DDR-relative).
+        DUT.u_behavioral_mem.preload_from_hex(path, byte_base);
+    endtask
+`endif
 
     // ========================================================================
     // Boot-mode preload: stream a binary file directly to the DDR2 model at
-    // a given offset (DDR2 base = AXI 0x80000000). Uses chunked $fread so we
-    // don't need a giant unified_mem buffer for multi-MB files (kernel image,
-    // initramfs, etc.). Address decomposition matches preload_ddr2.
+    // a given offset. Sim-only DDR2 path; under BEHAVIORAL_DDR use
+    // preload_file_behavioral instead. Gated since the body references
+    // mem_rnk[].mem.gen_mem[].u_comp_ddr2 which is generate-conditioned out.
     // ========================================================================
+`ifndef BEHAVIORAL_DDR
     task automatic preload_file(input string path, input int byte_base);
         int fd;
         int bytes_read;
@@ -489,6 +563,7 @@ module tb_mig_top;
                      path, byte_base, chunk_count, (chunk_count * 16) / 1024);
         end
     endtask
+`endif // !BEHAVIORAL_DDR
 
     // ========================================================================
     // Initialization sequence
@@ -516,6 +591,13 @@ module tb_mig_top;
     // boot mode. We force-then-release on the next cycle so the core is free
     // to use the registers normally afterwards.
     initial begin
+`ifdef VERILATOR
+        // Force on unpacked-array elements is a Verilator codegen limitation
+        // (VlUnpacked &/~ doesn't compile in C++). Linux boot smoke under
+        // this open-source flow isn't a current target; keep VCS for boot work.
+        if ($value$plusargs("boot_image_dir=%s", boot_image_dir))
+            $display("[TB_MIG] WARN: boot_image_dir set under Verilator — a0/a1 force is no-op (use VCS for boot smoke).");
+`else
         if ($value$plusargs("boot_image_dir=%s", boot_image_dir)) begin
             wait(soc_reset_n === 1'b1);
             @(posedge ui_clk);
@@ -526,6 +608,7 @@ module tb_mig_top;
             release `DATA_PATH.reg_file_inst.reg_file[11];
             $display("[TB_MIG] BOOT_MODE: a0=0 a1=0x87F00000 (DTB) injected after reset");
         end
+`endif
     end
 
     // ====================================================================
@@ -613,18 +696,30 @@ module tb_mig_top;
     // The memory_write task writes directly to the model's internal array,
     // it doesn't need the DDR2 protocol to be active.
     initial begin
+        $write("[TB_DBG] preload-decision initial @ t=%0t\n", $time); $fflush;
         #1;  // Small delay to let model initialize
+        $write("[TB_DBG] post #1 in preload-decision @ t=%0t\n", $time); $fflush;
+`ifdef BEHAVIORAL_DDR
+        if (boot_mode) begin
+            $display("[TB_MIG] BEHAVIORAL_DDR + BOOT_MODE: loading from %s", boot_image_dir);
+            preload_file_behavioral({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
+            preload_file_behavioral({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
+            preload_file_behavioral({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
+        end else begin
+            $write("[TB_DBG] calling preload_behavioral...\n"); $fflush;
+            preload_behavioral();
+            $write("[TB_DBG] preload_behavioral done\n"); $fflush;
+        end
+`else
         if (boot_mode) begin
             $display("[TB_MIG] BOOT_MODE: loading from %s", boot_image_dir);
-            // OpenSBI fw_jump @ DDR offset 0x00000000 (= AXI 0x80000000)
             preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
-            // Linux kernel + embedded initramfs @ DDR offset 0x00200000 (= AXI 0x80200000)
             preload_file({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
-            // Flat device tree @ DDR offset 0x07F00000 (= AXI 0x87F00000)
             preload_file({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
         end else begin
             preload_ddr2();
         end
+`endif
     end
 
     // ========================================================================
@@ -659,29 +754,37 @@ module tb_mig_top;
     // Simulation Control & Register Display
     // ========================================================================
     initial begin : sim_control
-        // Wait for calibration
-        fork
-            begin : wait_calib
-                wait (init_calib_complete);
+        // Wait for calibration. Polling loop instead of fork/join_any/disable
+        // because Verilator's --timing scheduler codegens `disable fork` /
+        // `disable <fork_label>` as `while(1) call_inner();` (no co_await),
+        // which tight-spins. `disable <begin_label>` is rejected as
+        // "isn't underneath a begin with name". The poll yields cleanly.
+        begin : calib_phase
+            int calib_steps;
+            // 1 ms total: 1,000,000 polls × #1000 (1 ns @ timescale 1ps/100fs).
+            // Use === so an X startup value doesn't short-circuit `!X` to false
+            // and exit the loop immediately.
+            calib_steps = 1000000;
+            while ((init_calib_complete !== 1'b1) && calib_steps > 0) begin
+                #1000;
+                calib_steps = calib_steps - 1;
+            end
+            if (init_calib_complete === 1'b1) begin
                 $display("[TB_MIG] ============================================");
                 $display("[TB_MIG] MIG Calibration Complete at time %0t", $time);
                 $display("[TB_MIG] ============================================");
+            end else begin
+                $display("[TB_MIG] ERROR: Calibration did not complete within 1ms");
+                $finish;
             end
-            begin : calib_timeout
-                #1000000000;  // 1ms timeout
-                if (!init_calib_complete) begin
-                    $display("[TB_MIG] ERROR: Calibration did not complete within 1ms");
-                    $finish;
-                end
-            end
-        join_any
-        disable calib_timeout;
-        disable wait_calib;
+        end
 
-        // Re-preload DDR2 model to fix calibration corruption
+        // Re-preload DDR2 model to fix calibration corruption.
         // MIG calibration writes test patterns (9999,3333,7777...) to bank 0, row 0.
-        // In boot mode, re-stream the boot files (not the riscv-dv 256 KB unified
-        // hex pair, which would clobber the OpenSBI image with stale test code).
+        // BEHAVIORAL_DDR has no real calibration → no corruption → skip re-preload.
+`ifdef BEHAVIORAL_DDR
+        $display("[TB_MIG] BEHAVIORAL_DDR: skipping re-preload (no calib corruption).");
+`else
         $display("[TB_MIG] Re-preloading DDR2 after calibration to fix corruption...");
         if (boot_mode) begin
             preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
@@ -691,6 +794,7 @@ module tb_mig_top;
             preload_ddr2();
         end
         $display("[TB_MIG] Re-preload complete");
+`endif
 
         // Monitor first N committed instructions
         fork
@@ -916,8 +1020,9 @@ module tb_mig_top;
                                 `DATA_PATH.lsu_inst.store_unit_inst.commit_rob_id_i,
                                 `DATA_PATH.lsu_inst.store_unit_inst.comp_count);
                         if (`DATA_PATH.rob_stall_id && !`DATA_PATH.rob_stall) begin
+                            int idx;
                             for (int ri = 0; ri < 3; ri++) begin
-                                automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 32;
+                                idx = (`DATA_PATH.rob_inst.head + ri) % 32;
                                 $display("  ROB_STUCK[%0d] id=%0d: valid=%b complete=%b is_store=%b exception=%b pc=%h",
                                     ri, idx,
                                     `DATA_PATH.rob_inst.rob_entries[idx].valid,
@@ -939,8 +1044,9 @@ module tb_mig_top;
                         // The existing ROB_STUCK gate (rob_stall_id && !rob_stall) never fires when
                         // rob_n==DEPTH because rob_stall=rob_full=1 then.
                         if (`DATA_PATH.rob_inst.num_entries == 32) begin
+                            int idx;
                             for (int ri = 0; ri < 4; ri++) begin
-                                automatic int idx = (`DATA_PATH.rob_inst.head + ri) % 32;
+                                idx = (`DATA_PATH.rob_inst.head + ri) % 32;
                                 $display("  ROB_FULL_STUCK[%0d] id=%0d: valid=%b complete=%b is_store=%b is_atomic=%b exception=%b reg_write=%b rd=%0d pc=%h",
                                     ri, idx,
                                     `DATA_PATH.rob_inst.rob_entries[idx].valid,
@@ -1080,63 +1186,50 @@ module tb_mig_top;
         join_none
 `endif // SIM_DEBUG
 
-        // Wait for test completion (ecall) or timeout
-        // riscv-dv tests end with ecall instruction.
-        // NOTE: ROB has a port width bug (exception_code_mem is 1-bit instead of 6-bit),
-        // so commit_exception_code never reaches 11. Instead, detect ecall via the
-        // pipeline ecall signal (exe_mem_bus_o.ecall / ecall_mem) which pulses when
-        // ecall reaches the memory stage.
-        fork
-            begin : wait_ecall
-                // Wait until reset is done and core starts
-                wait(soc_reset_n === 1'b1);
-                // Sample ecall_mem on clock edges to avoid posedge delta-cycle issues
-                // (ecall_mem is combinationally driven from exe_mem pipeline register)
-                forever @(posedge ui_clk) if (`DATA_PATH.ecall_mem) break;
+        // Wait for test completion (ecall) or timeout. Single polling loop
+        // (no fork/join_any/disable — Verilator's --timing scheduler can't
+        // codegen disable correctly for fork-spawned begins).
+        // ecall_mem pulses when the riscv-dv ecall reaches MEM. After
+        // detection, drain up to 2000 ui_clk cycles waiting for `trap` —
+        // ecall reaching MEM is NOT retire; in-flight multi-cycle ops
+        // (esp. div_unit ~64 iter) need to finish or ROB wedges.
+        begin : test_end_phase
+            int sim_to_cycles;
+            int drain_cap_cnt;
+            bit ecall_seen;
+            bit trap_seen;
+            if (!$value$plusargs("sim_timeout=%d", sim_to_cycles))
+                sim_to_cycles = 2_000_000;
+            ecall_seen = 0;
+            trap_seen  = 0;
+            wait(soc_reset_n === 1'b1);
+            // Phase 1: poll for ecall_mem until sim timeout.
+            while (sim_to_cycles > 0 && !ecall_seen) begin
+                @(posedge ui_clk);
+                if (`DATA_PATH.ecall_mem) ecall_seen = 1;
+                sim_to_cycles = sim_to_cycles - 1;
+            end
+            if (!ecall_seen) begin
+                $display("[TB_MIG] WARNING: Simulation timeout reached without ECALL");
+            end else begin
                 @(posedge ui_clk);
                 $display("[TB_MIG] ============================================");
                 $display("[TB_MIG] Test ECALL detected at time %0t", $time);
                 $display("[TB_MIG] ============================================");
-                // Drain wait: ecall reaching MEM does NOT mean it has retired.
-                // In-flight multi-cycle ops (esp. div_unit, up to ~64 iter on
-                // 64-bit signed operands) may still be computing. Without this
-                // wait, a div in flight gets cut off mid-compute, ROB head
-                // wedges on the in-flight div, and ecall (younger in ROB)
-                // can't retire — test reports FAILED even though the hardware
-                // would have passed cleanly given a few more cycles.
-                //
-                // We wait for `trap` to fire — that's the actual signal that
-                // the ecall (the only un-retired exception in ROB at this
-                // point) has reached the head and traps. Cap at 2000 ui_clk
-                // cycles as a safety net; the outer sim_timeout fork (2M
-                // cycles) is the ultimate net for genuine hangs.
-                fork : drain_grace
-                    begin : wait_trap
-                        forever @(posedge ui_clk) if (`DATA_PATH.trap) break;
-                        $display("[TB_MIG] ECALL trap fired at time %0t", $time);
-                    end
-                    begin : drain_cap
-                        repeat(2000) @(posedge ui_clk);
-                        $display("[TB_MIG] WARNING: 2000-cycle drain cap hit without trap — pipeline may be stuck");
-                    end
-                join_any
-                disable drain_grace;
+                // Phase 2: drain — wait for `trap` (the actual retire),
+                // bounded by 2000 ui_clk cycles.
+                drain_cap_cnt = 2000;
+                while (drain_cap_cnt > 0 && !trap_seen) begin
+                    @(posedge ui_clk);
+                    if (`DATA_PATH.trap) trap_seen = 1;
+                    drain_cap_cnt = drain_cap_cnt - 1;
+                end
+                if (trap_seen)
+                    $display("[TB_MIG] ECALL trap fired at time %0t", $time);
+                else
+                    $display("[TB_MIG] WARNING: 2000-cycle drain cap hit without trap — pipeline may be stuck");
             end
-            begin : sim_timeout
-                // Safety timeout. 2M cycles default covers full riscv-dv tests
-                // (amo/ebreak ~17k-23k instructions × ~10 cycles/instr at the core's
-                // typical IPC ~0.10 with DDR2 MIG + ROB_DEPTH=32 + LSU queues=4).
-                // Override with `+sim_timeout=N` for boot runs (Linux boot needs
-                // tens of millions of cycles).
-                int sim_to_cycles;
-                if (!$value$plusargs("sim_timeout=%d", sim_to_cycles))
-                    sim_to_cycles = 2_000_000;
-                repeat(sim_to_cycles) @(posedge ui_clk);
-                $display("[TB_MIG] WARNING: Simulation timeout reached (%0d cycles)", sim_to_cycles);
-            end
-        join_any
-        disable wait_ecall;
-        disable sim_timeout;
+        end
 
         // Display register file
         $display("[TB_MIG] ============================================");

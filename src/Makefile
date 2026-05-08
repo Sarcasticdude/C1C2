@@ -67,9 +67,19 @@ simv:
 	@echo ">>> Building simv with VCS..."
 	$(VCS) $(VCS_FLAGS)
 
-simv_synth: 
+simv_synth:
 	@echo ">>> Building simv with VCS..."
 	$(VCS) $(VCS_FLAGS_SYNTH)
+
+# Sim-only fast build: replaces the MIG/DDR2 protocol model with a behavioral
+# AXI memory (src/tb/axi_behavioral_mem.sv) for boot-image sims that are
+# wallclock-limited by MIG protocol overhead. SoC port set unchanged; only the
+# u_mig instantiation in soc_top.sv is swapped via `ifdef BEHAVIORAL_DDR.
+# FPGA synthesis MUST NOT use this — see nexys_a7_fpga_top.sv guard.
+.PHONY: simv_fast
+simv_fast:
+	@echo ">>> Building simv_fast (BEHAVIORAL_DDR) with VCS..."
+	$(VCS) $(VCS_FLAGS) +define+BEHAVIORAL_DDR -o simv_fast
 
 # ───────────────
 # Remove stale database directory

@@ -22,8 +22,9 @@ $OBJC -O verilog -j .data $OUT/$NAME.elf $OUT/$NAME.data.hex
 python3 $DV/scripts/convert_hex_byte.py $OUT/$NAME.inst.hex $SRC/tb/inst_formatted.hex
 python3 $DV/scripts/convert_hex_byte.py $OUT/$NAME.data.hex $SRC/tb/data_formatted.hex
 cd $SRC
-echo "=== Running $NAME on simv ==="
-./simv $SIMV_ARGS > $OUT/$NAME.simlog 2>&1 &
+SIMV_BIN=${SIMV_BIN:-./simv}
+echo "=== Running $NAME on $SIMV_BIN ==="
+$SIMV_BIN $SIMV_ARGS > $OUT/$NAME.simlog 2>&1 &
 SIMV_PID=$!
 # Tail the log so we have visibility, but don't block forever
 ( while kill -0 $SIMV_PID 2>/dev/null; do

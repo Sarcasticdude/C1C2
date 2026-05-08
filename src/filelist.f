@@ -371,6 +371,7 @@ pads/soc_pad_top.sv
 
 tb/core_logger.sv
 tb/tb_mig_top.sv
+tb/axi_behavioral_mem.sv
 
 
 # Optionally, include any other files you want for the simulation.

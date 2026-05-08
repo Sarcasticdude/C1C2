@@ -1,5 +1,14 @@
 `timescale 1ns/1ps
 
+// FPGA synthesis MUST use the real MIG DDR2 controller. The behavioral AXI
+// memory at src/tb/axi_behavioral_mem.sv is sim-only — it uses SystemVerilog
+// associative arrays and unbounded `longint` keys that don't synthesize.
+// `error fires at preprocessing time before any module elab, so a stray
+// +define+BEHAVIORAL_DDR in run_synthesis.tcl stops the build hard.
+`ifdef BEHAVIORAL_DDR
+  `error "BEHAVIORAL_DDR is sim-only — must NOT be defined for FPGA synthesis. Drop +define+BEHAVIORAL_DDR and rebuild against the real MIG."
+`endif
+
 module soc_top_synth_wrapper
     import cvw::*;
 (
