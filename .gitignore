@@ -38,3 +38,10 @@ riscv-dv/.venv/
 
 # Ignore Claude Code local data
 .claude/
+
+# Ignore Vivado IDE / build state
+**/.Xil/
+**/.fsm.sch.verilog.xml
+**/vivado.jou
+**/vivado_*.backup.jou
+**/vivado_synth_output_*/
