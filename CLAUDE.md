@@ -117,6 +117,14 @@ ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8 — change `LOAD_QUEUE_D
 - `run_synth_then_impl_50mhz.tcl` — full flow in one Vivado call (sources `run_synthesis.tcl`, then impl tail).
 - `retime_50mhz.tcl` — STA-only override on existing dcp (no impl).
 
+**Diagnostic helpers in `tcl_scripts/`** (open synth dcp + introspect; not on the impl flow path — kept for future part-bring-up debugging):
+- `probe_clocks.tcl` — list all clock objects + every property on the first one. Used to discover that 2018.2's clock object exposes `SOURCE_PINS` (plural), not `SOURCE_PIN`.
+- `probe_sites.tcl` — list every valid `PHASER_OUT_PHY` / `PHASER_IN_PHY` / `PHY_CONTROL` / `PHASER_REF` site on the part. Use this when a placer error says "is not a valid site name" to find what's actually available.
+- `probe_phaser.tcl` — list every Phaser cell instance + its current LOC. Reveals which 4lanes_X cells failed to bind.
+- `probe_ddr2_banks.tcl` — DDR2 port → IOBANK mapping. Shows which bank (34/35) each `ddr2_dq*`/`ddr2_dqs_*`/`ddr2_addr*` lands in, so you can correlate to PHASER X-column.
+- `probe_post_xdc.tcl` — open synth dcp, `read_xdc` the MIG XDC, then re-check LOC bindings. Used to confirm that re-reading XDC against an already-synthesized netlist binds the previously-failed LOCs.
+- `probe_post_opt.tcl` — same as above but also runs `opt_design` to confirm LOC properties survive optimization.
+
 **MIG was generated for 50T silicon.** `mig.prj:11 TargetFPGA = xc7a50ti-csg324/-1L`. Same package, but PHASER/PHY_CONTROL site coords differ between 50T and 100T silicon. The original synth flow accepted invalid sites silently because synth doesn't validate sites; place_design errored with `[Place 30-370] An unconstrained Phaser instance has been found`. Fix = run `regen_mig_100t.tcl`. New XDC produces valid `X1Y7..Y11` sites (was `X1Y0..Y7`). **Do NOT regress** — regenerate any time the part target changes.
 
 **50 MHz override** (`run_impl_50mhz.tcl:61-71`): MIG PLLE2 CLKOUT3 natively gives `ui_clk` ≈ 81 MHz (CLKOUT3_DIVIDE=16, sys_clk_p=325 MHz). Override the master clock `pll_clk3_out` via `create_generated_clock -multiply_by 2 -divide_by 13` from `sys_clk_p` (325 × 2/13 = 50 MHz). The auto-derived `clk_pll_i` inherits 20 ns. Note: `set_property PERIOD` is read-only on auto-derived clocks; this is the only working workaround in 2018.2.
