@@ -12,7 +12,10 @@
 # Defines
 +define+VIVADO_SIM
 +define+tracer
-+define+SIM_DEBUG
+# SIM_DEBUG disabled: tb_mig_top SIM_DEBUG block has bitwise ops on unpacked
+# rob_entries[] arrays that Verilator codegens as VlUnpacked &/~.
++define+USE_MIG_DDR2
++define+BEHAVIORAL_DDR
 
 # Packages and libs (must be compiled first)
 soc/core/lib.sv
@@ -172,6 +175,7 @@ soc/core/data_mem_cache.sv
 soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv
+soc/core/axi_mig_id_adapter.sv
 soc/core/l2_cache_axi.sv
 soc/core/l2_cache_core_vipt.sv
 soc/core/l2_cache_core.sv
@@ -201,4 +205,5 @@ soc/soc_top.sv
 
 # Testbench files
 tb/core_logger.sv
-tb_top.sv
+tb/axi_behavioral_mem.sv
+tb/tb_mig_top.sv

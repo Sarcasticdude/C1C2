@@ -71,7 +71,7 @@ TRACE_LOG_BASE  := $(SIM_DIR)/trace_core_00000001.log
 REGRESSION_SUM  := $(OUT_DIR)/regression_summary.csv
 
 # Verilator-specific settings
-VERILATOR_SIM   := $(SIM_DIR)/obj_dir/Vtb_top
+VERILATOR_SIM   := $(SIM_DIR)/obj_dir/Vtb_mig_top
 SPIKE           := spike
 SPIKE_ISA       := rv64imac
 
@@ -263,7 +263,7 @@ sim:
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
 	    rm -rf $$SCRATCH; mkdir -p $$SCRATCH/tb; \
-	    ln -sf $(SIM_DIR)/obj_dir/Vtb_top $$SCRATCH/Vtb_top; \
+	    ln -sf $(SIM_DIR)/obj_dir/Vtb_mig_top $$SCRATCH/Vtb_mig_top; \
 	    $(OBJCOPY) -O verilog -j .text \
 	      $(OUT_DIR)/$$test/asm_test/$$test\_$$i.o $$SCRATCH/inst.hex; \
 	    $(OBJCOPY) -O verilog -j .data \
@@ -277,7 +277,7 @@ sim:
 	  for i in `seq 0 $$(($(ITER)-1))`; do \
 	    SCRATCH=$(OUT_DIR)/$$test/sim_scratch_$$i; \
 	    echo "  Launching $$test iter $$i at $$(date +%H:%M:%S)..."; \
-	    ( cd $$SCRATCH && ./Vtb_top $(if $(filter 1,$(SIM_DEBUG)),> sim_dbg.log,> /dev/null); \
+	    ( cd $$SCRATCH && ./Vtb_mig_top $(if $(filter 1,$(SIM_DEBUG)),> sim_dbg.log,> /dev/null); \
 	      rc=$$?; echo "  Finished $$test iter $$i at $$(date +%H:%M:%S) (rc=$$rc)" ) & \
 	  done; \
 	done; \
@@ -402,7 +402,7 @@ run_hex: build_sim
 
 	@# 5. Run Verilator
 	@echo "Executing Verilator sim..."
-	cd $(SIM_DIR) && ./obj_dir/Vtb_top$(if $(filter 1,$(SIM_DEBUG)), > $(OUT_DIR)/run_dbg.log,)
+	cd $(SIM_DIR) && ./obj_dir/Vtb_mig_top$(if $(filter 1,$(SIM_DEBUG)), > $(OUT_DIR)/run_dbg.log,)
 
 	@echo "\n Run Complete."
 	@echo "   Log: $(SIM_DIR)/trace_core_00000001.log"

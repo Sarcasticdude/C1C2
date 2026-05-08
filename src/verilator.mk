@@ -8,7 +8,8 @@
 # -------------------------------------------------------------
 
 # Top-level testbench and filelist
-TB_TOP       ?= tb_top
+# Unified on tb_mig_top with +define+BEHAVIORAL_DDR.
+TB_TOP       ?= tb_mig_top
 FILELIST     ?= verilator.f
 
 # Parallelism: use at most half the available cores (default 36 on this 72-core server)
