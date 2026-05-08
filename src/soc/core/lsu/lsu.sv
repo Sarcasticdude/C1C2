@@ -3,7 +3,7 @@ module lsu #(
     parameter DATA_WIDTH = 64,
     parameter ROB_BITS    = 5,
     parameter LOAD_QUEUE_DEPTH  = 4,
-    parameter STORE_QUEUE_DEPTH = 8
+    parameter STORE_QUEUE_DEPTH = 4
 
 ) (
     input logic clk,

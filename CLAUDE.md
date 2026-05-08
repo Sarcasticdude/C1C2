@@ -210,7 +210,82 @@ Three independent bugs hidden behind each other gated the Verilator path; all no
 Result: 7 tests × 10 iters = 70/70 PASS, end-to-end ~90s with VCS-generated `.S` files. Pyflow self-generation was attempted (multiple try/except fallbacks for pyvsc 0.9.4 compat) but abandoned — the constraint relaxations can produce infinite-loop assembly that hangs Spike (saw 100+ GB trace dumps before disk fill). Use VCS-generated `.S` files; see Common Issue #18.
 
 ### Synthesis (Nexys A7-100T, branch `lsu_amo_issue`)
-ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8); `ZIHPM_SUPPORTED=0`, `COUNTERS=12'd4`; crypto/PQC disabled in `filelist.f`/`verilator.f` (but `crypto_bitmanip_lib.sv` kept — `alu.sv` needs it unconditionally); `+define+crypto`/`+define+pqc` commented out. PMP_ENTRIES still at 64 — reducing to 16 needs `csr_file.sv` array edits (see `synthesis_100t.md`).
+ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8 — change `LOAD_QUEUE_DEPTH`/`STORE_QUEUE_DEPTH` if needed); `ZIHPM_SUPPORTED=0`, `COUNTERS=12'd4`; crypto/PQC disabled in `filelist.f`/`verilator.f` (but `crypto_bitmanip_lib.sv` kept — `alu.sv` needs it unconditionally); `+define+crypto`/`+define+pqc` commented out. PMP_ENTRIES still at 64 in main branch — reducing to 16 needs `csr_file.sv` array edits (see `synthesis_100t.md` and the `fpga_test` workstream below).
+
+---
+
+## FPGA 50 MHz Timing Closure — `fpga_test` workstream
+
+**Goal:** close 50 MHz core clock on Nexys A7-100T (XC7A100T-CSG324-1). Uses MIG DDR2 + AXI64 + ID=6 + ROUND_ROBIN.
+
+### Scripts at repo root
+- `run_synthesis.tcl` — non-project synth (Vivado 2018.2, MIG 4.1).
+- `regen_mig_100t.tcl` — headless MIG regeneration. Patches `mig.prj`'s `<TargetFPGA>` to `xc7a100t-csg324/-1`, then `create_ip mig_7series` with `XML_INPUT_FILE` = patched prj. Backup of original 50T tree at `src/soc/mig_7series_0.50t.bak/`. Run-time ~18 s.
+- `run_impl_50mhz.tcl` — opens synth dcp, applies 50 MHz override (see below), runs opt → place → phys_opt → route.
+- `run_synth_then_impl_50mhz.tcl` — full flow in one Vivado call (sources `run_synthesis.tcl`, then impl tail).
+- `retime_50mhz.tcl` — STA-only override on existing dcp (no impl).
+
+### Diagnostic helpers in `tcl_scripts/`
+Open synth dcp + introspect; not on the impl flow path — kept for future part-bring-up debugging:
+- `probe_clocks.tcl` — list all clock objects + every property on the first one. Used to discover that 2018.2's clock object exposes `SOURCE_PINS` (plural), not `SOURCE_PIN`.
+- `probe_sites.tcl` — list every valid `PHASER_OUT_PHY` / `PHASER_IN_PHY` / `PHY_CONTROL` / `PHASER_REF` site on the part. Use this when a placer error says "is not a valid site name" to find what's actually available.
+- `probe_phaser.tcl` — list every Phaser cell instance + its current LOC. Reveals which 4lanes_X cells failed to bind.
+- `probe_ddr2_banks.tcl` — DDR2 port → IOBANK mapping. Shows which bank (34/35) each `ddr2_dq*`/`ddr2_dqs_*`/`ddr2_addr*` lands in, so you can correlate to PHASER X-column.
+- `probe_post_xdc.tcl` — open synth dcp, `read_xdc` the MIG XDC, then re-check LOC bindings. Used to confirm that re-reading XDC against an already-synthesized netlist binds the previously-failed LOCs.
+- `probe_post_opt.tcl` — same as above but also runs `opt_design` to confirm LOC properties survive optimization.
+
+### MIG was generated for 50T silicon
+`mig.prj:11 TargetFPGA = xc7a50ti-csg324/-1L`. Same package, but PHASER/PHY_CONTROL site coords differ between 50T and 100T silicon. The original synth flow accepted invalid sites silently because synth doesn't validate sites; place_design errored with `[Place 30-370] An unconstrained Phaser instance has been found`. Fix = run `regen_mig_100t.tcl`. New XDC produces valid `X1Y7..Y11` sites (was `X1Y0..Y7`). **Do NOT regress** — regenerate any time the part target changes.
+
+### 50 MHz override
+`run_impl_50mhz.tcl:61-71`: MIG PLLE2 CLKOUT3 natively gives `ui_clk` ≈ 81 MHz (CLKOUT3_DIVIDE=16, sys_clk_p=325 MHz). Override the master clock `pll_clk3_out` via `create_generated_clock -multiply_by 2 -divide_by 13` from `sys_clk_p` (325 × 2/13 = 50 MHz). The auto-derived `clk_pll_i` inherits 20 ns. Note: `set_property PERIOD` is read-only on auto-derived clocks; this is the only working workaround in 2018.2.
+
+`opt_design -directive Default` hangs in Power Optimization Task ("Vector-less Activity Propagation" → "ODC optimizations" never returns; observed 30+ min stuck). Use `-directive RuntimeOptimized` to skip Pwropt. Logical opt itself is ~25 s.
+
+### LUT/timing reductions applied (2026-05-08)
+
+| Change | File | Impact |
+|---|---|---|
+| `LOAD_QUEUE_DEPTH=8 → 4` | `src/soc/core/lsu/lsu.sv:5` | n/a (was already 4) |
+| `STORE_QUEUE_DEPTH=8 → 4` | `src/soc/core/lsu/lsu.sv:6` | −3,766 LUTs (89.7% → 83.8% post-synth) |
+| `PMP_ENTRIES=64 → 16` | `src/soc/core/rv64gc/config.vh:139` + `csr_file.sv` array sizes (`pmpaddr_read_view`, `pmpaddr_reg`, `PMPnCFG` all `[0:15]`) and loop bounds (`< 64` → `< 16`, `< 63` → `< 15`); `pmpcfg_reg`/`pmpcfg_wr_mask` kept at `[0:7]` (CSR addressing decodes PMPCFG0..14); `pmpaddr_n` kept 6-bit, gated `< 16` and explicit `[3:0]` slice on array indexing | further LUT reduction |
+| Synth directive `AreaOptimized_high` → `default -retiming` | `run_synthesis.tcl:393-403` | Halved logic depth on critical path (53.3 ns → 38.2 ns, 51 → 45 levels). Synth ran 5× faster (820 s vs ~5640 s on AreaOptimized) due to less aggressive area exploration. |
+
+### Result trajectory @ 50 MHz target
+
+| Run | Synth dir | LSU depth | PMP | Post-route WNS | LUT util | Total flow |
+|---|---|---|---|---|---|---|
+| baseline | AreaOpt_high | 4/8 | 64 | placer failed (slice deficit) | 89.7% | n/a |
+| (2) | AreaOpt_high | 4/4 | 64 | **−33.457 ns** | 81.5% | 232 min |
+| (3) | default+retiming | 4/4 | **16** | **−18.579 ns** | **73.1%** | **41 min** |
+
+Each step ~5 ns of slack improvement. **Achievable Fmax** post-route on (3) ≈ 1/38.2 ns ≈ 26 MHz. BRAM stuck at 134/135 across all runs (cache structure unchanged). Reducing L2 cache ways further needs cache-config changes.
+
+### Worst path (post-route, run 3)
+45 logic levels, 38.2 ns delay (6.7 ns logic + 31.5 ns route). The chain crosses **5 module boundaries in one cycle**: `load_unit` → `lsu_controller` → `hptw` → `dmmu/tlb` → `rob`. Origin is `head_ptr_reg[0]_replica/Q` (load_unit head_ptr fans out 104+ nets), endpoint is `rob_entries_reg[8][pc][56]/CE` — the wrong-path-flush enable in `rob.sv:249` driven by `(pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem) && !trap_flush_prev`. Structural bottleneck: MMU/TLB exception encode → ROB writes the whole entry on flush.
+
+### Architectural fix plan (next workstream)
+
+**Goal:** insert 1 pipeline-register stage in the LSU→HPTW→TLB→ROB chain. Target: post-route WNS ≥ −5 ns at 50 MHz, so subsequent place/route directive tuning closes timing.
+
+**Cut location: `lsu_controller` → `hptw` interface.** Register the request signals going from LSU into the MMU/HPTW so HPTW state-update and TLB lookup happen 1 cycle later. This breaks the ~half-way point of the 45-level chain.
+
+**Files to touch (in order):**
+1. `lsu/lsu_controller.sv` — wrap `inport_wr_m_q` / `core_mem_write` / `mem_addr_m_q` / `inport_paddr_m_q` outputs to MMU in flopen/flopr registers gated by `mem_valid`-class enable. Add 1-cycle delay between LSU controller decision and HPTW seeing it.
+2. `data_path.sv` ~line 1455 (LSU↔MMU connection) — optionally hoist the new pipeline regs to data_path level if inserting them inside lsu_controller breaks too many internal users.
+3. `mmu/hptw.sv:152` (`PTEReg`) and `:278` (`WalkerStateReg`) — verify the FSM tolerates inputs arriving 1 cycle later; `IDLE` → `L0_ADR` transition shouldn't depend on a same-cycle handshake.
+4. `lsu/load_unit.sv:109-119` — convert the `always_comb` muxing `ld_q[head_ptr]` to outputs into a registered "head_view" struct that captures `ld_q[head_ptr]` 1 cycle behind. Downstream consumers stay the same.
+5. `rob/rob.sv:249-265` — wrong-path-flush write-enable. ROB will allocate a few extra wrong-path entries before the flush arrives; verify `exception_inflight` (`data_path.sv:2457`) still suppresses CSR writes correctly with the extra cycle.
+
+**Regression test plan (after each step):** Verilator sanity (`make -f verilator.mk`) → riscv-dv 7/7 ITER=1 → riscv_mmu_stress_test (most likely regression vector — exercises HPTW + TLB heavily). Confirm AMO + exception causes (0,2,3,4,5,6,7,11) still trigger correctly.
+
+**Risks / DO NOT do:**
+- Do NOT register ROB-internal signals — `rob.sv` is already commit-ordered.
+- Do NOT register anything that breaks EXE → MEM forwarding paths (multi-stage mul, ROB-rs1/rs2 forwarding) — those are intentionally combinational.
+- Do NOT restructure HPTW into a different FSM topology — only add an input-register stage.
+- The `head_ptr` register itself must NOT be re-pipelined in load_unit (breaks duplicate-detection — see Common Issue #13).
+
+**Stop conditions:** if post-route WNS lands worse than −10 ns after registering the LSU→HPTW interface, the second cut should be at the **TLB → exception_encoder** output (register `exception_mem` and the TLB pa output with one cycle delay). Don't do both cuts speculatively — measure first.
 
 ---
 

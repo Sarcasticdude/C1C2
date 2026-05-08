@@ -61,8 +61,8 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
     output logic ENVCFG_ADUE,    // HPTW A/D Update enable
 
-    output var logic [7 : 0] PMPCFG_ARRAY_REGW [63 : 0],
-    output var logic [53 : 0] PMPADDR_ARRAY_REGW [63:0]
+    output var logic [7 : 0] PMPCFG_ARRAY_REGW [15 : 0],
+    output var logic [53 : 0] PMPADDR_ARRAY_REGW [15:0]
 
 );
 
@@ -112,13 +112,16 @@ end
     assign ENVCFG_ADUE = menvcfg_reg[61];
 
 
-    // PMP Registers
-    logic [63:0] pmpaddr_read_view [0:63]; // Array to hold the corrected read values // <<--- USE THIS AS PMP REGS (these hold legal values)
-    logic [63:0] pmpaddr_reg [0:63];  // 64 PMP address registers // (these can hold illegal values)
+    // PMP Registers (16-entry build for 100T fit; flow legal counts: 0, 16, 64)
+    logic [63:0] pmpaddr_read_view [0:15]; // Array to hold the corrected read values // <<--- USE THIS AS PMP REGS (these hold legal values)
+    logic [63:0] pmpaddr_reg [0:15];  // 16 PMP address registers // (these can hold illegal values)
 
-    logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, pmpcfg4, ..., pmpcfg14)
-    logic [7:0] PMPnCFG [0:63];    // csr fields
-    logic [5:0] pmpaddr_n;
+    // pmpcfg_reg/pmpcfg_wr_mask kept at 8 (CSR address space PMPCFG0..PMPCFG14)
+    // remains; entries beyond [0..1] feed unused PMPnCFG[16..63] indices that
+    // are no longer instantiated, so synth will optimize the unused cfg slots.
+    logic [63:0] pmpcfg_reg [0:7];    // 8 PMP configuration registers (pmpcfg0, pmpcfg2, ..., pmpcfg14)
+    logic [7:0] PMPnCFG [0:15];    // csr fields (16-entry)
+    logic [5:0] pmpaddr_n;         // 6-bit; gate-checked via `< 16` so high values bypass writes
 
     logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
     logic pmpaddr_locked;
@@ -126,7 +129,7 @@ end
 
     generate
         genvar i;
-        for (i = 0; i < 64; i++) begin : pmp_map
+        for (i = 0; i < 16; i++) begin : pmp_map
             assign PMPCFG_ARRAY_REGW[i]  = PMPnCFG[i];
             assign PMPADDR_ARRAY_REGW[i] = pmpaddr_read_view[i];
         end
@@ -231,11 +234,11 @@ end
     assign pmpaddr_n = csr_addr - ADDR_PMPADDR_BASE;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
     
     // Extract individual PMP configuration bytes from pmpcfg registers
-    always_comb begin        
+    always_comb begin
         int cfg_reg_idx;
         int byte_idx;
-        for(int n = 0; n < 64; n++) begin
-            cfg_reg_idx = n / 8;  // Which pmpcfg register (0-7)
+        for(int n = 0; n < 16; n++) begin
+            cfg_reg_idx = n / 8;  // Which pmpcfg register (0-1 for 16 entries)
             byte_idx = n % 8;      // Which byte within that register (0-7)
             PMPnCFG[n] = pmpcfg_reg[cfg_reg_idx][(byte_idx*8) +: 8];
 
@@ -244,11 +247,11 @@ end
                 pmpncfg_locked = 1'b1;
             end
             // Check if next entry locks this one (TOR mode)
-            else if (n < 63) begin
+            else if (n < 15) begin
                 if (PMPnCFG[n + 1][7] && PMPnCFG[n + 1][4:3] == 2'b01) pmpncfg_locked = 1'b1;
                 else pmpncfg_locked = 1'b0;
             end else pmpncfg_locked = 1'b0;
-            
+
             // Set write mask: if pmpncfg_locked, mask = 0x00 (no writes allowed)
             if (!pmpncfg_locked) begin
                 pmpcfg_wr_mask[cfg_reg_idx][(byte_idx*8) +: 8] = PMPNCFG_BYTE_MASK;
@@ -262,14 +265,14 @@ end
     // 2. The next entry's L bit is set AND next entry's A field is TOR (01)
     always_comb begin
         pmpaddr_locked = 1'b0;
-        if (pmpaddr_n < 64) begin
+        if (pmpaddr_n < 16) begin
             // Check own lock bit
-            if (PMPnCFG[pmpaddr_n][7]) begin
+            if (PMPnCFG[pmpaddr_n[3:0]][7]) begin
                 pmpaddr_locked = 1'b1;
             end
             // Check if next entry locks this one (TOR mode)
-            else if (pmpaddr_n < 63) begin
-                if (PMPnCFG[pmpaddr_n + 1][7] && PMPnCFG[pmpaddr_n + 1][4:3] == 2'b01) begin
+            else if (pmpaddr_n < 15) begin
+                if (PMPnCFG[pmpaddr_n[3:0] + 4'd1][7] && PMPnCFG[pmpaddr_n[3:0] + 4'd1][4:3] == 2'b01) begin
                     pmpaddr_locked = 1'b1;
                 end
             end
@@ -278,7 +281,7 @@ end
 
     // PMP Address Read Correction (Grain Alignment)
     always_comb begin
-        for(int i = 0; i < 64; i++) begin
+        for(int i = 0; i < 16; i++) begin
             logic [63:0] raw_val;
             raw_val = pmpaddr_reg[i];
 
@@ -616,20 +619,23 @@ end
         end
     end
 
-    // PMP Address Registers (pmpaddr0-63)
+    // PMP Address Registers (pmpaddr0-15 in this 16-entry build)
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            for (int i = 0; i < 64; i++) begin
+            for (int i = 0; i < 16; i++) begin
                 pmpaddr_reg[i] <= 64'h0;
             end
         end
         else if (csr_en && priv_lvl == PRIV_M) begin
-            // Check if address is in pmpaddr range (0x3B0 - 0x3EF) and lock bit is not set of corresponding reg
-            if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) && ~PMPnCFG[pmpaddr_n][7]) begin
+            // Address must be in pmpaddr0-15 range (0x3B0 - 0x3BF) AND lock bit clear.
+            // Higher pmpaddr16-63 CSRs are present in the spec map but unused here;
+            // the < 16 gate prevents pmpaddr_n truncation from aliasing into our array.
+            if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 16))
+                && (pmpaddr_n < 16) && ~PMPnCFG[pmpaddr_n[3:0]][7]) begin
                 case (csr_cmd)
-                    2'b01: pmpaddr_reg[pmpaddr_n] <= csr_wdata & PMPADDR_WR_MASK;
-                    2'b10: pmpaddr_reg[pmpaddr_n] <= pmpaddr_reg[pmpaddr_n] | (csr_wdata & PMPADDR_WR_MASK);
-                    2'b11: pmpaddr_reg[pmpaddr_n] <= pmpaddr_reg[pmpaddr_n] & ~(csr_wdata & PMPADDR_WR_MASK);
+                    2'b01: pmpaddr_reg[pmpaddr_n[3:0]] <= csr_wdata & PMPADDR_WR_MASK;
+                    2'b10: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] | (csr_wdata & PMPADDR_WR_MASK);
+                    2'b11: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] & ~(csr_wdata & PMPADDR_WR_MASK);
                 endcase
             end
         end
@@ -972,10 +978,10 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_PMPCFG14: csrdata = pmpcfg_reg[7];
             
             default: begin
-                // Check for PMP Address Range (0x3B0 - 0x3EF)
-                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) begin
-                    // Read from the GRAIN ALIGNED view, not the raw register
-                    csrdata = pmpaddr_read_view[pmpaddr_n];
+                // PMP Address range — only pmpaddr0..15 are implemented in this build.
+                // Higher addresses (pmpaddr16..63) read as zero.
+                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 16)) begin
+                    csrdata = pmpaddr_read_view[pmpaddr_n[3:0]];
                 end else begin
                     csrdata = 64'h0;
                 end
@@ -995,10 +1001,10 @@ assign trap_cause = exception_i         ? e_code :
     // logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
 
     // dump rst enteries 
-    `ifdef tracer 
+    `ifdef tracer
         // genvar i already declared above in module scope
         generate
-          for (i = 0; i < 64; i++) begin : pmp64_dump
+          for (i = 0; i < 16; i++) begin : pmp16_dump
                 logic [63:0] pmpaddr_reg_;
                 logic [7:0] PMPnCFG_;
                 assign pmpaddr_reg_  = pmpaddr_reg[i];

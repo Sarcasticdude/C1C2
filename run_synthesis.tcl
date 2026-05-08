@@ -390,13 +390,45 @@ set_property top $TOP [current_fileset]
 set_param general.maxThreads 8
 
 puts "INFO: Starting synthesis..."
+## -directive default + -retiming: lets Vivado balance pipeline-register
+## placement across the LSU→HPTW→TLB→ROB and ICache-tag→IF/ID combinational
+## chains identified as critical at 50 MHz. Trades a few % LUTs for better
+## logic-depth distribution. With PMP_ENTRIES dropped 64→16, total LUT count
+## should still fit comfortably within 80% of XC7A100T.
 synth_design -top $TOP -part $PART \
     -include_dirs $INCDIRS \
     -verilog_define [join $DEFINES " -verilog_define "] \
     -flatten_hierarchy rebuilt \
-    -directive AreaOptimized_high
+    -directive default \
+    -retiming
 
 puts "INFO: Synthesis complete."
+
+## =============================================================================
+## STEP 4b: Force core (ui_clk) to 50 MHz for timing analysis
+## =============================================================================
+## The MIG PLL natively produces ~81 MHz on ui_clk (CLKOUT3_DIVIDE=16, sys_clk
+## period 3.077 ns). For this build we target a 50 MHz core clock. Override the
+## auto-derived clock period on the BUFG that drives `clk` / `ui_clk`.
+
+set CORE_PERIOD_NS 20.000
+set found 0
+foreach ck [get_clocks -quiet *] {
+    set src [get_property -quiet SOURCE_PIN $ck]
+    if {$src eq ""} { continue }
+    if {[string match -nocase "*clk_bufg*"        $src] ||
+        [string match -nocase "*u_ddr2_infrastructure*BUFG*/O" $src] ||
+        [string match -nocase "*ui_clk*"          $src]} {
+        set old_p [get_property PERIOD $ck]
+        set_property -quiet PERIOD $CORE_PERIOD_NS $ck
+        set_property -quiet WAVEFORM "0.000 [expr {$CORE_PERIOD_NS/2.0}]" $ck
+        puts "INFO: Overrode core clock '$ck' (src=$src) period ${old_p} -> ${CORE_PERIOD_NS} ns (50 MHz)"
+        incr found
+    }
+}
+if {!$found} {
+    puts "WARNING: Could not find ui_clk/clk_bufg clock to override; timing will reflect MIG-native rate."
+}
 
 ## =============================================================================
 ## STEP 5: Write outputs

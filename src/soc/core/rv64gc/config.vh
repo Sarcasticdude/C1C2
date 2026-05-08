@@ -136,7 +136,7 @@ localparam IDIV_BITSPERCYCLE = 32'd4;
 localparam logic IDIV_ON_FPU = 1;
 
 // Legal number of PMP entries are 0, 16, or 64
-localparam PMP_ENTRIES = 32'd64;
+localparam PMP_ENTRIES = 32'd16;
 
 // grain size should be a full cache line to avoid problems with accesses within a cache line
 // that span grain boundaries but are handled without a spill

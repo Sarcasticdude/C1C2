@@ -8,7 +8,7 @@
     <DataDepth_En>1024</DataDepth_En>
     <LowPower_En>ON</LowPower_En>
     <XADC_En>Enabled</XADC_En>
-    <TargetFPGA>xc7a50ti-csg324/-1L</TargetFPGA>
+    <TargetFPGA>xc7a100t-csg324/-1</TargetFPGA>
     <Version>4.1</Version>
     <SystemClock>Differential</SystemClock>
     <ReferenceClock>Differential</ReferenceClock>
@@ -18,7 +18,7 @@
     <dci_hr_inouts_inputs>50 Ohms</dci_hr_inouts_inputs>
     <dci_cascade>0</dci_cascade>
     <FPGADevice>
-        <selected>7a/xc7a100ti-csg324</selected>
+        <selected>7a/xc7a100t-csg324</selected>
     </FPGADevice>
     <Controller number="0" >
         <MemoryDevice>DDR2_SDRAM/Components/MT47H64M16HR-25E</MemoryDevice>
