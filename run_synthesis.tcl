@@ -1,0 +1,444 @@
+## =============================================================================
+## run_synthesis.tcl — Vivado non-project mode synthesis for Concordia-2 SoC
+## with MIG DDR2 targeting Nexys A7 (XC7A100T-CSG324-1)
+## =============================================================================
+## Usage:  vivado -mode batch -source run_synthesis.tcl
+##         (run from the src/ directory)
+## =============================================================================
+
+set start_time [clock seconds]
+set PROJ_DIR  [file normalize [file dirname [info script]]]
+set SRC_DIR   $PROJ_DIR/src
+set SOC_DIR   $SRC_DIR/soc
+set MIG_DIR   $SOC_DIR/mig_7series_0/mig_7series_0/user_design
+set OUT_DIR   $SRC_DIR/vivado_synth_output_a7100t
+file mkdir $OUT_DIR
+
+## ---- FPGA Part (Nexys A7-100T, upgraded from 50T) ----
+set PART xc7a100tcsg324-1
+
+## ---- Top module ----
+set TOP soc_top_synth_wrapper
+
+puts "============================================================"
+puts " Concordia-2 SoC Vivado Synthesis"
+puts " Part:  $PART"
+puts " Top:   $TOP"
+puts " OutDir: $OUT_DIR"
+puts "============================================================"
+
+## =============================================================================
+## STEP 1: Read Design Sources
+## =============================================================================
+
+# -- SystemVerilog include directories --
+set INCDIRS [list \
+    $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/include \
+    $SOC_DIR/core/shared \
+    $SOC_DIR/core/rv64gc \
+    $SRC_DIR \
+]
+
+# -- Verilog defines for synthesis --
+set DEFINES [list \
+    USE_MIG_DDR2=1 \
+]
+
+## ---------- Packages (must be read first) ----------
+read_verilog -sv $SOC_DIR/core/cvw.sv
+read_verilog -sv $SOC_DIR/debug/debug_pkg.sv
+read_verilog -sv $SOC_DIR/core/lib.sv
+read_verilog -sv $SOC_DIR/uncore/plic/plic_pkg.sv
+
+## ---------- AXI Interconnect (PULP) ----------
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_pkg.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/cf_math_pkg.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_intf.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/delta_counter.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/counter_axi.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/lzc_axi.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/addr_decode.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/rr_arb_tree.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/spill_register.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/fifo_v3.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_demux.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_mux.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_err_slv.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_xbar.sv
+read_verilog -sv $SOC_DIR/AxiInterconnect/axi_intercon.sv
+
+## ---------- Generic library modules (MMU support) ----------
+read_verilog -sv $SOC_DIR/core/generic/adder.sv
+read_verilog -sv $SOC_DIR/core/generic/aplusbeq0.sv
+read_verilog -sv $SOC_DIR/core/generic/arrs.sv
+read_verilog -sv $SOC_DIR/core/generic/binencoder.sv
+read_verilog -sv $SOC_DIR/core/generic/counter.sv
+read_verilog -sv $SOC_DIR/core/generic/csa.sv
+read_verilog -sv $SOC_DIR/core/generic/decoder.sv
+read_verilog -sv $SOC_DIR/core/generic/lzc.sv
+read_verilog -sv $SOC_DIR/core/generic/mux.sv
+read_verilog -sv $SOC_DIR/core/generic/neg.sv
+read_verilog -sv $SOC_DIR/core/generic/onehotdecoder.sv
+read_verilog -sv $SOC_DIR/core/generic/or_rows.sv
+read_verilog -sv $SOC_DIR/core/generic/priorityonehot.sv
+read_verilog -sv $SOC_DIR/core/generic/prioritythermometer.sv
+
+## ---------- Flop modules ----------
+read_verilog -sv $SOC_DIR/core/generic/flop/flop.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/flopen.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/flopenl.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/flopenr.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/flopenrc.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/flopr.sv
+read_verilog -sv $SOC_DIR/core/generic/flop/synchronizer.sv
+
+## ---------- TLB files ----------
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlb.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbcam.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbcamline.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbcontrol.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlblru.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbmixer.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbram.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/tlbramline.sv
+read_verilog -sv $SOC_DIR/core/mmu/tlb/vm64check.sv
+
+## ---------- MMU files ----------
+read_verilog -sv $SOC_DIR/core/mmu/adrdec.sv
+read_verilog -sv $SOC_DIR/core/mmu/adrdecs.sv
+read_verilog -sv $SOC_DIR/core/mmu/hptw.sv
+read_verilog -sv $SOC_DIR/core/mmu/mmu.sv
+read_verilog -sv $SOC_DIR/core/mmu/pmachecker.sv
+read_verilog -sv $SOC_DIR/core/mmu/pmpadrdec.sv
+read_verilog -sv $SOC_DIR/core/mmu/pmpchecker.sv
+
+## ---------- Core files ----------
+read_verilog -sv $SOC_DIR/core/alignment_units.sv
+read_verilog -sv $SOC_DIR/core/alu_control.sv
+read_verilog -sv $SOC_DIR/core/mul_unit.sv
+read_verilog -sv $SOC_DIR/core/mul_full_result.sv
+read_verilog -sv $SOC_DIR/core/div_unit.sv
+read_verilog -sv $SOC_DIR/core/branch_controller.sv
+read_verilog -sv $SOC_DIR/core/csr_file.sv
+read_verilog -sv $SOC_DIR/core/imm_gen.sv
+read_verilog -sv $SOC_DIR/core/decode_control.sv
+read_verilog -sv $SOC_DIR/core/reg_file.sv
+read_verilog -sv $SOC_DIR/core/rom.sv
+read_verilog -sv $SOC_DIR/core/forwarding_unit.sv
+read_verilog -sv $SOC_DIR/core/hazard_controller.sv
+read_verilog -sv $SOC_DIR/core/pipeline_controller.sv
+read_verilog -sv $SOC_DIR/core/decompressor.sv
+read_verilog -sv $SOC_DIR/core/iadu.sv
+read_verilog -sv $SOC_DIR/core/exception_encoder.sv
+read_verilog -sv $SOC_DIR/core/alu.sv
+read_verilog -sv $SOC_DIR/core/data_path.sv
+read_verilog -sv $SOC_DIR/core/control_unit.sv
+read_verilog -sv $SOC_DIR/core/core_dbg_fsm.sv
+read_verilog -sv $SOC_DIR/core/rv64imac_top.sv
+
+## ---------- LSU ----------
+read_verilog -sv $SOC_DIR/core/lsu/amo_unit.sv
+read_verilog -sv $SOC_DIR/core/lsu/load_bsel_decoder.sv
+read_verilog -sv $SOC_DIR/core/lsu/load_unit.sv
+read_verilog -sv $SOC_DIR/core/lsu/store_unit.sv
+read_verilog -sv $SOC_DIR/core/lsu/lsu_controller.sv
+read_verilog -sv $SOC_DIR/core/lsu/lsu.sv
+
+## ---------- ROB ----------
+read_verilog -sv $SOC_DIR/core/rob/rob.sv
+read_verilog -sv $SOC_DIR/core/rob/rst.sv
+
+## ---------- Crypto extensions (bitmanip required by alu.sv; AES disabled) ----------
+read_verilog -sv $SOC_DIR/core/crypto/crypto_bitmanip_lib.sv
+# read_verilog -sv $SOC_DIR/core/crypto/aes_unit.sv
+# read_verilog -sv $SOC_DIR/core/crypto/crypto_unit.sv
+
+## ---------- PQC extensions (disabled) ----------
+# read_verilog     $SOC_DIR/core/pqc/adder_16x16.v
+# read_verilog     $SOC_DIR/core/pqc/sub_32x32.v
+# read_verilog     $SOC_DIR/core/pqc/multiplier_16x16.v
+# read_verilog -sv $SOC_DIR/core/pqc/montgomery.sv
+# read_verilog -sv $SOC_DIR/core/pqc/pqc_top.sv
+
+## ---------- L2 Cache / Memory ----------
+read_verilog -sv $SOC_DIR/core/data_mem.sv
+read_verilog -sv $SOC_DIR/core/data_mem_cache.sv
+read_verilog -sv $SOC_DIR/core/inst_mem.sv
+read_verilog -sv $SOC_DIR/core/l2_cache.sv
+read_verilog -sv $SOC_DIR/core/axi_mem_slave.sv
+read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_core.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_data_ram.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_outport.sv
+read_verilog -sv $SOC_DIR/core/l2_cache_tag_ram.sv
+read_verilog     $SOC_DIR/core/l2_cache_32.v
+read_verilog -sv $SOC_DIR/core/l2_cache_axi_32.sv
+read_verilog     $SOC_DIR/core/l2_cache_core_32_vipt.v
+read_verilog     $SOC_DIR/core/l2_cache_core_32.v
+read_verilog     $SOC_DIR/core/l2_cache_data_ram_32.v
+read_verilog     $SOC_DIR/core/l2_cache_outport_32.v
+read_verilog     $SOC_DIR/core/l2_cache_tag_ram_32.v
+
+## ---------- SRAM wrapper ----------
+read_verilog -sv $SOC_DIR/core/sram_32k_wrapper.sv
+
+## ---------- Wishbone interconnect ----------
+read_verilog     $SOC_DIR/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
+read_verilog -sv $SOC_DIR/WishboneInterconnect/wb_intercon.sv
+read_verilog -sv $SOC_DIR/WishboneInterconnect/wishbone_controller.sv
+
+## ---------- AXI-to-Wishbone bridge (ZipCPU) ----------
+read_verilog     $SOC_DIR/axi2wb_bridge/skidbuffer.v
+read_verilog     $SOC_DIR/axi2wb_bridge/sfifo.v
+read_verilog     $SOC_DIR/axi2wb_bridge/axi_addr.v
+read_verilog     $SOC_DIR/axi2wb_bridge/aximrd2wbsp.v
+read_verilog     $SOC_DIR/axi2wb_bridge/aximwr2wbsp.v
+read_verilog     $SOC_DIR/axi2wb_bridge/wbarbiter.v
+read_verilog     $SOC_DIR/axi2wb_bridge/axim2wbsp.v
+
+## ---------- Peripherals ----------
+read_verilog     $SOC_DIR/uncore/gpio/gpio_defines.v
+read_verilog -sv $SOC_DIR/uncore/gpio/bidirec.sv
+read_verilog -sv $SOC_DIR/uncore/gpio/gpio_top.sv
+read_verilog     $SOC_DIR/uncore/spi/fifo4.v
+read_verilog -sv $SOC_DIR/uncore/spi/simple_spi.sv
+read_verilog     $SOC_DIR/uncore/uart/uart_defines.v
+read_verilog     $SOC_DIR/uncore/uart/raminfr.v
+read_verilog     $SOC_DIR/uncore/uart/uart_receiver.v
+read_verilog     $SOC_DIR/uncore/uart/uart_regs.v
+read_verilog     $SOC_DIR/uncore/uart/uart_rfifo.v
+read_verilog     $SOC_DIR/uncore/uart/uart_sync_flops.v
+read_verilog     $SOC_DIR/uncore/uart/uart_tfifo.v
+read_verilog     $SOC_DIR/uncore/uart/uart_top.v
+read_verilog     $SOC_DIR/uncore/uart/uart_transmitter.v
+read_verilog     $SOC_DIR/uncore/uart/uart_wb.v
+read_verilog -sv $SOC_DIR/uncore/clint/clint_wb.sv
+read_verilog -sv $SOC_DIR/uncore/clint/clint_top.sv
+read_verilog     $SOC_DIR/uncore/ptc/ptc_defines.v
+read_verilog     $SOC_DIR/uncore/ptc/ptc_top.v
+read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_defines.v
+read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_bit_ctrl.v
+read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_byte_ctrl.v
+read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_top.v
+read_verilog -sv $SOC_DIR/uncore/plic/plic_gateway.sv
+read_verilog -sv $SOC_DIR/uncore/plic/plic_core.sv
+read_verilog -sv $SOC_DIR/uncore/plic/plic_top.sv
+
+## ---------- Debug Unit ----------
+read_verilog -sv $SOC_DIR/debug/dtm.sv
+read_verilog -sv $SOC_DIR/debug/dm.sv
+read_verilog -sv $SOC_DIR/debug/debug_top.sv
+
+## ---------- IO Mux ----------
+read_verilog -sv $SOC_DIR/io_mux.sv
+
+## ---------- SoC Top ----------
+read_verilog -sv $SOC_DIR/soc_top.sv
+
+## =============================================================================
+## MIG 7-Series DDR2 Controller RTL (synthesis version, NOT sim)
+## =============================================================================
+
+# -- clocking --
+read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_clk_ibuf.v
+read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_infrastructure.v
+read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_iodelay_ctrl.v
+read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_tempmon.v
+
+# -- controller --
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_arb_mux.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_arb_row_col.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_arb_select.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_cntrl.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_common.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_compare.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_mach.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_queue.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_bank_state.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_col_mach.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_mc.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_rank_cntrl.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_rank_common.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_rank_mach.v
+read_verilog $MIG_DIR/rtl/controller/mig_7series_v4_1_round_robin_arb.v
+
+# -- ecc --
+read_verilog $MIG_DIR/rtl/ecc/mig_7series_v4_1_ecc_buf.v
+read_verilog $MIG_DIR/rtl/ecc/mig_7series_v4_1_ecc_dec_fix.v
+read_verilog $MIG_DIR/rtl/ecc/mig_7series_v4_1_ecc_gen.v
+read_verilog $MIG_DIR/rtl/ecc/mig_7series_v4_1_ecc_merge_enc.v
+read_verilog $MIG_DIR/rtl/ecc/mig_7series_v4_1_fi_xor.v
+
+# -- ip_top --
+read_verilog $MIG_DIR/rtl/ip_top/mig_7series_v4_1_memc_ui_top_axi.v
+read_verilog $MIG_DIR/rtl/ip_top/mig_7series_v4_1_mem_intfc.v
+
+# -- phy --
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_byte_group_io.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_byte_lane.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_calib_top.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_if_post_fifo.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_mc_phy.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_mc_phy_wrapper.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_of_pre_fifo.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_4lanes.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ck_addr_cmd_delay.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_dqs_found_cal.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_dqs_found_cal_hr.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_init.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_cntlr.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_data.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_edge.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_lim.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_mux.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_po_cntlr.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_ocd_samp.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_oclkdelay_cal.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_prbs_rdlvl.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_rdlvl.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_tempmon.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_top.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_wrcal.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_wrlvl.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_phy_wrlvl_off_delay.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_ddr_prbs_gen.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_cc.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_edge_store.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_meta.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_pd.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_tap_base.v
+read_verilog $MIG_DIR/rtl/phy/mig_7series_v4_1_poc_top.v
+
+# -- ui --
+read_verilog $MIG_DIR/rtl/ui/mig_7series_v4_1_ui_cmd.v
+read_verilog $MIG_DIR/rtl/ui/mig_7series_v4_1_ui_rd_data.v
+read_verilog $MIG_DIR/rtl/ui/mig_7series_v4_1_ui_top.v
+read_verilog $MIG_DIR/rtl/ui/mig_7series_v4_1_ui_wr_data.v
+
+# -- axi --
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_addr_decode.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_read.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_reg.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_reg_bank.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_top.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_ctrl_write.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_ar_channel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_aw_channel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_b_channel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_cmd_arbiter.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_cmd_fsm.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_cmd_translator.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_fifo.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_incr_cmd.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_r_channel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_simple_fifo.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_w_channel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_wrap_cmd.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_axi_mc_wr_cmd_fsm.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_a_upsizer.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_axi_register_slice.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_axi_upsizer.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_axic_register_slice.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_carry_and.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_carry_latch_and.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_carry_latch_or.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_carry_or.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_command_fifo.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_comparator.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_comparator_sel.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_comparator_sel_static.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_r_upsizer.v
+read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_w_upsizer.v
+
+# -- MIG top wrappers (SYNTHESIS version — NOT sim) --
+read_verilog $MIG_DIR/rtl/mig_7series_0.v
+read_verilog $MIG_DIR/rtl/mig_7series_0_mig.v
+
+## ---------- Synthesis Wrapper (top-level) ----------
+read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
+
+## =============================================================================
+## STEP 2: Read Constraints
+## =============================================================================
+
+# MIG DDR2 pin/timing constraints
+read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
+
+# SoC-level pin constraints (UART, JTAG, GPIO, reset)
+read_xdc $SOC_DIR/pin-assignment.xdc
+
+## =============================================================================
+## STEP 3: Set include directories and defines
+## =============================================================================
+
+set_property include_dirs $INCDIRS [current_fileset]
+
+foreach def $DEFINES {
+    set_property verilog_define $DEFINES [current_fileset]
+}
+
+## =============================================================================
+## STEP 4: Synthesize
+## =============================================================================
+
+set_property part $PART [current_project]
+set_property top $TOP [current_fileset]
+
+set_param general.maxThreads 8
+
+puts "INFO: Starting synthesis..."
+synth_design -top $TOP -part $PART \
+    -include_dirs $INCDIRS \
+    -verilog_define [join $DEFINES " -verilog_define "] \
+    -flatten_hierarchy rebuilt \
+    -directive AreaOptimized_high
+
+puts "INFO: Synthesis complete."
+
+## =============================================================================
+## STEP 5: Write outputs
+## =============================================================================
+
+# Write synthesized checkpoint
+write_checkpoint -force $OUT_DIR/${TOP}_synth.dcp
+
+# Write utilization report
+report_utilization -file $OUT_DIR/utilization_synth.rpt
+
+# Write timing summary
+report_timing_summary -file $OUT_DIR/timing_summary_synth.rpt
+
+# Write DRC report
+report_drc -file $OUT_DIR/drc_synth.rpt
+
+set end_time [clock seconds]
+set elapsed [expr {$end_time - $start_time}]
+puts "============================================================"
+puts " Synthesis completed in ${elapsed}s"
+puts " Checkpoint: $OUT_DIR/${TOP}_synth.dcp"
+puts " Reports:    $OUT_DIR/"
+puts "============================================================"
+
+## =============================================================================
+## STEP 6: Implementation (disabled — synth-only run to check LUT count)
+## =============================================================================
+# puts "INFO: Running opt_design..."
+# opt_design
+# write_checkpoint -force $OUT_DIR/${TOP}_opt.dcp
+# report_utilization -file $OUT_DIR/utilization_opt.rpt
+#
+# puts "INFO: Running place_design..."
+# place_design
+# write_checkpoint -force $OUT_DIR/${TOP}_placed.dcp
+# report_utilization -file $OUT_DIR/utilization_placed.rpt
+#
+# puts "INFO: Running route_design..."
+# route_design
+# write_checkpoint -force $OUT_DIR/${TOP}_routed.dcp
+#
+# report_utilization     -file $OUT_DIR/utilization_routed.rpt
+# report_timing_summary  -file $OUT_DIR/timing_summary_routed.rpt
+# report_drc             -file $OUT_DIR/drc_routed.rpt
