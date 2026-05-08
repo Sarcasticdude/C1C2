@@ -100,7 +100,107 @@ Symptom: at ITER=10, `riscv_jump_stress_test` iters 1/2 reported `FAILED N match
 At `tb_mig_top.sv:871-895`, the print recomputed `(rob_id - head) < num_entries` inline; Verilog widened to the comparison's max width (6b from `num_entries`), wrapping differently than the rtl guard at `rob.sv:295-299` (explicit 5b `*_rob_dist` wires). Result: print fired on every normal completion where `rob_id < head` numerically (post-wrap). Fix references `rob_inst.{mul,div}_rob_dist` directly, mirroring the rtl guard. **Do NOT revert** to inline subtraction.
 
 ### Synthesis (Nexys A7-100T, branch `lsu_amo_issue`)
-ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8 — change `LOAD_QUEUE_DEPTH`/`STORE_QUEUE_DEPTH` if needed); `ZIHPM_SUPPORTED=0`, `COUNTERS=12'd4`; crypto/PQC disabled in `filelist.f`/`verilator.f` (but `crypto_bitmanip_lib.sv` kept — `alu.sv` needs it unconditionally); `+define+crypto`/`+define+pqc` commented out. PMP_ENTRIES still at 64 — reducing to 16 needs `csr_file.sv` array edits (see `synthesis_100t.md`).
+ROB_DEPTH 64→32; LSU queue depths 4 (defaults still 8 — change `LOAD_QUEUE_DEPTH`/`STORE_QUEUE_DEPTH` if needed); `ZIHPM_SUPPORTED=0`, `COUNTERS=12'd4`; crypto/PQC disabled in `filelist.f`/`verilator.f` (but `crypto_bitmanip_lib.sv` kept — `alu.sv` needs it unconditionally); `+define+crypto`/`+define+pqc` commented out. PMP_ENTRIES still at 64 in main branch — reducing to 16 needs `csr_file.sv` array edits (see `synthesis_100t.md` and the `fpga_test` worktree below).
+
+---
+
+## FPGA 50 MHz Timing Closure — `fpga_test` worktree
+
+**Worktree:** `/mnt/storage/hammad/Concordia-2_fpga_test`. **Branch:** `fpga_test`. **Goal:** close 50 MHz core clock on Nexys A7-100T (XC7A100T-CSG324-1). Uses MIG DDR2 + AXI64 + ID=6 + ROUND_ROBIN.
+
+### Recent work (2026-05-07 → 2026-05-08)
+
+**Built scripts at root:**
+- `run_synthesis.tcl` — non-project synth (Vivado 2018.2, MIG 4.1).
+- `regen_mig_100t.tcl` — headless MIG regeneration. Patches `mig.prj`'s `<TargetFPGA>` to `xc7a100t-csg324/-1`, then `create_ip mig_7series` with `XML_INPUT_FILE` = patched prj. Backup of original 50T tree at `src/soc/mig_7series_0.50t.bak/`. Run-time ~18 s.
+- `run_impl_50mhz.tcl` — opens synth dcp, applies 50 MHz override (see below), runs opt → place → phys_opt → route.
+- `run_synth_then_impl_50mhz.tcl` — full flow in one Vivado call (sources `run_synthesis.tcl`, then impl tail).
+- `retime_50mhz.tcl` — STA-only override on existing dcp (no impl).
+
+**MIG was generated for 50T silicon.** `mig.prj:11 TargetFPGA = xc7a50ti-csg324/-1L`. Same package, but PHASER/PHY_CONTROL site coords differ between 50T and 100T silicon. The original synth flow accepted invalid sites silently because synth doesn't validate sites; place_design errored with `[Place 30-370] An unconstrained Phaser instance has been found`. Fix = run `regen_mig_100t.tcl`. New XDC produces valid `X1Y7..Y11` sites (was `X1Y0..Y7`). **Do NOT regress** — regenerate any time the part target changes.
+
+**50 MHz override** (`run_impl_50mhz.tcl:61-71`): MIG PLLE2 CLKOUT3 natively gives `ui_clk` ≈ 81 MHz (CLKOUT3_DIVIDE=16, sys_clk_p=325 MHz). Override the master clock `pll_clk3_out` via `create_generated_clock -multiply_by 2 -divide_by 13` from `sys_clk_p` (325 × 2/13 = 50 MHz). The auto-derived `clk_pll_i` inherits 20 ns. Note: `set_property PERIOD` is read-only on auto-derived clocks; this is the only working workaround in 2018.2.
+
+**`opt_design -directive Default` hangs** in Power Optimization Task ("Vector-less Activity Propagation" → "ODC optimizations" never returns; observed 30+ min stuck). Use `-directive RuntimeOptimized` to skip Pwropt. Logical opt itself is ~25 s.
+
+### LUT/timing reductions applied (2026-05-08)
+
+| Change | File | Impact |
+|---|---|---|
+| `LOAD_QUEUE_DEPTH=8 → 4` | `src/soc/core/lsu/lsu.sv:5` | n/a (was already 4) |
+| `STORE_QUEUE_DEPTH=8 → 4` | `src/soc/core/lsu/lsu.sv:6` | −3,766 LUTs (89.7% → 83.8% post-synth) |
+| `PMP_ENTRIES=64 → 16` | `src/soc/core/rv64gc/config.vh:139` + `csr_file.sv` array sizes (`pmpaddr_read_view`, `pmpaddr_reg`, `PMPnCFG` all `[0:15]`) and loop bounds (`< 64` → `< 16`, `< 63` → `< 15`); `pmpcfg_reg`/`pmpcfg_wr_mask` kept at `[0:7]` (CSR addressing decodes PMPCFG0..14); `pmpaddr_n` kept 6-bit, gated `< 16` and explicit `[3:0]` slice on array indexing | further LUT reduction |
+| Synth directive `AreaOptimized_high` → `default -retiming` | `run_synthesis.tcl:393-403` | Halved logic depth on critical path (53.3 ns → 38.2 ns, 51 → 45 levels). Synth ran 5× faster (820 s vs ~5640 s on AreaOptimized) due to less aggressive area exploration. |
+
+### Result trajectory @ 50 MHz target
+
+| Run | Synth dir | LSU depth | PMP | Post-route WNS | LUT util | Total flow |
+|---|---|---|---|---|---|---|
+| baseline | AreaOpt_high | 4/8 | 64 | placer failed (slice deficit) | 89.7% | n/a |
+| (2) | AreaOpt_high | 4/4 | 64 | **−33.457 ns** | 81.5% | 232 min |
+| (3) | default+retiming | 4/4 | **16** | **−18.579 ns** | **73.1%** | **41 min** |
+
+Each step ~5 ns of slack improvement. **Achievable Fmax** post-route on (3) ≈ 1/38.2 ns ≈ 26 MHz.
+
+BRAM stuck at 134/135 across all runs (cache structure unchanged). Reducing L2 cache ways further needs cache-config changes.
+
+### Worst path (post-route, run 3)
+
+```
+load_unit/head_ptr_reg[0]_replica/Q
+  → reservation_addr[59]_i_3 → uc_wstrb_q[7]_i_8 → uc_wstrb_q[7]_i_5 → ld_funct3_o[0]
+  → uc_wstrb_q[0]_i_2 → head_ld_bsel[0]
+  → last_serviced_pc[4]_i_17 → ..._i_12_rewire → ..._i_7
+  → st_fwd_hit  (data_path level)
+  → load_in_progress_i_3
+  → lsu_controller/inport_wr_m_q[7]_i_6  (store_in_progress)
+  → hptw/PTEReg/core_mem_write
+  → hptw/PTEReg/q[63]_i_25 → ..._i_10 → ..._i_5
+  → inport_paddr_m_q[11]_i_4
+  → hptw/WalkerStateReg/q[14]_i_1__1 → ..._q[23]_i_22__0
+  → CARRY4 q_reg[23]_i_9__0
+  → tlb/tlbram/tlbramline[23]/pteflop/q[23]_i_4
+  → tlb/tlbcam/camlines[23]/pagetypeflop/q[23]_i_3
+  → tlb/tlbcam/camlines[22]/pagetypeflop/inport_wr_m_q[7]_i_73
+  → tlb/tlbcam/camlines[0]/pagetypeflop/inport_wr_m_q[7]_i_36 ...
+  → rob_entries_reg[8][pc][56]/CE
+```
+
+45 logic levels, 38.2 ns delay (6.7 ns logic + 31.5 ns route). The CE at the destination (`rob_entries[i].pc.CE`) is the wrong-path-flush enable in `rob.sv:249` — driven by `(pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem) && !trap_flush_prev`. So the chain is *MMU/TLB exception encode* → ROB writes the whole entry on flush.
+
+The chain crosses **5 module boundaries in one cycle**: `load_unit` → `lsu_controller` → `hptw` → `dmmu/tlb` → `rob`. This is the structural bottleneck.
+
+### Architectural fix plan (next workstream)
+
+**Goal:** insert 1 pipeline-register stage in the LSU→HPTW→TLB→ROB chain. Target: post-route WNS ≥ −5 ns at 50 MHz, so subsequent place/route directive tuning closes timing.
+
+**Cut location: `lsu_controller` → `hptw` interface.** Register the request signals going from LSU into the MMU/HPTW so HPTW state-update and TLB lookup happen 1 cycle later. This breaks the ~half-way point of the 45-level chain.
+
+**Files to touch (in order):**
+
+1. `src/soc/core/lsu/lsu_controller.sv` — find the `inport_wr_m_q` / `core_mem_write` / `mem_addr_m_q` / `inport_paddr_m_q` outputs to the MMU. Wrap each in a `flopen`/`flopr` register with the existing `mem_valid`-class signal as the enable. Add a 1-cycle delay between LSU controller decision and HPTW seeing it.
+
+2. `src/soc/core/data_path.sv` — at the LSU↔MMU connection (~line 1455 area where `PMPCFG_ARRAY_REGW`, `PMPADDR_ARRAY_REGW` and the load/store address bus is wired up). Optionally hoist the new pipeline regs to data_path level if inserting them inside lsu_controller breaks too many internal users.
+
+3. `src/soc/core/mmu/hptw.sv:152` (`PTEReg`) and `:278` (`WalkerStateReg`) — verify the FSM tolerates inputs arriving 1 cycle later. The walker is a state machine, so an extra IDLE cycle waiting for the request is generally safe; just confirm `IDLE` → `L0_ADR` transition doesn't depend on a same-cycle handshake.
+
+4. `src/soc/core/lsu/load_unit.sv:109-119` — the `always_comb` muxing `ld_q[head_ptr]` to outputs (`ld_rob_id_o`, `ld_addr_o`, `ld_funct3_o`, `ld_bsel_o`, `fwd_data_o`, `ld_rd_o`, `is_amo_o`, `amo_op_o`, `amo_data_o`) is the *origin* of the long chain (head_ptr fans out 104+ nets here). Convert to a registered "head_view" struct that captures `ld_q[head_ptr]` 1 cycle behind. Downstream consumers stay the same.
+
+5. `src/soc/core/rob/rob.sv:249-265` — the wrong-path-flush write-enable computation. If we delayed exception_mem 1 cycle to break the chain, ROB sees the flush 1 cycle later. This means the ROB will allocate a few extra (wrong-path) entries before the flush arrives — we already track these via the `head` distance comparison at line 260, so this should be functionally OK. Verify `exception_inflight` (`data_path.sv:2457`) still suppresses CSR writes correctly with the extra cycle.
+
+**Regression test plan (after each step above):**
+- Verilator sanity: `make -f verilator.mk` then run a small ASM test.
+- VCS regression: `cd riscv-dv && make all` — must still pass 7/7 at ITER=1, 70/70 at ITER=10.
+- The MMU stress test (`riscv_mmu_stress_test`) is the most likely regression vector because it exercises HPTW + TLB heavily — that's exactly what we're pipelining.
+- Check that AMO + exception causes (0,2,3,4,5,6,7,11) still trigger correctly.
+
+**Risks / DO NOT do:**
+- Do NOT register ROB-internal signals — `rob.sv` is already commit-ordered.
+- Do NOT register anything that breaks the EXE → MEM forwarding paths (multi-stage mul, ROB-rs1/rs2 forwarding) — those are intentionally combinational.
+- Do NOT restructure HPTW into a different FSM topology — only add an input-register stage.
+- The `head_ptr` register itself must NOT be re-pipelined in load_unit (that breaks duplicate-detection — see Common Issue #13).
+
+**Stop conditions:** if after registering the LSU→HPTW interface the post-route WNS lands worse than −10 ns, the second cut should be at the **TLB → exception_encoder** output (register `exception_mem` and the TLB pa output with one cycle delay). Don't do both cuts speculatively — measure first.
 
 ---
 

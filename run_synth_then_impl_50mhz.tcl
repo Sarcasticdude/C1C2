@@ -1,0 +1,70 @@
+## ====================================================================
+## run_synth_then_impl_50mhz.tcl — full flow in one Vivado invocation:
+##   1. synth_design (uses run_synthesis.tcl logic)
+##   2. apply 50 MHz override + read post-synth XDC
+##   3. opt → place → phys_opt → route
+##   4. dump utilization + timing reports
+## ====================================================================
+set start_time [clock seconds]
+
+## Step 1: synthesize via the existing script (loads sources, runs synth_design)
+source [file normalize [file join [file dirname [info script]] run_synthesis.tcl]]
+
+## Step 2: implementation tail
+set PROJ_DIR  [file normalize [file dirname [info script]]]
+set OUT_DIR   $PROJ_DIR/src/vivado_synth_output_a7100t
+set TOP       soc_top_synth_wrapper
+
+## XDC was already read by run_synthesis.tcl. Don't re-read (would duplicate
+## create_clock for tck_clk_pin). With the new 100T MIG XDC the LOC sites are
+## all valid, so synth_design bound them correctly — no need to clear/rebind.
+
+## 50 MHz override on pll_clk3_out (PLLE2 CLKOUT3)
+set PLLE2_INST    "soc_inst/u_mig/u_mig_7series_0_mig/u_ddr2_infrastructure/plle2_i"
+create_generated_clock -name pll_clk3_out \
+    -source [get_pins ${PLLE2_INST}/CLKIN1] \
+    -multiply_by 2 -divide_by 13 \
+    [get_pins ${PLLE2_INST}/CLKOUT3]
+puts "INFO: pll_clk3_out overridden mult=2 div=13 (50 MHz, 20 ns)"
+
+set_param general.maxThreads 8
+
+puts "INFO: Running opt_design..."
+## NOTE: -directive Default invokes Power Optimization Task which hangs on this
+## design (Pwropt ODC step never completes). RuntimeOptimized skips Pwropt.
+set t0 [clock seconds]
+opt_design -directive RuntimeOptimized
+puts "INFO: opt_design done in [expr {[clock seconds]-$t0}]s"
+write_checkpoint -force $OUT_DIR/${TOP}_opt_50mhz.dcp
+report_utilization -file $OUT_DIR/utilization_opt_50mhz.rpt
+
+puts "INFO: Running place_design..."
+set t0 [clock seconds]
+place_design -directive Default
+puts "INFO: place_design done in [expr {[clock seconds]-$t0}]s"
+write_checkpoint -force $OUT_DIR/${TOP}_placed_50mhz.dcp
+report_utilization     -file $OUT_DIR/utilization_placed_50mhz.rpt
+report_timing_summary  -file $OUT_DIR/timing_summary_placed_50mhz.rpt
+
+puts "INFO: Running phys_opt_design..."
+set t0 [clock seconds]
+phys_opt_design -directive Default
+puts "INFO: phys_opt_design done in [expr {[clock seconds]-$t0}]s"
+write_checkpoint -force $OUT_DIR/${TOP}_physopt_50mhz.dcp
+report_timing_summary  -file $OUT_DIR/timing_summary_physopt_50mhz.rpt
+
+puts "INFO: Running route_design..."
+set t0 [clock seconds]
+route_design -directive Default
+puts "INFO: route_design done in [expr {[clock seconds]-$t0}]s"
+write_checkpoint -force $OUT_DIR/${TOP}_routed_50mhz.dcp
+report_utilization      -file $OUT_DIR/utilization_routed_50mhz.rpt
+report_timing_summary   -file $OUT_DIR/timing_summary_routed_50mhz.rpt
+report_timing -nworst 10 -setup -file $OUT_DIR/timing_worst_setup_routed_50mhz.rpt
+report_drc              -file $OUT_DIR/drc_routed_50mhz.rpt
+
+set elapsed [expr {[clock seconds] - $start_time}]
+puts "============================================================"
+puts " Full flow (synth+impl) completed in ${elapsed}s"
+puts " Routed checkpoint: $OUT_DIR/${TOP}_routed_50mhz.dcp"
+puts "============================================================"
