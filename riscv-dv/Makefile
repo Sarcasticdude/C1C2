@@ -21,8 +21,14 @@ GCC_TARGET		:= rv64imac_zicsr_zifencei
 
 CUSTOM          ?= 0
 
-# Set VERILATOR=1 to use Verilator + pyflow instead of VCS
+# Set VERILATOR=1 to use Verilator instead of VCS.
+# When VERILATOR=1, the default generator is rvgen (pure Python, no constraint
+# solver) — set RVGEN=0 to fall back to pyflow (NOT recommended; see CLAUDE.md
+# Common Issue #18).
 VERILATOR       ?= 0
+RVGEN           ?= 1
+RVGEN_DIR       := $(shell cd ../rvgen 2>/dev/null && pwd)
+RVGEN_PY        := $(RVGEN_DIR)/.venv/bin/python
 
 # Set SIM_DEBUG=1 to enable exception/trap/stall debug prints in tb_mig_top.sv.
 # Default 0 for quiet regression runs (override on the command line when triaging).
@@ -95,6 +101,36 @@ endif
 # 1a) Stock DV tests
 #-------------------------------------------------------------------
 ifeq ($(VERILATOR),1)
+ifeq ($(RVGEN),1)
+dv_gen:
+	@echo "Generating stock DV tests via rvgen ($(TEST_LIST))..."
+	@if [ ! -x "$(RVGEN_PY)" ]; then \
+	  echo "ERROR: rvgen venv not found at $(RVGEN_PY)."; \
+	  echo "  cd ../rvgen && uv venv --python 3.11 .venv && .venv/bin/python -m ensurepip && .venv/bin/python -m pip install -e ."; \
+	  exit 1; \
+	fi
+	@mkdir -p $(OUT_DIR)
+	@cd $(RVGEN_DIR) && \
+	  for test in $(TEST_LIST); do \
+	    RISCV_GCC=$(GCC) SPIKE_PATH=$(SPIKE) \
+	    $(RVGEN_PY) -m rvgen \
+	      --target $(TARGET) \
+	      --test $$test \
+	      --testlist $(DV_DIR)/yaml/base_testlist.yaml \
+	      --user_dir $(RVGEN_DIR)/user \
+	      --iterations $(ITER) \
+	      --start_seed $$RANDOM \
+	      --steps gen \
+	      --output $(OUT_DIR)/$$test > $(OUT_DIR)/$$test.gen.log 2>&1 & \
+	  done; \
+	  wait
+	@# Move asm_test/ from rvgen layout to riscv-dv-style layout (already matches).
+	@for test in $(TEST_LIST); do \
+	  if ! ls $(OUT_DIR)/$$test/asm_test/$${test}_*.S >/dev/null 2>&1; then \
+	    echo "WARN: rvgen produced no .S for $$test — see $(OUT_DIR)/$$test.gen.log"; \
+	  fi; \
+	done
+else
 dv_gen:
 	@echo "Generating stock DV tests via pyflow ($(TEST_LIST))..."
 	@mkdir -p $(OUT_DIR)
@@ -111,6 +147,7 @@ dv_gen:
 	      $(if $(GEN_OPTS),--sim_opts "$(GEN_OPTS)",) & \
 	  done; \
 	  wait
+endif
 else
 dv_gen:
 	@echo "\n Generating stock DV tests in parallel ($(TEST_LIST))..."

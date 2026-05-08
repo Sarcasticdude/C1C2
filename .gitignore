@@ -36,6 +36,10 @@ obj_dir/
 # Ignore Python virtual environments
 riscv-dv/.venv/
 
+# rvgen is cloned by rvgen-patches/setup.sh — not tracked. Local edits live as
+# patches under rvgen-patches/.
+/rvgen/
+
 # Ignore Claude Code local data
 .claude/
 

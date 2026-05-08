@@ -938,7 +938,9 @@ assign trap_cause = exception_i         ? e_code :
     // CSR read
     always_comb begin
         unique case (csr_addr)
-            ADDR_MSTATUS:  csrdata = mstatus_reg;
+            // RV64 hardwires SXL[33:32]=2'b10 and UXL[35:34]=2'b10 (XLEN=64).
+            // mstatus_reg never sets these; OR-in on read so Spike compares match.
+            ADDR_MSTATUS:  csrdata = mstatus_reg | 64'h0000_000a_0000_0000;
             ADDR_MIE:      csrdata = mie_reg;
             ADDR_MTVEC:    csrdata = mtvec_reg;
             ADDR_MSCRATCH: csrdata = mscratch_reg;

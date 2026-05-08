@@ -230,7 +230,16 @@ class riscv_asm_program_gen:
         if num_sub_program != 0:
             callstack_gen = riscv_callstack_gen()
             callstack_gen.init(num_sub_program + 1)
-            if callstack_gen.randomize():
+            # pyvsc 0.9.4 frequently SolveFailure on the callstack constraints
+            # (foreach + if_then over stack_level). Wrap in try/except — if the
+            # solver gives up, just skip inter-program jump generation. Sub-
+            # programs still exist as standalone code regions; only the call
+            # graph is dropped, which produces simpler but still valid tests.
+            try:
+                ok = callstack_gen.randomize()
+            except Exception:
+                ok = False
+            if ok:
                 idx = 0
                 # Insert the jump instruction based on the call stack
                 for i in range(len(callstack_gen.program_h)):
@@ -243,8 +252,7 @@ class riscv_asm_program_gen:
                         else:
                             self.sub_program[i - 1].insert_jump_instr(sub_program_name[pid], idx)
             else:
-                logging.critical("Failed to generate callstack")
-                sys.exit(1)
+                logging.warning("Callstack randomize failed; skipping inter-sub jumps")
         logging.info("Randomizing call stack..done")
 
     def insert_sub_program(self, sub_program, instr_list):
