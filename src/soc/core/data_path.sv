@@ -1368,10 +1368,13 @@ module data_path import cvw::*; #(
     bit hptw_stall;       // Stalls pipeline during page walk
     bit sel_hptw;         // High when HPTW controls the bus (Hazard prevention)
     bit hptw_flush;       // internal flush signal (optional depending on LSU)
-    bit [65:0] hptw_muxed_addr;   // IHAdrM (P.XLEN+2 width)
+    // RAW HPTW outputs (registered when sel_hptw=0 because of LSU→HPTW pipeline cut).
+    // Use the BYPASSED versions (`hptw_muxed_addr` / `hptw_muxed_rw`) elsewhere —
+    // those keep DMMU/cache zero-latency when sel_hptw=0.
+    bit [65:0] hptw_muxed_addr_raw;
+    bit [1 : 0] hptw_muxed_rw_raw;
     bit core_mem_read;
     bit core_mem_write;
-    bit [1 : 0] hptw_muxed_rw;
     bit dcache_ack_o;
 
     // Capture mem_addr_mem_virt at the start of each DTLB walk so the HPTW
@@ -1410,19 +1413,66 @@ module data_path import cvw::*; #(
     wire [63 : 0] dcache_rdata_raw;     // Raw read data from D-cache
     wire [63 : 0] mem_rdata_mem_cache;  // Muxed read data (cache or uncached)
 
-    
-    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read, core_mem_write}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
+    // ============================================
+    // LSU → HPTW Pipeline Cut (50 MHz timing closure)
+    // ============================================
+    // Critical path goes from `load_unit/ld_q.addr` through store-to-load
+    // forwarding compare, lsu_controller stall logic, into HPTW's PTE/Walker
+    // D-input cones, through DMMU/TLB CAM/RAM, atomic_unit_stall, pipeline
+    // reg enables, and lands on `rob_entries[i].pc.CE` (wrong-path-flush enable).
+    // The path is ~47 LUTs (38.2 ns at 50 MHz; 84% routing).
+    //
+    // Cut strategy: register the LSU outputs feeding HPTW's internal state
+    // machine + PTE/Walker D-input cones so those cones see stable register
+    // outputs. To keep the common case (sel_hptw=0, HPTW idle) zero-cycle-
+    // latency, bypass the HPTW's rwmux/lsupadrmux passthrough externally —
+    // DMMU/cache see the unregistered LSU outputs when sel_hptw=0. When
+    // sel_hptw=1 (HPTW walking), DMMU uses HPTW's outputs as before. Net:
+    //   • TLB-hit load/store: zero cycles added (DMMU + cache combinational).
+    //   • TLB-miss walk: +1 cycle setup latency (small vs walk's many cycles).
+    //   • Trap/redirect path: unchanged.
+    //
+    // SIGNALS REGISTERED: only MemRWM and the LSU-driven half of IEUAdrExtM.
+    // These are the signals that travel through the deep st_fwd_hit/lsu_ctl
+    // → HPTW combinational cone. Other HPTW inputs (DTLBMissOrUpdateDAM,
+    // AtomicM, Funct3M, etc.) come from already-registered upstream sources
+    // (DMMU TLB-miss flop, EXE/MEM pipeline register) so re-registering them
+    // doesn't help timing and registering DTLBMissOrUpdateDAM would break
+    // pipeline-stall propagation on the cycle the miss is detected.
+    // ============================================
+    bit core_mem_read_q, core_mem_write_q;
+    bit [63:0] mem_addr_mem_virt_q;
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            core_mem_read_q     <= 1'b0;
+            core_mem_write_q    <= 1'b0;
+            mem_addr_mem_virt_q <= 64'd0;
+        end else begin
+            core_mem_read_q     <= core_mem_read;
+            core_mem_write_q    <= core_mem_write;
+            mem_addr_mem_virt_q <= mem_addr_mem_virt;
+        end
+    end
+
+    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read_q, core_mem_write_q}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
       .FlushW(mem_wb_reg_clr), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
-      .IEUAdrExtM({2'b00, (sel_hptw ? hptw_vaddr_stable : mem_addr_mem_virt)}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw), .LSUAtomicM(LSUAtomicM),
-      .IHAdrM(hptw_muxed_addr), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
+      .IEUAdrExtM({2'b00, (sel_hptw ? hptw_vaddr_stable : mem_addr_mem_virt_q)}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw_raw), .LSUAtomicM(LSUAtomicM),
+      .IHAdrM(hptw_muxed_addr_raw), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(hptw_instr_access_fault),
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
     );
+
+    // External bypass mux: keep DMMU + downstream consumers at zero-cycle
+    // latency when HPTW is idle. HPTW's internal rwmux/lsupadrmux passthrough
+    // now lags by 1 cycle (registered MemRWM/IEUAdrExtM inputs) — bypass it.
+    wire [1:0]  hptw_muxed_rw   = sel_hptw ? hptw_muxed_rw_raw   : {core_mem_read, core_mem_write};
+    wire [65:0] hptw_muxed_addr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, mem_addr_mem_virt};
 
     assign mem_to_reg_mem = hptw_muxed_rw[1];
     assign mem_write_mem = hptw_muxed_rw[0];
@@ -2710,14 +2760,14 @@ module data_path import cvw::*; #(
     ) rob_inst (
         .clk            (clk            ),
         .reset_n        (reset_n        ),
-        .valid_id       (rob_insert_id  ), 
+        .valid_id       (rob_insert_id  ),
         .rd_id          (rd_id          ),
         .pc_id          (current_pc_id  ),
         .reg_write_id   (reg_write_id   ),
         .is_store_id    (mem_write_id   ),
         .is_atomic_id   (is_atomic_id   ),
         .next_rob_id    (next_rob_id    ),
-`ifdef tracer 
+`ifdef tracer
         .inst_id        (inst_id        ),
         .reg_rdata1_wb  (reg_rdata1_wb  ),
         .reg_rdata2_wb  (reg_rdata2_wb  ),
@@ -2730,7 +2780,7 @@ module data_path import cvw::*; #(
         .trap_mret_mem  (trap_mret_mem  ),
         .trap_sret_mem  (trap_sret_mem  ),
         .rob_id_mem     (rob_id_mem     ),
-        .next_pc_mem    (pc_jump_mem    ), // TODO: not needed? 
+        .next_pc_mem    (pc_jump_mem    ),
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
         .mtval_mem      (exception_mem ? mtval : 64'd0),

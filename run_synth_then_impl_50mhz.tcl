@@ -19,13 +19,25 @@ set TOP       soc_top_synth_wrapper
 ## create_clock for tck_clk_pin). With the new 100T MIG XDC the LOC sites are
 ## all valid, so synth_design bound them correctly — no need to clear/rebind.
 
-## 50 MHz override on pll_clk3_out (PLLE2 CLKOUT3)
+## sys_clk_i IOSTANDARD fix — board preset uses LVCMOS25 but bank 35 VCCO is
+## 3.3V on Nexys A7-100T (Digilent master XDC).
+set_property IOSTANDARD LVCMOS33 [get_ports sys_clk_i]
+puts "INFO: sys_clk_i IOSTANDARD forced to LVCMOS33"
+
+## 50 MHz override on pll_clk3_out (PLLE2 CLKOUT3) — sys_clk_i is 100 MHz
+## (stock board preset), so 100×1/2 = 50 MHz.
 set PLLE2_INST    "soc_inst/u_mig/u_mig_7series_0_mig/u_ddr2_infrastructure/plle2_i"
 create_generated_clock -name pll_clk3_out \
     -source [get_pins ${PLLE2_INST}/CLKIN1] \
-    -multiply_by 2 -divide_by 13 \
+    -multiply_by 1 -divide_by 2 \
     [get_pins ${PLLE2_INST}/CLKOUT3]
-puts "INFO: pll_clk3_out overridden mult=2 div=13 (50 MHz, 20 ns)"
+puts "INFO: pll_clk3_out overridden mult=1 div=2 (50 MHz, 20 ns)"
+
+## JTAG↔core async clock groups — DTM/DM has real RTL synchronizers.
+set_clock_groups -asynchronous \
+    -group [get_clocks tck_clk_pin] \
+    -group [get_clocks clk_pll_i]
+puts "INFO: tck_clk_pin and clk_pll_i marked as asynchronous clock groups"
 
 set_param general.maxThreads 8
 
