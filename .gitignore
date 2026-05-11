@@ -47,5 +47,11 @@ riscv-dv/.venv/
 **/.Xil/
 **/.fsm.sch.verilog.xml
 **/vivado.jou
+**/vivado_*.jou
 **/vivado_*.backup.jou
+**/vivado_*.stdout
 **/vivado_synth_output_*/
+
+# OS deploy artifacts (large — fw_jump.bin, Image, rootfs, dtb pulled
+# from the Yocto build for FPGA bring-up). Not tracked.
+/my-soc-image/

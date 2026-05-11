@@ -1,5 +1,5 @@
 module clint_top (
-  input  wire        clk_i,    // 50 MHz system clock
+  input  wire        clk_i,    // 20 MHz system clock
   input  wire        rst_i,    // System reset, active high
 
   // Wishbone interface signals for the CLINT (not shown here)

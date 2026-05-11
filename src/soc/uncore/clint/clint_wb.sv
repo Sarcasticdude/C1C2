@@ -38,15 +38,14 @@ module clint_wb #(
   wire mtime_tick;
   reg [31:0] msip;    // Software interruts reg
 
-  // ÷5 prescaler: core clock is 50 MHz; mtime must tick at 10 MHz to match
+  // ÷2 prescaler: core clock is 20 MHz; mtime ticks at 10 MHz to match
   // the DTS timebase-frequency = 10000000 advertised to OpenSBI/Linux.
-  reg [2:0] tick_div;
+  reg tick_div;
   always @(posedge clk_i or posedge rst_i) begin
-    if (rst_i)              tick_div <= 3'd0;
-    else if (tick_div == 3'd4) tick_div <= 3'd0;
-    else                    tick_div <= tick_div + 3'd1;
+    if (rst_i) tick_div <= 1'b0;
+    else       tick_div <= ~tick_div;
   end
-  assign mtime_tick = (tick_div == 3'd4);
+  assign mtime_tick = tick_div;
 
   //-------------------------------------------------------------------------
   // Core clock domain: Update mtime and mtimecmp registers and handle Wishbone accesses.
