@@ -42,7 +42,7 @@ module tb_mig_top;
     parameter ROW_WIDTH            = 13;
     parameter ODT_WIDTH            = 1;
 
-    parameter CLKIN_PERIOD         = 3077;     // MIG sys_clk period in ps
+    parameter CLKIN_PERIOD         = 10000;    // MIG sys_clk period in ps (100 MHz, matches stock-board MIG)
     parameter REFCLK_FREQ          = 200.0;    // IODELAYCTRL ref clock MHz
     localparam real REFCLK_PERIOD  = (1000000.0/(2*REFCLK_FREQ)); // 2500 ps half-period
     parameter RESET_PERIOD         = 200000;   // Reset hold time in ps
