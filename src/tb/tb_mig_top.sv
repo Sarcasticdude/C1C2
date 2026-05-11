@@ -215,10 +215,7 @@ module tb_mig_top;
         .ddr2_dm        (ddr2_dm_fpga),
         .ddr2_odt       (ddr2_odt_fpga),
 
-        .sys_clk_p      (sys_clk_p),
-        .sys_clk_n      (sys_clk_n),
-        .clk_ref_p      (clk_ref_p),
-        .clk_ref_n      (clk_ref_n),
+        .sys_clk_i      (sys_clk_i),
         .sys_rst        (sys_rst),
 
         .init_calib_complete (init_calib_complete),

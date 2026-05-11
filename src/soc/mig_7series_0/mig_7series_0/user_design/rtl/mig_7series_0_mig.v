@@ -206,9 +206,9 @@ module mig_7series_0_mig #
    // The following parameters are multiplier and divisor factors for PLLE2.
    // Based on the selected design frequency these parameters vary.
    //***************************************************************************
-   parameter CLKIN_PERIOD          = 3077,
+   parameter CLKIN_PERIOD          = 10000,
                                      // Input Clock Period
-   parameter CLKFBOUT_MULT         = 4,
+   parameter CLKFBOUT_MULT         = 13,
                                      // write PLL VCO multiplier
    parameter DIVCLK_DIVIDE         = 1,
                                      // write PLL VCO divisor
@@ -281,7 +281,7 @@ module mig_7series_0_mig #
    //***************************************************************************
    parameter BYTE_LANES_B0         = 4'b1111,
                                      // Byte lanes used in an IO column.
-   parameter BYTE_LANES_B1         = 4'b1000,
+   parameter BYTE_LANES_B1         = 4'b0000,
                                      // Byte lanes used in an IO column.
    parameter BYTE_LANES_B2         = 4'b0000,
                                      // Byte lanes used in an IO column.
@@ -289,12 +289,12 @@ module mig_7series_0_mig #
                                      // Byte lanes used in an IO column.
    parameter BYTE_LANES_B4         = 4'b0000,
                                      // Byte lanes used in an IO column.
-   parameter DATA_CTL_B0           = 4'b0001,
+   parameter DATA_CTL_B0           = 4'b0101,
                                      // Indicates Byte lane is data byte lane
                                      // or control Byte lane. '1' in a bit
                                      // position indicates a data byte lane and
                                      // a '0' indicates a control byte lane
-   parameter DATA_CTL_B1           = 4'b1000,
+   parameter DATA_CTL_B1           = 4'b0000,
                                      // Indicates Byte lane is data byte lane
                                      // or control Byte lane. '1' in a bit
                                      // position indicates a data byte lane and
@@ -314,28 +314,28 @@ module mig_7series_0_mig #
                                      // or control Byte lane. '1' in a bit
                                      // position indicates a data byte lane and
                                      // a '0' indicates a control byte lane
-   parameter PHY_0_BITLANES        = 48'h3FF_FFC_C00_3FE,
-   parameter PHY_1_BITLANES        = 48'h3FE_000_000_000,
+   parameter PHY_0_BITLANES        = 48'hFFC_3F7_FFF_3FE,
+   parameter PHY_1_BITLANES        = 48'h000_000_000_000,
    parameter PHY_2_BITLANES        = 48'h000_000_000_000,
 
    // control/address/data pin mapping parameters
    parameter CK_BYTE_MAP
      = 144'h00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_03,
    parameter ADDR_MAP
-     = 192'h000_000_000_039_038_037_036_035_034_033_032_031_030_029_028_027,
-   parameter BANK_MAP   = 36'h026_02B_02A,
-   parameter CAS_MAP    = 12'h024,
+     = 192'h000_000_000_010_033_01A_019_032_03A_034_018_036_012_011_017_015,
+   parameter BANK_MAP   = 36'h013_016_01B,
+   parameter CAS_MAP    = 12'h039,
    parameter CKE_ODT_BYTE_MAP = 8'h00,
-   parameter CKE_MAP    = 96'h000_000_000_000_000_000_000_01B,
-   parameter ODT_MAP    = 96'h000_000_000_000_000_000_000_01A,
-   parameter CS_MAP     = 120'h000_000_000_000_000_000_000_000_000_022,
+   parameter CKE_MAP    = 96'h000_000_000_000_000_000_000_038,
+   parameter ODT_MAP    = 96'h000_000_000_000_000_000_000_035,
+   parameter CS_MAP     = 120'h000_000_000_000_000_000_000_000_000_037,
    parameter PARITY_MAP = 12'h000,
-   parameter RAS_MAP    = 12'h025,
-   parameter WE_MAP     = 12'h023,
+   parameter RAS_MAP    = 12'h014,
+   parameter WE_MAP     = 12'h03B,
    parameter DQS_BYTE_MAP
-     = 144'h00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_13_00,
-   parameter DATA0_MAP  = 96'h001_002_003_004_005_006_007_008,
-   parameter DATA1_MAP  = 96'h131_132_133_134_135_136_137_138,
+     = 144'h00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_00_02_00,
+   parameter DATA0_MAP  = 96'h008_004_009_007_005_001_006_003,
+   parameter DATA1_MAP  = 96'h022_028_020_024_027_025_026_021,
    parameter DATA2_MAP  = 96'h000_000_000_000_000_000_000_000,
    parameter DATA3_MAP  = 96'h000_000_000_000_000_000_000_000,
    parameter DATA4_MAP  = 96'h000_000_000_000_000_000_000_000,
@@ -352,7 +352,7 @@ module mig_7series_0_mig #
    parameter DATA15_MAP = 96'h000_000_000_000_000_000_000_000,
    parameter DATA16_MAP = 96'h000_000_000_000_000_000_000_000,
    parameter DATA17_MAP = 96'h000_000_000_000_000_000_000_000,
-   parameter MASK0_MAP  = 108'h000_000_000_000_000_000_000_139_009,
+   parameter MASK0_MAP  = 108'h000_000_000_000_000_000_000_029_002,
    parameter MASK1_MAP  = 108'h000_000_000_000_000_000_000_000_000,
 
    parameter SLOT_0_CONFIG         = 8'b0000_0001,
@@ -392,10 +392,10 @@ module mig_7series_0_mig #
                                      // It is associated to a set of IODELAYs with
                                      // an IDELAYCTRL that have same IODELAY CONTROLLER
                                      // clock frequency (200MHz).
-   parameter SYSCLK_TYPE           = "DIFFERENTIAL",
+   parameter SYSCLK_TYPE           = "SINGLE_ENDED",
                                      // System clock type DIFFERENTIAL, SINGLE_ENDED,
                                      // NO_BUFFER
-   parameter REFCLK_TYPE           = "DIFFERENTIAL",
+   parameter REFCLK_TYPE           = "USE_SYSTEM_CLOCK",
                                      // Reference clock type DIFFERENTIAL, SINGLE_ENDED,
                                      // NO_BUFFER, USE_SYSTEM_CLOCK
    parameter SYS_RST_PORT          = "FALSE",
@@ -416,7 +416,7 @@ module mig_7series_0_mig #
    //***************************************************************************
    parameter REFCLK_FREQ           = 200.0,
                                      // IODELAYCTRL reference clock frequency
-   parameter DIFF_TERM_REFCLK      = "FALSE",
+   parameter DIFF_TERM_REFCLK      = "TRUE",
                                      // Differential Termination for idelay
                                      // reference clock input pins
    //***************************************************************************
@@ -427,7 +427,7 @@ module mig_7series_0_mig #
                                      // # = Clock Period in pS.
    parameter nCK_PER_CLK           = 4,
                                      // # of memory CKs per fabric CLK
-   parameter DIFF_TERM_SYSCLK      = "FALSE",
+   parameter DIFF_TERM_SYSCLK      = "TRUE",
                                      // Differential Termination for System
                                      // clock input pins
       
@@ -554,12 +554,9 @@ module mig_7series_0_mig #
    
 
    // Inputs
-   // Differential system clocks
-   input                                        sys_clk_p,
-   input                                        sys_clk_n,
-   // differential iodelayctrl clk (reference clock)
-   input                                        clk_ref_p,
-   input                                        clk_ref_n,
+   // Single-ended system clock
+   input                                        sys_clk_i,
+   
    
    // user interface signals
    output                                       ui_clk,
@@ -723,8 +720,11 @@ module mig_7series_0_mig #
   // Interrupt output
   wire                              interrupt;
 
-  wire                              sys_clk_i;
+  wire                              sys_clk_p;
+  wire                              sys_clk_n;
   wire                              mmcm_clk;
+  wire                              clk_ref_p;
+  wire                              clk_ref_n;
   wire                              clk_ref_i;
   wire [11:0]                       device_temp_s;
   wire [11:0]                       device_temp_i;
@@ -814,7 +814,8 @@ module mig_7series_0_mig #
   assign ui_clk = clk;
   assign ui_clk_sync_rst = rst;
   
-  assign sys_clk_i = 1'b0;
+  assign sys_clk_p = 1'b0;
+  assign sys_clk_n = 1'b0;
   assign clk_ref_i = 1'b0;
       
 

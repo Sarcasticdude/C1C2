@@ -86,12 +86,8 @@ module mig_7series_0 (
    output [1:0]                        ddr2_dm,
    output [0:0]                       ddr2_odt,
    // Inputs
-   // Differential system clocks
-   input                                        sys_clk_p,
-   input                                        sys_clk_n,
-   // differential iodelayctrl clk (reference clock)
-   input                                        clk_ref_p,
-   input                                        clk_ref_n,
+   // Single-ended system clock
+   input                                        sys_clk_i,
    // user interface signals
    output                                       ui_clk,
    output                                       ui_clk_sync_rst,
@@ -223,11 +219,7 @@ module mig_7series_0 (
     .s_axi_rvalid                   (s_axi_rvalid),
     .s_axi_rready                   (s_axi_rready),
     // System Clock Ports
-    .sys_clk_p                       (sys_clk_p),
-    .sys_clk_n                       (sys_clk_n),
-    // Reference Clock Ports
-    .clk_ref_p                      (clk_ref_p),
-    .clk_ref_n                      (clk_ref_n),
+    .sys_clk_i                       (sys_clk_i),
     .sys_rst                        (sys_rst)
     );
 // End of IP top instance

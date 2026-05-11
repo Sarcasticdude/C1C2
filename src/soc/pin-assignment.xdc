@@ -5,9 +5,10 @@
 ## Note: As the Nexys 4 DDR was rebranded to the Nexys A7 with no substantial changes, this XDC file will also work for the Nexys 4 DDR.
 
 ## Clock signal
-## Commented out — E3 is used by MIG DDR2 as clk_ref_p (mig_7series_0.xdc owns this pin)
-#set_property -dict {PACKAGE_PIN E3 IOSTANDARD LVCMOS33} [get_ports CLK100MHZ]
-#create_clock -period 10.000 -name sys_clk_pin -waveform {0.000 5.000} -add [get_ports CLK100MHZ]
+## E3 (board's 100 MHz CLK100MHZ oscillator) is constrained as sys_clk_i by
+## mig_7series_0.xdc (stock Nexys A7-100T board preset). Do NOT re-assign E3
+## here — adding a second create_clock on the same pin would cause Vivado to
+## treat the two clocks as a clock group and fail to derive ui_clk correctly.
 
 
 # ##Switches

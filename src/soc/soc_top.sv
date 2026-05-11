@@ -57,11 +57,13 @@ module soc_top import cvw::*; #(
     output wire [1:0]   ddr2_dm,
     output wire [0:0]   ddr2_odt,
 
-    // MIG system interface
-    input  wire         sys_clk_p,
-    input  wire         sys_clk_n,
-    input  wire         clk_ref_p,
-    input  wire         clk_ref_n,
+    // MIG system interface — stock Nexys A7-100T board preset (Vivado 2018.2
+    // board_files/nexys-a7-100t/D.0/1.3/mig.prj) with two project-specific
+    // tweaks: ReferenceClock=Use System Clock (MIG self-generates IDELAYCTRL
+    // 200 MHz ref from sys_clk_i internally — no clk_ref_i pin) and
+    // UIExtraClocks=0 (drops the downstream MMCM that's otherwise unstable
+    // with our pll_clk3 retarget). See Common Issues #29 and #30.
+    input  wire         sys_clk_i,
     input  wire         sys_rst,
 
     // MIG status
@@ -590,8 +592,8 @@ module soc_top import cvw::*; #(
     // nexys_a7_fpga_top.sv.
     // ================================================================
 
-    // Use sys_clk_p directly as the SoC clock (sim only — no PLL).
-    assign ui_clk          = sys_clk_p;
+    // Use sys_clk_i directly as the SoC clock (sim only — no PLL).
+    assign ui_clk          = sys_clk_i;
     assign mmcm_locked     = 1'b1;
     assign ui_clk_sync_rst = ~sys_rst;       // sys_rst is active-low; sync_rst is active-high
     assign app_sr_active   = 1'b0;
@@ -742,11 +744,11 @@ module soc_top import cvw::*; #(
         .s_axi_rvalid           (mig_rvalid),
         .s_axi_rready           (mig_rready),
 
-        // System Clock & Reset
-        .sys_clk_p              (sys_clk_p),
-        .sys_clk_n              (sys_clk_n),
-        .clk_ref_p              (clk_ref_p),
-        .clk_ref_n              (clk_ref_n),
+        // System Clock & Reset (stock Nexys A7-100T board preset)
+        // ReferenceClock = "Use System Clock" → MIG self-generates the
+        // IDELAYCTRL 200 MHz ref internally from sys_clk_i; no clk_ref_i pin.
+        // UIExtraClocks = 0 → no ui_addn_clk_* outputs.
+        .sys_clk_i              (sys_clk_i),
         .sys_rst                (sys_rst)
     );
 `endif // BEHAVIORAL_DDR

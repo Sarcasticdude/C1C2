@@ -44,11 +44,11 @@ module soc_top_synth_wrapper
     output wire [1:0]   ddr2_dm,
     output wire [0:0]   ddr2_odt,
 
-    // MIG clocks — pin-assigned by mig_7series_0.xdc, no constraints needed here
-    input  wire         sys_clk_p,
-    input  wire         sys_clk_n,
-    input  wire         clk_ref_p,
-    input  wire         clk_ref_n
+    // MIG system clock — stock Nexys A7-100T board preset, single-ended on E3
+    // (board's 100 MHz CLK100MHZ). MIG XDC owns the pin LOC. No external
+    // clk_ref pin — clk_ref_i is fed internally from ui_addn_clk_0 inside
+    // soc_top. See Common Issue #29.
+    input  wire         sys_clk_i
 );
 
     `include "BranchPredictorType.vh"
@@ -107,10 +107,7 @@ module soc_top_synth_wrapper
         .ddr2_dm                (ddr2_dm),
         .ddr2_odt               (ddr2_odt),
 
-        .sys_clk_p              (sys_clk_p),
-        .sys_clk_n              (sys_clk_n),
-        .clk_ref_p              (clk_ref_p),
-        .clk_ref_n              (clk_ref_n),
+        .sys_clk_i              (sys_clk_i),
         .sys_rst                (sys_rst_w),
 
         .init_calib_complete    (init_calib_complete_w),

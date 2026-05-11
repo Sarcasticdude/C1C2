@@ -34,13 +34,14 @@ if {[llength $old_pll] > 0} {
     puts "INFO: existing pll_clk3_out period = [get_property PERIOD $old_pll]"
 }
 
-# Override pll_clk3_out: master = sys_clk_p, multiply 4 divide 65 → period 50 ns
+# With stock-board MIG, PLLE2 CLKIN1 sees ~100 MHz (sys_clk_i × MMCM identity).
+# Override mult=1 div=5 → pll_clk3_out at 20 MHz, period 50 ns.
 create_generated_clock -name pll_clk3_out \
     -source [get_pins $PLLE2_CLKIN1] \
-    -multiply_by 4 -divide_by 65 \
+    -multiply_by 1 -divide_by 5 \
     [get_pins $PLLE2_CLKOUT3]
 
-puts "INFO: pll_clk3_out overridden to mult=4 div=65 from sys_clk_p (target 20 MHz, 50 ns)"
+puts "INFO: pll_clk3_out overridden mult=1 div=5 (target 20 MHz, 50 ns)"
 
 # Re-emit reports tagged with _20mhz
 report_clocks            -file $OUT_DIR/clocks_20mhz.rpt
