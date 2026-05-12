@@ -109,9 +109,17 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   logic                     DAUFaultM;
   logic                     PBMTOrDAUFaultM;
   logic                     HPTWFaultM;
+  // Cut D-1: register LSU access faults at HPTW input to break the
+  // dmmu/pmpchecker → HPTW NextWalkerState → PTEReg/CE back-edge.
+  // Mirrors the HPTWAccesFaultReg output-side pattern (below) — walks are
+  // multi-cycle, so a 1-cycle delay on input-fault detection is benign.
+  logic                     LSULoadAccessFaultM_q, LSUStoreAmoAccessFaultM_q;
+  flopr #(2) LSUAccessFaultInReg(clk, reset,
+                                 {LSULoadAccessFaultM,   LSUStoreAmoAccessFaultM},
+                                 {LSULoadAccessFaultM_q, LSUStoreAmoAccessFaultM_q});
 
   // map hptw access faults onto either the original LSU load/store fault or instruction access fault
-  assign LSUAccessFaultM         = LSULoadAccessFaultM | LSUStoreAmoAccessFaultM;
+  assign LSUAccessFaultM         = LSULoadAccessFaultM_q | LSUStoreAmoAccessFaultM_q;
   assign PBMTOrDAUFaultM         = PBMTFaultM | DAUFaultM;
   assign HPTWFaultM              = LSUAccessFaultM | PBMTOrDAUFaultM;
   assign HPTWLoadAccessFault     = LSUAccessFaultM & DTLBWalk & MemRWM[1] & ~MemRWM[0];
