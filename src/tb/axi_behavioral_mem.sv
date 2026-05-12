@@ -28,7 +28,15 @@
 // (fake ui_clk/mmcm_locked, ddr2_* tie-offs, calib counter, instantiation).
 //-----------------------------------------------------------------------------
 
-module axi_behavioral_mem (
+module axi_behavioral_mem #(
+    // Expected clk period in ps. Set to the synthesized MIG's sys_clk_i period
+    // (stock-board Nexys A7-100T = 10000 ps / 100 MHz). The model measures the
+    // actual clk period after reset and fatals if it doesn't match — mirrors
+    // the real MIG's PHASER_REF "Invalid average CLKIN frequency detected"
+    // check (mig_7series_0/.../unisims/PHASER_REF.v:155). Set to 0 to disable.
+    parameter int EXPECTED_CLK_PERIOD_PS   = 10000,
+    parameter int CLK_PERIOD_TOLERANCE_PCT = 5
+)(
     input  logic         clk,
     input  logic         rst,                  // active-high; gates calib counter
 
@@ -88,6 +96,70 @@ module axi_behavioral_mem (
         end else begin
             if (calib_cnt < 7'd64) calib_cnt <= calib_cnt + 1;
             init_calib_complete <= (calib_cnt >= 7'd50);
+        end
+    end
+
+    // ==========================================================
+    // Input-clock-period sanity check (PHASER_REF surrogate).
+    // The real MIG's PHASER_REF measures the average CLKIN period
+    // during calibration and complains if it falls outside its
+    // synthesized expected range; that check is how we caught the
+    // stale tb_mig_top CLKIN_PERIOD=3077 ps regression (commit
+    // cf76ead). The behavioral model previously had no such check,
+    // so the same misconfig would have silently passed Verilator.
+    // Measure the period over a handful of cycles after reset and
+    // $fatal on a mismatch.
+    // ==========================================================
+    initial begin : clk_period_check
+        realtime t_first, t_last;
+        real     measured_ps, lo_ps, hi_ps;
+        int      n_samples = 8;
+
+        if (EXPECTED_CLK_PERIOD_PS == 0) begin
+            $display("[axi_behavioral_mem] clk-period check disabled (EXPECTED_CLK_PERIOD_PS=0)");
+        end else begin
+            // Defensive against X-init: explicit equality polls (cf. CLAUDE.md
+            // Common Issue #27 — Verilator + tb_mig_top X-init quirk).
+            wait (rst === 1'b1);
+            wait (rst === 1'b0);
+            @(posedge clk);
+            @(posedge clk);
+            t_first = $realtime;
+            repeat (n_samples) @(posedge clk);
+            t_last = $realtime;
+            // Timescale here is 1ns/1ps → $realtime is in ns; convert to ps.
+            measured_ps = (t_last - t_first) * 1000.0 / real'(n_samples);
+            lo_ps = real'(EXPECTED_CLK_PERIOD_PS) * (100.0 - real'(CLK_PERIOD_TOLERANCE_PCT)) / 100.0;
+            hi_ps = real'(EXPECTED_CLK_PERIOD_PS) * (100.0 + real'(CLK_PERIOD_TOLERANCE_PCT)) / 100.0;
+            if (measured_ps < lo_ps || measured_ps > hi_ps) begin
+                $display("");
+                $display("**********************************************************************");
+                $display("[axi_behavioral_mem] FATAL: input clk period out of expected range.");
+                $display("                     measured = %0.2f ps  (%0.2f MHz)",
+                         measured_ps, 1.0e6/measured_ps);
+                $display("                     expected = %0d ps    (%0.2f MHz, +/-%0d%%)",
+                         EXPECTED_CLK_PERIOD_PS,
+                         1.0e6/real'(EXPECTED_CLK_PERIOD_PS),
+                         CLK_PERIOD_TOLERANCE_PCT);
+                $display("");
+                $display("  Mirrors the real MIG's PHASER_REF 'Invalid average CLKIN");
+                $display("  frequency detected' check. Under +define+BEHAVIORAL_DDR the");
+                $display("  MIG model is bypassed, so this is the only line of defense");
+                $display("  against a stale tb_mig_top.sv CLKIN_PERIOD (cf. commit cf76ead,");
+                $display("  CLKIN_PERIOD 3077 -> 10000 ps after MIG regen to stock board).");
+                $display("");
+                $display("  Fix: align tb_mig_top.sv CLKIN_PERIOD with the synthesized MIG's");
+                $display("  sys_clk_i, or override axi_behavioral_mem EXPECTED_CLK_PERIOD_PS");
+                $display("  on its instantiation site in soc_top.sv.");
+                $display("**********************************************************************");
+                $display("");
+                $fatal(1, "BEHAVIORAL_DDR clk-period mismatch (measured %0.2f ps, expected %0d ps)",
+                       measured_ps, EXPECTED_CLK_PERIOD_PS);
+            end else begin
+                $display("[axi_behavioral_mem] clk period %0.2f ps (%0.2f MHz) -- OK (expected %0d ps, +/-%0d%%)",
+                         measured_ps, 1.0e6/measured_ps,
+                         EXPECTED_CLK_PERIOD_PS, CLK_PERIOD_TOLERANCE_PCT);
+            end
         end
     end
 

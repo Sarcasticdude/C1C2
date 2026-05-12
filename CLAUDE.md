@@ -46,6 +46,7 @@ Each item is load-bearing — reverting will reintroduce a bug fixed in this ses
 - Do NOT enable pyflow Verilator regression without `timeout 60` on Spike (Common Issue #24).
 - Do NOT delete `rvgen-patches/` — `setup.sh` produces non-functional rvgen without it (Common Issue #25).
 - Do NOT pass `+define+BEHAVIORAL_DDR` to FPGA synthesis (Common Issue #26).
+- Do NOT remove or default-out the `axi_behavioral_mem` `EXPECTED_CLK_PERIOD_PS` check (Common Issue #31) — it's the only Verilator-side guard against TB-clock misconfig, which already cost one VCS-vs-Verilator triage cycle.
 - Do NOT revert CLINT mtime prescaler in `clint_wb.sv:41-49` from ÷2 to ÷5 unless retargeting to 50 MHz; keep prescaler matched to active script's core clock (Common Issue #28).
 - Do NOT remove `set_property SEVERITY {Warning} [get_drc_checks PDRC-34]` or `set_clock_groups -asynchronous {tck_clk_pin} {clk_pll_i}` from the 20 MHz impl scripts (Common Issue #28).
 - Do NOT use `regen_mig_100t.tcl` — use `regen_mig_a7_100t_board.tcl` (Common Issue #29).
@@ -130,17 +131,9 @@ DO NOT: register ROB-internal signals; register EXE→MEM forwarding paths; rest
 
 ## Build and Simulation
 
-### VCS (primary)
-```bash
-cd src && make            # build + run
-make simv                 # build only
-make run_simv             # run existing simv
-make simv_synth           # post-synthesis sim
-make simv_fast            # behavioral DDR (Plan F C2)
-make kill                 # kill running sims
-```
+**Preferred RTL verification flow = Verilator + BEHAVIORAL_DDR.** It builds in ~20s, runs ~3 orders of magnitude faster than VCS-on-real-MIG (~3.5 cyc/sec for the latter — see CLAUDE.md Issue #27 calibration note), and is the canonical correctness check (70/70 PASS @ ITER=10). Reach for VCS only when you specifically need: real-MIG DDR2 protocol exercise, post-synth/post-route sim, JTAG/OpenOCD, or a feature Verilator doesn't support. The behavioral model now mirrors the MIG's PHASER_REF clock-frequency check (Issue #31), so the previous "Verilator passes / VCS fails on TB-clock misconfig" class of asymmetry is closed.
 
-### Verilator
+### Verilator (primary)
 ```bash
 cd src && make -f verilator.mk           # build + run
 make -f verilator.mk build_verilator_sim
@@ -159,6 +152,16 @@ Fallback path = VCS-staged `.S` files (~90s) — stage `.S` from a VCS regressio
 Pyflow path (`VERILATOR=1 RVGEN=0`) kept for reference but NOT recommended (Common Issue #24).
 
 Tooling: `~/local/bin/verilator` (5.028), `/opt/riscv/bin/spike`, `/opt/riscv/bin/riscv64-unknown-linux-gnu-gcc`, `riscv-dv/.venv` (pyvsc/pandas/bitstring), `rvgen/.venv` (Py 3.11 via `uv`).
+
+### VCS (boot smoke / post-synth / JTAG)
+```bash
+cd src && make            # build + run
+make simv                 # build only
+make run_simv             # run existing simv
+make simv_synth           # post-synthesis sim
+make simv_fast            # behavioral DDR (Plan F C2)
+make kill                 # kill running sims
+```
 
 ### riscv-dv full regression
 ```bash
@@ -305,6 +308,7 @@ Sim → `trace_core_00000001.log` → `scripts/core_log_to_trace_csv.py` → CSV
     - `CORE_PERIOD_NS=20.000` in `run_synthesis.tcl:414` is the 50 MHz-period misnomer; over-pipelined synth is OK for 20 MHz flow (more margin at 50 ns).
 29. **Original MIG IP was customized for wrong board** (2026-05-11). Manual config: differential `sys_clk_p/n`, separate `clk_ref_p/n`, auto-assigned DDR2 pins overlapping UART (C4/D4), SW[12] (H6), SD card, CLK100MHZ (E3). `regen_mig_a7_100t_board.tcl` rebuilds from stock `nexys-a7-100t` board preset. Old broken-pinout tree backed up at `src/soc/mig_7series_0.custom_pinout.bak/` (gitignored). Top-level RTL impact: dropped `sys_clk_n`, `clk_ref_p`, `clk_ref_n` from `soc_top_synth_wrapper.sv`, `soc_top.sv`, `tb_mig_top.sv`. Board preset sets `IOSTANDARD LVCMOS25` on `sys_clk_i` but board is 3.3V → `BIVC-1`; impl scripts override to LVCMOS33 post-open_checkpoint.
 30. **MIG ui_clk floor — designs < ~43 MHz cannot use this MIG** (2026-05-11). Inside `mig_7series_v4_1_infrastructure.v`, second MMCM (`gen_mmcm.mmcm_i`) has `CLKFBOUT_MULT_F=14, DIVCLK_DIVIDE=1` fixed in generated RTL. VCO needs CLKIN1_PERIOD ∈ [11.67, 23.33] ns → CLKIN1 ∈ [42.9, 85.7] MHz. PLLE2 `pll_clk3_out` default 81.25 MHz. Patching `CLKOUT3_DIVIDE=65` for real 20 MHz silicon → VCO=280 MHz < 600 MHz floor → MMCM never locks → SoC reset never deasserts. Core Fmax (~26 MHz post-route) is below this MIG floor. Resolutions: (a) lift core Fmax ≥ 43 MHz (LSU→HPTW pipelining) and use natural ui_clk, OR (b) Y2 = soft clock divider in `soc_top.sv` + async-FIFO CDC at AXI bridge. 50 MHz target is inside MIG's natural range so doesn't need Y2. Related MIG prj changes: `ReferenceClock=Use System Clock` (was `No Buffer`), `UIExtraClocks=0` (was 1) — both correct regardless of clock target.
+31. **BEHAVIORAL_DDR PHASER_REF surrogate — clock-period check** (2026-05-12). `axi_behavioral_mem` measures its `clk` period over 8 cycles after reset and `$fatal`s if it falls outside `EXPECTED_CLK_PERIOD_PS ± CLK_PERIOD_TOLERANCE_PCT` (defaults 10000 ps / 5%, set on the soc_top.sv instantiation). Mirrors the real MIG's `PHASER_REF.v:155` "Invalid average CLKIN frequency detected" check, which is what caught the stale `tb_mig_top.sv CLKIN_PERIOD = 3077 ps` regression under VCS (commit cf76ead) — without this surrogate, Verilator+BEHAVIORAL_DDR silently accepts any clock period because it bypasses the MIG model entirely. If you legitimately retarget sys_clk_i (e.g. to a non-stock MIG), update BOTH `tb_mig_top.sv` `CLKIN_PERIOD` AND `soc_top.sv` `EXPECTED_CLK_PERIOD_PS`. Pass `EXPECTED_CLK_PERIOD_PS=0` to disable the check (don't do this without a reason). Implementation uses `realtime`/`$realtime`, `wait (rst === 1'b1)` then `wait (rst === 1'b0)` (Verilator X-init safe per Issue #27), `repeat(N) @(posedge clk)` outside any fork.
 
 ---
 

@@ -632,7 +632,12 @@ module soc_top import cvw::*; #(
     // Note: axi_behavioral_mem ignores awsize/awcache/awprot/awqos/awlock and the
     // matching ar* fields (subset port set, same as axi_mem_slave); they don't affect
     // functional behavior of the memory.
-    axi_behavioral_mem u_behavioral_mem (
+    // EXPECTED_CLK_PERIOD_PS is the surrogate of MIG's PHASER_REF clock-period
+    // check — must match the TB's sys_clk_i period (stock-board MIG = 100 MHz).
+    axi_behavioral_mem #(
+        .EXPECTED_CLK_PERIOD_PS   (10000),
+        .CLK_PERIOD_TOLERANCE_PCT (5)
+    ) u_behavioral_mem (
         .clk         (ui_clk),
         .rst         (ui_clk_sync_rst),
         .init_calib_complete (),  // not used externally; provided for module symmetry
