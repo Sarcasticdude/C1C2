@@ -1468,11 +1468,19 @@ module data_path import cvw::*; #(
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
     );
 
-    // External bypass mux: keep DMMU + downstream consumers at zero-cycle
-    // latency when HPTW is idle. HPTW's internal rwmux/lsupadrmux passthrough
-    // now lags by 1 cycle (registered MemRWM/IEUAdrExtM inputs) — bypass it.
-    wire [1:0]  hptw_muxed_rw   = sel_hptw ? hptw_muxed_rw_raw   : {core_mem_read, core_mem_write};
-    wire [65:0] hptw_muxed_addr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, mem_addr_mem_virt};
+    // External bypass mux: dmmu sees the REGISTERED LSU outputs (Plan A's
+    // core_mem_read_q/core_mem_write_q/mem_addr_mem_virt_q) when HPTW is idle.
+    // This adds 1 cycle of latency to memory ops (MEM stage now reads dmmu
+    // outputs derived from the access that reached MEM 1 cycle ago) but breaks
+    // the load_unit/ld_q.addr -> forwarding -> hptw_vaddr_stable -> HPTW state
+    // -> DMMU TLB -> HPTW state -> pipeline reg -> ROB combinational chain
+    // that dominated post-D-1 critical path at -10.9 ns.
+    //
+    // Previously this bypass used UN-registered mem_addr_mem_virt for the
+    // common-case (zero-latency cache hit). The new version trades 1 cycle of
+    // memory-op latency for ~10 ns of WNS recovery.
+    wire [1:0]  hptw_muxed_rw   = sel_hptw ? hptw_muxed_rw_raw   : {core_mem_read_q, core_mem_write_q};
+    wire [65:0] hptw_muxed_addr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, mem_addr_mem_virt_q};
 
     assign mem_to_reg_mem = hptw_muxed_rw[1];
     assign mem_write_mem = hptw_muxed_rw[0];

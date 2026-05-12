@@ -117,12 +117,8 @@ localparam logic VECTORED_INTERRUPTS_SUPPORTED = 1;
 localparam logic BIGENDIAN_SUPPORTED = 1;
 
 // TLB configuration.  Entries should be a power of 2
-// ITLB/DTLB reduced 32->16 for FPGA build (out_d1_pmp8_rob16_tlb16):
-// halves TLB CAM compare logic, shortens TLB→HPTW combinational chain.
-// CPI hit: more TLB misses for working sets >16 pages but typical riscv-dv
-// tests use working sets <16 pages.
-localparam ITLB_ENTRIES = 32'd16;
-localparam DTLB_ENTRIES = 32'd16;
+localparam ITLB_ENTRIES = 32'd32;
+localparam DTLB_ENTRIES = 32'd32;
 
 // Cache configuration.  Sizes should be a power of two
 // typical configuration 4 ways, 4096 bytes per way, 256 bit or more lines
