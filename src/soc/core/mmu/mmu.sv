@@ -120,38 +120,10 @@ module mmu import cvw::*;  #(parameter cvw_t P,
     .Cacheable, .Idempotent, .SelTIM,
     .PMAInstrAccessFaultF, .PMALoadAccessFaultM, .PMAStoreAmoAccessFaultM);
 
-  // D-2: register PMP inputs (PA + access-type signals) to break the
-  // critical-path back-edge through the csr_file PMP CARRY4 cascade.
-  // PMP fault on TLB-hit accesses now arrives 1 cycle later, but this is
-  // SAFE because:
-  //   (a) The exception path uses ONLY pma_load_fault_mem (data_path.sv:1847),
-  //       never the PMP-augmented mmu.LoadAccessFaultM/StoreAmoAccessFaultM.
-  //   (b) PMP faults are consumed only by HPTW, which (under Cut D-1)
-  //       already registers them at its input — walker FSM sees fault 1
-  //       extra cycle late on top of D-1. Walks are multi-cycle anyway.
-  //   (c) Cache fires combinationally on (unregistered) mem_addr_mem and is
-  //       unaffected. A faulty cached load is squashed at WB by the
-  //       (delayed) PMP fault flowing through HPTW.
-  // All PMP inputs must be registered together to keep PA and access-type
-  // coherent — registering PA alone would let pmpchecker compare stale PA
-  // against current access type.
-  logic [P.PA_BITS-1:0]   PhysicalAddress_q;
-  logic                   ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q;
-  logic [1:0]             Size_q;
-  logic [3:0]             CMOpM_q;
-  logic [1:0]             EffectivePrivilegeModeW_q;
-
-  flopr #(P.PA_BITS + 3 + 2 + 4 + 2) PmpInputReg(
-    .clk, .reset,
-    .d({PhysicalAddress, ReadAccessM, WriteAccessM, ExecuteAccessF,
-        Size, CMOpM, EffectivePrivilegeModeW}),
-    .q({PhysicalAddress_q, ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q,
-        Size_q, CMOpM_q, EffectivePrivilegeModeW_q}));
-
   if (P.PMP_ENTRIES > 0) begin : pmp
-    pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress_q), .EffectivePrivilegeModeW(EffectivePrivilegeModeW_q),
+    pmpchecker #(P) pmpchecker(.PhysicalAddress, .EffectivePrivilegeModeW,
       .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
-      .ExecuteAccessF(ExecuteAccessF_q), .WriteAccessM(WriteAccessM_q), .ReadAccessM(ReadAccessM_q), .Size(Size_q), .CMOpM(CMOpM_q),
+      .ExecuteAccessF, .WriteAccessM, .ReadAccessM, .Size, .CMOpM,
       .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);
   end else begin
     assign PMPInstrAccessFaultF     = 1'b0;

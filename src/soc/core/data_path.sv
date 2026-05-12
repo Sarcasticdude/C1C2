@@ -4,7 +4,7 @@ module data_path import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024,
-    parameter ROB_DEPTH = 32
+    parameter ROB_DEPTH = 16
 )(
     input logic clk, 
     input logic reset_n,
