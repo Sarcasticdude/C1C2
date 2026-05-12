@@ -1484,20 +1484,6 @@ module data_path import cvw::*; #(
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
     bit is_dcacheable;
-    // DMMU-output register cut: capture dmmu's PhysicalAddress + Cacheable +
-    // TLBMiss into a pipeline register. Splits the post-D-1 critical path
-    // (load_unit/ld_q.addr -> forwarding -> HPTW vaddr_stable -> HPTW state
-    // -> DMMU TLB -> [HERE] -> HPTW state cone -> pipeline reg -> ROB CE)
-    // at the dmmu-output boundary. The back-half (registered_q -> HPTW
-    // state cone -> ROB) is now 1 cycle decoupled from the front-half
-    // (LSU forwarding -> HPTW state -> DMMU TLB).
-    //
-    // Cost: cache request fires 1 cycle later (cache fed by registered
-    // mem_addr_mem). All cache/UC consumers use the registered versions.
-    // LSU's mem_ack-based handshake absorbs the 1-cycle delay.
-    logic [63:0] mem_addr_mem_raw;
-    bit          is_dcacheable_raw;
-    bit          DTLBMissM_raw;
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
@@ -1508,9 +1494,9 @@ module data_path import cvw::*; #(
       .PageTypeWriteVal(PageType),
       .TLBWrite(DTLBWriteM),
       .TLBFlush(sfencevmaM),
-      .PhysicalAddress(mem_addr_mem_raw),
-      .TLBMiss(DTLBMissM_raw),
-      .Cacheable(is_dcacheable_raw), .Idempotent(), .SelTIM(),
+      .PhysicalAddress(mem_addr_mem),
+      .TLBMiss(DTLBMissM),
+      .Cacheable(is_dcacheable), .Idempotent(), .SelTIM(),
       .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
@@ -1518,19 +1504,6 @@ module data_path import cvw::*; #(
       .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(hptw_muxed_rw[0]), .ReadAccessM(hptw_muxed_rw[1]),
       .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW
       );
-
-    // Pipeline register at DMMU output boundary
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            mem_addr_mem  <= '0;
-            is_dcacheable <= 1'b0;
-            DTLBMissM     <= 1'b0;
-        end else begin
-            mem_addr_mem  <= mem_addr_mem_raw;
-            is_dcacheable <= is_dcacheable_raw;
-            DTLBMissM     <= DTLBMissM_raw;
-        end
-    end
 
     assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
 
