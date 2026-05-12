@@ -61,8 +61,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
     output logic ENVCFG_ADUE,    // HPTW A/D Update enable
 
-    output var logic [7 : 0] PMPCFG_ARRAY_REGW [15 : 0],
-    output var logic [53 : 0] PMPADDR_ARRAY_REGW [15:0]
+    // PMP=8: port arrays sized to 8 entries to match P.PMP_ENTRIES=8.
+    // Connecting side (data_path.sv) declares `[P.PMP_ENTRIES-1:0]` so they
+    // must match. Internal csr_file arrays remain 16-entry; unused [15:8]
+    // outputs are dead code that synth eliminates.
+    output var logic [7 : 0] PMPCFG_ARRAY_REGW [7 : 0],
+    output var logic [53 : 0] PMPADDR_ARRAY_REGW [7 : 0]
 
 );
 
@@ -129,7 +133,9 @@ end
 
     generate
         genvar i;
-        for (i = 0; i < 16; i++) begin : pmp_map
+        // PMP=8: only wire first 8 entries to the output port. Internal
+        // arrays remain 16-deep; remainder is dead code post-synth.
+        for (i = 0; i < 8; i++) begin : pmp_map
             assign PMPCFG_ARRAY_REGW[i]  = PMPnCFG[i];
             assign PMPADDR_ARRAY_REGW[i] = pmpaddr_read_view[i];
         end

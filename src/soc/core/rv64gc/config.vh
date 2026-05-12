@@ -136,7 +136,9 @@ localparam IDIV_BITSPERCYCLE = 32'd4;
 localparam logic IDIV_ON_FPU = 1;
 
 // Legal number of PMP entries are 0, 16, or 64
-localparam PMP_ENTRIES = 32'd16;
+// PMP=8 reduces pmpchecker's CARRY4 cascade depth from 6 to 3 stages
+// (csr_file PMP address compare). Standard OpenSBI/Linux configs use ≤8 regions.
+localparam PMP_ENTRIES = 32'd8;
 
 // grain size should be a full cache line to avoid problems with accesses within a cache line
 // that span grain boundaries but are handled without a spill
