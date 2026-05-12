@@ -50,6 +50,18 @@ puts "INFO: opt_design done in [expr {[clock seconds]-$t0}]s"
 write_checkpoint -force $OUT_DIR/${TOP}_opt_50mhz.dcp
 report_utilization -file $OUT_DIR/utilization_opt_50mhz.rpt
 
+## Apply pblock floorplan before place_design to constrain LSU/MMU/HPTW/ROB
+## into a tighter region — reduces inter-module routing on the critical path.
+puts "INFO: Applying pblock pb_mmu_lsu before place_design..."
+create_pblock pb_mmu_lsu
+add_cells_to_pblock pb_mmu_lsu [get_cells -quiet -hier -filter {NAME =~ *lsu_inst*}]
+add_cells_to_pblock pb_mmu_lsu [get_cells -quiet -hier -filter {NAME =~ *hptw}]
+add_cells_to_pblock pb_mmu_lsu [get_cells -quiet -hier -filter {NAME =~ *dmmu*}]
+add_cells_to_pblock pb_mmu_lsu [get_cells -quiet -hier -filter {NAME =~ *immu*}]
+add_cells_to_pblock pb_mmu_lsu [get_cells -quiet -hier -filter {NAME =~ *rob_inst*}]
+resize_pblock pb_mmu_lsu -add {SLICE_X40Y75:SLICE_X90Y180}
+puts "INFO: Cells in pblock: [llength [get_cells -quiet -of [get_pblocks pb_mmu_lsu]]]"
+
 puts "INFO: Running place_design..."
 set t0 [clock seconds]
 place_design -directive Default
