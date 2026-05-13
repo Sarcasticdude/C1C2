@@ -1384,10 +1384,22 @@ module data_path import cvw::*; #(
     // that DTLBMissOrUpdateDAM fires.
     logic [63:0] hptw_vaddr_stable;
 
+    // Unconditional load: captures every cycle's mem_addr_mem_virt. Forms a
+    // strict pipeline boundary that Vivado retiming cannot bypass (with the
+    // conditional CE gate the LUT-based D-input mux let retiming move LSU
+    // forwarding combinational logic through this register, exposing the
+    // ld_q.addr -> forwarding -> HPTW state path as the post-D-1 critical
+    // path at -10.9 ns).
+    //
+    // Correctness: at cycle T+1, hptw_vaddr_stable Q = mem_addr_mem_virt at
+    // cycle T. HPTW transitions to InitialWalkerState at T+1 on combinational
+    // DTLBMissOrUpdateDAM=1 from cycle T. HPTW reads hptw_vaddr_stable Q at
+    // T+1 = VA_T (the access that missed). During walks, sel_hptw=1 means
+    // mem_hold_i blocks LSU, so mem_addr_mem_virt stays stable at VA_T.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             hptw_vaddr_stable <= '0;
-        else if (DTLBMissOrUpdateDAM && !sel_hptw)
+        else
             hptw_vaddr_stable <= mem_addr_mem_virt;
     end
 
