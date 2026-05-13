@@ -32,16 +32,20 @@ module pipeline_controller (
     input logic sfencevmaM,       // SFENCE.VMA in MEM stage: flush IF/ID/EXE and redirect PC
     input logic fenceiM,          // FENCE.I in MEM stage: flush IF/ID/EXE and redirect PC
 
-    output logic if_id_reg_clr, 
-    output logic id_exe_reg_clr,
-    output logic exe_mem_reg_clr,
-    output logic mem_wb_reg_clr,
+    // MAX_FANOUT directive: previous synth saw fanout 355 on id_exe_reg_clr
+    // (LUT id_exe_reg_clr → 355 pipeline-reg-clear inputs) contributing
+    // ~1 ns route delay on the critical path. Vivado replicates the driver
+    // LUT into ~7 copies, each driving ~50 fan-out, with shorter routing.
+    (* MAX_FANOUT = 50 *) output logic if_id_reg_clr,
+    (* MAX_FANOUT = 50 *) output logic id_exe_reg_clr,
+    (* MAX_FANOUT = 50 *) output logic exe_mem_reg_clr,
+    (* MAX_FANOUT = 50 *) output logic mem_wb_reg_clr,
 
-    output logic if_id_reg_en, 
-    output logic id_exe_reg_en,
-    output logic exe_mem_reg_en,
-    output logic mem_wb_reg_en,
-    output logic pc_reg_en
+    (* MAX_FANOUT = 50 *) output logic if_id_reg_en,
+    (* MAX_FANOUT = 50 *) output logic id_exe_reg_en,
+    (* MAX_FANOUT = 50 *) output logic exe_mem_reg_en,
+    (* MAX_FANOUT = 50 *) output logic mem_wb_reg_en,
+    (* MAX_FANOUT = 50 *) output logic pc_reg_en
 );
 
 
