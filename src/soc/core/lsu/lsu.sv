@@ -98,12 +98,7 @@ module lsu #(
     logic store_in_progress;
 
     // Forwarding from store_unit
-    // MAX_FANOUT: previous synth's i___954 in lsu (driving hptw_vaddr_stable
-    // D-input mux + many other consumers) had fanout 153. st_fwd_hit is the
-    // primary contributor — it feeds lsu_controller's sel_ld_trans, the LSU
-    // mux for mem_addr_mem_o, and various AMO/ROB completion paths. Forcing
-    // replication shortens routing on each replica.
-    (* MAX_FANOUT = 32 *) wire st_fwd_hit;
+    wire st_fwd_hit;
     wire [DATA_WIDTH-1:0] st_fwd_data, st_fwd_data_o;
     logic [7:0] fwd_bsel, st_fwd_bsel_o;
 
