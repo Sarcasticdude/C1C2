@@ -651,11 +651,17 @@ module rv64imac_top import cvw::*; #(
             inst_if_hold <= icache_rdata;  // Capture only valid (non-stale) ACKs
     end
 
+    // I-cache redesign cut for 50 MHz timing closure: remove combinational
+    // pass-through of icache_rdata. inst_if is now always the registered
+    // inst_if_hold value. This adds 1 cycle to IF→ID latency on EVERY
+    // fetch but breaks the I-cache tag-SRAM -> tag hit -> way MUX -> IF/ID
+    // register-D combinational chain (~11 ns SRAM-clk-to-Q + ~20 ns logic)
+    // that became the critical path after DMMU-output cut.
+    //
+    // The IF stage's downstream pipeline (iadu, IF/ID reg) naturally
+    // absorbs the 1-cycle delay via inst_valid_if2 gating.
     always_comb begin
-        if (icache_ack && !redirect_active)
-            inst_if = icache_rdata;     // Combinational pass-through on valid ACK
-        else
-            inst_if = inst_if_hold;     // Hold previous value otherwise
+        inst_if = inst_if_hold;
     end
 
 
