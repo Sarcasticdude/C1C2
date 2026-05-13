@@ -416,8 +416,11 @@ module data_path import cvw::*; #(
         logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
     
     
-        logic        mem_write_mem; 
+        logic        mem_write_mem;
         logic [2:0]  mem_op_mem;
+        // DONT_TOUCH: keep this DMMU-output pipeline register as a strict
+        // barrier so Vivado retiming cannot pull combinational logic across it
+        (* DONT_TOUCH = "TRUE" *)
         logic [63:0] mem_addr_mem;
         logic [63:0] mem_wdata_mem;
     
@@ -1384,22 +1387,10 @@ module data_path import cvw::*; #(
     // that DTLBMissOrUpdateDAM fires.
     logic [63:0] hptw_vaddr_stable;
 
-    // Unconditional load: captures every cycle's mem_addr_mem_virt. Forms a
-    // strict pipeline boundary that Vivado retiming cannot bypass (with the
-    // conditional CE gate the LUT-based D-input mux let retiming move LSU
-    // forwarding combinational logic through this register, exposing the
-    // ld_q.addr -> forwarding -> HPTW state path as the post-D-1 critical
-    // path at -10.9 ns).
-    //
-    // Correctness: at cycle T+1, hptw_vaddr_stable Q = mem_addr_mem_virt at
-    // cycle T. HPTW transitions to InitialWalkerState at T+1 on combinational
-    // DTLBMissOrUpdateDAM=1 from cycle T. HPTW reads hptw_vaddr_stable Q at
-    // T+1 = VA_T (the access that missed). During walks, sel_hptw=1 means
-    // mem_hold_i blocks LSU, so mem_addr_mem_virt stays stable at VA_T.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             hptw_vaddr_stable <= '0;
-        else
+        else if (DTLBMissOrUpdateDAM && !sel_hptw)
             hptw_vaddr_stable <= mem_addr_mem_virt;
     end
 
@@ -1490,11 +1481,15 @@ module data_path import cvw::*; #(
     assign mem_write_mem = hptw_muxed_rw[0];
     // assign mem_rdata_mem_cache = mem_rdata_mem;
     // assign atomic_unit_wdata_intermediate = mem_wdata_mem_o;
+    // DONT_TOUCH: keep this DMMU-output pipeline register as a strict barrier
+    (* DONT_TOUCH = "TRUE" *)
     logic DTLBMissM;
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
+    // DONT_TOUCH: keep this DMMU-output pipeline register as a strict barrier
+    (* DONT_TOUCH = "TRUE" *)
     bit is_dcacheable;
     // DMMU-output register cut (re-applied for combined-cuts run):
     // captures dmmu's PhysicalAddress + Cacheable + TLBMiss into a
