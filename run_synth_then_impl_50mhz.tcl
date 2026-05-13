@@ -58,9 +58,9 @@ write_checkpoint -force $OUT_DIR/${TOP}_placed_50mhz.dcp
 report_utilization     -file $OUT_DIR/utilization_placed_50mhz.rpt
 report_timing_summary  -file $OUT_DIR/timing_summary_placed_50mhz.rpt
 
-puts "INFO: Running phys_opt_design..."
+puts "INFO: Running phys_opt_design AggressiveExplore (post-place)..."
 set t0 [clock seconds]
-phys_opt_design -directive Default
+phys_opt_design -directive AggressiveExplore
 puts "INFO: phys_opt_design done in [expr {[clock seconds]-$t0}]s"
 write_checkpoint -force $OUT_DIR/${TOP}_physopt_50mhz.dcp
 report_timing_summary  -file $OUT_DIR/timing_summary_physopt_50mhz.rpt
