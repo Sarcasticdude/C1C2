@@ -418,9 +418,6 @@ module data_path import cvw::*; #(
     
         logic        mem_write_mem;
         logic [2:0]  mem_op_mem;
-        // DONT_TOUCH: keep this DMMU-output pipeline register as a strict
-        // barrier so Vivado retiming cannot pull combinational logic across it
-        (* DONT_TOUCH = "TRUE" *)
         logic [63:0] mem_addr_mem;
         logic [63:0] mem_wdata_mem;
     
@@ -1481,15 +1478,11 @@ module data_path import cvw::*; #(
     assign mem_write_mem = hptw_muxed_rw[0];
     // assign mem_rdata_mem_cache = mem_rdata_mem;
     // assign atomic_unit_wdata_intermediate = mem_wdata_mem_o;
-    // DONT_TOUCH: keep this DMMU-output pipeline register as a strict barrier
-    (* DONT_TOUCH = "TRUE" *)
     logic DTLBMissM;
 
     //////////////////////////////////////////////////////////////////
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
-    // DONT_TOUCH: keep this DMMU-output pipeline register as a strict barrier
-    (* DONT_TOUCH = "TRUE" *)
     bit is_dcacheable;
     // DMMU-output register cut (re-applied for combined-cuts run):
     // captures dmmu's PhysicalAddress + Cacheable + TLBMiss into a
