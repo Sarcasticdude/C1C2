@@ -38,6 +38,26 @@ module clint_wb #(
   wire mtime_tick;
   reg [31:0] msip;    // Software interruts reg
 
+`ifdef Y2_DUAL_CLOCK
+  // Y2: core_clk ≈ 27.08 MHz (ui_clk / 3). Mod-3 single-cycle pulse →
+  // mtime ticks at ~9.03 MHz. DTS timebase-frequency must be
+  // <9027778> when rebuilding for Y2. See CLAUDE.md Common Issue #35.
+  reg [1:0] tick_cnt;
+  reg       tick_pulse;
+  always @(posedge clk_i or posedge rst_i) begin
+    if (rst_i) begin
+      tick_cnt   <= 2'd0;
+      tick_pulse <= 1'b0;
+    end else if (tick_cnt == 2'd2) begin
+      tick_cnt   <= 2'd0;
+      tick_pulse <= 1'b1;
+    end else begin
+      tick_cnt   <= tick_cnt + 2'd1;
+      tick_pulse <= 1'b0;
+    end
+  end
+  assign mtime_tick = tick_pulse;
+`else
   // ÷2 prescaler: core clock is 20 MHz; mtime ticks at 10 MHz to match
   // the DTS timebase-frequency = 10000000 advertised to OpenSBI/Linux.
   reg tick_div;
@@ -46,6 +66,7 @@ module clint_wb #(
     else       tick_div <= ~tick_div;
   end
   assign mtime_tick = tick_div;
+`endif
 
   //-------------------------------------------------------------------------
   // Core clock domain: Update mtime and mtimecmp registers and handle Wishbone accesses.

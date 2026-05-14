@@ -44,10 +44,14 @@ module soc_top_synth_wrapper
     output wire [1:0]   ddr2_dm,
     output wire [0:0]   ddr2_odt,
 
-    // MIG system clock — stock Nexys A7-100T board preset, single-ended on E3
-    // (board's 100 MHz CLK100MHZ). MIG XDC owns the pin LOC. No external
-    // clk_ref pin — clk_ref_i is fed internally from ui_addn_clk_0 inside
-    // soc_top. See Common Issue #29.
+    // MIG system clock — single-ended on E3 (board's 100 MHz CLK100MHZ).
+    // MIG IP is regenerated with <SystemClock>No Buffer</SystemClock> +
+    // <ReferenceClock>No Buffer</ReferenceClock>, so this wrapper owns BOTH
+    // the IBUF on sys_clk_i AND the 200 MHz IDELAYCTRL refclk (via PLLE2 +
+    // BUFG below). The IBUF'd sys_clk and the PLLE2's 200 MHz output are
+    // passed down to soc_top as .sys_clk_i and .clk_ref_i. This closes the
+    // WPWS = -4.736 ns the "Use System Clock" mode caused (MIG's IDELAYCTRL
+    // needs 200 MHz; sys_clk_i is 100 MHz). See Common Issues #29, #41.
     input  wire         sys_clk_i
 );
 
@@ -59,11 +63,81 @@ module soc_top_synth_wrapper
     // MIG outputs
     wire ui_clk_w, ui_clk_sync_rst_w, mmcm_locked_w, init_calib_complete_w;
 
-    // Core clock is the MIG UI clock so core and AXI are in the same domain
-    wire core_clk   = ui_clk_w;
-    // Hold reset until MIG MMCM is locked; MIG sys_rst is active-high
-    wire core_reset_n = CPU_RESETN & mmcm_locked_w;
     wire sys_rst_w    = ~CPU_RESETN;
+
+    // -------------------------------------------------------------------
+    // Shared IBUF on sys_clk_i + 200 MHz refclk PLLE2.
+    //
+    // After the MIG regen with SystemClock=NO_BUFFER, MIG no longer puts an
+    // IBUF on sys_clk_i internally, so the wrapper owns it. The same IBUF
+    // output is fanned out to: (a) soc_top.sys_clk_i (→ MIG), and
+    // (b) a 200 MHz PLLE2 that drives soc_top.clk_ref_i (→ MIG IDELAYCTRL).
+    //
+    // PLLE2: CLKIN=100, MULT=10 → VCO=1000 MHz (∈ [800,1600] OK),
+    // DIVCLK_DIVIDE=1, CLKOUT0_DIVIDE=5 → 200 MHz.
+    // Pin LOC + IOSTANDARD for sys_clk_i now lives in pin-assignment.xdc
+    // (MIG XDC dropped them under SystemClock=NO_BUFFER).
+    // See Common Issues #29, #41.
+    wire sys_clk_ibuf;
+    wire clk_ref_200_pre, clk_ref_200, refclk_pll_fb, refclk_pll_locked;
+
+    IBUF u_sys_clk_ibuf (.I(sys_clk_i), .O(sys_clk_ibuf));
+
+    PLLE2_BASE #(
+        .BANDWIDTH         ("OPTIMIZED"),
+        .CLKFBOUT_MULT     (10),
+        .CLKFBOUT_PHASE    (0.0),
+        .CLKIN1_PERIOD     (10.0),
+        .CLKOUT0_DIVIDE    (5),
+        .CLKOUT0_DUTY_CYCLE(0.5),
+        .CLKOUT0_PHASE     (0.0),
+        .DIVCLK_DIVIDE     (1),
+        .REF_JITTER1       (0.010),
+        .STARTUP_WAIT      ("FALSE")
+    ) u_refclk_pll (
+        .CLKOUT0  (clk_ref_200_pre),
+        .CLKOUT1  (), .CLKOUT2(), .CLKOUT3(), .CLKOUT4(), .CLKOUT5(),
+        .CLKFBOUT (refclk_pll_fb),
+        .LOCKED   (refclk_pll_locked),
+        .CLKIN1   (sys_clk_ibuf),
+        .PWRDWN   (1'b0),
+        .RST      (~CPU_RESETN),
+        .CLKFBIN  (refclk_pll_fb)
+    );
+
+    BUFG u_clk_ref_200_bufg (.I(clk_ref_200_pre), .O(clk_ref_200));
+
+`ifdef Y2_DUAL_CLOCK
+    // Y2 dual-clock: core_clk = ui_clk_w / 3 via Johnson-style fabric divider
+    // + BUFG. core_reset_n is async-asserted from MIG locked & init_calib,
+    // sync-deasserted through a 4-stage ASYNC_REG shift register clocked by
+    // core_clk. See Y2_PLAN.md / CLAUDE.md Common Issues #32, #36.
+    reg [1:0] y2_div3_q_pos;
+    reg       y2_div3_q_neg;
+    always @(posedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
+        if (ui_clk_sync_rst_w) y2_div3_q_pos <= 2'b00;
+        else                   y2_div3_q_pos <= (y2_div3_q_pos == 2'd2) ? 2'd0 : (y2_div3_q_pos + 2'd1);
+    end
+    always @(negedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
+        if (ui_clk_sync_rst_w) y2_div3_q_neg <= 1'b0;
+        else                   y2_div3_q_neg <= (y2_div3_q_pos == 2'd1);
+    end
+    wire y2_core_clk_pre = y2_div3_q_pos[1] | y2_div3_q_neg;
+    wire core_clk;
+    BUFG u_core_clk_bufg (.I(y2_core_clk_pre), .O(core_clk));
+
+    wire y2_mig_rst_n = CPU_RESETN & mmcm_locked_w & ~ui_clk_sync_rst_w;
+    (* ASYNC_REG = "TRUE" *) reg [3:0] y2_core_rst_sync;
+    always @(posedge core_clk or negedge y2_mig_rst_n) begin
+        if (!y2_mig_rst_n) y2_core_rst_sync <= 4'b0;
+        else               y2_core_rst_sync <= {y2_core_rst_sync[2:0], init_calib_complete_w};
+    end
+    wire core_reset_n = y2_core_rst_sync[3];
+`else
+    // Single clock domain: core_clk == ui_clk.
+    wire core_clk     = ui_clk_w;
+    wire core_reset_n = CPU_RESETN & mmcm_locked_w;
+`endif
 
     // Switches → GPIO[15:0] input; LED[14:1] ← GPIO[14:1]; LED[0] = DDR2 calib done
     wire [31:0] i_gpio_w = {16'b0, SW};
@@ -107,7 +181,8 @@ module soc_top_synth_wrapper
         .ddr2_dm                (ddr2_dm),
         .ddr2_odt               (ddr2_odt),
 
-        .sys_clk_i              (sys_clk_i),
+        .sys_clk_i              (sys_clk_ibuf),
+        .clk_ref_i              (clk_ref_200),
         .sys_rst                (sys_rst_w),
 
         .init_calib_complete    (init_calib_complete_w),

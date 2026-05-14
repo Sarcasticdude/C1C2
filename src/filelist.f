@@ -295,6 +295,12 @@ soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_demux.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_mux.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_err_slv.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_xbar.sv
+# Y2 CDC bridge dependencies (compiled always; active under +define+Y2_DUAL_CLOCK).
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/sync.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/binary_to_gray.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/gray_to_binary.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/cdc_fifo_gray.sv
+soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_cdc.sv
 // DUT
 soc/AxiInterconnect/axi_intercon.sv
 

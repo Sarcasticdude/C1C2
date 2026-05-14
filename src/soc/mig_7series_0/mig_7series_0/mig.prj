@@ -40,9 +40,15 @@
 
   <Version>4.1</Version>
 
-  <SystemClock>Single-Ended</SystemClock>
+  <!-- Y2 cleanup (Phase 3): both buffers driven externally. soc_top_synth_wrapper.sv
+       runs an IBUF on sys_clk_i and feeds the resulting buffered signal here AND
+       to a project-local PLLE2 that produces the 200 MHz clk_ref_i. MIG no longer
+       owns the IBUF on sys_clk_i nor the 200 MHz refclk generation, which fixes
+       WPWS = -4.736 ns on the IDELAYCTRL REFCLK (MIG was using 100 MHz where it
+       expects 200 MHz). See CLAUDE.md Common Issues #29, #41. -->
+  <SystemClock>No Buffer</SystemClock>
 
-  <ReferenceClock>Use System Clock</ReferenceClock>
+  <ReferenceClock>No Buffer</ReferenceClock>
 
   <SysResetPolarity>ACTIVE LOW</SysResetPolarity>
 

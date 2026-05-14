@@ -5,10 +5,17 @@
 ## Note: As the Nexys 4 DDR was rebranded to the Nexys A7 with no substantial changes, this XDC file will also work for the Nexys 4 DDR.
 
 ## Clock signal
-## E3 (board's 100 MHz CLK100MHZ oscillator) is constrained as sys_clk_i by
-## mig_7series_0.xdc (stock Nexys A7-100T board preset). Do NOT re-assign E3
-## here — adding a second create_clock on the same pin would cause Vivado to
-## treat the two clocks as a clock group and fail to derive ui_clk correctly.
+## E3 (board's 100 MHz CLK100MHZ oscillator) drives sys_clk_i.
+##
+## NOTE: Under the Y2-cleanup MIG regen (Common Issue #41), mig.prj is set to
+## <SystemClock>No Buffer</SystemClock>, so mig_7series_0.xdc no longer owns the
+## PACKAGE_PIN / IOSTANDARD / create_clock for sys_clk_i (those lines in the
+## regen'd MIG xdc are now commented out). The wrapper instantiates the IBUF
+## itself and feeds it to both MIG and the 200 MHz refclk PLLE2. That means
+## these constraints MUST live here:
+set_property PACKAGE_PIN E3       [get_ports sys_clk_i]
+set_property IOSTANDARD  LVCMOS33 [get_ports sys_clk_i]
+create_clock -period 10.000 -name sys_clk_i_pin [get_ports sys_clk_i]
 
 
 # ##Switches
@@ -104,6 +111,17 @@ set_property -dict { PACKAGE_PIN G17   IOSTANDARD LVCMOS33 } [get_ports { tdo_o 
 ##Pmod Header JB
 #set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 } [get_ports { JB[1] }]; #IO_L1P_T0_AD0P_15 Sch=jb[1]
 
+## JTAG TCK clock — INTENTIONAL non-dedicated routing.
+##
+## Pin F16 is an SRCC site in bank 15, but the BUFG that Vivado wants to drive
+## from it lands in a clock region that doesn't match the pin's region, so
+## CLOCK_DEDICATED_ROUTE would normally ERROR. JTAG TCK is fundamentally:
+##   - asynchronous to all internal clocks (declared via set_clock_groups
+##     -asynchronous in run_impl_y2.tcl and run_impl_20mhz.tcl);
+##   - low frequency (~10 MHz from OpenOCD);
+##   - already synchronized inside the DTM/DM (see CLAUDE.md Issue #28).
+## So fabric-routed TCK is functionally fine. The PLCK-12 DRC warning is
+## demoted to INFO in the impl scripts so the build log is clean.
 create_clock -period 100.000 -name tck_clk_pin [get_ports tck_i]
 set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets tck_i_IBUF]
 set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 } [get_ports { tck_i }]; #IO_L14N_T2_SRCC_15 Sch=jb[2]

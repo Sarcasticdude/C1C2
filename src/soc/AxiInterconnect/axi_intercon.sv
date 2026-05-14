@@ -7,6 +7,12 @@
 module axi_intercon
    (input  wire        clk_i,
     input  wire        rst_ni,
+    // Y2 dual-clock: mig_clk-domain inputs for the RAM-slave CDC. When
+    // Y2_DUAL_CLOCK is undefined these are accepted but unused; callers tie
+    // to clk_i / rst_ni so the FIFO degenerates cleanly under any later
+    // changes that re-enable the CDC.
+    input  wire        dst_clk_i,
+    input  wire        dst_rst_ni,
     input  wire  [2:0] i_ifu_arid,
     input  wire [31:0] i_ifu_araddr,
     input  wire  [7:0] i_ifu_arlen,
@@ -411,6 +417,74 @@ module axi_intercon
    assign o_io_rready = slaves_req[0].r_ready;
 
    //Slave ram
+`ifdef Y2_DUAL_CLOCK
+   // Y2: axi_cdc between xbar RAM-slave (clk_i) and MIG side (dst_clk_i).
+   // Five gray-pointer async FIFOs, LogDepth=2 (depth=4).
+   // See CLAUDE.md Common Issues #32, #33.
+   mst_req_t  ram_mig_req;
+   mst_resp_t ram_mig_resp;
+
+   axi_cdc #(
+       .aw_chan_t  (aw_chan_slv_t),
+       .w_chan_t   (w_chan_t),
+       .b_chan_t   (b_chan_slv_t),
+       .ar_chan_t  (ar_chan_slv_t),
+       .r_chan_t   (r_chan_slv_t),
+       .axi_req_t  (mst_req_t),
+       .axi_resp_t (mst_resp_t),
+       .LogDepth   (2)
+   ) i_ram_axi_cdc (
+       .src_clk_i  (clk_i),
+       .src_rst_ni (rst_ni),
+       .src_req_i  (slaves_req[1]),
+       .src_resp_o (slaves_resp[1]),
+       .dst_clk_i  (dst_clk_i),
+       .dst_rst_ni (dst_rst_ni),
+       .dst_req_o  (ram_mig_req),
+       .dst_resp_i (ram_mig_resp)
+   );
+
+   assign o_ram_awid = ram_mig_req.aw.id;
+   assign o_ram_awaddr = ram_mig_req.aw.addr;
+   assign o_ram_awlen = ram_mig_req.aw.len;
+   assign o_ram_awsize = ram_mig_req.aw.size;
+   assign o_ram_awburst = ram_mig_req.aw.burst;
+   assign o_ram_awlock = ram_mig_req.aw.lock;
+   assign o_ram_awcache = ram_mig_req.aw.cache;
+   assign o_ram_awprot = ram_mig_req.aw.prot;
+   assign o_ram_awregion = ram_mig_req.aw.region;
+   assign o_ram_awqos = ram_mig_req.aw.qos;
+   assign o_ram_awvalid = ram_mig_req.aw_valid;
+   assign ram_mig_resp.aw_ready = i_ram_awready;
+   assign o_ram_arid = ram_mig_req.ar.id;
+   assign o_ram_araddr = ram_mig_req.ar.addr;
+   assign o_ram_arlen = ram_mig_req.ar.len;
+   assign o_ram_arsize = ram_mig_req.ar.size;
+   assign o_ram_arburst = ram_mig_req.ar.burst;
+   assign o_ram_arlock = ram_mig_req.ar.lock;
+   assign o_ram_arcache = ram_mig_req.ar.cache;
+   assign o_ram_arprot = ram_mig_req.ar.prot;
+   assign o_ram_arregion = ram_mig_req.ar.region;
+   assign o_ram_arqos = ram_mig_req.ar.qos;
+   assign o_ram_arvalid = ram_mig_req.ar_valid;
+   assign ram_mig_resp.ar_ready = i_ram_arready;
+   assign o_ram_wdata = ram_mig_req.w.data;
+   assign o_ram_wstrb = ram_mig_req.w.strb;
+   assign o_ram_wlast = ram_mig_req.w.last;
+   assign o_ram_wvalid = ram_mig_req.w_valid;
+   assign ram_mig_resp.w_ready = i_ram_wready;
+   assign ram_mig_resp.b.id = i_ram_bid;
+   assign ram_mig_resp.b.resp = i_ram_bresp;
+   assign ram_mig_resp.b_valid = i_ram_bvalid;
+   assign o_ram_bready = ram_mig_req.b_ready;
+   assign ram_mig_resp.r.id = i_ram_rid;
+   assign ram_mig_resp.r.data = i_ram_rdata;
+   assign ram_mig_resp.r.resp = i_ram_rresp;
+   assign ram_mig_resp.r.last = i_ram_rlast;
+   assign ram_mig_resp.r_valid = i_ram_rvalid;
+   assign o_ram_rready = ram_mig_req.r_ready;
+`else
+   // Y2 off: direct wiring (byte-identical to pre-Y2 RTL).
    assign o_ram_awid = slaves_req[1].aw.id;
    assign o_ram_awaddr = slaves_req[1].aw.addr;
    assign o_ram_awlen = slaves_req[1].aw.len;
@@ -450,6 +524,7 @@ module axi_intercon
    assign slaves_resp[1].r.last = i_ram_rlast;
    assign slaves_resp[1].r_valid = i_ram_rvalid;
    assign o_ram_rready = slaves_req[1].r_ready;
+`endif
 
 
 axi_xbar
