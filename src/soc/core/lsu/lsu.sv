@@ -98,7 +98,7 @@ module lsu #(
     logic store_in_progress;
 
     // Forwarding from store_unit
-    wire st_fwd_hit;
+    wire                  st_fwd_hit;
     wire [DATA_WIDTH-1:0] st_fwd_data, st_fwd_data_o;
     logic [7:0] fwd_bsel, st_fwd_bsel_o;
 

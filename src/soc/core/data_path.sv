@@ -4,7 +4,7 @@ module data_path import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024,
-    parameter ROB_DEPTH = 16
+    parameter ROB_DEPTH = 32
 )(
     input logic clk, 
     input logic reset_n,
@@ -416,7 +416,7 @@ module data_path import cvw::*; #(
         logic [$clog2(ROB_DEPTH)-1:0] mul_rob_id;
     
     
-        logic        mem_write_mem;
+        logic        mem_write_mem; 
         logic [2:0]  mem_op_mem;
         logic [63:0] mem_addr_mem;
         logic [63:0] mem_wdata_mem;
@@ -1484,47 +1484,26 @@ module data_path import cvw::*; #(
     //                          DMMU                                //
     //////////////////////////////////////////////////////////////////
     bit is_dcacheable;
-    // DMMU-output register cut (re-applied for combined-cuts run):
-    // captures dmmu's PhysicalAddress + Cacheable + TLBMiss into a
-    // 1-cycle register at the dmmu/data_path boundary. Splits the
-    // LSU forwarding -> HPTW state -> DMMU TLB -> HPTW state cone
-    // -> pipeline reg -> ROB CE chain at the dmmu output.
-    logic [63:0] mem_addr_mem_raw;
-    bit          is_dcacheable_raw;
-    bit          DTLBMissM_raw;
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
-      .PrivilegeModeW(current_priv_mode), .DisableTranslation(sel_hptw),
-      .VAdr(hptw_muxed_addr),
+      .PrivilegeModeW(current_priv_mode), .DisableTranslation(sel_hptw), 
+      .VAdr(hptw_muxed_addr), 
       .Size(fun3_mem[1 : 0]),
-      .PTE(PTE),
-      .PageTypeWriteVal(PageType),
-      .TLBWrite(DTLBWriteM),
+      .PTE(PTE), 
+      .PageTypeWriteVal(PageType), 
+      .TLBWrite(DTLBWriteM), 
       .TLBFlush(sfencevmaM),
-      .PhysicalAddress(mem_addr_mem_raw),
-      .TLBMiss(DTLBMissM_raw),
-      .Cacheable(is_dcacheable_raw), .Idempotent(), .SelTIM(),
-      .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
+      .PhysicalAddress(mem_addr_mem), 
+      .TLBMiss(DTLBMissM), 
+      .Cacheable(is_dcacheable), .Idempotent(), .SelTIM(),
+      .InstrAccessFaultF(), .LoadAccessFaultM(LSULoadAccessFaultM), .StoreAmoAccessFaultM(LSUStoreAmoAccessFaultM), 
       .InstrPageFaultF(), .LoadPageFaultM(LSULoadPageFaultM), .StoreAmoPageFaultM(LSUStoreAmoPageFaultM),
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
       .UpdateDA(DataUpdateDAM), .CMOpM('b0),
       .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(hptw_muxed_rw[0]), .ReadAccessM(hptw_muxed_rw[1]),
       .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW
       );
-
-    // Pipeline register at DMMU output boundary
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            mem_addr_mem  <= '0;
-            is_dcacheable <= 1'b0;
-            DTLBMissM     <= 1'b0;
-        end else begin
-            mem_addr_mem  <= mem_addr_mem_raw;
-            is_dcacheable <= is_dcacheable_raw;
-            DTLBMissM     <= DTLBMissM_raw;
-        end
-    end
 
     assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
 

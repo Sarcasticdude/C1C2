@@ -32,12 +32,12 @@ module pipeline_controller (
     input logic sfencevmaM,       // SFENCE.VMA in MEM stage: flush IF/ID/EXE and redirect PC
     input logic fenceiM,          // FENCE.I in MEM stage: flush IF/ID/EXE and redirect PC
 
-    output logic if_id_reg_clr,
+    output logic if_id_reg_clr, 
     output logic id_exe_reg_clr,
     output logic exe_mem_reg_clr,
     output logic mem_wb_reg_clr,
 
-    output logic if_id_reg_en,
+    output logic if_id_reg_en, 
     output logic id_exe_reg_en,
     output logic exe_mem_reg_en,
     output logic mem_wb_reg_en,
