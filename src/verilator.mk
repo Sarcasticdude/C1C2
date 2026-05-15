@@ -33,7 +33,11 @@ VERILATOR_FLAGS = \
   --trace \
   -CFLAGS "-std=c++17" \
   -f $(FILELIST) \
-  +define+VIVADO_SIM +define+tracer
+  +define+VIVADO_SIM +define+tracer $(EXTRA_VLOG_DEFINES)
+
+# Pass +define+PERIF_TEST by setting EXTRA_VLOG_DEFINES on the make line:
+#   make -f verilator.mk build_verilator_sim EXTRA_VLOG_DEFINES=+define+PERIF_TEST
+# Enables the UART/SPI/GPIO $display monitors in tb_mig_top.sv.
 
 SIM     = obj_dir/V$(TB_TOP)
 TARGET  = $(SIM)

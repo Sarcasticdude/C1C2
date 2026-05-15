@@ -226,6 +226,104 @@ module tb_mig_top;
     );
 
     // ========================================================================
+    // PERIF_TEST monitors. Only compiled under +define+PERIF_TEST so the
+    // regular regression isn't polluted with monitor $display traffic.
+    // Each block timestamps the externally-visible peripheral activity so
+    // perif_uart_tx_test.S / perif_spi_tx_test.S / perif_gpio_test.S can be
+    // checked by greping the sim log instead of inspecting waves.
+    // ========================================================================
+`ifdef PERIF_TEST
+    // ---- UART TX line: every edge on O_UART_TX_PAD ----
+    reg uart_tx_prev;
+    initial uart_tx_prev = 1'b1;
+    always @(O_UART_TX_PAD) begin
+        if (O_UART_TX_PAD !== uart_tx_prev) begin
+            $display("[PERIF_UART] t=%0t  O_UART_TX_PAD: %b -> %b",
+                     $time, uart_tx_prev, O_UART_TX_PAD);
+            uart_tx_prev <= O_UART_TX_PAD;
+        end
+    end
+
+    // ---- SPI1 (RTL instance: spi1, base 0x20000200). Sample MOSI on every
+    //      SCK rising edge and shift it into an 8-bit register so the byte
+    //      the SPI actually emitted prints out at the end of the transfer
+    //      (when SS deasserts). Also stamp every SCK edge.
+    wire spi_sck  = DUT.spi1.sck_o;
+    wire spi_mosi = DUT.spi1.mosi_o;
+    wire spi_ss   = DUT.spi1.ss_o[0];
+    // Probe internal FIFO / spcr state to debug stuck transfers.
+    wire        spi_wfwe   = DUT.spi1.wfwe;
+    wire        spi_wfempty = DUT.spi1.wfempty;
+    wire [7:0]  spi_dat_i  = DUT.spi1.dat_i;
+    wire [2:0]  spi_adr_i  = DUT.spi1.adr_i;
+    wire [7:0]  spi_spcr   = DUT.spi1.spcr;
+    wire [1:0]  spi_state  = DUT.spi1.state;
+    wire        spi_cyc    = DUT.spi1.cyc_i;
+    wire        spi_stb    = DUT.spi1.stb_i;
+    wire        spi_we     = DUT.spi1.we_i;
+    wire        spi_ack    = DUT.spi1.ack_o;
+    always @(posedge ui_clk) begin
+        if (spi_wfwe) begin
+            $display("[PERIF_SPI] t=%0t  wfwe! adr=%h dat_i=0x%02h (loaded into TX FIFO)",
+                     $time, spi_adr_i, spi_dat_i);
+        end
+        if (spi_cyc && spi_stb) begin
+            $display("[PERIF_SPI_DBG] t=%0t  cyc=%b stb=%b we=%b ack=%b adr=%h dat_i=0x%02h spcr=0x%02h state=%b",
+                     $time, spi_cyc, spi_stb, spi_we, spi_ack, spi_adr_i, spi_dat_i, spi_spcr, spi_state);
+        end
+    end
+    reg  spi_sck_prev, spi_ss_prev;
+    reg  [7:0] spi_shift;
+    integer    spi_bit_count;
+    initial begin
+        spi_sck_prev  = 1'b0;
+        spi_ss_prev   = 1'b1;
+        spi_shift     = 8'h00;
+        spi_bit_count = 0;
+    end
+    always @(posedge ui_clk) begin
+        if (spi_sck && !spi_sck_prev) begin
+            // SCK rising edge — for CPOL=0/CPHA=0 the slave samples MOSI now.
+            spi_shift     <= {spi_shift[6:0], spi_mosi};
+            spi_bit_count <= spi_bit_count + 1;
+            $display("[PERIF_SPI] t=%0t  SCK^  bit=%0d MOSI=%b shift=0x%02h",
+                     $time, spi_bit_count + 1, spi_mosi,
+                     {spi_shift[6:0], spi_mosi});
+        end
+        if (spi_ss_prev && !spi_ss) begin
+            $display("[PERIF_SPI] t=%0t  SS asserted (low)", $time);
+            spi_bit_count <= 0;
+            spi_shift     <= 8'h00;
+        end
+        if (!spi_ss_prev && spi_ss) begin
+            $display("[PERIF_SPI] t=%0t  SS deasserted; %0d bits captured, last byte=0x%02h",
+                     $time, spi_bit_count, spi_shift);
+        end
+        spi_sck_prev <= spi_sck;
+        spi_ss_prev  <= spi_ss;
+    end
+
+    // ---- GPIO outputs: print on any change in o_gpio[15:0] or en_gpio[15:0].
+    reg [15:0] gpio_out_prev, gpio_oe_prev;
+    initial begin
+        gpio_out_prev = 16'h0000;
+        gpio_oe_prev  = 16'h0000;
+    end
+    always @(posedge ui_clk) begin
+        if (o_gpio[15:0] !== gpio_out_prev) begin
+            $display("[PERIF_GPIO] t=%0t  o_gpio[15:0]: 0x%04h -> 0x%04h",
+                     $time, gpio_out_prev, o_gpio[15:0]);
+            gpio_out_prev <= o_gpio[15:0];
+        end
+        if (en_gpio[15:0] !== gpio_oe_prev) begin
+            $display("[PERIF_GPIO] t=%0t  en_gpio[15:0]: 0x%04h -> 0x%04h",
+                     $time, gpio_oe_prev, en_gpio[15:0]);
+            gpio_oe_prev <= en_gpio[15:0];
+        end
+    end
+`endif // PERIF_TEST
+
+    // ========================================================================
     // PCB Trace Delays (from sim_tb_top.v) — feed the DDR2 model with PCB
     // skew. Only matters when the real DDR2 model is instantiated.
     // Skipped under BEHAVIORAL_DDR. Verilator's --timing scheduler codegens
