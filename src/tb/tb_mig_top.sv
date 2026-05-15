@@ -512,6 +512,19 @@ module tb_mig_top;
         integer w;
         integer b;
         begin
+            // Pre-zero initial_imem / initial_dmem BEFORE $readmemh. SV-reg
+            // default is X, and $readmemh only writes addresses that appear in
+            // the hex file — any gap (e.g. between end-of-.text and the 128KB
+            // IMEM_BYTES_TB cap) keeps the prior X. Without this pre-zero, the
+            // copy below propagates X into unified_mem, then into 16-byte DDR2
+            // writes, which the Micron model collapses to specific non-zero
+            // patterns on readback. That diverged from Spike (default 0) for
+            // riscv_mmu_stress_test which loads from the gap region.
+            // BEHAVIORAL_DDR sidesteps this only because of its `!= 8'h00`
+            // filter (X != 0 is X → branch not taken → assoc-array default 0).
+            for (int idx = 0; idx < IMEM_BYTES_TB; idx++) initial_imem[idx] = 8'h00;
+            for (int idx = 0; idx < DMEM_BYTES_TB; idx++) initial_dmem[idx] = 8'h00;
+
             // Load hex files
             $readmemh("tb/inst_formatted.hex", initial_imem);
             $readmemh("tb/data_formatted.hex", initial_dmem);
@@ -572,6 +585,12 @@ module tb_mig_top;
     // ========================================================================
     task preload_behavioral;
         begin
+            // Mirror preload_ddr2's pre-zero so initial_imem/initial_dmem
+            // unspecified bytes are 0, not X. (The `!= 8'h00` filter below
+            // would also catch this, but defensive-zero keeps behaviour
+            // identical to the real-MIG path.)
+            for (int idx = 0; idx < IMEM_BYTES_TB; idx++) initial_imem[idx] = 8'h00;
+            for (int idx = 0; idx < DMEM_BYTES_TB; idx++) initial_dmem[idx] = 8'h00;
             $readmemh("tb/inst_formatted.hex", initial_imem);
             $readmemh("tb/data_formatted.hex", initial_dmem);
             for (int idx = 0; idx < UNIFIED_MEM_BYTES; idx++)
