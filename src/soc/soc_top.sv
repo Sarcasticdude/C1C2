@@ -74,6 +74,9 @@ module soc_top import cvw::*; #(
     output wire         ui_clk_sync_rst_o,
     output wire         mmcm_locked_o
 `endif
+`ifdef BSCAN_LED_DEBUG
+    , output logic [7:0] dbg_led_o   // sticky-LED probe of the onboard DMI request path
+`endif
 );
 
 
@@ -187,6 +190,7 @@ module soc_top import cvw::*; #(
     logic [63:0] dbg_am_di;                     // changed to 64 bits
     logic [63:0] dbg_am_do;                     // changed to 64 bits
     logic        dbg_am_done;
+    wire  [7:0]  dbg_led_int;   // BSCAN_LED_DEBUG sticky-probe bus from debug_top
 
 
     // Memory bus signals
@@ -1727,8 +1731,12 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 				.am_ad_o	(dbg_am_ad),
 				.am_di_i	(dbg_am_di),
 				.am_do_o	(dbg_am_do),
-				.am_done_i	(onebit_sig_e'(dbg_am_done))
+				.am_done_i	(onebit_sig_e'(dbg_am_done)),
+				.dbg_led_o	(dbg_led_int)
 			);
+`ifdef BSCAN_LED_DEBUG
+    assign dbg_led_o = dbg_led_int;
+`endif
 
 
     // module needs to be changed internally to accomodate 64 bit _dat signals!

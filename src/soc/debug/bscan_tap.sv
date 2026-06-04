@@ -32,7 +32,8 @@ module bscan_tap
     input wire [2:0] 	     idle,
     input wire [1:0] 	     dmi_stat,
     input wire [31:1] 	     jtag_id,
-    input wire [3:0] 	     version);
+    input wire [3:0] 	     version,
+    output wire [7:0]        dbg_led_o);   // BSCAN_LED_DEBUG sticky probes (0 otherwise)
 
    wire 		idcode_capture;
    wire 		idcode_tck;
@@ -105,13 +106,14 @@ module bscan_tap
    wire       dtmcs_shift;
    wire       dtmcs_tdi;
    wire       dtmcs_update;
-   
+   wire       dtmcs_reset;
+
    BSCANE2
      #(.JTAG_CHAIN(3))
    tap_dtmcs
      (.CAPTURE (dtmcs_capture),
       .DRCK    (),
-      .RESET   (),
+      .RESET   (dtmcs_reset),
       .RUNTEST (),
       .SEL     (dtmcs_sel),
       .SHIFT   (dtmcs_shift),
@@ -121,6 +123,83 @@ module bscan_tap
       .TDO     (dtmcs[0]),
       .UPDATE  (dtmcs_update));
 
+   wire wr_en, rd_en;
+
+`ifdef BSCAN_UPDATE_FIX
+   // ======================================================================
+   // FIXED USER3 (DMI) front-end.
+   // The original latched the request on `posedge dtmcs_tck` gated by UPDATE
+   // — the WRONG edge. Per IEEE 1149.1 the update register latches on the
+   // FALLING edge of TCK in Update-DR (DRCK is gated off there and UPDATE is
+   // not aligned to a rising edge), so on real BSCANE2 silicon dtmcs_r never
+   // captured -> DMI dead (DTMCS/USER4 still worked: it uses only CAPTURE/
+   // SHIFT, which have abundant rising edges). Speed-independent, exactly the
+   // observed HW symptom.
+   // Fix: read/shift on posedge (unchanged); latch the request on NEGEDGE TCK
+   // gated by UPDATE&SEL; cross to core_clk with a TOGGLE (TCK-speed-
+   // independent, correct for back-to-back ops); clear on Test-Logic-Reset
+   // (BSCANE2 RESET); report real busy until the core_clk side acks.
+   // ======================================================================
+   wire bscan_rst = rst | dtmcs_reset;          // core reset OR TLR
+   wire dmi_busy;                               // (driven below) busy until core acks
+
+   // Read path (capture DM rdata / shift) on posedge TCK — same as USER4.
+   always @(posedge dtmcs_tck or posedge bscan_rst) begin
+      if (bscan_rst)
+        dtmcs <= '0;
+      else if (dtmcs_sel) begin
+        if (dtmcs_capture)
+          dtmcs <= {7'd0, dmi_reg_rdata, dmi_busy ? 2'b11 : 2'b00};
+        else if (dtmcs_shift)
+          dtmcs <= {dtmcs_tdi, dtmcs[40:1]};
+      end
+   end
+
+   // Request latch clocked on the UPDATE signal's own rising edge (canonical
+   // Xilinx BSCANE2 update-register idiom). UPDATE rises when the TAP enters
+   // Update-DR, so this fires once per DR update independent of any TCK-edge
+   // alignment — unlike `posedge TCK & UPDATE` (WD original) or
+   // `negedge TCK & UPDATE`, both of which assume UPDATE overlaps a TCK edge
+   // and DO NOT fire on real silicon. dtmcs_sel qualifies the chain (UPDATE is
+   // global across all USER chains). dtmcs holds the final shifted value at
+   // this point (last shift was in Shift-DR).
+   reg req_tgl;
+   always @(posedge dtmcs_update or posedge bscan_rst) begin
+      if (bscan_rst) begin
+        dtmcs_r <= '0;
+        req_tgl <= 1'b0;
+      end else if (dtmcs_sel) begin
+        dtmcs_r <= dtmcs;
+        req_tgl <= ~req_tgl;
+      end
+   end
+   assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
+
+   // Toggle synchronizer into core_clk -> one clean request pulse per UPDATE.
+   reg [2:0] tgl_sync;
+   always @(posedge clk or posedge rst) begin
+      if (rst) tgl_sync <= '0;
+      else     tgl_sync <= {tgl_sync[1:0], req_tgl};
+   end
+   wire req_pulse = tgl_sync[2] ^ tgl_sync[1];
+   assign dmi_reg_en    = req_pulse & (wr_en | rd_en);   // only real r/w ops
+   assign dmi_reg_wr_en = wr_en;
+
+   // Ack toggle (core_clk) -> sync back to TCK -> busy until request consumed.
+   reg ack_tgl;
+   always @(posedge clk or posedge rst) begin
+      if (rst)            ack_tgl <= 1'b0;
+      else if (req_pulse) ack_tgl <= ~ack_tgl;
+   end
+   reg [2:0] ack_sync;
+   always @(posedge dtmcs_tck or posedge bscan_rst) begin
+      if (bscan_rst) ack_sync <= '0;
+      else           ack_sync <= {ack_sync[1:0], ack_tgl};
+   end
+   assign dmi_busy = req_tgl ^ ack_sync[2];
+
+`else
+   // ---- ORIGINAL (buggy on real BSCANE2) — kept for the xsim A/B repro ----
    always @(posedge dtmcs_tck) begin
       if (dtmcs_sel)
 	if (dtmcs_capture)
@@ -130,19 +209,13 @@ module bscan_tap
       dtmcs_r[1:0] <= 2'b00;
       if (dtmcs_update & dtmcs_sel)
 	dtmcs_r <= dtmcs;
-   end      
+   end
 
-   wire wr_en, rd_en;
-   
 assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
 
-   
-
   reg [2:0] rden, wren;
-
    wire     c_rd_en = rden[1] & ~rden[2];
    wire     c_wr_en = wren[1] & ~wren[2];
-
    always @ ( posedge clk or posedge rst) begin
       if(rst) begin
 	 rden <= '0;
@@ -152,8 +225,42 @@ assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
 	 wren <= {wren[1:0], wr_en};
       end
    end
-
   assign dmi_reg_en    = c_wr_en | c_rd_en;
   assign dmi_reg_wr_en = c_wr_en;
+`endif
+
+// ----------------------------------------------------------------------------
+// Sticky-LED probe (throwaway debug; BSCAN_LED_DEBUG implies BSCAN_UPDATE_FIX).
+// Follows the USER3 DMI request downstream; each bit latches on first firing.
+// All sampled in `clk` (core_clk): the JTAG pulses (~66 ns @15 MHz) are wider
+// than core_clk (~37 ns), so a single firing is caught. See BSCAN_STICKY_LED_PROBE.md.
+//   [0] dtmcs_update           — does UPDATE assert at ALL on silicon?
+//   [1] dtmcs_sel              — chain-3 selected (sanity; reads prove this)
+//   [2] dtmcs_update&dtmcs_sel — UPDATE seen while chain-3 selected (capture cond.)
+//   [3] wr_en|rd_en            — a non-nop op decoded from dtmcs_r
+//   [4] req_tgl changed        — TCK->core_clk toggle handoff initiated
+//   [5] dmi_reg_en             — core_clk enable pulse generated
+//   [6],[7] reserved (0)
+// ----------------------------------------------------------------------------
+`ifdef BSCAN_LED_DEBUG
+  reg req_tgl_d;
+  always @(posedge clk or posedge rst) if (rst) req_tgl_d <= 1'b0; else req_tgl_d <= req_tgl;
+  wire [7:0] dbg_ev = {
+      2'b00,
+      dmi_reg_en,
+      (req_tgl ^ req_tgl_d),
+      (wr_en | rd_en),
+      (dtmcs_update & dtmcs_sel),
+      dtmcs_sel,
+      dtmcs_update
+  };
+  genvar gi;
+  generate for (gi = 0; gi < 8; gi = gi + 1) begin : g_sticky
+      sticky_flag u_sf (.clk(clk), .clr(rst), .ev(dbg_ev[gi]), .flag(dbg_led_o[gi]));
+  end endgenerate
+`else
+  assign dbg_led_o = 8'd0;
+`endif
 
 endmodule
+`default_nettype wire

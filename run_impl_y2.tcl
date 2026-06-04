@@ -86,10 +86,45 @@ if {[llength $async_data] > 0 && [llength $dst_hier_cells] > 0} {
 }
 
 ## ---- (4) JTAG ↔ core/mig async clock groups ----
-set_clock_groups -asynchronous \
-    -group [get_clocks tck_clk_pin] \
-    -group [get_clocks {clk_pll_i core_clk}]
-puts "INFO: tck_clk_pin async to {clk_pll_i, core_clk}."
+## Auto-detect Pmod soft-DTM (tck_clk_pin exists) vs onboard BSCAN build.
+if {[llength [get_clocks -quiet tck_clk_pin]]} {
+    set_clock_groups -asynchronous \
+        -group [get_clocks tck_clk_pin] \
+        -group [get_clocks {clk_pll_i core_clk}]
+    puts "INFO: tck_clk_pin async to {clk_pll_i, core_clk}."
+} else {
+    ## Onboard BSCAN build (USE_FPGA_JTAG): JTAG enters via the dedicated config
+    ## TAP / BSCANE2. bscan_tap.sv already synchronizes the DMI enable into
+    ## core_clk and holds addr/data stable across the crossing; these exceptions
+    ## stop Vivado timing the gated BSCAN clock against core_clk synchronously.
+    ## Wrapped in catch{} so a post-synth name mismatch can never abort the flow
+    ## — review report_clock_interaction / report_cdc after the run.
+    if {[catch {
+        set bscan_clks [get_clocks -quiet -of_objects \
+            [get_pins -quiet -hier -filter {NAME =~ *BSCANE2*/TCK || NAME =~ *BSCANE2*/DRCK}]]
+        if {[llength $bscan_clks]} {
+            set_clock_groups -asynchronous \
+                -group $bscan_clks \
+                -group [get_clocks {clk_pll_i core_clk}]
+            puts "INFO: BSCAN clocks async to {clk_pll_i, core_clk}: [get_property NAME $bscan_clks]"
+        } else {
+            puts "WARNING: no BSCANE2 clock objects found; relying on datapath max_delay below."
+        }
+        ## Quasi-static addr/data crossing (BSCAN TCK domain -> core_clk), bounded
+        ## to one core_clk period (~36.92 ns = ui_clk x3).
+        set bscan_src [get_cells -quiet -hier -filter {NAME =~ *debug_top_inst*tap_u*dtmcs_r_reg*}]
+        if {[llength $bscan_src]} {
+            set_max_delay -datapath_only -from $bscan_src -to [get_clocks core_clk] 36.92
+            set_false_path -hold          -from $bscan_src -to [get_clocks core_clk]
+            puts "INFO: BSCAN dtmcs_r -> core_clk bounded to 36.92 ns (datapath-only)."
+        } else {
+            puts "WARNING: BSCAN dtmcs_r cells not found by glob; adjust hierarchy filter."
+        }
+    } emsg]} {
+        puts "WARNING: BSCAN CDC setup issue: $emsg"
+        puts "WARNING: review timing (report_clock_interaction) — JTAG paths may be unconstrained."
+    }
+}
 
 ## ---- (5) JTAG PLCK-12 demotion ----
 ## TCK clock-dedicated-route override in pin-assignment.xdc is intentional

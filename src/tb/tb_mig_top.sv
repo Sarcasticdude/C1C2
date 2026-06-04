@@ -685,9 +685,13 @@ module tb_mig_top;
     // ========================================================================
     initial begin
         I_UART_RX_PAD = 1'b1;
+`ifndef JTAG_TEST
+        // Default: JTAG pins idle. Under +define+JTAG_TEST the directed JTAG
+        // driver near the end of this file owns tck/tms/tdi instead.
         I_TCK_PAD     = 1'b0;
         I_TMS_PAD     = 1'b0;
         I_TDI_PAD     = 1'b0;
+`endif
         i_gpio        = '0;
         i_gpio[9]     = 1'b1;
     end
@@ -1354,7 +1358,13 @@ module tb_mig_top;
             $display("reg_file[%02d] = 0x%016h", i, `DATA_PATH.reg_file_inst.reg_file[i]);
         end
 
+`ifndef JTAG_TEST
         $finish;
+`else
+        // Under JTAG_TEST the directed JTAG driver owns end-of-sim; don't let
+        // the boot/test-end path finish before the debug sequence completes.
+        $display("[TB_MIG] JTAG_TEST: sim_control end reached; deferring to JTAG driver.");
+`endif
     end
 
     // ========================================================================
@@ -1584,5 +1594,171 @@ module tb_mig_top;
         end
     end
 `endif // AXI_DEBUG_MON
+
+// ============================================================================
+// Directed JTAG / RISC-V Debug TAP driver  (+define+JTAG_TEST only)
+// ----------------------------------------------------------------------------
+// Drives the REAL soc_top JTAG pins (tck/tms/tdi/tdo) through the full debug
+// path soc_top -> debug_top -> dtm/dm -> rv64imac core, proving the top-level
+// wiring works in simulation. Bit-bang is synchronized to ui_clk so the
+// tck<<core_clk ratio (needed by the tck->clk DMI synchronizer) holds
+// regardless of ui_clk's actual period. Self-checking; ends with $finish.
+// Everything here is gated out of the normal regression build.
+// ============================================================================
+`ifdef JTAG_TEST
+  // verilator lint_off WIDTH
+  localparam int    JT      = 3;           // ui_clk cycles per tck half-phase
+  localparam int    JIRLEN  = 5;
+  localparam int    JDMILEN = 41;          // 7 addr + 32 data + 2 op
+  localparam [31:0] JEXP_IDCODE = 32'h10e31913;
+
+  // DM register addresses (debug_pkg::dm_addresses_e)
+  localparam [6:0] JA_DATA0     = 7'h04;
+  localparam [6:0] JA_DATA1     = 7'h05;
+  localparam [6:0] JA_DMCONTROL = 7'h10;
+  localparam [6:0] JA_DMSTATUS  = 7'h11;
+  localparam [6:0] JA_ABSTRACTCS= 7'h16;
+  localparam [6:0] JA_COMMAND   = 7'h17;
+
+  // IR opcodes (debug_pkg::tap_ins_e)
+  localparam [4:0] JIR_IDCODE = 5'b00001;
+  localparam [4:0] JIR_DTMCS  = 5'b10000;
+  localparam [4:0] JIR_DMI    = 5'b10001;
+
+  int jpass = 0, jfail = 0;
+
+  task automatic jcheck(input string nm, input logic [63:0] got,
+                        input logic [63:0] exp);
+    if (got === exp) begin
+      jpass++; $display("  [PASS] %-34s got=0x%0h", nm, got);
+    end else begin
+      jfail++; $display("  [FAIL] %-34s got=0x%0h exp=0x%0h", nm, got, exp);
+    end
+  endtask
+
+  // One TCK cycle (ui_clk-synchronized). Sample tdo just before the rising
+  // edge (reflects the value launched on the previous falling edge).
+  task automatic jclk(input logic tms_v, input logic tdi_v, output logic tdo_v);
+    I_TMS_PAD = tms_v;
+    I_TDI_PAD = tdi_v;
+    @(posedge ui_clk);            // setup + let prior falling-edge tdo settle
+    tdo_v = O_TDO_PAD;
+    I_TCK_PAD = 1'b1;             // rising edge
+    repeat (JT) @(posedge ui_clk);
+    I_TCK_PAD = 1'b0;             // falling edge
+    repeat (JT-1) @(posedge ui_clk);
+  endtask
+
+  task automatic jtap_reset();
+    logic t; int i;
+    I_TCK_PAD = 1'b0; I_TMS_PAD = 1'b1; I_TDI_PAD = 1'b0;
+    for (i = 0; i < 6; i++) jclk(1'b1, 1'b0, t);   // >=5 TMS=1 -> Test-Logic-Reset
+    jclk(1'b0, 1'b0, t);                            // -> Run-Test/Idle
+  endtask
+
+  task automatic jir(input logic [JIRLEN-1:0] ir);
+    logic t; int i;
+    jclk(1'b1,1'b0,t); jclk(1'b1,1'b0,t);          // Select-DR, Select-IR
+    jclk(1'b0,1'b0,t); jclk(1'b0,1'b0,t);          // Capture-IR, Shift-IR
+    for (i = 0; i < JIRLEN; i++) jclk((i==JIRLEN-1), ir[i], t);
+    jclk(1'b1,1'b0,t); jclk(1'b0,1'b0,t);          // Update-IR, Run-Test/Idle
+  endtask
+
+  task automatic jdr(input int n, input logic [63:0] din, output logic [63:0] dout);
+    logic t; int i;
+    dout = '0;
+    jclk(1'b1,1'b0,t);                             // Select-DR
+    jclk(1'b0,1'b0,t); jclk(1'b0,1'b0,t);          // Capture-DR, Shift-DR
+    for (i = 0; i < n; i++) begin
+      jclk((i==n-1), din[i], t);
+      dout[i] = t;
+    end
+    jclk(1'b1,1'b0,t); jclk(1'b0,1'b0,t);          // Update-DR, Run-Test/Idle
+  endtask
+
+  task automatic jdmi_write(input [6:0] addr, input [31:0] data);
+    logic [63:0] d; jdr(JDMILEN, {17'd0, addr, data, 2'b10}, d);
+  endtask
+
+  task automatic jdmi_read(input [6:0] addr, output [31:0] data);
+    logic [63:0] d;
+    jdr(JDMILEN, {17'd0, addr, 32'd0, 2'b01}, d);  // issue read
+    jdr(JDMILEN, {17'd0, addr, 32'd0, 2'b00}, d);  // shift out captured data
+    data = d[33:2];
+  endtask
+
+  initial begin : jtag_directed_test
+    logic [63:0] dr; logic [31:0] rd, st; int guard;
+    I_TCK_PAD = 1'b0; I_TMS_PAD = 1'b1; I_TDI_PAD = 1'b0;
+
+    // Wait for the SoC to come out of reset (trstn_i = reset_n; DM clk = ui_clk)
+    wait (soc_reset_n === 1'b1);
+    repeat (20) @(posedge ui_clk);
+
+    $display("================================================================");
+    $display(" SoC-level JTAG directed test (real soc_top debug path)");
+    $display("================================================================");
+
+    // ---- Layer 1: TAP / DTM --------------------------------------------
+    jtap_reset();
+    jdr(32, 64'd0, dr);
+    jcheck("IDCODE (reset default)", dr[31:0], JEXP_IDCODE);
+
+    jir(JIR_IDCODE);
+    jdr(32, 64'd0, dr);
+    jcheck("IDCODE (explicit IR)", dr[31:0], JEXP_IDCODE);
+
+    jir(JIR_DTMCS);
+    jdr(32, 64'd0, dr);
+    jcheck("DTMCS version", dr[3:0], 4'h1);
+    jcheck("DTMCS abits",   dr[9:4], 6'd7);
+
+    // ---- Layer 2: DMI + Debug Module core ------------------------------
+    jir(JIR_DMI);
+    jdmi_write(JA_DMCONTROL, 32'h0000_0001);   // dmactive=1
+    jdmi_read (JA_DMCONTROL, rd);
+    jcheck("DMI r/w DMCONTROL.dmactive", rd[0], 1'b1);
+
+    jdmi_read(JA_DMSTATUS, st);
+    jcheck("DMSTATUS version=2",     st[3:0], 4'd2);
+    jcheck("DMSTATUS authenticated", st[7],   1'b1);
+    jcheck("DMSTATUS allrunning (pre-halt)", st[11], 1'b1);
+
+    // ---- Halt the real core --------------------------------------------
+    jdmi_write(JA_DMCONTROL, 32'h8000_0001);   // haltreq | dmactive
+    guard = 0;
+    do begin jdmi_read(JA_DMSTATUS, st); guard++; end
+    while (!st[9] && guard < 60);
+    jcheck("DMSTATUS allhalted (real core)", st[9], 1'b1);
+    jcheck("core_halted (DUT probe)", DUT.core_halted, 1'b1);
+
+    // ---- Resume ---------------------------------------------------------
+    jdmi_write(JA_DMCONTROL, 32'h4000_0001);   // resumereq | dmactive
+    guard = 0;
+    do begin jdmi_read(JA_DMSTATUS, st); guard++; end
+    while (!st[17] && guard < 60);
+    jdmi_write(JA_DMCONTROL, 32'h0000_0001);   // drop resumereq
+    repeat (20) @(posedge ui_clk);
+    jdmi_read(JA_DMSTATUS, st);
+    jcheck("DMSTATUS allrunning (post-resume)", st[11], 1'b1);
+    jcheck("core_running (DUT probe)", DUT.core_running, 1'b1);
+
+    // ---- ndmreset -------------------------------------------------------
+    jdmi_write(JA_DMCONTROL, 32'h0000_0003);   // ndmreset=1, dmactive=1
+    repeat (4) @(posedge ui_clk);
+    jcheck("ndmreset asserted (DUT probe)", DUT.dbg_ndmreset, 1'b1);
+    jdmi_write(JA_DMCONTROL, 32'h0000_0001);   // clear ndmreset
+    repeat (4) @(posedge ui_clk);
+    jcheck("ndmreset cleared (DUT probe)", DUT.dbg_ndmreset, 1'b0);
+
+    $display("================================================================");
+    $display(" SoC JTAG SUMMARY: %0d passed, %0d failed", jpass, jfail);
+    if (jfail == 0) $display(" RESULT: ALL TESTS PASSED");
+    else            $display(" RESULT: %0d FAILURE(S)", jfail);
+    $display("================================================================");
+    $finish;
+  end
+  // verilator lint_on WIDTH
+`endif // JTAG_TEST
 
 endmodule

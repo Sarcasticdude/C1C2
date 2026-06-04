@@ -57,3 +57,86 @@ run: $(TARGET)
 
 clean:
 	rm -rf obj_dir V$(TB_TOP) trace_core_*.log
+
+# -------------------------------------------------------------
+# Standalone JTAG / RISC-V Debug TAP directed testbench
+#   make -f verilator.mk jtag         # build + run
+#   make -f verilator.mk jtag_build   # build only
+# Uses its own top (jtag_tb) and filelist (verilator_jtag.f); no MIG/core.
+# -------------------------------------------------------------
+JTAG_TOP      = jtag_tb
+JTAG_FILELIST = verilator_jtag.f
+JTAG_SIM      = obj_dir_jtag/V$(JTAG_TOP)
+
+JTAG_VFLAGS = \
+  --timing --binary -j $(BUILD_JOBS) \
+  --Wno-fatal \
+  --top-module $(JTAG_TOP) \
+  --Mdir obj_dir_jtag \
+  --Wno-PROCASSWIRE --Wno-SYNCASYNCNET --Wno-BLKSEQ \
+  --Wno-WIDTHEXPAND --Wno-UNUSEDSIGNAL --Wno-UNUSEDPARAM \
+  --Wno-WIDTHTRUNC --Wno-WIDTHCONCAT --Wno-CASEINCOMPLETE \
+  --Wno-UNOPTFLAT --Wno-IMPLICIT --Wno-PINMISSING --Wno-LATCH \
+  --Wno-TIMESCALEMOD --Wno-CMPCONST --Wno-UNSIGNED --Wno-ENUMVALUE \
+  --Wno-SELRANGE --Wno-MULTIDRIVEN --Wno-REALCVT --Wno-GENUNNAMED \
+  -CFLAGS "-std=c++17" \
+  -f $(JTAG_FILELIST)
+
+.PHONY: jtag jtag_build
+$(JTAG_SIM): $(JTAG_FILELIST) tb/jtag_tb.sv
+	$(VERILATOR) $(JTAG_VFLAGS)
+
+jtag_build: $(JTAG_SIM)
+
+jtag: $(JTAG_SIM)
+	$(JTAG_SIM)
+
+# -------------------------------------------------------------
+# SoC-level JTAG test: full tb_mig_top (real soc_top debug path,
+# BEHAVIORAL_DDR) with the +define+JTAG_TEST directed TAP driver.
+#   make -f verilator.mk jtag_soc
+# Built into its own obj dir so it never clobbers the regression sim.
+# -------------------------------------------------------------
+JTAG_SOC_DIR = obj_dir_jtagsoc
+.PHONY: jtag_soc jtag_soc_build
+jtag_soc_build:
+	$(VERILATOR) $(VERILATOR_FLAGS) +define+JTAG_TEST --Mdir $(JTAG_SOC_DIR)
+	$(MAKE) -C $(JTAG_SOC_DIR) -j $(BUILD_JOBS) -f V$(TB_TOP).mk
+
+jtag_soc: jtag_soc_build
+	$(JTAG_SOC_DIR)/V$(TB_TOP)
+
+# -------------------------------------------------------------
+# Onboard-JTAG (BSCAN) front-end test: bscan_tap.sv via a behavioral BSCANE2
+# stub, compiled +define+USE_FPGA_JTAG. Verifies the RTL the onboard-FT2232H
+# bitstream uses. (Real BSCANE2 can't be Verilated; this stubs it.)
+#   make -f verilator.mk jtag_bscan
+# -------------------------------------------------------------
+JTAG_BSCAN_TOP      = jtag_bscan_tb
+JTAG_BSCAN_FILELIST = verilator_jtag_bscan.f
+JTAG_BSCAN_SIM      = obj_dir_jtagbscan/V$(JTAG_BSCAN_TOP)
+
+JTAG_BSCAN_VFLAGS = \
+  --timing --binary -j $(BUILD_JOBS) \
+  --Wno-fatal \
+  --top-module $(JTAG_BSCAN_TOP) \
+  --Mdir obj_dir_jtagbscan \
+  --Wno-PROCASSWIRE --Wno-SYNCASYNCNET --Wno-BLKSEQ \
+  --Wno-WIDTHEXPAND --Wno-UNUSEDSIGNAL --Wno-UNUSEDPARAM \
+  --Wno-WIDTHTRUNC --Wno-WIDTHCONCAT --Wno-CASEINCOMPLETE \
+  --Wno-UNOPTFLAT --Wno-IMPLICIT --Wno-PINMISSING --Wno-LATCH \
+  --Wno-TIMESCALEMOD --Wno-CMPCONST --Wno-UNSIGNED --Wno-ENUMVALUE \
+  --Wno-SELRANGE --Wno-MULTIDRIVEN --Wno-REALCVT --Wno-GENUNNAMED \
+  -CFLAGS "-std=c++17" \
+  -f $(JTAG_BSCAN_FILELIST) \
+  +define+USE_FPGA_JTAG
+
+.PHONY: jtag_bscan jtag_bscan_build
+$(JTAG_BSCAN_SIM): $(JTAG_BSCAN_FILELIST) tb/jtag_bscan_tb.sv tb/bscane2_stub.sv
+	$(VERILATOR) $(JTAG_BSCAN_VFLAGS)
+	$(MAKE) -C obj_dir_jtagbscan -j $(BUILD_JOBS) -f V$(JTAG_BSCAN_TOP).mk
+
+jtag_bscan_build: $(JTAG_BSCAN_SIM)
+
+jtag_bscan: $(JTAG_BSCAN_SIM)
+	$(JTAG_BSCAN_SIM)

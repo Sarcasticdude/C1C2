@@ -18,11 +18,15 @@ module soc_top_synth_wrapper
     output logic        o_uart_tx,
     input  logic        i_uart_rx,
 
-    // JTAG (via Pmod)
+    // JTAG (via Pmod) — soft DTM path. Under +define+USE_FPGA_JTAG the soft DTM
+    // is replaced by the BSCANE2 bridge (bscan_tap.sv) attached to the Xilinx
+    // config TAP, so these external Pmod pins disappear. See BSCAN_ONBOARD_JTAG_PLAN.md.
+`ifndef USE_FPGA_JTAG
     input  logic        tck_i,
     input  logic        tdi_i,
     input  logic        tms_i,
     output logic        tdo_o,
+`endif
 
     // GPIO — 16 switches in, 16 LEDs out
     input  logic [15:0] SW,
@@ -142,7 +146,15 @@ module soc_top_synth_wrapper
     // Switches → GPIO[15:0] input; LED[14:1] ← GPIO[14:1]; LED[0] = DDR2 calib done
     wire [31:0] i_gpio_w = {16'b0, SW};
     wire [31:0] o_gpio_w;
+`ifdef BSCAN_LED_DEBUG
+    // Throwaway debug build: the sticky-LED DMI-request probe overrides the GPIO
+    // LEDs. LED[7:0] = probe chain (see BSCAN_STICKY_LED_PROBE.md / bscan_tap.sv);
+    // LED[15] = init_calib_complete (board-alive sanity).
+    wire [7:0] dbg_led_w8;
+    assign LED = {init_calib_complete_w, 7'd0, dbg_led_w8};
+`else
     assign LED = {o_gpio_w[15:1], init_calib_complete_w};
+`endif
 
     soc_top #(
         .P               (P),
@@ -161,10 +173,12 @@ module soc_top_synth_wrapper
         .o_uart1_tx             (o_uart_tx),
         .i_uart1_rx             (i_uart_rx),
 
+`ifndef USE_FPGA_JTAG
         .tck_i                  (tck_i),
         .tdi_i                  (tdi_i),
         .tms_i                  (tms_i),
         .tdo_o                  (tdo_o),
+`endif
 
         .ddr2_dq                (ddr2_dq),
         .ddr2_dqs_p             (ddr2_dqs_p),
@@ -189,6 +203,9 @@ module soc_top_synth_wrapper
         .ui_clk_o               (ui_clk_w),
         .ui_clk_sync_rst_o      (ui_clk_sync_rst_w),
         .mmcm_locked_o          (mmcm_locked_w)
+`ifdef BSCAN_LED_DEBUG
+        , .dbg_led_o            (dbg_led_w8)
+`endif
     );
 
 endmodule

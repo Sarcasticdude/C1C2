@@ -45,10 +45,31 @@ set INCDIRS [list \
 # Y2_DUAL_CLOCK activates the soft /3 core_clk divider in soc_top_synth_wrapper,
 # the axi_cdc bridge inside axi_intercon, the mod-3 CLINT prescaler, and the
 # forward-declared mig_clk_for_xbar wires in soc_top.
+# -- Onboard JTAG (BSCAN) vs external FT232R-on-Pmod soft-DTM selection --
+# ONBOARD_JTAG=1 routes JTAG through the Nexys onboard FT2232H via the existing
+# BSCANE2 bridge (bscan_tap.sv) on the Xilinx config TAP, dropping the soft DTM
+# and its Pmod pins. ONBOARD_JTAG=0 keeps the external FT232R-on-Pmod soft DTM.
+# The impl scripts (run_impl_y2.tcl / run_synth_then_impl_y2.tcl) auto-detect
+# which path was built from the presence of the tck_clk_pin clock — no second
+# toggle needed there. See BSCAN_ONBOARD_JTAG_PLAN.md.
+set ONBOARD_JTAG 1
+# LED_DEBUG=1 builds the throwaway sticky-LED DMI-request probe (BSCAN_LED_DEBUG):
+# LED[5:0] follow the request downstream so we can read on real silicon where it
+# dies. Set back to 0 (and it's stripped) once the request path is fixed.
+set LED_DEBUG 1
+
 set DEFINES [list \
     USE_MIG_DDR2=1 \
     Y2_DUAL_CLOCK=1 \
 ]
+if {$ONBOARD_JTAG} {
+    lappend DEFINES USE_FPGA_JTAG=1
+    # BSCAN_UPDATE_FIX: latch the USER3 DMI request on the canonical negedge-TCK
+    # update edge + toggle CDC (see bscan_tap.sv). Without it the DMI path is
+    # dead on real BSCANE2 silicon (posedge-TCK update never fires).
+    lappend DEFINES BSCAN_UPDATE_FIX=1
+    if {$LED_DEBUG} { lappend DEFINES BSCAN_LED_DEBUG=1 }
+}
 
 ## ---------- Packages (must be read first) ----------
 read_verilog -sv $SOC_DIR/core/cvw.sv
@@ -242,6 +263,11 @@ read_verilog -sv $SOC_DIR/uncore/plic/plic_top.sv
 read_verilog -sv $SOC_DIR/debug/dtm.sv
 read_verilog -sv $SOC_DIR/debug/dm.sv
 read_verilog -sv $SOC_DIR/debug/debug_top.sv
+if {$ONBOARD_JTAG} {
+    # BSCANE2 bridge to the Xilinx config TAP (selected by USE_FPGA_JTAG)
+    read_verilog -sv $SOC_DIR/debug/bscan_tap.sv
+    read_verilog -sv $SOC_DIR/debug/sticky_flag.sv
+}
 
 ## ---------- IO Mux ----------
 read_verilog -sv $SOC_DIR/io_mux.sv
@@ -379,8 +405,14 @@ read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
 # MIG DDR2 pin/timing constraints
 read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 
-# SoC-level pin constraints (UART, JTAG, GPIO, reset)
-read_xdc $SOC_DIR/pin-assignment.xdc
+# SoC-level pin constraints (UART, JTAG, GPIO, reset).
+# Onboard-JTAG build drops the Pmod JTAG pin block (those ports no longer exist
+# under USE_FPGA_JTAG); BSCANE2 needs no pin constraints.
+if {$ONBOARD_JTAG} {
+    read_xdc $SOC_DIR/pin-assignment-bscan.xdc
+} else {
+    read_xdc $SOC_DIR/pin-assignment.xdc
+}
 
 ## =============================================================================
 ## STEP 3: Set include directories and defines

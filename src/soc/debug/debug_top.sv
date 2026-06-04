@@ -37,7 +37,8 @@ module debug_top
   output [31:0] am_ad_o,
   input [31:0]  am_di_i,
   output [31:0] am_do_o,
-  input onebit_sig_e am_done_i
+  input onebit_sig_e am_done_i,
+  output wire [7:0] dbg_led_o          // BSCAN_LED_DEBUG sticky probes (0 otherwise)
 );
 
 onebit_sig_e dmi_wr;
@@ -53,6 +54,7 @@ logic [31:0] dmi_do;
 
   logic dmi_reg_wr_en;
   logic dmi_reg_en;
+  logic [6:0] dmi_ad_lg;   // bscan addr is plain logic; cast to dm_addresses_e below
  // busy = 1 whenever (ar|am) hasn’t yet asserted done
 wire busy = ~(ar_done_i | am_done_i);
 
@@ -67,7 +69,7 @@ bscan_tap tap_u (
   .rst            (rst_i),
 
   .dmi_reg_wdata  (dmi_do),
-  .dmi_reg_addr   (dmi_ad),
+  .dmi_reg_addr   (dmi_ad_lg),
   .dmi_reg_wr_en  (dmi_reg_wr_en),
   .dmi_reg_en     (dmi_reg_en),
   .dmi_reg_rdata  (dmi_di),
@@ -83,8 +85,11 @@ bscan_tap tap_u (
 
   .dmi_hard_reset (),
   .jtag_id        (31'd0),
-  .version        (4'd1)
+  .version        (4'd1),
+  .dbg_led_o      (dbg_led_o)
 );
+
+  assign dmi_ad = dm_addresses_e'(dmi_ad_lg);   // explicit cast (strict SV front-ends)
 
   assign dmi_wr = onebit_sig_e'( dmi_reg_wr_en & dmi_reg_en);
   assign dmi_rd = onebit_sig_e'(~dmi_reg_wr_en & dmi_reg_en);
@@ -107,6 +112,7 @@ bscan_tap tap_u (
     .dmi_do_o(dmi_do)
   );
 
+  assign dbg_led_o = 8'd0;   // probe only meaningful on the BSCAN path
 
 `endif
 
