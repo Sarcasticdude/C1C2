@@ -39,8 +39,13 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
   // localparam logic [63 : 0] DMEM_MASK = P.DMEM_END_ADDRESS - P.DMEM_BASE_ADDRESS;
   // localparam logic [63 : 0] IMEM_MASK = P.IMEM_END_ADDRESS - P.IMEM_BASE_ADDRESS;
-  localparam logic [63 : 0] DMEM_MASK  = 'h0003ffff;
-  localparam logic [63 : 0] IMEM_MASK  = 'h0003ffff;
+  // bug#5 fix: PMA memory window was 256KB ('h3ffff) — too small for a real boot.
+  // OpenSBI's hartid-spinlock AMO @0x80040008 and the kernel @0x80200000 are past
+  // it, so AtomicAllowed (=SelRegions[2]=dmem) was 0 there -> Store/AMO access
+  // fault. Widen to 128MB (0x07FFFFFF) to match EXT_MEM_RANGE + the AXI RAM rule
+  // (0x80000000-0x88000000, Issue #20). riscv-dv addrs stay in range (no regress).
+  localparam logic [63 : 0] DMEM_MASK  = 'h07ffffff;
+  localparam logic [63 : 0] IMEM_MASK  = 'h07ffffff;
   localparam logic [63 : 0] UART1_MASK = 'h0000007F;
   localparam logic [63 : 0] UART2_MASK = 'h0000007F;
   localparam logic [64 : 0] GPIO_MASK  = 'h000000FF;
@@ -48,8 +53,19 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [64 : 0] SPI2_MASK  = 'h0000007F;
   localparam logic [64 : 0] I2C_MASK   = 'h000000FF;
   localparam logic [64 : 0] PTC_MASK   = 'h000000FF;
-  localparam logic [64 : 0] CLINT_MASK = 'h0000000F;
-  localparam logic [64 : 0] PLIC_MASK  = 'h03FFFFFC;
+  // bug#6 fix: CLINT window was 16B ('h0F) — only covered MSIP@base+0x0. MTIMECMP
+  // @base+0x4000 and MTIME@base+0xBFF8 were past it -> Store/Load access fault on
+  // every timer access (would break OpenSBI/Linux timekeeping right after bug#5).
+  // Widen to 64KB ('hFFFF) to match the DTB (clint@20010000 reg .. 0x10000) and
+  // config CLINT_RANGE. Base 0x20010000 is 64KB-aligned so the netmask is exact.
+  localparam logic [64 : 0] CLINT_MASK = 'h0000FFFF;
+  // bug#7 fix: PLIC window was 'h03FFFFFC — base 0x21000000 is NOT 64MB-aligned so
+  // that netmask skewed the match to 0x20000000-0x23FFFFFF (overlapped the
+  // peripheral window + missed coverage). The HARDWARE decodes PLIC at
+  // 0x21000000-0x21FFFFFF (16MB, wb_intercon.sv:210); 0x21000000 IS 16MB-aligned
+  // so 'h00FFFFFF is the exact netmask. Matches HW (and DTB after shrinking its
+  // PLIC reg to 16MB). Covers all 1-hart PLIC registers (max ~0x2120_1004).
+  localparam logic [64 : 0] PLIC_MASK  = 'h00FFFFFF;
 
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);

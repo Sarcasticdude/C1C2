@@ -207,6 +207,46 @@ reg        read_error_q;        // Read error occurred
 // Stop reads from reading uncommitted write data
 wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == request_addr_w);
 
+`ifdef SBEAT_FILL
+// ====== SINGLE-BEAT line fill (bug#4: real-MIG 4-beat burst read returns
+// corrupt data on HW; single-beat reads are proven good). Issue 4 separate
+// arlen=0 reads at base+0/8/16/24, assembling the 256-bit line. ======
+always @ (posedge clk_i)              // AR outstanding: set on accept, clear on its single beat
+if (rst_i)                            read_active_q <= 1'b0;
+else if (outport_arvalid_o && outport_arready_i) read_active_q <= 1'b1;
+else if (read_active_q && outport_rvalid_i)       read_active_q <= 1'b0;
+
+always @ (posedge clk_i)              // beat index 0-3, persists across the 4 ARs
+if (rst_i)                                              read_beat_q <= 2'b0;
+else if (read_done_q || !req_valid_w || !request_rd_w)  read_beat_q <= 2'b0;
+else if (read_active_q && outport_rvalid_i)             read_beat_q <= read_beat_q + 2'b1;
+
+always @ (posedge clk_i)              // collect each beat into its 64-bit slot
+if (rst_i) read_data_q <= 256'b0;
+else if (read_active_q && outport_rvalid_i) begin
+    case (read_beat_q)
+        2'd0: read_data_q[63:0]    <= outport_rdata_i;
+        2'd1: read_data_q[127:64]  <= outport_rdata_i;
+        2'd2: read_data_q[191:128] <= outport_rdata_i;
+        2'd3: read_data_q[255:192] <= outport_rdata_i;
+    endcase
+end
+
+always @ (posedge clk_i)              // done: pulse when the 4th beat lands
+if (rst_i) read_done_q <= 1'b0;
+else       read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
+
+always @ (posedge clk_i)
+if (rst_i) read_error_q <= 1'b0;
+else if (!req_valid_w || !request_rd_w) read_error_q <= 1'b0;
+else if (read_active_q && outport_rvalid_i && (|outport_rresp_i)) read_error_q <= 1'b1;
+
+assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
+assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
+assign outport_arid_o    = AXI_ID;
+assign outport_arlen_o   = 8'd0;       // SINGLE beat
+assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
+`else
 // Read active - burst in progress
 always @ (posedge clk_i)
 if (rst_i)
@@ -229,8 +269,6 @@ else if (read_active_q && outport_rvalid_i)
 always @ (posedge clk_i)
 if (rst_i)
     read_data_q <= 256'b0;
-// changes by ali
-// else if (read_active_q && outport_rvalid_i) begin
 else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
     case (read_beat_q)
         2'd0: read_data_q[63:0]    <= outport_rdata_i;
@@ -263,14 +301,21 @@ assign outport_araddr_o  = request_addr_w;
 assign outport_arid_o    = AXI_ID;
 assign outport_arlen_o   = 8'd3;       // 4 beats (len = N-1)
 assign outport_arburst_o = 2'b01;      // INCR
+`endif
 
 //-----------------------------------------------------------------
 // Request Pop
 //-----------------------------------------------------------------
 // Pop read request when AR is accepted
 // Pop write request when AW is accepted (beginning of write burst)
+`ifdef SBEAT_FILL
+// single-beat fill: pop the read request only when the whole line is assembled
+assign req_accept_w = request_rd_w ? read_done_q :
+                                     (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
+`else
 assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i) :
                                      (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
+`endif
 
 //--------------------------------------------------------------------
 // Response

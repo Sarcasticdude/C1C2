@@ -56,7 +56,37 @@ set ONBOARD_JTAG 1
 # LED_DEBUG=1 builds the throwaway sticky-LED DMI-request probe (BSCAN_LED_DEBUG):
 # LED[5:0] follow the request downstream so we can read on real silicon where it
 # dies. Set back to 0 (and it's stripped) once the request path is fixed.
-set LED_DEBUG 1
+# NOTE: that probe was BLIND (core_clk domain, held in reset). Superseded by the
+# free-running LIVENESS_STATUS probe below — leave LED_DEBUG 0 when diagnosing.
+set LED_DEBUG 0
+
+# LIVENESS_STATUS=1 builds the Phase 0 free-running-domain liveness probe
+# (ONBOARD_JTAG_BRINGUP_PLAN.md §2) in soc_top_synth_wrapper.sv. Readout:
+#   LED0 raw-100MHz hb, LED1 mmcm_locked, LED2 init_calib_complete,
+#   LED3 ui_clk hb, LED4 core_clk hb, LED5 core_reset_n, LED6 ui_clk_sync_rst.
+# It overrides BSCAN_LED_DEBUG (ifdef priority in the wrapper). THROWAWAY — set
+# back to 0 and rebuild for any production bitstream (plan §7).
+# Diagnostic done — MIG bring-up confirmed on HW (sys_rst polarity fix). Turn the
+# liveness probe OFF so this is a real bring-up bitstream (normal GPIO LEDs).
+set LIVENESS_STATUS 0
+
+# HALTREQ_FORCE=1: spec-compliant forced halt — haltreq halts the hart even if it
+# is wedged (e.g. fetch stuck on uninitialized DRAM at the reset vector), via a
+# core-clk-cycle watchdog in core_dbg_fsm.sv (frequency-portable, 20–100 MHz).
+# Dormant unless a debugger asserts haltreq, so normal execution is unaffected.
+# See ONBOARD_JTAG_BRINGUP_PLAN.md / BSCAN_ONBOARD_JTAG_FINDINGS.md "Option (A)".
+set HALTREQ_FORCE 1
+
+# DBG_AXI_MEM=1: route halted-debug Access-Memory to DRAM via the uncached AXI
+# master (bug #3 fix) + enable cache flush-on-resume so debug-loaded images are
+# fetched/executed. Required for boot_load.gdb to load + RUN images over JTAG.
+set DBG_AXI_MEM 1
+
+# SBEAT_FILL=1: icache line fill via 4 single-beat reads instead of one 4-beat
+# burst. bug#4 fix — the real-MIG 4-beat burst read returns CORRUPT data on HW
+# (HW-confirmed: force-icache-miss still gave garbage; single-beat debug reads
+# are good). Single-beat refills are slower but correct.
+set SBEAT_FILL 0
 
 set DEFINES [list \
     USE_MIG_DDR2=1 \
@@ -70,6 +100,24 @@ if {$ONBOARD_JTAG} {
     lappend DEFINES BSCAN_UPDATE_FIX=1
     if {$LED_DEBUG} { lappend DEFINES BSCAN_LED_DEBUG=1 }
 }
+if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
+if {$HALTREQ_FORCE}   { lappend DEFINES HALTREQ_FORCE=1 }
+if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
+if {$SBEAT_FILL}      { lappend DEFINES SBEAT_FILL=1 }
+# ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
+# run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD} { lappend DEFINES ILA_ICACHE=1 }
+# DCACHE_2WAY: cut dcache 4->2 ways (frees ~6 BRAM tiles) so the icache ILA fits.
+# DIAGNOSTIC ONLY (with the ILA build); production stays 4-way. dcache is not
+# exercised by the icache sled test, so 2-way is safe for the diagnostic.
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD} { lappend DEFINES DCACHE_2WAY=1 }
+# ICACHE_CAP: shadow-register capture of the icache burst fetch (FFs, no BRAM),
+# read via the debug bridge at 0x9000_00xx. Diagnostic for bug #4. Set by
+# run_cap_build.tcl via ::CAP_BUILD. OFF for production.
+if {[info exists ::CAP_BUILD] && $::CAP_BUILD} { lappend DEFINES ICACHE_CAP=1 }
+# ICACHE_NOHIT: force the icache to always miss (every fetch refills from DRAM).
+# bug#4 bring-up test/workaround. Set by run_cap_build.tcl via ::CAP_BUILD.
+if {[info exists ::CAP_BUILD] && $::CAP_BUILD} { lappend DEFINES ICACHE_NOHIT=1 }
 
 ## ---------- Packages (must be read first) ----------
 read_verilog -sv $SOC_DIR/core/cvw.sv

@@ -283,20 +283,25 @@ module soc_top import cvw::*; #(
     //       I-Cache AXI Signals (from rv32i_top)
     // ============================================
     // Read Address Channel
-    wire         icache_axi_arvalid_o;
-    wire         icache_axi_arready_i;
-    wire  [31:0] icache_axi_araddr_o;
+`ifdef ILA_ICACHE
+ `define IDBG (* mark_debug = "true" *)
+`else
+ `define IDBG
+`endif
+    `IDBG wire         icache_axi_arvalid_o;
+    `IDBG wire         icache_axi_arready_i;
+    `IDBG wire  [31:0] icache_axi_araddr_o;
     wire   [3:0] icache_axi_arid_o;
-    wire   [7:0] icache_axi_arlen_o;
-    wire   [1:0] icache_axi_arburst_o;
-    
+    `IDBG wire   [7:0] icache_axi_arlen_o;
+    `IDBG wire   [1:0] icache_axi_arburst_o;
+
     // Read Data Channel
-    wire         icache_axi_rvalid_i;
-    wire         icache_axi_rready_o;
-    wire  [63:0] icache_axi_rdata_i;
-    wire   [1:0] icache_axi_rresp_i;
+    `IDBG wire         icache_axi_rvalid_i;
+    `IDBG wire         icache_axi_rready_o;
+    `IDBG wire  [63:0] icache_axi_rdata_i;
+    `IDBG wire   [1:0] icache_axi_rresp_i;
     wire   [3:0] icache_axi_rid_i;
-    wire         icache_axi_rlast_i;
+    `IDBG wire         icache_axi_rlast_i;
 
     // ============================================
     //  Uncached AXI Signals (peripheral bypass)
@@ -1123,6 +1128,180 @@ module soc_top import cvw::*; #(
         .aligned_data(dbg_wb_aligned_rdata)
     );
 
+    // Swizzle for 32-bit peripherals on the 64-bit WB bus (running-core bridge
+    // path; unchanged).
+    wire bridge_upper_word = bridge_wb_byte_addr[2];
+    wire [63:0] bridge_wb_data_swizzled = bridge_upper_word ?
+        {bridge_wb_data_o[31:0], bridge_wb_data_o[63:32]} : bridge_wb_data_o;
+    wire  [7:0] bridge_wb_sel_swizzled = bridge_upper_word ?
+        {bridge_wb_sel[3:0], bridge_wb_sel[7:4]} : bridge_wb_sel;
+    wire [63:0] wb_rdata_deswizzled = bridge_upper_word ?
+        {wb_s2m_io_dat[31:0], wb_s2m_io_dat[63:32]} : wb_s2m_io_dat;
+
+`ifdef DBG_AXI_MEM
+    // ====================================================================
+    // Bug #3 fix: debug Access-Memory -> single-beat AXI on the 'sb'
+    // (uncached) master (muxed in over core when core_halted; see
+    // axi_intercon.vh) -> xbar -> DRAM (and MMIO). The old wb_intercon path
+    // could only reach the read-only icache / absent dmem, so debug DRAM
+    // writes hung. The WB IO master is left to the (idle-when-halted) bridge
+    // path here; debug no longer takes it.
+    // ====================================================================
+    assign wb_m2s_io_adr = bridge_wb_byte_addr;
+    assign wb_m2s_io_we  = bridge_wb_we;
+    assign wb_m2s_io_cyc = bridge_wb_cyc;
+    assign wb_m2s_io_stb = bridge_wb_stb;
+    assign wb_m2s_io_dat = bridge_wb_data_swizzled;
+    assign wb_m2s_io_sel = bridge_wb_sel_swizzled;
+    assign bridge_wb_data_i = wb_rdata_deswizzled;
+    assign bridge_wb_ack    = wb_s2m_io_ack;
+    assign bridge_wb_err    = wb_s2m_io_err;
+
+    // Debug AXI single-beat FSM. Drives dbg_sb_* (muxed onto sb_* in the .vh
+    // when core_halted); reads xbar outputs sb_{awready,wready,bvalid,arready,
+    // rvalid,rdata}. 8-byte-aligned addr + wstrb (from dbg_store_align) is
+    // correct for the real MIG AND the behavioral mem.
+    reg        dbg_sb_awvalid, dbg_sb_wvalid, dbg_sb_wlast, dbg_sb_bready;
+    reg        dbg_sb_arvalid, dbg_sb_rready;
+    reg        dbg_sb_arid;   // toggled per read so consecutive reads to the same
+                              // 8B-aligned beat aren't dropped by the MIG id-adapter's
+                              // AR-duplicate filter (addr+id match). See bug #3.
+    reg [31:0] dbg_sb_awaddr,  dbg_sb_araddr;
+    reg [63:0] dbg_sb_wdata;
+    reg  [7:0] dbg_sb_wstrb;
+    reg [63:0] dbg_sb_rdata_q;
+    reg        dbg_am_done_r;
+    wire [63:0] dbg_axi_rdata_aligned;
+    load_aligner dbg_axi_load_align (
+        .addr(dbg_am_ad[2:0]), .fun3(dbg_am_st[2:0]),
+        .rdata(dbg_sb_rdata_q), .aligned_data(dbg_axi_rdata_aligned));
+    assign dbg_am_di   = dbg_axi_rdata_aligned;
+    assign dbg_am_done = dbg_am_done_r;
+
+`ifdef ICACHE_CAP
+    // ---- bug#4 icache-fetch SHADOW CAPTURE (FFs only, no BRAM) ----
+    // Latch the FIRST DRAM-range (araddr[31]=1) icache burst after re-arm:
+    // araddr + the 4 returned rdata beats + beat count. Held until re-armed.
+    // Read via debug at 0x9000_00xx (mdw); re-arm by debug-WRITING any 0x90 addr.
+    reg [31:0] cap_first_araddr, cap_last_araddr;
+    reg [31:0] cap_first_rdlo, cap_last_rdlo, cap_last_rdhi;
+    reg [15:0] cap_ar_cnt, cap_r_cnt;
+    reg [15:0] cap_dbg_ar_cnt;  // REFERENCE: debug-bridge ARs (known to fire on mdw)
+    reg [15:0] cap_iv_cnt;      // REFERENCE: icache_axi_arvalid_o HIGH cycles (no &ready)
+    reg        cap_ar_seen, cap_r_seen;
+    // FREE-RUNNING counters (reset only on reset_n). No re-arm: the prior
+    // cap_rearm_r path was synth-flagged "set+reset same priority" and the
+    // counters never incremented (even the known-good bridge-AR ref read 0).
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            cap_ar_cnt<=16'd0; cap_r_cnt<=16'd0; cap_ar_seen<=1'b0; cap_r_seen<=1'b0;
+            cap_dbg_ar_cnt<=16'd0; cap_iv_cnt<=16'd0;
+        end else begin
+            if (icache_axi_arvalid_o && icache_axi_arready_i) begin
+                cap_last_araddr <= icache_axi_araddr_o;
+                cap_ar_cnt      <= cap_ar_cnt + 16'd1;
+                if (!cap_ar_seen) begin cap_first_araddr<=icache_axi_araddr_o; cap_ar_seen<=1'b1; end
+            end
+            if (icache_axi_arvalid_o) begin
+                cap_iv_cnt <= cap_iv_cnt + 16'd1;       // arvalid high cycles (ready or not)
+                if (!cap_ar_seen) cap_first_araddr <= icache_axi_araddr_o;
+            end
+            if (dbg_sb_arvalid && sb_arready) cap_dbg_ar_cnt <= cap_dbg_ar_cnt + 16'd1;
+            if (icache_axi_rvalid_i && icache_axi_rready_o) begin
+                cap_last_rdlo <= icache_axi_rdata_i[31:0];
+                cap_last_rdhi <= icache_axi_rdata_i[63:32];
+                cap_r_cnt     <= cap_r_cnt + 16'd1;
+                if (!cap_r_seen) begin cap_first_rdlo<=icache_axi_rdata_i[31:0]; cap_r_seen<=1'b1; end
+            end
+        end
+    end
+    reg [63:0] cap_word;
+    always @(*) begin
+        case (dbg_am_ad[5:3])
+            3'd0: cap_word = {cap_ar_cnt, cap_r_cnt, cap_first_araddr};  // +4: {ar_cnt,r_cnt}
+            3'd1: cap_word = {cap_last_araddr, cap_first_araddr};        // +0 first, +4 last addr (dup)
+            3'd2: cap_word = {cap_first_rdlo, cap_last_araddr};          // +0 last araddr, +4 first rdata
+            3'd3: cap_word = {cap_last_rdhi, cap_last_rdlo};             // last beat data
+            3'd4: cap_word = {cap_iv_cnt, cap_dbg_ar_cnt, 16'd0, cap_ar_cnt}; // +0 {ar_cnt}, +4 {iv_cnt,dbg_ar_cnt}
+            default: cap_word = 64'hDEAD_BEEF_CAFE_F00D;
+        endcase
+    end
+    wire cap_sel = (dbg_am_ad[31:20] == 12'h87E); // 0x87E0_0000 window (in DRAM range, unused)
+`endif
+
+    localparam [2:0] DBGA_IDLE=3'd0, DBGA_AW=3'd1, DBGA_W=3'd2, DBGA_B=3'd3,
+                     DBGA_AR=3'd4, DBGA_R=3'd5, DBGA_WAIT=3'd6;
+    reg [2:0] dbga_state;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            dbga_state <= DBGA_IDLE;
+            dbg_sb_awvalid<=0; dbg_sb_wvalid<=0; dbg_sb_wlast<=0; dbg_sb_bready<=0;
+            dbg_sb_arvalid<=0; dbg_sb_rready<=0; dbg_am_done_r<=0;
+            dbg_sb_awaddr<=0; dbg_sb_araddr<=0; dbg_sb_wdata<=0; dbg_sb_wstrb<=0;
+            dbg_sb_rdata_q<=0; dbg_sb_arid<=0;
+        end else begin
+            dbg_am_done_r <= 1'b0;   // 1-cycle pulse
+            case (dbga_state)
+            DBGA_IDLE: if (core_halted && dbg_am_en) begin
+`ifdef ICACHE_CAP
+                          if (cap_sel) begin
+                              // 0x90xx region: read returns the free-running
+                              // shadow capture; writes are ignored. No AXI txn.
+                              if (!dbg_am_wr) dbg_sb_rdata_q <= cap_word;
+                              dbg_am_done_r <= 1'b1;
+                              dbga_state    <= DBGA_WAIT;
+                          end else
+`endif
+                          if (dbg_am_wr) begin
+                              dbg_sb_awaddr  <= {dbg_am_ad[31:3], 3'b000};
+                              dbg_sb_awvalid <= 1'b1;
+                              dbg_sb_wdata   <= dbg_wb_aligned_wdata;
+                              dbg_sb_wstrb   <= dbg_wb_sel;
+                              dbga_state     <= DBGA_AW;
+                          end else begin
+                              dbg_sb_araddr  <= {dbg_am_ad[31:3], 3'b000};
+                              dbg_sb_arid    <= ~dbg_sb_arid;   // unique-ish id per read
+                              dbg_sb_arvalid <= 1'b1;
+                              dbg_sb_rready  <= 1'b1;
+                              dbga_state     <= DBGA_AR;
+                          end
+                       end
+            DBGA_AW: if (sb_awready) begin
+                          dbg_sb_awvalid <= 1'b0;
+                          dbg_sb_wvalid  <= 1'b1;
+                          dbg_sb_wlast   <= 1'b1;
+                          dbga_state     <= DBGA_W;
+                       end
+            DBGA_W:  if (sb_wready) begin
+                          dbg_sb_wvalid <= 1'b0;
+                          dbg_sb_wlast  <= 1'b0;
+                          dbg_sb_bready <= 1'b1;
+                          dbga_state    <= DBGA_B;
+                       end
+            DBGA_B:  if (sb_bvalid) begin
+                          dbg_sb_bready <= 1'b0;
+                          dbg_am_done_r <= 1'b1;
+                          dbga_state    <= DBGA_WAIT;
+                       end
+            DBGA_AR: if (sb_arready) begin
+                          dbg_sb_arvalid <= 1'b0;
+                          dbga_state     <= DBGA_R;
+                       end
+            DBGA_R:  if (sb_rvalid) begin
+                          dbg_sb_rdata_q <= sb_rdata;
+                          dbg_sb_rready  <= 1'b0;
+                          dbg_am_done_r  <= 1'b1;
+                          dbga_state     <= DBGA_WAIT;
+                       end
+            // One transaction per am_en assertion: wait for the DM to drop
+            // am_en (it goes DECODE->POST on am_done) before re-arming, so we
+            // never fire a spurious 2nd transaction with a stale address.
+            DBGA_WAIT: if (!dbg_am_en) dbga_state <= DBGA_IDLE;
+            default: dbga_state <= DBGA_IDLE;
+            endcase
+        end
+    end
+`else
     assign dbg_am_di   = dbg_wb_aligned_rdata;
     assign dbg_am_done = core_halted ? (wb_s2m_io_ack | wb_s2m_io_err) : 1'b0;
 
@@ -1132,18 +1311,6 @@ module soc_top import cvw::*; #(
     assign wb_m2s_io_cyc = core_halted ? dbg_am_en            : bridge_wb_cyc;
     assign wb_m2s_io_stb = core_halted ? dbg_am_en            : bridge_wb_stb;
 
-    // Data alignment for 32-bit peripherals on 64-bit WB bus:
-    // When address bit [2]=1, the 32-bit data is in the upper half of the 64-bit
-    // word (bytes 4-7), but 32-bit peripherals only see the lower 32 bits.
-    // Swap halves so peripheral always sees data in lower 32 bits.
-    wire bridge_upper_word = bridge_wb_byte_addr[2];
-    wire [63:0] bridge_wb_data_swizzled = bridge_upper_word ?
-        {bridge_wb_data_o[31:0], bridge_wb_data_o[63:32]} : bridge_wb_data_o;
-    wire  [7:0] bridge_wb_sel_swizzled = bridge_upper_word ?
-        {bridge_wb_sel[3:0], bridge_wb_sel[7:4]} : bridge_wb_sel;
-    wire [63:0] wb_rdata_deswizzled = bridge_upper_word ?
-        {wb_s2m_io_dat[31:0], wb_s2m_io_dat[63:32]} : wb_s2m_io_dat;
-
     assign wb_m2s_io_dat = core_halted ? dbg_wb_aligned_wdata : bridge_wb_data_swizzled;
     assign wb_m2s_io_sel = core_halted ? dbg_wb_sel           : bridge_wb_sel_swizzled;
 
@@ -1151,6 +1318,7 @@ module soc_top import cvw::*; #(
     assign bridge_wb_data_i = core_halted ? wb_s2m_io_dat : wb_rdata_deswizzled;
     assign bridge_wb_ack    = core_halted ? 1'b0 : wb_s2m_io_ack;
     assign bridge_wb_err    = core_halted ? 1'b0 : wb_s2m_io_err;
+`endif
 
 
     // wishbone interconnect, // later we should use interfaces to reduces number of lines
@@ -1697,17 +1865,42 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     // ============================================
     //                   Debug Unit
     // ============================================
+    // ------------------------------------------------------------------
+    // Debug-module reset source.
+    //   Default: ~reset_n (reset_n is gated on init_calib_complete) — so the
+    //   whole debug path is held in reset until DDR2 calibrates. That is the
+    //   onboard-JTAG bring-up bug (dmcontrol=0x0 when calib never completes).
+    //   DM_RST_DECOUPLE: per the RISC-V Debug Spec the DM (dmactive) belongs to
+    //   an always-on domain reset only by power-on / the debug transport — NOT
+    //   by system/DDR reset. Derive a calib-INDEPENDENT debug reset from the
+    //   power-on reset (sys_rst, active-low) gated only by mmcm_locked (the DM
+    //   still needs core_clk = ui_clk/3, which needs the MMCM), synchronized
+    //   into the DM's clk domain. This lets a debugger reach dmactive/halt even
+    //   if DDR isn't up. Issue #32-safe: this changes ONLY the debug reset; the
+    //   core reset (reset_n & ~dbg_ndmreset, above) is untouched.
+    // ------------------------------------------------------------------
+`ifdef DM_RST_DECOUPLE
+    wire dbg_por_n = sys_rst & mmcm_locked;      // power-on done + clock locked
+    (* ASYNC_REG = "TRUE" *) reg [3:0] dbg_rst_sync_q;
+    always_ff @(posedge clk or negedge dbg_por_n)
+        if (!dbg_por_n) dbg_rst_sync_q <= 4'b0;
+        else            dbg_rst_sync_q <= {dbg_rst_sync_q[2:0], 1'b1};
+    wire dbg_rst_n_w = dbg_rst_sync_q[3];        // active-low, released ~4 clk after por
+`else
+    wire dbg_rst_n_w = reset_n;
+`endif
+
 		debug_top debug_top_inst
 			(
             `ifndef USE_FPGA_JTAG
 				.tms_i		(tms_i),
 				.tck_i		(tck_i),
-				.trstn_i	(reset_n),
+				.trstn_i	(dbg_rst_n_w),
 				.tdi_i		(tdi_i),
 				.tdo_o		(tdo_o),
             `endif
 
-				.rst_i		(~reset_n),
+				.rst_i		(~dbg_rst_n_w),
 				.clk_i		(clk),
 
 				.resumeack_i(onebit_sig_e'(core_resumeack)),

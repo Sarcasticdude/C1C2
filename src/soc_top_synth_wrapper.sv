@@ -146,7 +146,59 @@ module soc_top_synth_wrapper
     // Switches → GPIO[15:0] input; LED[14:1] ← GPIO[14:1]; LED[0] = DDR2 calib done
     wire [31:0] i_gpio_w = {16'b0, SW};
     wire [31:0] o_gpio_w;
-`ifdef BSCAN_LED_DEBUG
+`ifdef LIVENESS_STATUS
+    // ===================================================================
+    // Phase 0 free-running-domain liveness probe (THROWAWAY diagnostic;
+    // ONBOARD_JTAG_BRINGUP_PLAN.md §2). Every readout lives in the raw
+    // sys_clk_ibuf (100 MHz, always-on) domain or is a level synchronized
+    // INTO that domain, and is cleared ONLY by CPU_RESETN (sys_rst_w) —
+    // never by core_reset_n — so the instrument stays alive even if the
+    // MMCM / MIG / core_clk are dead (the prior sticky-LED probe was blind
+    // precisely because it sat in the held-reset core_clk domain). Strip
+    // before any production bitstream (Plan §7).
+    //
+    // Readout (see plan §2 truth table for interpretation):
+    //   LED0  = raw 100 MHz heartbeat  (board + input clock + fabric alive)
+    //   LED1  = mmcm_locked            (MIG MMCM lock asserted?)
+    //   LED2  = init_calib_complete    (DDR2 calibration done?)  <-- linchpin
+    //   LED3  = ui_clk heartbeat       (MIG producing ui_clk?)
+    //   LED4  = core_clk heartbeat     (Johnson /3 + BUFG running?)
+    //   LED5  = core_reset_n           (system reset ever deasserts?)
+    //   LED6  = ui_clk_sync_rst
+    //   LED15 = init_calib_complete    (kept as the existing board-alive marker)
+    // MSB of a 26-bit counter @100 MHz toggles ~0.75 Hz (clearly visible).
+    reg [25:0] hb_sys, hb_ui, hb_core;
+    always @(posedge sys_clk_ibuf or posedge sys_rst_w)
+        if (sys_rst_w) hb_sys  <= 26'd0; else hb_sys  <= hb_sys  + 26'd1;
+    always @(posedge ui_clk_w   or posedge sys_rst_w)
+        if (sys_rst_w) hb_ui   <= 26'd0; else hb_ui   <= hb_ui   + 26'd1;
+    always @(posedge core_clk   or posedge sys_rst_w)
+        if (sys_rst_w) hb_core <= 26'd0; else hb_core <= hb_core + 26'd1;
+
+    // 2-FF synchronizers of the suspect levels into the always-on domain so
+    // the readout survives even if core_clk is dead.
+    (* ASYNC_REG = "TRUE" *) reg [1:0] s_lock, s_calib, s_crstn, s_uisr;
+    always @(posedge sys_clk_ibuf or posedge sys_rst_w) begin
+        if (sys_rst_w) begin
+            s_lock <= 2'd0; s_calib <= 2'd0; s_crstn <= 2'd0; s_uisr <= 2'd0;
+        end else begin
+            s_lock  <= {s_lock [0], mmcm_locked_w};
+            s_calib <= {s_calib[0], init_calib_complete_w};
+            s_crstn <= {s_crstn[0], core_reset_n};
+            s_uisr  <= {s_uisr [0], ui_clk_sync_rst_w};
+        end
+    end
+
+    assign LED = { init_calib_complete_w,   // LED15  board-alive marker
+                   8'd0,                     // LED14..7 unused
+                   s_uisr[1],                // LED6   ui_clk_sync_rst
+                   s_crstn[1],               // LED5   core_reset_n
+                   hb_core[25],              // LED4   core_clk heartbeat
+                   hb_ui[25],                // LED3   ui_clk heartbeat
+                   s_calib[1],               // LED2   init_calib_complete
+                   s_lock[1],                // LED1   mmcm_locked
+                   hb_sys[25] };             // LED0   raw 100 MHz heartbeat
+`elsif BSCAN_LED_DEBUG
     // Throwaway debug build: the sticky-LED DMI-request probe overrides the GPIO
     // LEDs. LED[7:0] = probe chain (see BSCAN_STICKY_LED_PROBE.md / bscan_tap.sv);
     // LED[15] = init_calib_complete (board-alive sanity).
@@ -197,7 +249,18 @@ module soc_top_synth_wrapper
 
         .sys_clk_i              (sys_clk_ibuf),
         .clk_ref_i              (clk_ref_200),
-        .sys_rst                (sys_rst_w),
+        // POLARITY FIX (2026-06-04): soc_top.sys_rst feeds the MIG, which is
+        // RST_ACT_LOW=1 -> ACTIVE-LOW (0 = reset). CPU_RESETN is also active-low
+        // (Nexys A7 button, released = 1). Pass it through directly. The prior
+        // `.sys_rst(sys_rst_w)` fed ~CPU_RESETN (active-HIGH), so during normal
+        // operation (CPU_RESETN=1) the MIG saw sys_rst=0 = reset and was HELD IN
+        // RESET forever -> MMCM never locked, no ui_clk/core_clk, core_reset_n
+        // never released, DM stuck in reset (dmcontrol=0x0). The Verilator TB
+        // drove this port active-low (sys_rst_n=1 in run), so every sim passed
+        // while HW never came up. Confirmed by the LIVENESS_STATUS LED probe:
+        // LD1 mmcm_locked=0, LD3 ui_clk dead, LD6 ui_clk_sync_rst=1.
+        // (sys_rst_w stays active-high for the PLLE2 RST and the LED probe.)
+        .sys_rst                (CPU_RESETN),
 
         .init_calib_complete    (init_calib_complete_w),
         .ui_clk_o               (ui_clk_w),

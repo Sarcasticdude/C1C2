@@ -449,6 +449,7 @@ end
 
 wire [L2_CACHE_TAG_DATA_W-1:0] tag2_data_out_m_w;
 
+`ifndef DCACHE_2WAY
 l2_cache_tag_ram
 u_tag2
 (
@@ -466,6 +467,9 @@ u_tag2
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag2_write_m_r)
 );
+`else
+assign tag2_data_out_m_w = '0;  // DCACHE_2WAY: way2 dead (valid=0 -> never hits)
+`endif
 
 wire                              tag2_valid_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
 wire                              tag2_dirty_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
@@ -503,6 +507,7 @@ end
 
 wire [L2_CACHE_TAG_DATA_W-1:0] tag3_data_out_m_w;
 
+`ifndef DCACHE_2WAY
 l2_cache_tag_ram
 u_tag3
 (
@@ -520,6 +525,9 @@ u_tag3
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag3_write_m_r)
 );
+`else
+assign tag3_data_out_m_w = '0;  // DCACHE_2WAY: way3 dead
+`endif
 
 wire                              tag3_valid_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
 wire                              tag3_dirty_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
@@ -922,6 +930,7 @@ end
 
 wire [255:0] data2_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{inport_data_m_q}};
 
+`ifndef DCACHE_2WAY
 l2_cache_data_ram
 u_data2_0
 (
@@ -986,6 +995,9 @@ u_data2_3
   .wr1_i(data2_write_m_r[31:24]),
   .data1_o()
 );
+`else
+assign data2_data_out_m_w = '0;  // DCACHE_2WAY: way2 data RAM removed
+`endif
 
 // Data RAM write enable (way 3)
 reg [31:0] data3_write_m_r;
@@ -1010,6 +1022,7 @@ end
 
 wire [255:0] data3_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{inport_data_m_q}};
 
+`ifndef DCACHE_2WAY
 l2_cache_data_ram
 u_data3_0
 (
@@ -1074,6 +1087,9 @@ u_data3_3
   .wr1_i(data3_write_m_r[31:24]),
   .data1_o()
 );
+`else
+assign data3_data_out_m_w = '0;  // DCACHE_2WAY: way3 data RAM removed
+`endif
 
 //-----------------------------------------------------------------
 // Flush counter

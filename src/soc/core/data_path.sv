@@ -494,7 +494,11 @@ module data_path import cvw::*; #(
         ) PC_inst (
             .clk(clk),
             .reset_n(reset_n),
-            .wen(pc_reg_en | ~no_jump),
+            // bug#4 fix: include dbg_ret so a debug RESUME force-loads next_pc_if1
+            // (=dpc) into the PC even when the IF stage is stalled. Without this,
+            // resuming a HALTREQ_FORCE-halted (wedged mid-fetch) core kept the
+            // stale PC and the core ran garbage instead of the debugger-set dpc.
+            .wen(pc_reg_en | ~no_jump | dbg_ret),
             .data_i(next_pc_if1),
             .data_o(current_pc_if1)
         );
@@ -1994,7 +1998,14 @@ module data_path import cvw::*; #(
     dcache_inst (
         .clk_i(clk),
         .rst_i(~reset_n),
+`ifdef DBG_AXI_MEM
+        // Coherency for debug image load: flush the D-cache on debug RESUME so
+        // any debug-written data is consistent and no stale line survives. See
+        // bug #3 plan (l2_cache: flush_w = !dbg_mode_i & dbg_mode_q).
+        .dbg_mode_i(core_halted),
+`else
         .dbg_mode_i(1'b0),
+`endif
 
         // CPU <-> cache core
         .SelHPTW(dcache_mode_pipt),

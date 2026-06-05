@@ -498,12 +498,18 @@ wire [L2_CACHE_TAG_ADDR_BITS-1:0] tag3_addr_bits_m_w = tag3_data_out_m_w[`L2_CAC
 assign                           tag3_hit_m_w = tag3_valid_m_w ? (tag3_addr_bits_m_w == req_addr_tag_cmp_m_w) : 1'b0;
 
 
+`ifdef ICACHE_NOHIT
+// bug#4 bring-up: force the icache to ALWAYS MISS -> every fetch refills from
+// DRAM (no caching). Tests false-hit hypothesis + validates the fetch path.
+assign tag_hit_any_m_w = 1'b0;
+`else
 assign tag_hit_any_m_w = 1'b0
                    | tag0_hit_m_w
                    | tag1_hit_m_w
                    | tag2_hit_m_w
                    | tag3_hit_m_w
                     ;
+`endif
 
 assign tag_hit_and_dirty_m_w = 1'b0
                    | (tag0_hit_m_w & tag0_dirty_m_w)

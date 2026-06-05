@@ -6,6 +6,26 @@ Guidance for Claude Code working in this repo.
 
 Concordia-2: RISC-V RV64IMAC pipelined core with OOO execution — ROB, queue-based LSU, MMU+TLBs, L2 cache, SoC with peripherals on Wishbone/AXI. 5-stage pipeline (IF → ID → EXE → MEM → WB) with OOO complete, in-order commit.
 
+## Onboard-JTAG bring-up (active 2026-06-04)
+
+The onboard FT2232H BSCANE2 path is being brought up on real hardware (Nexys
+A7-100T). Status: Xilinx TAP + DTMCS read correctly, but the **Debug Module never
+activates (`dmcontrol=0x0`)**. Root cause re-scoped from "DMI decode" to
+**clock/reset/MIG-calibration** — `dm.sv`/`debug_top` is reset by `~core_reset_n`,
+and `core_reset_n` is the 4-stage sync of `init_calib_complete` gated by
+`mmcm_locked` (`src/soc_top_synth_wrapper.sv:133-139`; DM at
+`src/soc/soc_top.sv:1700-1736`). If MIG/clock bring-up doesn't complete, the DM is
+held in reset. **Read `../ONBOARD_JTAG_BRINGUP_PLAN.md` (in the parent bring-up
+kit) before touching `bscan_tap.sv` / the debug reset.** It mandates sim-first
+verification (Verilator for logic + root-cause reproduction by forcing
+`init_calib_complete`/`mmcm_locked` low; local Vivado xsim for BSCANE2) and a full
+core+peripheral sim gate before any bitstream. The bring-up PC has **no VCS** — the
+one VCS-only task (does the real MIG calibrate against `ddr2_model.v`) is a
+conditional server-session handoff (`../VCS_TASKS_FOR_SERVER.md`), only needed if
+the on-HW probe shows calibration failing. Candidate fix
+3-A: decouple the DM reset from `init_calib_complete` (spec wants the DM in an
+always-on domain). Respect Issue #32 — change only the DM's reset, not the core's.
+
 ## Current Status (2026-05-14)
 
 - **Active workstream:** Y2 dual-clock architecture on the `imac_cdc` worktree. Y2 is implemented, verified, AND production-cleaned (Y2 Cleanup Phase 2+3 done 2026-05-14) — Verilator 70/70 PASS @ ITER=10, Vivado post-route WNS = **+0.042 ns**, WHS = **+0.024 ns**, WPWS = **+0.206 ns** (was −4.736 ns before the IDELAYCTRL refclk fix). core_clk = 27.083 MHz (ui_clk/3 via Johnson divider + BUFG); mig_clk = 81.25 MHz natural ui_clk; `axi_cdc` bridges the AXI RAM-slave port between domains; a wrapper-side PLLE2 (×10 ÷5, VCO=1000 MHz) generates 200 MHz `clk_ref_i` for the MIG IDELAYCTRL. The Y2-off path is `\`ifdef Y2_DUAL_CLOCK\`` gated, byte-identical to the pre-Y2 baseline.

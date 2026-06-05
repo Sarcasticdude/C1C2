@@ -106,6 +106,45 @@ jtag_soc_build:
 jtag_soc: jtag_soc_build
 	$(JTAG_SOC_DIR)/V$(TB_TOP)
 
+# Phase 2 root-cause harness (ONBOARD_JTAG_BRINGUP_PLAN.md §3): same SoC JTAG
+# build but forces init_calib_complete low to reproduce dmcontrol=0x0, then
+# releases it. +define+CALIB_LOW_TEST selects the forced-signal sequence.
+#   make -f verilator.mk jtag_calib
+JTAG_CALIB_DIR = obj_dir_jtagcalib
+.PHONY: jtag_calib jtag_calib_build
+jtag_calib_build:
+	$(VERILATOR) $(VERILATOR_FLAGS) +define+JTAG_TEST +define+CALIB_LOW_TEST --Mdir $(JTAG_CALIB_DIR)
+	$(MAKE) -C $(JTAG_CALIB_DIR) -j $(BUILD_JOBS) -f V$(TB_TOP).mk
+
+jtag_calib: jtag_calib_build
+	$(JTAG_CALIB_DIR)/V$(TB_TOP)
+
+# Phase 3-A verification: same calib-low harness but with +define+DM_RST_DECOUPLE
+# (decouples the debug-module reset from init_calib_complete). With the fix the
+# DM must ACTIVATE (dmcontrol=1) even while calib is held low.
+#   make -f verilator.mk jtag_calib_fix
+JTAG_CALIBFIX_DIR = obj_dir_jtagcalibfix
+.PHONY: jtag_calib_fix jtag_calib_fix_build
+jtag_calib_fix_build:
+	$(VERILATOR) $(VERILATOR_FLAGS) +define+JTAG_TEST +define+CALIB_LOW_TEST +define+DM_RST_DECOUPLE --Mdir $(JTAG_CALIBFIX_DIR)
+	$(MAKE) -C $(JTAG_CALIBFIX_DIR) -j $(BUILD_JOBS) -f V$(TB_TOP).mk
+
+jtag_calib_fix: jtag_calib_fix_build
+	$(JTAG_CALIBFIX_DIR)/V$(TB_TOP)
+
+# TRUE Y2 dual-clock harness: soc_top.clk = ui_clk/3 so the axi_cdc runs in real
+# dual-domain (VCS V1 caveat #2 gap). Same directed JTAG halt/abstract-mem test
+# as jtag_soc; if halt now FAILS in sim it reproduces the on-HW DRAM-fetch wedge.
+#   make -f verilator.mk jtag_soc_y2
+JTAG_SOCY2_DIR = obj_dir_jtagsocy2
+.PHONY: jtag_soc_y2 jtag_soc_y2_build
+jtag_soc_y2_build:
+	$(VERILATOR) $(VERILATOR_FLAGS) +define+JTAG_TEST +define+Y2_DUAL_CLOCK +define+Y2_DUALCLK_TB --Mdir $(JTAG_SOCY2_DIR)
+	$(MAKE) -C $(JTAG_SOCY2_DIR) -j $(BUILD_JOBS) -f V$(TB_TOP).mk
+
+jtag_soc_y2: jtag_soc_y2_build
+	$(JTAG_SOCY2_DIR)/V$(TB_TOP)
+
 # -------------------------------------------------------------
 # Onboard-JTAG (BSCAN) front-end test: bscan_tap.sv via a behavioral BSCANE2
 # stub, compiled +define+USE_FPGA_JTAG. Verifies the RTL the onboard-FT2232H

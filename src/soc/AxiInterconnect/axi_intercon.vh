@@ -183,54 +183,88 @@ wire        ram_rready;
 // ============================================
 // Connect SB (System Bus) master port to uncached AXI
 // ============================================
-// Write Address Channel (4-bit ID from core → 1-bit for crossbar)
-assign sb_awid      = uncached_axi_awid_o[0];
-assign sb_awaddr    = uncached_axi_awaddr_o;
-assign sb_awlen     = uncached_axi_awlen_o;
-assign sb_awsize    = 3'b011;  // 8 bytes (64-bit data width)
-assign sb_awburst   = uncached_axi_awburst_o;
+// Common (size fixed at 8 bytes / 64-bit data width)
+assign sb_awsize    = 3'b011;
+assign sb_arsize    = 3'b011;
 assign sb_awlock    = 1'b0;
 assign sb_awcache   = 4'd0;
 assign sb_awprot    = 3'd0;
 assign sb_awregion  = 4'd0;
 assign sb_awqos     = 4'd0;
-assign sb_awvalid   = uncached_axi_awvalid_o;
-assign uncached_axi_awready_i = sb_awready;
-
-// Read Address Channel
-assign sb_arid      = uncached_axi_arid_o[0];
-assign sb_araddr    = uncached_axi_araddr_o;
-assign sb_arlen     = uncached_axi_arlen_o;
-assign sb_arsize    = 3'b011;  // 8 bytes (64-bit data width)
-assign sb_arburst   = uncached_axi_arburst_o;
 assign sb_arlock    = 1'b0;
 assign sb_arcache   = 4'd0;
 assign sb_arprot    = 3'd0;
 assign sb_arregion  = 4'd0;
 assign sb_arqos     = 4'd0;
+
+`ifdef DBG_AXI_MEM
+// Bug #3: when core_halted the debug Access-Memory FSM (soc_top) owns the SB
+// (uncached) master; otherwise the core's uncached path does. dbg_sb_* are
+// declared/driven in soc_top.sv (forward-referenced here; same module).
+assign sb_awid      = core_halted ? 1'b0           : uncached_axi_awid_o[0];
+assign sb_awaddr    = core_halted ? dbg_sb_awaddr  : uncached_axi_awaddr_o;
+assign sb_awlen     = core_halted ? 8'd0           : uncached_axi_awlen_o;
+assign sb_awburst   = core_halted ? 2'b01          : uncached_axi_awburst_o;
+assign sb_awvalid   = core_halted ? dbg_sb_awvalid : uncached_axi_awvalid_o;
+assign uncached_axi_awready_i = core_halted ? 1'b0 : sb_awready;
+
+assign sb_arid      = core_halted ? dbg_sb_arid    : uncached_axi_arid_o[0];
+assign sb_araddr    = core_halted ? dbg_sb_araddr  : uncached_axi_araddr_o;
+assign sb_arlen     = core_halted ? 8'd0           : uncached_axi_arlen_o;
+assign sb_arburst   = core_halted ? 2'b01          : uncached_axi_arburst_o;
+assign sb_arvalid   = core_halted ? dbg_sb_arvalid : uncached_axi_arvalid_o;
+assign uncached_axi_arready_i = core_halted ? 1'b0 : sb_arready;
+
+assign sb_wdata     = core_halted ? dbg_sb_wdata   : uncached_axi_wdata_o;
+assign sb_wstrb     = core_halted ? dbg_sb_wstrb   : uncached_axi_wstrb_o;
+assign sb_wlast     = core_halted ? dbg_sb_wlast   : uncached_axi_wlast_o;
+assign sb_wvalid    = core_halted ? dbg_sb_wvalid  : uncached_axi_wvalid_o;
+assign uncached_axi_wready_i  = core_halted ? 1'b0 : sb_wready;
+
+assign uncached_axi_bid_i    = {3'b0, sb_bid};
+assign uncached_axi_bresp_i  = sb_bresp;
+assign uncached_axi_bvalid_i = core_halted ? 1'b0  : sb_bvalid;
+assign sb_bready    = core_halted ? dbg_sb_bready  : uncached_axi_bready_o;
+
+assign uncached_axi_rid_i    = {3'b0, sb_rid};
+assign uncached_axi_rdata_i  = sb_rdata;
+assign uncached_axi_rresp_i  = sb_rresp;
+assign uncached_axi_rlast_i  = sb_rlast;
+assign uncached_axi_rvalid_i = core_halted ? 1'b0  : sb_rvalid;
+assign sb_rready    = core_halted ? dbg_sb_rready  : uncached_axi_rready_o;
+`else
+assign sb_awid      = uncached_axi_awid_o[0];
+assign sb_awaddr    = uncached_axi_awaddr_o;
+assign sb_awlen     = uncached_axi_awlen_o;
+assign sb_awburst   = uncached_axi_awburst_o;
+assign sb_awvalid   = uncached_axi_awvalid_o;
+assign uncached_axi_awready_i = sb_awready;
+
+assign sb_arid      = uncached_axi_arid_o[0];
+assign sb_araddr    = uncached_axi_araddr_o;
+assign sb_arlen     = uncached_axi_arlen_o;
+assign sb_arburst   = uncached_axi_arburst_o;
 assign sb_arvalid   = uncached_axi_arvalid_o;
 assign uncached_axi_arready_i = sb_arready;
 
-// Write Data Channel
 assign sb_wdata     = uncached_axi_wdata_o;
 assign sb_wstrb     = uncached_axi_wstrb_o;
 assign sb_wlast     = uncached_axi_wlast_o;
 assign sb_wvalid    = uncached_axi_wvalid_o;
 assign uncached_axi_wready_i = sb_wready;
 
-// Write Response Channel (1-bit ID from crossbar → 4-bit for core)
 assign uncached_axi_bid_i    = {3'b0, sb_bid};
 assign uncached_axi_bresp_i  = sb_bresp;
 assign uncached_axi_bvalid_i = sb_bvalid;
 assign sb_bready    = uncached_axi_bready_o;
 
-// Read Data Channel
 assign uncached_axi_rid_i    = {3'b0, sb_rid};
 assign uncached_axi_rdata_i  = sb_rdata;
 assign uncached_axi_rresp_i  = sb_rresp;
 assign uncached_axi_rlast_i  = sb_rlast;
 assign uncached_axi_rvalid_i = sb_rvalid;
 assign sb_rready    = uncached_axi_rready_o;
+`endif
 
 // ============================================
 // IO slave port — driven by axi2wb_bridge in soc_top.sv (lines ~899-...).

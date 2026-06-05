@@ -41,10 +41,52 @@ module core_dbg_fsm (
         else
             pstate <= nstate;
     end
+    // ----------------------------------------------------------------------
+    // Option (A): haltreq forces a halt even with NO forward progress.
+    // RISC-V Debug Spec: "running harts will halt whenever their halt request
+    // bit is set." The base RUNNING->HALTED condition below only halts at a
+    // retire/trap boundary (trap|trap_ret|inst_valid_wb), so a WEDGED hart
+    // (e.g. fetch stuck on uninitialized DRAM at the reset vector) never halts,
+    // and OpenOCD examine()/halt fails. This watchdog forces HALTED after the
+    // hart shows no forward progress for HALT_FORCE_TIMEOUT core-clk cycles
+    // while haltreq is pending.
+    //
+    // Frequency-portable: the count is in CORE-CLK CYCLES, so it behaves the
+    // same regardless of core frequency. Wall-clock latency = TIMEOUT/f_core,
+    // e.g. ~205 us @20 MHz and ~41 us @100 MHz (the target range) — both far
+    // inside OpenOCD's multi-second halt timeout. The threshold is generous so
+    // a slow-but-progressing op (div, cache miss, MMIO) retires and resets the
+    // counter before it can fire; it only trips on a genuine no-progress wedge.
+    //
+    // SAFETY: the counter only advances while dbg_haltreq_i is asserted, so with
+    // no debugger attached it never moves -> NORMAL execution is unaffected even
+    // when this feature is compiled in. Entering HALTED flushes the whole
+    // pipeline (pipeline_controller.sv core_halted -> *_reg_clr), so a wedged
+    // (nothing-uncommitted) core force-halts cleanly. Whole feature is gated by
+    // +define+HALTREQ_FORCE; when undefined the FSM is byte-identical to before.
+    // ----------------------------------------------------------------------
+`ifdef HALTREQ_FORCE
+    localparam int unsigned HALT_FORCE_TIMEOUT = 4096;          // core-clk cycles
+    logic [$clog2(HALT_FORCE_TIMEOUT+1)-1:0] halt_force_cnt;
+    wire halt_progress = (trap | trap_ret | inst_valid_wb);
+    always_ff@(posedge clk_i or posedge reset_i)
+    begin
+        if(reset_i)
+            halt_force_cnt <= '0;
+        else if((pstate != RUNNING) || !dbg_haltreq_i || halt_progress)
+            halt_force_cnt <= '0;                               // reset on progress / not-running / no halt req
+        else
+            halt_force_cnt <= halt_force_cnt + 1'b1;            // haltreq pending, hart not progressing
+    end
+    wire halt_force = (halt_force_cnt >= HALT_FORCE_TIMEOUT);
+`else
+    wire halt_force = 1'b0;
+`endif
+
     always_comb
     begin
         case(pstate)
-            RUNNING: nstate = ((ebreak_inst_mem && dcsr[15]) || ((debug_step | dbg_haltreq_i) && (trap | trap_ret | inst_valid_wb)))? HALTED : RUNNING;
+            RUNNING: nstate = ((ebreak_inst_mem && dcsr[15]) || ((debug_step | dbg_haltreq_i) && (trap | trap_ret | inst_valid_wb)) || halt_force)? HALTED : RUNNING;
             HALTED:	nstate = dbg_resumereq_i? RESUME : HALTED;
             RESUME: nstate = dbg_resumereq_i? RESUME : RUNNING;
             default: nstate = RUNNING;
@@ -89,6 +131,10 @@ module core_dbg_fsm (
             dpc <= cinst_pc;
         else if(core_running_o & (debug_step | dbg_haltreq_i) & (trap | trap_ret) )
             dpc <= next_pc_if1; // TODO the earliest valid insturction won't always be in wb, *bcz of flush*
+`ifdef HALTREQ_FORCE
+        else if(core_running_o & halt_force)
+            dpc <= next_pc_if1; // forced (wedge) halt: resume at the PC it was stuck fetching
+`endif
     end
 
     assign dcsr_o = {32'd0, 4'd4, 12'd0, dcsr[15], 1'b0, dcsr[13:9], debug_cause, 1'b0, dcsr[4], 1'b0, dcsr[2], 2'd3}; // no warning on variable read but set?

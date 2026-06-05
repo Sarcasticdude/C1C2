@@ -553,7 +553,15 @@ module rv64imac_top import cvw::*; #(
     ) u_icache (
         .clk_i(clk),
         .rst_i(~reset_n),
+`ifdef DBG_AXI_MEM
+        // Coherency for debug image load: flush (invalidate) the I-cache on
+        // debug RESUME (dbg_mode 1->0) so the core refetches freshly debug-loaded
+        // code from DRAM instead of a stale line cached while halted/wedged.
+        // (l2_cache: flush_w = !dbg_mode_i & dbg_mode_q.) See bug #3 plan.
+        .dbg_mode_i(core_halted),
+`else
         .dbg_mode_i(1'b0),
+`endif
         .SelHPTW(icache_mode_pipt),
 
         // CPU <-> cache core (read-only)

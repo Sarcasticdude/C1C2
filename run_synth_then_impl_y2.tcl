@@ -123,6 +123,12 @@ puts "INFO: opt_design done in [expr {[clock seconds]-$t0}]s"
 write_checkpoint -force $OUT_DIR/${TOP}_opt_y2.dcp
 report_utilization -file $OUT_DIR/utilization_opt_y2.rpt
 
+# Bug-#4 ILA: insert icache-fetch ILA after opt, before place (gated ::ILA_BUILD).
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD} {
+    source [file normalize [file join [file dirname [info script]] insert_ila_icache.tcl]]
+    write_checkpoint -force $OUT_DIR/${TOP}_opt_ila_y2.dcp
+}
+
 puts "INFO: Running place_design..."
 set t0 [clock seconds]
 place_design -directive Default
