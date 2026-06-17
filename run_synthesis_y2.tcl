@@ -182,6 +182,14 @@ if {[info exists ::BRAMCOLFIX] && $::BRAMCOLFIX} { lappend DEFINES BRAMCOLFIX=1 
 # clears (internal throughput stays 1/cycle). ifdef-gated (macro-off = byte-
 # identical baseline). Set via ::LDRET_ACKLATCH.
 if {[info exists ::LDRET_ACKLATCH] && $::LDRET_ACKLATCH} { lappend DEFINES LDRET_ACKLATCH=1 }
+# HPTW_STALE_ACK_FIX: 2026-06-17 source-side fix for the LDRET stale-external-ack
+# pulse. The +1 ack-delay (LDRET_ACKLATCH) fires for STORES too, so a store-hit
+# latches a stale Read-First port-0 doubleword + a +1 ack pulse that can masquerade
+# as a same-cycle SelHPTW PTE read's ack (HPTW_DELAY=0 window) -> walker may latch a
+# stale PTE on silicon (clock-to-Q skew). Fix arms the +1 delay for READ hits only and
+# presents store acks same-cycle. Sim-proven: stale-acks-seen 16->0, 70/70 + memsys +
+# cache TB pass; macro-off byte-identical. Set via ::HPTW_STALE_ACK_FIX.
+if {[info exists ::HPTW_STALE_ACK_FIX] && $::HPTW_STALE_ACK_FIX} { lappend DEFINES HPTW_STALE_ACK_FIX=1 }
 # DCACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon load-return
 # high-word-zero in l2_cache_core_vipt.sv. Module-level repro proved the cause is
 # a READ-ADDRESS-TRANSITION on the data-RAM read port: addr0_i (data_addr_x_r,
@@ -637,12 +645,17 @@ if {$ONBOARD_JTAG} {
 
 # 2026-06-08 ILA MARK_DEBUG attrs (hw021_clean_ila). Only read if env var
 # CONCORDIA_ILA_BUILD=1 — production builds skip this.
+# 2026-06-17: ::ILA_MARK_DEBUG_XDC overrides the default file (full absolute path)
+# so a wrap.tcl can point at a purpose-built superset (e.g. storewalk_mark_debug.xdc)
+# without editing this script. Falls back to $SOC_DIR/ila_mark_debug.xdc.
 if {[info exists ::env(CONCORDIA_ILA_BUILD)] && $::env(CONCORDIA_ILA_BUILD) == "1"} {
-    if {[file exists $SOC_DIR/ila_mark_debug.xdc]} {
-        read_xdc $SOC_DIR/ila_mark_debug.xdc
-        puts "INFO: ila_mark_debug.xdc loaded (CONCORDIA_ILA_BUILD=1)"
+    set _ila_xdc $SOC_DIR/ila_mark_debug.xdc
+    if {[info exists ::ILA_MARK_DEBUG_XDC]} { set _ila_xdc $::ILA_MARK_DEBUG_XDC }
+    if {[file exists $_ila_xdc]} {
+        read_xdc $_ila_xdc
+        puts "INFO: ILA mark_debug XDC loaded: $_ila_xdc (CONCORDIA_ILA_BUILD=1)"
     } else {
-        puts "WARN: CONCORDIA_ILA_BUILD=1 but ila_mark_debug.xdc not found"
+        puts "WARN: CONCORDIA_ILA_BUILD=1 but mark_debug XDC not found: $_ila_xdc"
     }
 }
 
