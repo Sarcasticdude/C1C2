@@ -158,7 +158,13 @@ module rob #(
   integer ebreak_watch; // countdown for ebreak-triggered debug window
   `endif
   // ---------------- ROB Storage ----------------
-  rob_entry_t rob_entries [DEPTH];    
+`ifdef ILA_COMMIT
+  (* mark_debug = "true" *)
+`endif
+  rob_entry_t rob_entries [DEPTH];
+`ifdef ILA_COMMIT
+  (* mark_debug = "true" *)
+`endif
   logic [PTR_WIDTH-1:0] head, tail;
   logic [$clog2(DEPTH):0] num_entries; // number of valid entries in the ROB
   assign rob_full        = (num_entries == DEPTH);
@@ -180,7 +186,7 @@ module rob #(
   logic commit;
   assign commit = num_entries > 0
                   && rob_entries[head].valid
-                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid)))
+                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid) ))
                   && ~lsu_rob_stall;
 
   // Count of actually-valid entries in [head, rob_id_mem] for use at flush time.
@@ -354,7 +360,7 @@ end       // close always_ff
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid)))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid) ))) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;

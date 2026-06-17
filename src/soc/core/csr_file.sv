@@ -23,6 +23,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
   
     input  wire          irq_timer,
+    input  wire  [63:0]  mtime_i,        // CLINT mtime — backs the time CSR (0xC01 / rdtime)
     input  logic         m_external_irq, // PLIC M-context (drives MEIP)
     input  logic         s_external_irq, // PLIC S-context (drives SEIP)
     input  wire          msip_out,
@@ -187,6 +188,16 @@ end
     localparam ADDR_MIDELEG   = 12'h303;
     localparam ADDR_MENVCFG   = 12'h30A;  // RISC-V Privileged spec: menvcfg @ 0x30A in RV64. (0x31A is menvcfgh, RV32-only.) Assemblers emit `csrs menvcfg, ...` as csrs 0x30A — fixing this avoids an illegal-instruction trap on every menvcfg access.
 
+    // Zicntr user-mode counter CSRs (read-only, 0xC00-0xC02). RV64 = single
+    // 64-bit registers (no *h high-half). `time` (0xC01) backs rdtime, which
+    // Linux udelay() spins on; without it the read traps to M-mode and OpenSBI
+    // emulates it (which hangs on this SoC). `cycle`/`instret` are aliased to
+    // mtime here (no dedicated hardware counters in this build) so they read a
+    // monotonically-advancing value rather than trapping.
+    localparam ADDR_CYCLE     = 12'hC00;
+    localparam ADDR_TIME      = 12'hC01;
+    localparam ADDR_INSTRET   = 12'hC02;
+
     localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
     localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
     localparam MTVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
@@ -243,6 +254,12 @@ end
     always_comb begin
         int cfg_reg_idx;
         int byte_idx;
+        // Default-tie pmpcfg_wr_mask entries that the n=0..15 loop does not
+        // assign (only [0] and [1] used at PMP_ENTRIES=16). Removes
+        // Synth 8-3848 "no driver" warnings on pmpcfg_wr_mask[2..7].
+        for (int k = 2; k < 8; k++) begin
+            pmpcfg_wr_mask[k] = 64'd0;
+        end
         for(int n = 0; n < 16; n++) begin
             cfg_reg_idx = n / 8;  // Which pmpcfg register (0-1 for 16 entries)
             byte_idx = n % 8;      // Which byte within that register (0-7)
@@ -336,9 +353,15 @@ end
                     mstatus_reg[3] <= mstatus_reg[7];  // MIE <= MPIE
                     mstatus_reg[7] <= 1'b1;            // MPIE <= 1
                     mstatus_reg[12:11] <= 2'b00;       // MPP cleared
-        end else if (trap_sret && priv_lvl >= PRIV_S) begin 
+        end else if (trap_sret && priv_lvl >= PRIV_S) begin
             // sret
                     priv_lvl <= priv_lvl_t'({1'b0, mstatus_reg[8]}); // SPP is 1 bit
+                    // F-A2 (2026-06-06): Priv 1.12 §3.3.2 — xRET sets MPRV=0 if xPP ≠ M.
+                    // SRET returns to S or U mode (never M), so when SPP=U (=0) we MUST clear
+                    // MPRV. (When SPP=S we may still keep MPRV as it gates the SAME-priv-as-M
+                    // memory translation behavior; only U-mode return must clear.) MRET path at
+                    // line 335 already handles its case correctly.
+                    if (mstatus_reg[8] == 1'b0) mstatus_reg[17] <= 1'b0;
                     mstatus_reg[1] <= mstatus_reg[5];  // SIE <= SPIE
                     mstatus_reg[5] <= 1'b1;            // SPIE <= 1
                     mstatus_reg[8] <= 1'b0;            // SPP cleared
@@ -717,11 +740,15 @@ end
             scause_reg <= 64'h0;
         end
         else if (trap)  begin
-            case(trap_priv) 
-                PRIV_M: mcause_reg <= (~exception_i << 63) | {58'd0, trap_cause};
-                PRIV_S: scause_reg <= (~exception_i << 63) | {58'd0, trap_cause};
+            case(trap_priv)
+                // F-A1 (2026-06-06): `~exception_i` is a 1-bit value; left-shifting by 63
+                // keeps the LHS width (1-bit) per IEEE-1800 §11.6.1 → result 0 → mcause/scause
+                // bit 63 (interrupt vs exception) was permanently 0, breaking Linux's interrupt
+                // dispatch. Use explicit concatenation: 1 (irq bit) + 57'd0 + 6 (trap_cause) = 64.
+                PRIV_M: mcause_reg <= {~exception_i, 57'd0, trap_cause};
+                PRIV_S: scause_reg <= {~exception_i, 57'd0, trap_cause};
             endcase
-        end 
+        end
         else if (csr_en && csr_addr == ADDR_MCAUSE) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -753,8 +780,10 @@ end
             case(trap_priv)
                 PRIV_M: begin
                     mepc_reg <= cinst_pc;
-                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mie=%h mip=%h mstatus=%h",
-                             cinst_pc, exception_i, trap_priv, e_code, trap_cause, mie_reg, mip_reg, mstatus_reg);
+                    // hw_013 diag (2026-06-06): print mtval_i + satp_reg to surface
+                    // sv39 translation bugs (kernel fetch fault right after MMU enable).
+                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mtval=%h satp=%h mie=%h mip=%h mstatus=%h",
+                             cinst_pc, exception_i, trap_priv, e_code, trap_cause, mtval_i, satp_reg, mie_reg, mip_reg, mstatus_reg);
                 end
                 PRIV_S: sepc_reg <= cinst_pc;
             endcase
@@ -898,6 +927,29 @@ assign trap_cause = exception_i         ? e_code :
                             |(csr_addr == ADDR_PMPCFG14)
 
                             |(csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) // pmpaddr_regs
+
+                            // 2026-06-06 RTL fix: spec-compliance for unimplemented but-required CSRs.
+                            // Reads return 0, writes no-op (handled below).
+                            |(csr_addr == 12'h106)  // scounteren (Issue 12)
+                            |(csr_addr == 12'h306)  // mcounteren (Issue 8 — WARL hardwired-0)
+                            |(csr_addr == 12'h320)  // mcountinhibit
+                            |(csr_addr == 12'h30C)  // mstateen0 (Issue 13)
+                            |(csr_addr == 12'h31C)  // mstateen0h (RV32 only — present as zero in RV64)
+                            |(csr_addr >= 12'hB03 && csr_addr <= 12'hB1F) // mhpmcounter3..31
+                            |(csr_addr >= 12'h323 && csr_addr <= 12'h33F) // mhpmevent3..31
+
+                            // Zicntr user counters (read-only). `time` backs
+                            // rdtime; making these existent here means a read
+                            // from M/S/U mode is decoded as legal (priv check
+                            // in illegal_decode only requires PRIV_U for the
+                            // 0xCxx user-RO block), so S-mode rdtime no longer
+                            // traps to M-mode (where OpenSBI emulation hangs).
+                            // counter-enable (mcounteren/scounteren) is left
+                            // hardwired-0 per the existing Issue 8/12 intent;
+                            // this RTL does not gate `time` on it.
+                            |(csr_addr == ADDR_CYCLE)
+                            |(csr_addr == ADDR_TIME)
+                            |(csr_addr == ADDR_INSTRET)
     );
 
     always_comb begin
@@ -909,6 +961,15 @@ assign trap_cause = exception_i         ? e_code :
                 2'b00: if (priv_lvl < PRIV_U) illegal_decode = 1'b1;
                 2'b10: illegal_decode = 1'b1;
             endcase
+            // F-A4 (2026-06-06): Priv 1.12 §2.1 — writes to RO CSRs trap as
+            // illegal-instruction. csr_addr[11:10]==2'b11 marks RO CSRs.
+            // csr_en is asserted only when the instruction actually writes
+            // (CSRRW, or CSRRS/CSRRC with rs1!=x0 / CSRRSI/CSRRCI with imm!=0),
+            // so this naturally excludes the spec-allowed "read with no write".
+            // Debug-side abstract CSR access does not set csr_inst, so this
+            // gate does not block OpenOCD reads of RO CSRs.
+            if (csr_en && csr_addr[11:10] == 2'b11)
+                illegal_decode = 1'b1;
         end
     end
    always_comb begin
@@ -944,7 +1005,7 @@ assign trap_cause = exception_i         ? e_code :
 
     assign illegal_access = (csr_inst) ? (illegal_decode | illegal_exec) : 1'b0;
 
-    assign misa = 64'h8000_0000_0000_1105; // hard coded // MXL = 2, IMAC
+    assign misa = 64'h8000_0000_0014_1105; // MXL=2 (RV64), I+M+A+C + S(bit18) + U(bit20) — Fix Issue 10 (2026-06-06)
     assign misa_reg = misa;
 
     // CSR read
@@ -973,6 +1034,13 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_MEDELEG:  csrdata = medeleg_reg;
             ADDR_MIDELEG:  csrdata = mideleg_reg;
             ADDR_MENVCFG:  csrdata = menvcfg_reg;
+
+            // Zicntr user counters. `time` returns the live 64-bit CLINT mtime.
+            // cycle/instret alias mtime (no dedicated counters in this build) so
+            // they read a monotonically-advancing value instead of trapping.
+            ADDR_TIME:     csrdata = mtime_i;
+            ADDR_CYCLE:    csrdata = mtime_i;
+            ADDR_INSTRET:  csrdata = mtime_i;
 
             ADDR_PMPCFG0:  csrdata = pmpcfg_reg[0];
             ADDR_PMPCFG2:  csrdata = pmpcfg_reg[1];

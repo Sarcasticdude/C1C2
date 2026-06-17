@@ -142,7 +142,11 @@ localparam PMP_ENTRIES = 32'd8;
 
 // grain size should be a full cache line to avoid problems with accesses within a cache line
 // that span grain boundaries but are handled without a spill
-localparam PMP_G = 32'd4;  //e.g. 4 for 64-byte grains (512-bit cache lines)
+// F-A9 (2026-06-06): aligned to csr_file.sv's hardcoded PMP_G=3 (32-byte grain),
+// which is the value the live RTL has used since Yocto Phase 1+2. Reverting to
+// 4 here without retuning csr_file.sv would mismatch pmpaddr_read_view alignment
+// vs pmpadrdec NAPOT region size. See ZERO_BUG_TOLERANCE_POLICY_2026_06_06.md.
+localparam PMP_G = 32'd3;  //e.g. 3 for 32-byte grains; matches csr_file.sv PMP_G
 
 // Address space
 localparam logic [63:0] RESET_VECTOR = 64'h0000000080000000;

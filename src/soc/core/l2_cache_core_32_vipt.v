@@ -25,6 +25,14 @@ module l2_cache_core_32_vipt
     ,output          outport_rd_o
     ,output [ 31:0]  outport_addr_o
     ,output [255:0]  outport_write_data_o
+`ifdef ICACHE_CAP
+    // ---- Internal I-cache lookup observability (2026-06-16 fetch-corruption diag) ----
+    // All ICACHE_CAP-gated; macro-off path is byte-identical.
+    ,output [31:0]   dbg_ic_idx_o       // inport_addr_m_q (registered request addr the lookup uses)
+    ,output [31:0]   dbg_ic_dramaddr_o  // data_addr_m_r zero-extended (data-RAM read index)
+    ,output [31:0]   dbg_ic_tag_o       // req_addr_tag_cmp_m_w zero-extended (tag compared this lookup)
+    ,output [31:0]   dbg_ic_hitway_o    // {.., tag3..0_hit, replace_way_q, tag_hit_any}
+`endif
 );
 wire [255:0] data0_data_out_m_w;
 wire [255:0] data1_data_out_m_w;
@@ -151,6 +159,128 @@ begin
     inport_paddr_m_q     <= 32'b0;
 end
 
+`ifdef IDX_FIX
+//-----------------------------------------------------------------
+// IDX_FIX (2026-06-15) — silicon fetch-corruption fix.
+//
+// ROOT CAUSE: the BRAM read port (addr0_i = tag_addr_x_r / data_addr_x_r) was
+// driven combinationally in the LOOKUP fast path from the LIVE fetch address
+// (NextSet = inport_addr_i[11:0] = current_pc). During a 2-byte-misaligned
+// C-ext word-SPANNING fetch the upstream PC oscillates combinationally, so the
+// live index is NOT settled at the BRAM clock edge on silicon -> the BRAM
+// latches a TRANSIENT wrong index -> reads a foreign set/line -> the hit/data
+// path returns another physical line's word (CAP5: PA 0x80bbea84 returned
+// 0xe0a2715d, the word resident at 0x8001089c). Zero-delay sim always settles,
+// so this is silicon-only.
+//
+// FIX: drive the BRAM read index from a CLEAN registered flop (idx_*_q) that
+// only changes at a clock edge, so the BRAM never sees a transient index. The
+// registered index is one cycle behind the request capture, so the BRAM output
+// is valid one cycle later than before -> the hit decision / ack are deferred
+// by one cycle in the LOOKUP fast path (lookup_armed_q), which the core's IC
+// FSM tolerates (it waits for icache_ack). The registered index aligns with the
+// registered compare address inport_paddr_m_q (which the compare already uses),
+// so functional correctness is preserved. Macro-off path is byte-identical.
+//
+// Registered low-12 read index. Captured from the live address on the SAME
+// edge that loads inport_addr_m_q, so idx_addr_q == inport_addr_m_q[11:0] and
+// idx_paddr_q == inport_paddr_m_q[11:0] one cycle after capture, but as a
+// glitch-free flop output rather than a live combinational net.
+reg [11:0] idx_addr_q;
+reg [11:0] idx_paddr_q;
+always @ (posedge clk_i)
+if (rst_i)
+begin
+    idx_addr_q  <= 12'b0;
+    idx_paddr_q <= 12'b0;
+end
+else if (inport_accept_o)
+begin
+    idx_addr_q  <= inport_addr_i[11:0];
+    idx_paddr_q <= inport_paddr_i[11:0];
+end
+
+wire [11:0] IdxSet  = idx_addr_q;
+wire [11:0] PIdxSet = idx_paddr_q;
+
+// One-cycle "armed" pipeline: a request was captured into the M-stage and the
+// registered read index is now valid -> the BRAM output settles THIS cycle, so
+// the hit decision / ack may fire. Cleared when the access is acked/accepted.
+reg lookup_armed_q;
+`endif
+
+//-----------------------------------------------------------------
+// ICACHE_B2B_STALL (2026-06-16): silicon FETCH-corruption high-PARCEL fix.
+//
+// The exact I-cache mirror of DCACHE_B2B_STALL (l2_cache_core_vipt.sv:260-312).
+// Removes the READ-ADDRESS-TRANSITION trigger that the module-level repro
+// (run_memsys_matrix_i.sh) proves is the silicon mechanism for the word-spanning
+// fetch corruption (got=0x0000_3378 exp=0xAAAA_3378 — the high parcel lost;
+// merged spanning insn span_got=0x3378_0000 vs span_exp=0x3378_AAAA — the high
+// parcel becomes a foreign half-word, exactly the silicon 0x715d symptom).
+//
+// Mechanism (see tb/l2_cache_data_ram_32_silmodel.sv H2): the data-RAM read port
+// index is data_addr_x_r[..:3], sourced from the X-STAGE fetch request
+// (NextSet=inport_addr_i[11:0], or IdxSet under IDX_FIX). The BRAM read is
+// REGISTERED (ram_read0_q), so the word for an M-stage fetch was read when that
+// request was at the X-stage one cycle earlier. On a word-spanning 32-bit insn
+// the second of two back-to-back fetches drives the read port to the NEXT
+// consecutive word every cycle, so on the cycle a new row is fetched the
+// registered read-output's far (high) parcel [31:16] is still settling; in a
+// marginal post-route cone the consumer captures it wrong on exactly that
+// transition cycle (atrans_q in the sil model). The high parcel [31:16] is the
+// half-word the IADU pairs into o_inst = {i_inst[15:0], prev_inst[31:16]}.
+//
+// The fix gives every NEW read row a full settled cycle before it is consumed:
+// when a fetch at the X-stage would drive the read port to a DIFFERENT data-RAM
+// row than the M-stage just used, de-assert inport_accept_o for ONE cycle (a
+// bubble). During that bubble the X-stage request stays presented, so
+// data_addr_x_r keeps pointing at the SAME new row (the default assignment) —
+// addr0_i does NOT transition again, the BRAM output settles (atrans_q drops),
+// and the request is accepted on the next cycle reading clean settled data.
+// b2b_stalled_q guarantees EXACTLY ONE bubble per row-transition (no deadlock):
+// it records the bubble was inserted and clears as soon as accept fires.
+// Macro-off: byte-identical (the new accept branch + tracker are `ifdef-gated;
+// the default data_addr_x_r already holds the new row across the bubble because
+// the unaccepted X-stage request is held upstream by the IF FSM).
+//
+// Independent of IDX_FIX: IDX_FIX stabilizes the read index against a TRANSIENT
+// (mid-cycle oscillating) live PC at the BRAM edge; ICACHE_B2B_STALL stops a
+// SETTLED-but-new row index from being CONSUMED on the same edge it transitions.
+// They address two distinct silicon effects on the same read port; either alone
+// can be built, and the production set runs both (see verilator.f / run_synth).
+//-----------------------------------------------------------------
+`ifdef ICACHE_B2B_STALL
+reg  b2b_stalled_q;
+reg  [CACHE_DATA_ADDR_W-1-3:0] b2b_prevrow_q;  // row the read port pointed at LAST cycle
+reg  b2b_prevrow_vld_q;                         // a read was driving the port last cycle
+// Row index the X-stage (INCOMING) fetch maps to. This must be the row of the
+// request that would become the NEXT read on addr0_i — i.e. the LIVE incoming
+// address (NextSet/PNextSet = inport_addr_i/inport_paddr_i), in BOTH the baseline
+// and the IDX_FIX builds.
+//
+// IMPORTANT (discrimination finding 2026-06-16): under IDX_FIX the data-RAM read
+// index data_addr_x_r is sourced from the REGISTERED IdxSet/PIdxSet, which holds
+// the row of the request ALREADY resident on the read port THIS cycle (it was
+// captured on the last accept) — that is exactly what b2b_prevrow_q tracks. If
+// b2b_xrow_w were also taken from IdxSet it would equal b2b_prevrow_q every cycle
+// and the hazard would never fire (the stall would be inert under IDX_FIX). The
+// incoming row is always the live inport_addr_i, so compare the LIVE address row
+// against the row currently driving addr0_i (b2b_prevrow_q = data_addr_x_r row).
+wire [CACHE_DATA_ADDR_W-1-3:0] b2b_xrow_w =
+        (SelHPTW ? PNextSet[CACHE_DATA_ADDR_W+2-1:2] : NextSet[CACHE_DATA_ADDR_W+2-1:2]) >> 3;
+// Read-address-transition hazard (the silicon H2 trigger): a fetch is presented at
+// the X-stage whose data-RAM row DIFFERS from the row the read port pointed at last
+// cycle, so addr0_i would TRANSITION and the registered read output of the new row
+// is captured on the same (consume) edge it settles. Insert exactly one bubble
+// (de-assert accept) so the new row is held a full settled cycle before it is
+// accepted/consumed. Fires only in STATE_LOOKUP (single-cycle hit path); the
+// refill/evict/flush paths already sequence the read port deterministically.
+wire b2b_read_haz_w = (state_q == STATE_LOOKUP) && inport_rd_i
+                      && b2b_prevrow_vld_q && (b2b_xrow_w != b2b_prevrow_q)
+                      && !b2b_stalled_q;
+`endif
+
 reg inport_accept_r;
 
 always @ *
@@ -165,12 +295,56 @@ begin
         // Write followed by read - detect writes to the same line, or addresses which alias in tag lookups
         else if ((|inport_wr_m_q) && inport_rd_i && inport_addr_i[31:2] == inport_addr_m_q[31:2])
             inport_accept_r = 1'b0;
+        // FIX 2026-06-15: ACTUALLY hold off new accesses while a resume-flush is requested or
+        // pending (the 2026-06-12 comment claimed this but the code unconditionally accepted).
+        // Without it a fetch is accepted in the LOOKUP cycle just before the FLUSH walk starts
+        // and can be served a stale (pre-DM-load) hit. flush_pend_q clears when the walk begins
+        // (no deadlock). flushing_q states already force accept=0 via the default.
+        else if (flush_i || flush_pend_q)
+            inport_accept_r = 1'b0;
+`ifdef IDX_FIX
+        // IDX_FIX: with the registered read index, the BRAM output for a just-
+        // captured request is not valid until the NEXT cycle. Hold off accepting
+        // a new request until the current one has been served (armed -> acked),
+        // so the registered index is not overwritten before its data is read.
+        else if (inport_rd_m_q && !lookup_armed_q)
+            inport_accept_r = 1'b0;
+`endif
+`ifdef ICACHE_B2B_STALL
+        // Back-to-back consecutive-word fetch: insert exactly one bubble so the
+        // read-port row index is held (tracker below) and does not transition on
+        // the consume cycle -> the new word's high parcel settles before capture.
+        else if (b2b_read_haz_w)
+            inport_accept_r = 1'b0;
+`endif
         else
             inport_accept_r = 1'b1;
     end
 end
 
 assign inport_accept_o = inport_accept_r;
+
+`ifdef ICACHE_B2B_STALL
+// Tracker for the back-to-back read-row-transition hazard. Records the data-RAM
+// row that drove the read port last cycle, and a one-shot stall flag so exactly
+// one bubble is inserted per row transition (clears once the request is accepted).
+always @ (posedge clk_i)
+if (rst_i)
+begin
+    b2b_stalled_q     <= 1'b0;
+    b2b_prevrow_q     <= {(CACHE_DATA_ADDR_W-3){1'b0}};
+    b2b_prevrow_vld_q <= 1'b0;
+end
+else
+begin
+    // Track the row currently driving the read port (addr0_i = data_addr_x_r>>3).
+    b2b_prevrow_q     <= data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
+    b2b_prevrow_vld_q <= (state_q == STATE_LOOKUP);
+    // set when we de-assert accept for the bubble; clear once the request is
+    // actually accepted (it advanced) so the next transition can stall afresh.
+    b2b_stalled_q     <= b2b_read_haz_w ? 1'b1 : (inport_accept_r ? 1'b0 : b2b_stalled_q);
+end
+`endif
 
 
 
@@ -197,6 +371,7 @@ wire           tag_dirty_any_m_w;
 wire           tag_hit_and_dirty_m_w;
 
 reg            flushing_q;
+reg            flush_pend_q;   // 4-dim audit fix A: declared early (used in next_state_r block below; VCS/Vivado reject use-before-decl)
 
 //-----------------------------------------------------------------
 // TAG RAMS
@@ -206,6 +381,23 @@ reg            flushing_q;
 // Tag RAM address
 always @ *
 begin
+`ifdef IDX_FIX
+    // IDX_FIX: read index sourced from the GLITCH-FREE registered index (IdxSet /
+    // PIdxSet, flop output) instead of the live combinational NextSet, so the BRAM
+    // never latches a transient index during a spanning fetch. IdxSet tracks
+    // inport_addr_m_q[11:0] (same load/clock) so it aligns with the M-stage compare.
+    // Read Port - index uses virtual low-12 bits by default, physical when SelHPTW
+    tag_addr_x_r = SelHPTW ? PIdxSet[`L2_CACHE_TAG_REQ_RNG] : IdxSet[`L2_CACHE_TAG_REQ_RNG];
+
+    // Lookup
+    if (state_q == STATE_LOOKUP && next_state_r == STATE_LOOKUP)
+        tag_addr_x_r = SelHPTW ? PIdxSet[`L2_CACHE_TAG_REQ_RNG] : IdxSet[`L2_CACHE_TAG_REQ_RNG];
+    // Cache flush
+    else if (flushing_q)
+        tag_addr_x_r = flush_addr_q;
+    else
+        tag_addr_x_r = SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
+`else
     // Read Port - index uses virtual low-12 bits by default, physical when SelHPTW
     tag_addr_x_r = SelHPTW ? PNextSet[`L2_CACHE_TAG_REQ_RNG] : NextSet[`L2_CACHE_TAG_REQ_RNG];
 
@@ -216,7 +408,8 @@ begin
     else if (flushing_q)
         tag_addr_x_r = flush_addr_q;
     else
-        tag_addr_x_r = SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];        
+        tag_addr_x_r = SelHPTW ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
+`endif
 
     // Write Port
     tag_addr_m_r = flush_addr_q;
@@ -598,7 +791,12 @@ else if (state_q == STATE_EVICT && pmem_accept_w)
 // Data RAM address
 always @ *
 begin
+`ifdef IDX_FIX
+    // IDX_FIX: data read index from the glitch-free registered IdxSet/PIdxSet.
+    data_addr_x_r = SelHPTW ? PIdxSet[CACHE_DATA_ADDR_W+2-1:2] : IdxSet[CACHE_DATA_ADDR_W+2-1:2];
+`else
     data_addr_x_r = SelHPTW ? PNextSet[CACHE_DATA_ADDR_W+2-1:2] : NextSet[CACHE_DATA_ADDR_W+2-1:2];
+`endif
     data_addr_m_r = SelHPTW ? PNextSet_m[CACHE_DATA_ADDR_W+2-1:2] : NextSet_m[CACHE_DATA_ADDR_W+2-1:2];
 
     // Line refill / evict
@@ -1475,14 +1673,16 @@ else if (state_q == STATE_LOOKUP && next_state_r == STATE_FLUSH_ADDR)
 //-----------------------------------------------------------------
 // Output Result
 //-----------------------------------------------------------------
-reg [2:0] data_sel_q;
-// logic [2:0] data_sel_q;
-
-always @ (posedge clk_i )
-if (rst_i)
-    data_sel_q <= 3'b0;
-else
-    data_sel_q <= data_addr_x_r[2:0];
+// SILICON FETCH-CORRUPTION FIX (2026-06-15): ported from D-cache l2_cache_core_vipt.sv:1184
+// (2026-06-14 HPTW-livelock fix). The 32-bit word-select MUST use the M-stage (buffered)
+// request address matching the line being acked, NOT the live X-stage/next address.
+// data_addr_x_r[2:0] (= incoming inport_addr_i[4:2]) returns the WRONG 32-bit word of the
+// correct line when the fetch PC oscillates during a 2-byte-misaligned C-ext spanning fetch
+// -> wrong-line instruction on silicon (CAP5: PA 0x80bbea84 returned 0xe0a2715d = the word at
+// 0x8001089c). Sim-masked: next addr not yet at inport_addr_i on the ack cycle in zero-delay
+// sim. inport_addr_m_q[4:2] == inport_paddr_m_q[4:2] (page-offset bits, VA==PA).
+wire [2:0] data_sel_q;
+assign data_sel_q = inport_addr_m_q[4:2];
 
     // data output mux
 reg [31:0]  data_r;
@@ -1557,6 +1757,32 @@ begin
     //-----------------------------------------
     STATE_LOOKUP :
     begin
+`ifdef IDX_FIX
+        // IDX_FIX: the registered-index BRAM read for a just-captured READ request
+        // is not valid until lookup_armed_q, so the hit/miss decision for reads
+        // must wait for arming. Without this gate, tag_hit_any_m_w from the STALE
+        // (previous-index) BRAM output could declare a spurious miss -> wrong REFILL.
+        // Writes are decided immediately (icache RO; data uses registered M index).
+        if ((inport_wr_m_q != 8'b0) && !tag_hit_any_m_w)
+        begin
+            if (evict_way_w)
+                next_state_r = STATE_EVICT;
+            else
+                next_state_r = STATE_REFILL;
+        end
+        else if (inport_rd_m_q && lookup_armed_q && !tag_hit_any_m_w)
+        begin
+            // Evict dirty line first
+            if (evict_way_w)
+                next_state_r = STATE_EVICT;
+            // Allocate line and fill
+            else
+                next_state_r = STATE_REFILL;
+        end
+        // Flush whole cache (flush_i pulse OR a latched-pending flush request)
+        else if (flush_i || flush_pend_q)
+            next_state_r = STATE_FLUSH_ADDR;
+`else
         // Previous access missed in the cache
         if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && !tag_hit_any_m_w)
         begin
@@ -1567,9 +1793,10 @@ begin
             else
                 next_state_r = STATE_REFILL;
         end
-        // Flush whole cache
-        else if (flush_i)
+        // Flush whole cache (flush_i pulse OR a latched-pending flush request)
+        else if (flush_i || flush_pend_q)
             next_state_r = STATE_FLUSH_ADDR;
+`endif
     end
     //-----------------------------------------
     // STATE_REFILL
@@ -1627,6 +1854,61 @@ if (rst_i)
 else
     state_q   <= next_state_r;
 
+// 2026-06-12 (4-dim audit fix A): flush_i is a 1-cycle pulse (resume flush =
+// !dbg_mode_i & dbg_mode_q) but was consumed ONLY in STATE_LOOKUP, so a pulse
+// arriving while this icache is in REFILL/RESET/etc. was silently DROPPED ->
+// stale lines and the silicon-only post-resume / fence.i wedge. Latch and hold
+// the pulse until the flush actually starts in LOOKUP.
+// (flush_pend_q declared above near flushing_q for use-before-decl strictness)
+always @ (posedge clk_i)
+if (rst_i)
+    flush_pend_q <= 1'b0;
+else if (state_q == STATE_LOOKUP && next_state_r == STATE_FLUSH_ADDR)
+    flush_pend_q <= 1'b0;        // flush STARTS this cycle -> consumed (clear has priority,
+                                 // so a flush_i taken this cycle does NOT spuriously re-arm)
+else if (flush_i)
+    flush_pend_q <= 1'b1;        // pulse arrived but flush did NOT start this cycle -> latch it
+
+`ifdef IDX_FIX
+// IDX_FIX arming flop. The registered read index (IdxSet) is loaded the cycle a
+// request is captured into the M-stage; the BRAM (synchronous read) then latches
+// it and presents valid data the FOLLOWING cycle. lookup_armed_q marks that the
+// registered-index BRAM read for the resident M-stage request has completed, so
+// the hit/ack may fire. It is set one cycle after the M-stage loads a read
+// request and cleared when that request is acked (or the M-stage is cleared).
+always @ (posedge clk_i)
+if (rst_i)
+    lookup_armed_q <= 1'b0;
+else if (inport_ack_o)
+    lookup_armed_q <= 1'b0;                 // request served -> disarm
+`ifdef ICACHE_B2B_STALL
+// COMPOSE IDX_FIX + ICACHE_B2B_STALL (2026-06-16 discrimination finding): when
+// both fixes are active, do NOT arm on the cycle a b2b bubble is being inserted
+// for an INCOMING request that maps to a NEW (transitioning) data-RAM row. The
+// IDX_FIX `!inport_accept_o` arm condition is also true during the b2b bubble
+// (accept is forced low), so without this guard the arm would fire on the
+// transition cycle and the ack would consume the still-settling new-row read —
+// exactly the silmodel atrans+ack coincidence that left IDX_FIX+B2B CORRUPT.
+// Holding the arm one extra cycle (the bubble) lets the new row settle before
+// the registered-index read is declared valid -> ack lands on the settled cycle.
+// No deadlock: b2b_read_haz_w self-clears after one bubble (b2b_stalled_q), so
+// the arm proceeds the next cycle. Inert when only ICACHE_B2B_STALL is built
+// (no IDX_FIX -> this lookup_armed_q flop is not compiled).
+`ifdef IDX_FIX
+else if (inport_rd_m_q && !inport_accept_o && !b2b_read_haz_w)
+    lookup_armed_q <= 1'b1;
+`else
+else if (inport_rd_m_q && !inport_accept_o)
+    lookup_armed_q <= 1'b1;
+`endif
+`else
+else if (inport_rd_m_q && !inport_accept_o) // M-stage holds a read & not taking a new one
+    lookup_armed_q <= 1'b1;                 // registered-index read has settled this cycle
+`endif
+else if (!inport_rd_m_q)
+    lookup_armed_q <= 1'b0;
+`endif
+
 reg inport_ack_r;
 
 always @ *
@@ -1635,9 +1917,18 @@ begin
 
     if (state_q == STATE_LOOKUP)
     begin
+`ifdef IDX_FIX
+        // Read hit may only ack once the glitch-free registered-index BRAM read
+        // has settled (lookup_armed_q). Writes are unaffected (icache is RO).
+        if (inport_rd_m_q && tag_hit_any_m_w && lookup_armed_q)
+            inport_ack_r = 1'b1;
+        else if ((inport_wr_m_q != 8'b0) && tag_hit_any_m_w)
+            inport_ack_r = 1'b1;
+`else
         // Normal hit - read or write
         if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && tag_hit_any_m_w)
             inport_ack_r = 1'b1;
+`endif
     end
 end
 
@@ -1803,6 +2094,26 @@ if (rst_i)
 else if (state_q != STATE_LOOKUP)
     stats_stalls_q   <= stats_stalls_q + 32'd1;
 
+`endif
+
+`ifdef ICACHE_CAP
+    // ---- Internal I-cache lookup observability drives (2026-06-16) ----
+    // dbg_ic_idx      : registered request address driving the lookup (full 32b).
+    // dbg_ic_dramaddr : data-RAM read index actually presented to the data BRAM.
+    //                   data_addr_m_r is CACHE_DATA_ADDR_W (=10) bits; zero-extend.
+    // dbg_ic_tag      : tag value being compared this lookup. req_addr_tag_cmp_m_w
+    //                   is L2_CACHE_TAG_CMP_ADDR_W (=20) bits ([31:12] of paddr);
+    //                   zero-extend to 32b.
+    // dbg_ic_hitway   : bit0=tag_hit_any, bits[2:1]=replace_way_q, bits[6:3]=per-way
+    //                   one-hot {tag3,tag2,tag1,tag0}_hit_m_w. (Per-way hits ARE
+    //                   available, so they are packed in addition to replace_way_q.)
+    assign dbg_ic_idx_o      = inport_addr_m_q;
+    assign dbg_ic_dramaddr_o = {{(32-CACHE_DATA_ADDR_W){1'b0}}, data_addr_m_r};
+    assign dbg_ic_tag_o      = {{(32-L2_CACHE_TAG_CMP_ADDR_W){1'b0}}, req_addr_tag_cmp_m_w};
+    assign dbg_ic_hitway_o   = {25'b0,
+                                tag3_hit_m_w, tag2_hit_m_w, tag1_hit_m_w, tag0_hit_m_w,
+                                replace_way_q,
+                                tag_hit_any_m_w};
 `endif
 
 endmodule

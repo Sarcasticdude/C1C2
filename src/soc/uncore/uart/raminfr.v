@@ -102,14 +102,16 @@ wire  [data_width-1:0] di;
 wire  [addr_width-1:0] a;   
 wire  [addr_width-1:0] dpra;   
  
-  always @(posedge clk, negedge reset_n) begin   
-    if(~reset_n) begin 
-      for(integer i =0; i<depth; i = i+1) begin 
-        ram[i] <= 'b0;
+  integer i_raminfr;
+  always @(posedge clk, negedge reset_n) begin
+    if(~reset_n) begin
+      for(i_raminfr =0; i_raminfr<depth; i_raminfr = i_raminfr+1) begin
+        ram[i_raminfr] <= 'b0;
       end
-    end else if (we)   
-      ram[a] <= di;   
-  end   
+    end else if (we)
+      ram[a] <= di;
+  end
+
 //  assign spo = ram[a];   
   assign dpo = ram[dpra];   
 endmodule 

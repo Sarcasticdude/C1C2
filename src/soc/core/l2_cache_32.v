@@ -56,6 +56,13 @@ module l2_cache_32
     ,input  [  1:0]  outport_rresp_i
     ,input  [  3:0]  outport_rid_i
     ,input           outport_rlast_i
+`ifdef ICACHE_CAP
+    // Internal I-cache lookup observability (passthrough from u_core)
+    ,output [31:0]   dbg_ic_idx_o
+    ,output [31:0]   dbg_ic_dramaddr_o
+    ,output [31:0]   dbg_ic_tag_o
+    ,output [31:0]   dbg_ic_hitway_o
+`endif
 );
 
 // Internal wires between core <-> outport
@@ -111,6 +118,12 @@ u_core
     ,.outport_ack_i(mem_out_ack_w)
     ,.outport_error_i(mem_out_error_w)
     ,.outport_read_data_i(mem_out_read_data_w)
+`ifdef ICACHE_CAP
+    ,.dbg_ic_idx_o(dbg_ic_idx_o)
+    ,.dbg_ic_dramaddr_o(dbg_ic_dramaddr_o)
+    ,.dbg_ic_tag_o(dbg_ic_tag_o)
+    ,.dbg_ic_hitway_o(dbg_ic_hitway_o)
+`endif
 );
 
 l2_cache_outport_32

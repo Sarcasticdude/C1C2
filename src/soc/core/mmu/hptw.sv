@@ -67,6 +67,14 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   input  logic              LSULoadPageFaultM, LSUStoreAmoPageFaultM,
   output logic              LoadAccessFaultM, StoreAmoAccessFaultM, HPTWInstrAccessFaultF,
   output logic              LoadPageFaultM, StoreAmoPageFaultM, HPTWInstrPageFaultF
+`ifdef HPTWPROBE
+  // HPTWPROBE (2026-06-16): expose the walker FSM state + leaf-PTE descriptors for the
+  // silicon DTLB-fill/re-lookup livelock shadow capture. Pure observation; no logic change.
+  ,output logic [3:0]        WalkerStateProbe   // raw WalkerState (L2_RD/L1_RD/L0_ADR/LEAF/IDLE...)
+  ,output logic [1:0]        PageTypeProbe      // page type accumulated this walk
+  ,output logic              DTLBWalkProbe      // 1 = this walk is a D-side walk
+  ,output logic [1:0]        HPTWRWProbe        // {read, write} the walker is issuing
+`endif
 );
 
   typedef enum logic [3:0] {L0_ADR, L0_RD,
@@ -284,6 +292,11 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
 
   // Page Table Walker FSM
   flopenl #(.TYPE(statetype)) WalkerStateReg(clk, reset | FlushW, 1'b1, NextWalkerState, IDLE, WalkerState);
+  // ILA companion: raw 4-bit WalkerState for the core_clk-domain deadlock ILA.
+  // ILA-WANDER (temporary, TEMPORARY_FPGA_CHANGES.md): tag the HPTW FSM state so
+  // the wander ILA can see whether an I-side / D-side walk is in flight when the
+  // control flow leaves the wedge. Pure observation companion, no logic change.
+  (* mark_debug = "true" *) wire [3:0] dbg_walker_state = WalkerState;
   always_comb
     case (WalkerState)
       IDLE:       if (TLBMissOrUpdateDA)                              NextWalkerState = InitialWalkerState;
@@ -342,5 +355,12 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   if (P.SVADU_SUPPORTED)
     mux2 #(P.XLEN) lsuwritedatamux(WriteDataM, PTE, SelHPTW, IHWriteDataM);
   else assign IHWriteDataM = WriteDataM;
+
+`ifdef HPTWPROBE
+  assign WalkerStateProbe = WalkerState;
+  assign PageTypeProbe    = PageType;
+  assign DTLBWalkProbe    = DTLBWalk;
+  assign HPTWRWProbe      = HPTWRW;
+`endif
 
 endmodule

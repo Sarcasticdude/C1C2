@@ -74,6 +74,13 @@ module lsu #(
     output logic                 lsu_st_direct_valid_o,
     input  logic                 rob_head_is_store_i,
     input  logic [ROB_BITS:0]    rob_n_i
+`ifdef SFENCE_DRAIN_FIX
+    // SFENCE_DRAIN_FIX (2026-06-17): expose "store queue fully drained" (both the
+    // completed_q and committed_q empty) so data_path can stall sfence.vma in MEM
+    // until all prior committed stores are globally visible (page-table PTE writes
+    // must be visible before the post-sfence implicit HPTW walk reads them).
+    , output logic               store_drained_o
+`endif
 );
 
     logic ld_has_entry;
@@ -286,7 +293,11 @@ module lsu #(
         .st_data_o(st_data_o),
         .st_bsel_o(st_bsel_out),
         .st_unqueue_i(st_unqueue),
+`ifdef SFENCE_DRAIN_FIX
+        .empty_o(store_drained_o),  // both comp_q + comm_q empty == all stores drained
+`else
         .empty_o(),
+`endif
         .full_o(),
 
         // forwarding logic
@@ -296,6 +307,8 @@ module lsu #(
         .fwd_rob_id_i   (mem_rob_id_mem_i),   // load's ROB ID — for store-age ordering check
         .fwd_data_o     (st_fwd_data),
         .fwd_bsel_o     (fwd_bsel),
+        .fwd_comp_o     (), // unused at LSU level
+        .fwd_hit_o      (), // unused at LSU level
         .st_rob_stall_o (lsu_rob_stall_o),
         .st_comp_has_entry_o(lsu_st_comp_valid_o),
 
@@ -323,6 +336,8 @@ module lsu #(
         .rdata_i(amo_rdata_latched),
         .rs2_data_i(ld_amo_data),
         .addr_i(ld_addr_o),
+        // F-A3 (2026-06-06): invalidate LR/SC reservation on any ROB flush or trap.
+        .flush_i(rob_flush_i | trap_i),
         .is_word_o(amo_is_word),
         .addr_o(amo_addr_out),
         .mem_write_req_o(amo_mem_write_req),

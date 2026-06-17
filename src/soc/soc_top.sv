@@ -15,9 +15,17 @@
 module soc_top import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 8*256,
-    parameter IMEM_DEPTH = 32*256,  
+    parameter IMEM_DEPTH = 32*256,
     parameter NO_OF_GPIO_PINS = 32,
-    parameter NO_OF_SHARED_PINS = 15
+    parameter NO_OF_SHARED_PINS = 15,
+    // Optional BRAM preload for the non-MIG axi_mem_slave path (single-clock
+    // BRAM-boot diagnostic). Empty by default = no preload (sim / MIG flows).
+    parameter MEM_INIT_FILE = "",
+    // Non-MIG axi_mem_slave size. 256KB (1<<18) is the validated sim default
+    // (Common Issue #22). The single-clock FPGA diagnostic overrides this to a
+    // smaller power-of-2 that Vivado can elaborate as BRAM (the 256KB byte array
+    // exceeds Vivado's 1M-bit single-variable RTL limit).
+    parameter MEM_SLAVE_BYTES = (1 << 18)
 ) (
     input logic clk, 
     input logic reset_n,
@@ -167,11 +175,13 @@ module soc_top import cvw::*; #(
 
 
 
-    // Debug Signals 
+    // Debug Signals
     logic core_resumeack;
     logic core_running;
-    logic core_halted;
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) logic core_halted;
 
+    // hw048: mark for ILA — hypothesis is resumereq pulses too briefly,
+    // causing core_dbg_fsm to halt after 1 instruction. Need ILA visibility.
     logic dbg_haltreq;
     logic dbg_resumereq;
     logic dbg_ndmreset;
@@ -183,7 +193,7 @@ module soc_top import cvw::*; #(
     logic [63:0] dbg_ar_di;                     // changed to 64 bits
     logic [63:0] dbg_ar_do;                     // changed to 64 bits
 
-    logic        dbg_am_en;
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) logic dbg_am_en;
     logic        dbg_am_wr;
     logic [2:0]  dbg_am_st;
     logic [31:0] dbg_am_ad;
@@ -223,6 +233,10 @@ module soc_top import cvw::*; #(
     `endif
 `endif
     logic timer_irq;
+    // 64-bit CLINT mtime, driven by clint_top below, consumed by the core's
+    // csr_file for the `time` CSR (0xC01 / rdtime). Name matches the
+    // rv64imac_top `mtime_i` input port so the `.*` connection binds it.
+    logic [63:0] mtime_i;
     logic ptc_irq;
     logic spi_flash_irq;
     logic spi2_irq;
@@ -302,39 +316,91 @@ module soc_top import cvw::*; #(
     `IDBG wire   [1:0] icache_axi_rresp_i;
     wire   [3:0] icache_axi_rid_i;
     `IDBG wire         icache_axi_rlast_i;
+`ifdef ICACHE_CAP
+    wire [31:0] dbg_icache_rdata;   // bound via .* to rv64imac_top icache cache output
+    wire        dbg_icache_ack;
+    // Internal I-cache lookup nets (bound via .* to rv64imac_top), 2026-06-16 diag
+    wire [31:0] dbg_ic_idx;         // inport_addr_m_q  (registered request addr)
+    wire [31:0] dbg_ic_dramaddr;    // data_addr_m_r    (data-RAM read index)
+    wire [31:0] dbg_ic_tag;         // req_addr_tag_cmp_m_w (tag compared this lookup)
+    wire [31:0] dbg_ic_hitway;      // {tag3..0_hit, replace_way_q, hit_any}
+    // Core fetch-FSM nets (bound via .* to rv64imac_top), 2026-06-16 stale-ACK diag
+    wire [31:0] dbg_outstanding;    // outstanding_addr_q (issued fetch addr)
+    wire [31:0] dbg_fetchst;        // packed: [6:5]ic_state_q [4]redir_pend [3]redir_active [2]redir_now [1]ic_ack [0]ic_accept
+`endif
+`ifdef HPTWPROBE
+    // HPTWPROBE (2026-06-16): DTLB-fill/HPTW/handshake raw nets bound via .* from
+    // rv64imac_core_inst. Capture FFs + counters + DM window are below (~line 1500).
+    wire        dbg_hp_dtlbmiss;
+    wire        dbg_hp_itlbmiss;
+    wire        dbg_hp_dtlbwrite;
+    wire        dbg_hp_itlbwrite;
+    wire [63:0] dbg_hp_lsva;
+    wire [63:0] dbg_hp_pte;
+    wire [1:0]  dbg_hp_pagetype;
+    wire [3:0]  dbg_hp_wstate;
+    wire        dbg_hp_selhptw;
+    wire        dbg_hp_dtlbwalk;
+    wire [1:0]  dbg_hp_hptwrw;
+    wire        dbg_hp_rd_gated;
+    wire [7:0]  dbg_hp_wr_gated;
+    wire        dbg_hp_cpu_accept;
+    wire        dbg_hp_dcache_ack;
+    wire        dbg_hp_rd_accepted;
+    wire        dbg_hp_own_ack;
+    wire        dbg_hp_bus_stall;
+`endif
+`ifdef STWCAP
+    // STWCAP (2026-06-16): D-cache data-RAM write-port taps bound via .* from
+    // rv64imac_core_inst. Capture FFs + counters + DM window are below (~1520).
+    wire        dbg_dw_we;       // any-way any-byte data-RAM write THIS cycle
+    wire [31:0] dbg_dw_strb;     // OR of all ways' 32-bit write strobes
+    wire [15:0] dbg_dw_addr;     // data_addr_m_r (data-RAM write index)
+    wire [3:0]  dbg_dw_state;    // l2 FSM state_q
+    wire [1:0]  dbg_dw_lane;     // active 64-bit lane = addr[4:3]
+    wire [63:0] dbg_dw_data;     // store data (or refill data on REFILL)
+`endif
 
     // ============================================
     //  Uncached AXI Signals (peripheral bypass)
     // ============================================
+    // UDBG: mark_debug the core's uncached MMIO master + UART wb path nets for
+    // the silicon-only UNCACHED-STORE-WEDGE ILA (ILA_UNCSTORE). Gated so
+    // production builds stay clean. TEMPORARY — see TEMPORARY_FPGA_CHANGES.md.
+`ifdef ILA_UNCSTORE
+ `define UDBG (* mark_debug = "true" *)
+`else
+ `define UDBG
+`endif
     // Write Address Channel
-    wire         uncached_axi_awvalid_o;
-    wire         uncached_axi_awready_i;
-    wire  [31:0] uncached_axi_awaddr_o;
+    `UDBG wire         uncached_axi_awvalid_o;
+    `UDBG wire         uncached_axi_awready_i;
+    `UDBG wire  [31:0] uncached_axi_awaddr_o;
     wire   [3:0] uncached_axi_awid_o;
     wire   [7:0] uncached_axi_awlen_o;
     wire   [1:0] uncached_axi_awburst_o;
     // Write Data Channel
-    wire         uncached_axi_wvalid_o;
-    wire         uncached_axi_wready_i;
-    wire  [63:0] uncached_axi_wdata_o;
-    wire   [7:0] uncached_axi_wstrb_o;
+    `UDBG wire         uncached_axi_wvalid_o;
+    `UDBG wire         uncached_axi_wready_i;
+    `UDBG wire  [63:0] uncached_axi_wdata_o;
+    `UDBG wire   [7:0] uncached_axi_wstrb_o;
     wire         uncached_axi_wlast_o;
     // Write Response Channel
-    wire         uncached_axi_bvalid_i;
-    wire         uncached_axi_bready_o;
-    wire   [1:0] uncached_axi_bresp_i;
+    `UDBG wire         uncached_axi_bvalid_i;
+    `UDBG wire         uncached_axi_bready_o;
+    `UDBG wire   [1:0] uncached_axi_bresp_i;
     wire   [3:0] uncached_axi_bid_i;
     // Read Address Channel
-    wire         uncached_axi_arvalid_o;
-    wire         uncached_axi_arready_i;
-    wire  [31:0] uncached_axi_araddr_o;
+    `UDBG wire         uncached_axi_arvalid_o;
+    `UDBG wire         uncached_axi_arready_i;
+    `UDBG wire  [31:0] uncached_axi_araddr_o;
     wire   [3:0] uncached_axi_arid_o;
     wire   [7:0] uncached_axi_arlen_o;
     wire   [1:0] uncached_axi_arburst_o;
     // Read Data Channel
-    wire         uncached_axi_rvalid_i;
-    wire         uncached_axi_rready_o;
-    wire  [63:0] uncached_axi_rdata_i;
+    `UDBG wire         uncached_axi_rvalid_i;
+    `UDBG wire         uncached_axi_rready_o;
+    `UDBG wire  [63:0] uncached_axi_rdata_i;
     wire   [1:0] uncached_axi_rresp_i;
     wire   [3:0] uncached_axi_rid_i;
     wire         uncached_axi_rlast_i;
@@ -362,6 +428,22 @@ module soc_top import cvw::*; #(
     // `else branch. See CLAUDE.md Common Issue #32.
     wire mig_clk_for_xbar;
     wire mig_aresetn_for_xbar;
+
+    // dbg_sb_* (DM Access-Memory master signals) declared HERE, before the
+    // axi_intercon.vh include, because the .vh forward-references them and VCS
+    // requires declaration-before-use (Verilator/Vivado tolerate the forward ref).
+    // Driven by the DBGA FSM further below. Issue-18 / F-A7 keep+dont_touch attrs preserved.
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) reg dbg_sb_awvalid;
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) reg dbg_sb_wvalid;
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) reg dbg_sb_arvalid;
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) reg dbg_sb_rready;
+    (* keep = "true", dont_touch = "true" *)                     reg dbg_sb_wlast;
+    (* keep = "true", dont_touch = "true" *)                     reg dbg_sb_bready;
+    (* keep = "true", dont_touch = "true" *) reg dbg_sb_arid;
+    reg [31:0] dbg_sb_awaddr,  dbg_sb_araddr;
+    reg [63:0] dbg_sb_wdata;
+    reg  [7:0] dbg_sb_wstrb;
+    reg [63:0] dbg_sb_rdata_q;
 
     // Include AXI interconnect wire declarations and crossbar instantiation
     `include "soc/AxiInterconnect/axi_intercon.vh"
@@ -450,7 +532,7 @@ module soc_top import cvw::*; #(
 
     // Internal AXI wires between ID adapter and MIG (6-bit IDs)
     wire [5:0]  mig_awid;
-    wire [31:0] mig_awaddr;
+    (* mark_debug = "true" *) wire [31:0] mig_awaddr;
     wire [7:0]  mig_awlen;
     wire [2:0]  mig_awsize;
     wire [1:0]  mig_awburst;
@@ -458,19 +540,19 @@ module soc_top import cvw::*; #(
     wire [3:0]  mig_awcache;
     wire [2:0]  mig_awprot;
     wire [3:0]  mig_awqos;
-    wire        mig_awvalid;
-    wire        mig_awready;
+    (* mark_debug = "true" *) wire        mig_awvalid;
+    (* mark_debug = "true" *) wire        mig_awready;
 
-    wire [63:0] mig_wdata;
-    wire [7:0]  mig_wstrb;
-    wire        mig_wlast;
-    wire        mig_wvalid;
-    wire        mig_wready;
+    (* mark_debug = "true" *) wire [63:0] mig_wdata;
+    (* mark_debug = "true" *) wire [7:0]  mig_wstrb;
+    (* mark_debug = "true" *) wire        mig_wlast;
+    (* mark_debug = "true" *) wire        mig_wvalid;
+    (* mark_debug = "true" *) wire        mig_wready;
 
     wire [5:0]  mig_bid;
     wire [1:0]  mig_bresp;
-    wire        mig_bvalid;
-    wire        mig_bready;
+    (* mark_debug = "true" *) wire        mig_bvalid;
+    (* mark_debug = "true" *) wire        mig_bready;
 
     wire [5:0]  mig_arid;
     wire [31:0] mig_araddr;
@@ -481,15 +563,15 @@ module soc_top import cvw::*; #(
     wire [3:0]  mig_arcache;
     wire [2:0]  mig_arprot;
     wire [3:0]  mig_arqos;
-    wire        mig_arvalid;
-    wire        mig_arready;
+    (* mark_debug = "true" *) wire        mig_arvalid;
+    (* mark_debug = "true" *) wire        mig_arready;
 
     wire [5:0]  mig_rid;
     wire [63:0] mig_rdata;
     wire [1:0]  mig_rresp;
     wire        mig_rlast;
-    wire        mig_rvalid;
-    wire        mig_rready;
+    (* mark_debug = "true" *) wire        mig_rvalid;
+    (* mark_debug = "true" *) wire        mig_rready;
 
     // MIG application signals
     wire        ui_clk;
@@ -504,10 +586,22 @@ module soc_top import cvw::*; #(
     assign ui_clk_sync_rst_o = ui_clk_sync_rst;
     assign mmcm_locked_o     = mmcm_locked;
 
-    // Generate aresetn from ui_clk_sync_rst
+    // Generate aresetn from ui_clk_sync_rst + init_calib_complete
+    // 2026-06-08 Fix D: hold aresetn LOW until init_calib_complete=1.
+    // Silicon evidence (Step 4/5 PC poll + ILA): with Fix B+C, core executes
+    // OpenSBI but stalls on first DDR write inside relocation loop. Pattern:
+    // dcache_axi_*valid=0 const, atomic_unit_stall=1, rob_stall_id=1 → core's
+    // AXI requests never reach MIG. Root cause: axi_cdc.dst_rst_ni (driven
+    // by aresetn_r below) was being released BEFORE init_calib_complete=1.
+    // So axi_cdc dst-side FIFO accepted requests while MIG was still
+    // calibrating (app_rdy=0); those requests got stuck in the CDC FIFO
+    // forever — wedge cascades to ROB full, core stalls.
+    //
+    // Fix D: gate aresetn_r with init_calib_complete so the axi_cdc dst
+    // domain only comes out of reset AFTER MIG is fully calibrated and ready.
     reg aresetn_r;
     always @(posedge ui_clk)
-        aresetn_r <= ~ui_clk_sync_rst;
+        aresetn_r <= (~ui_clk_sync_rst) & init_calib_complete;
     assign aresetn = aresetn_r;
 
     // Y2: drive forward-declared CDC clock/reset for axi_intercon.
@@ -624,15 +718,26 @@ module soc_top import cvw::*; #(
     assign app_zq_ack      = 1'b0;
 
     // Calibration delay so the SoC reset chain releases cleanly (mirrors MIG behaviour).
-    logic [6:0] behavioral_calib_cnt;
-    logic       behavioral_calib_done;
+    // Phase 12-MIG-LITE bumps this to 8192 cycles to match the lite memory's
+    // longer cal latency (a real MIG takes ~32k @ 81 MHz; the lite scales it down
+    // so wall-clock stays manageable). The default 64 cycles is the fast path.
+`ifdef BEHAVIORAL_DDR_MIG_LITE
+    localparam int BEHAVIORAL_CALIB_THRESH = 8192;
+    localparam int BEHAVIORAL_CALIB_BITS   = 14;
+`else
+    localparam int BEHAVIORAL_CALIB_THRESH = 50;
+    localparam int BEHAVIORAL_CALIB_BITS   = 7;
+`endif
+    logic [BEHAVIORAL_CALIB_BITS-1:0] behavioral_calib_cnt;
+    logic                              behavioral_calib_done;
     always_ff @(posedge ui_clk or posedge ui_clk_sync_rst) begin
         if (ui_clk_sync_rst) begin
             behavioral_calib_cnt  <= '0;
             behavioral_calib_done <= 1'b0;
         end else begin
-            if (behavioral_calib_cnt < 7'd64) behavioral_calib_cnt <= behavioral_calib_cnt + 1;
-            behavioral_calib_done <= (behavioral_calib_cnt >= 7'd50);
+            if (behavioral_calib_cnt < BEHAVIORAL_CALIB_THRESH[BEHAVIORAL_CALIB_BITS-1:0])
+                behavioral_calib_cnt <= behavioral_calib_cnt + 1;
+            behavioral_calib_done <= (behavioral_calib_cnt >= BEHAVIORAL_CALIB_THRESH[BEHAVIORAL_CALIB_BITS-1:0]);
         end
     end
     assign init_calib_complete = behavioral_calib_done;
@@ -657,9 +762,34 @@ module soc_top import cvw::*; #(
     // functional behavior of the memory.
     // EXPECTED_CLK_PERIOD_PS is the surrogate of MIG's PHASER_REF clock-period
     // check — must match the TB's sys_clk_i period (stock-board MIG = 100 MHz).
+    //
+    // Phase 12-MIG-LITE (+define+BEHAVIORAL_DDR_MIG_LITE): override timing params
+    // to simulate real-MIG calibration delay + multi-cycle latency + periodic
+    // refresh stalls. The goal is to surface RTL bugs that hide on the 1-cycle
+    // fast path — e.g. stores never draining because the LSU assumes 1-cycle
+    // bvalid, or the L2 cache mis-handling back-pressure during refresh.
+    // See OS_VERIFICATION_ALTERNATIVES_AND_MIG_ANALYSIS.md §1.
     axi_behavioral_mem #(
         .EXPECTED_CLK_PERIOD_PS   (10000),
-        .CLK_PERIOD_TOLERANCE_PCT (5)
+        .CLK_PERIOD_TOLERANCE_PCT (5),
+`ifdef BEHAVIORAL_DDR_MIG_LITE
+        // Realistic MIG-like timing (Phase 12-MIG-LITE).
+        // Real MIG cal ~32k @ 81 MHz ui_clk; use 8k here to keep Verilator wall-
+        // clock manageable while still being 100× longer than fast default.
+        .INIT_CALIB_CYCLES        (8192),
+        .READ_LATENCY_CYC         (8),
+        .WRITE_RESP_LATENCY_CYC   (6),
+        // Refresh every ~640 cycles (matches 7.8 µs @ 81 MHz), stall 12 cycles.
+        .REFRESH_PERIOD_CYC       (640),
+        .REFRESH_STALL_CYC        (12)
+`else
+        // Fast default — 1-cycle behavioural (legacy Phase 12 behaviour).
+        .INIT_CALIB_CYCLES        (64),
+        .READ_LATENCY_CYC         (0),
+        .WRITE_RESP_LATENCY_CYC   (0),
+        .REFRESH_PERIOD_CYC       (0),
+        .REFRESH_STALL_CYC        (0)
+`endif
     ) u_behavioral_mem (
         .clk         (ui_clk),
         .rst         (ui_clk_sync_rst),
@@ -791,7 +921,8 @@ module soc_top import cvw::*; #(
     // (riscv-dv link.ld puts .text @ 0x80000000, .data @ 0x80020000;
     //  64KB aliased both to offset 0 → data writes corrupted instructions.)
     axi_mem_slave #(
-        .MEM_BYTES(1 << 18)  // 256KB unified memory
+        .MEM_BYTES(MEM_SLAVE_BYTES),    // 256KB default; diagnostic overrides smaller
+        .MEM_INIT_FILE(MEM_INIT_FILE)  // synth-time preload (single-clock BRAM-boot)
     ) axi_mem_slave_inst (
         .clk        (clk),
         .rst        (~reset_n | dbg_ndmreset),
@@ -847,15 +978,25 @@ module soc_top import cvw::*; #(
     assign wb_rst = ~reset_n  | dbg_ndmreset;
 
     // IO
-    wire [31:0] wb_m2s_io_adr;
-    wire [63:0] wb_m2s_io_dat;                  
+    // UDBG (ILA_UNCSTORE): the bridge->wb-interconnect bus is where the core's
+    // uncached store first lands on the Wishbone side. Probing it + wb_m2s_uart1
+    // lets the ILA tell whether the store dies at the AXI->wb bridge or inside
+    // the wb interconnect.
+    // NOTE: do NOT mark_debug the wishbone *data* nets (wb_*_dat). They feed the
+    // inferred wishbone read-data return mux; keeping them blocks synth
+    // constant-folding and leaves a multi-driver net
+    // (gpio_module/wb_uart1_dat_o[0]) that opt_design rejects with [Opt 31-37].
+    // The store DATA is fully visible on the AXI side (uncached_axi_wdata/wstrb),
+    // so probing the wb *control/handshake* nets is sufficient.
+    `UDBG wire [31:0] wb_m2s_io_adr;
+    wire [63:0] wb_m2s_io_dat;
     wire  [7:0] wb_m2s_io_sel;
-    wire        wb_m2s_io_we;
-    wire        wb_m2s_io_cyc;
-    wire        wb_m2s_io_stb;
-    wire [63:0] wb_s2m_io_dat;                  
-    wire        wb_s2m_io_ack;
-    wire        wb_s2m_io_err;
+    `UDBG wire        wb_m2s_io_we;
+    `UDBG wire        wb_m2s_io_cyc;
+    `UDBG wire        wb_m2s_io_stb;
+    wire [63:0] wb_s2m_io_dat;
+    `UDBG wire        wb_s2m_io_ack;
+    `UDBG wire        wb_s2m_io_err;
     wire        wb_s2m_io_rty;
 
     // SPI FLASH
@@ -882,7 +1023,11 @@ module soc_top import cvw::*; #(
     wire        wb_s2m_spi_err;
     wire        wb_s2m_spi_rty;
 
-    // UART
+    // UART  (2026-06-12: mark_debug REMOVED from all wb_m2s_uart1_* — the
+    // keep_hierarchy it forces on the wb_intercon re-exposes a benign
+    // wb_uart1_dat_o multi-driver that opt normally resolves -> [Opt 31-37]
+    // build failure. wb_m2s_io_* already shows whether the store reaches the
+    // wb bus, so the UART-leg probes are not needed.)
     wire [31:0] wb_m2s_uart1_adr;
     wire [63:0] wb_m2s_uart1_dat;
     wire  [3:0] wb_m2s_uart1_sel;
@@ -1087,19 +1232,31 @@ module soc_top import cvw::*; #(
     // Capture full AXI byte address when IO AW/AR handshakes occur.
     // The bridge drops the lower 3 bits (64-bit word address), but WB
     // peripherals expect the full byte address for sub-word register selection.
+    // hw067 fix: capture io_awaddr/io_araddr on the AXI AW/AR handshake
+    // UNCONDITIONALLY (no !bridge_wb_stb gate). The old hw045 gate "only update
+    // when WB idle" was sim-invisible-buggy on silicon: the running core's
+    // uncached master presents AW concurrently with W, so io_awready can coincide
+    // with bridge_wb_stb asserting — the gate then BLOCKS the capture for that
+    // transaction, leaving io_captured_addr holding a stale/aligned addr[2].
+    // Silicon-proven: core store to SCR@0x1C (addr[2]=1) routed as 0x18
+    // (reg6/MSR, read-only) -> dropped; DM works because its serialized FSM
+    // handshakes AW while WB is idle. Both the core UC FSM and the DM FSM are
+    // strictly single-outstanding (wait for B/ack before the next request), so
+    // a new AW never arrives mid-WB -> the gate is unnecessary, and capturing on
+    // the handshake gives the correct addr[2] for the transaction the bridge is
+    // about to process. The AW/AR handshake's address IS the next WB's address.
     reg [31:0] io_captured_addr;
     always @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             io_captured_addr <= 32'd0;
-        end else begin
-            if (io_awvalid & io_awready)
-                io_captured_addr <= io_awaddr;
-            else if (io_arvalid & io_arready)
-                io_captured_addr <= io_araddr;
+        end else if (io_awvalid & io_awready) begin
+            io_captured_addr <= io_awaddr;
+        end else if (io_arvalid & io_arready) begin
+            io_captured_addr <= io_araddr;
         end
     end
 
-    // Use captured full byte address instead of bridge word address
+    // Use captured full byte address
     wire [31:0] bridge_wb_byte_addr = io_captured_addr;
 
     // ============================================
@@ -1121,12 +1278,25 @@ module soc_top import cvw::*; #(
         .aligned_data(dbg_wb_aligned_wdata)
     );
 
+    // hw043/hw045 fix: DM-path swizzle. store_aligner places data per AXI byte-lane;
+    // peripherals (UART 8-bit, GPIO 32-bit) read low-bits. Without this swizzle,
+    // DM writes at addr[2]=1 (LCR, LSR, etc.) put data at bits[63:32] but UART
+    // reads bits[7:0] = 0. Confirmed by Agent 4 trace of bridge data path.
+    wire dbg_upper_word = dbg_am_ad[2];
+    wire [63:0] wb_s2m_io_dat_swiz_for_dbg = dbg_upper_word ?
+        {wb_s2m_io_dat[31:0], wb_s2m_io_dat[63:32]} : wb_s2m_io_dat;
+
     load_aligner dbg_load_align (
         .addr       (dbg_am_ad[2:0]),
         .fun3       (dbg_am_st[2:0]),
-        .rdata      (wb_s2m_io_dat),
+        .rdata      (wb_s2m_io_dat_swiz_for_dbg),
         .aligned_data(dbg_wb_aligned_rdata)
     );
+
+    wire [63:0] dbg_wb_aligned_wdata_swiz = dbg_upper_word ?
+        {dbg_wb_aligned_wdata[31:0], dbg_wb_aligned_wdata[63:32]} : dbg_wb_aligned_wdata;
+    wire  [7:0] dbg_wb_sel_swiz = dbg_upper_word ?
+        {dbg_wb_sel[3:0], dbg_wb_sel[7:4]} : dbg_wb_sel;
 
     // Swizzle for 32-bit peripherals on the 64-bit WB bus (running-core bridge
     // path; unchanged).
@@ -1138,6 +1308,64 @@ module soc_top import cvw::*; #(
     wire [63:0] wb_rdata_deswizzled = bridge_upper_word ?
         {wb_s2m_io_dat[31:0], wb_s2m_io_dat[63:32]} : wb_s2m_io_dat;
 
+    // hw071 fix (pipelined-WB STB -> classic-WB STB-hold adapter), shared by
+    // BOTH the DBG_AXI_MEM and non-DBG io-bus paths below.
+    //
+    // ROOT CAUSE: the axi2wb bridge (aximwr2wbsp / aximrd2wbsp) is a *pipelined*
+    // WISHBONE master. With i_wb_stall tied to 0 it asserts STB for exactly ONE
+    // cycle (T1), then drops STB on T2 while holding CYC until the slave ACKs;
+    // it also overwrites o_wb_data with 0 on T2 (the W skidbuffer has moved on).
+    // The OpenCores i2c_master_top and simple_spi are *classic* WB slaves that
+    // assert ACK one cycle AFTER they see STB (ack <= cyc&stb&~ack) and COMMIT
+    // the access ON that ACK cycle (T2):
+    //    i2c: wb_wacc = we & ack        -> reg write samples live wb_dat_i @ T2
+    //    spi: wfwe = cyc&stb&adr&ack&we -> TX-FIFO load needs STB *and* ACK in
+    //         the SAME cycle, and samples live wb_adr_i / wb_dat_i @ T2.
+    // By T2 the bridge has dropped STB and zeroed the data, so the i2c write
+    // latches 0x00 and the spi FIFO-load enable never fires (TX byte lost,
+    // SPSR.SPIF never sets, the driver's poll hangs). uart16550 is immune: it
+    // registers stb/cyc/adr/dat into *_is on T1 and uses those copies, never the
+    // live T2 bus -- which is exactly why UART/CLINT pass while I2C/SPI fail.
+    //
+    // FIX: hold STB asserted (freezing ADR/DATA/SEL/WE) from the bridge STB pulse
+    // until the slave ACK, presenting a single classic-WB access with STB and
+    // ACK coincident. CYC already stays high until ack. The bridge ignores the
+    // extra STB cycles (i_wb_stall=0; it only watches i_wb_ack). The core UC FSM
+    // and the DM FSM are both strictly single-outstanding, so no new STB arrives
+    // before the current ACK -- the hold is safe. Verilator-proven: perif_i2c_cfg
+    // and perif_spi_tx_test both PASS; UART/GPIO/PTC/CLINT unaffected.
+    reg        bridge_wb_stb_held_q;   // 1 once STB pulsed, until ACK/ERR
+    reg [31:0] bridge_wb_adr_hold_q;
+    reg [63:0] bridge_wb_data_hold_q;
+    reg  [7:0] bridge_wb_sel_hold_q;
+    reg        bridge_wb_we_hold_q;
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            bridge_wb_stb_held_q  <= 1'b0;
+            bridge_wb_adr_hold_q  <= 32'd0;
+            bridge_wb_data_hold_q <= 64'd0;
+            bridge_wb_sel_hold_q  <= 8'd0;
+            bridge_wb_we_hold_q   <= 1'b0;
+        end else if (bridge_wb_cyc && bridge_wb_stb) begin
+            // STB pulse cycle: capture the full request (data valid here).
+            bridge_wb_stb_held_q  <= 1'b1;
+            bridge_wb_adr_hold_q  <= bridge_wb_byte_addr;
+            bridge_wb_data_hold_q <= bridge_wb_data_swizzled;
+            bridge_wb_sel_hold_q  <= bridge_wb_sel_swizzled;
+            bridge_wb_we_hold_q   <= bridge_wb_we;
+        end else if (wb_s2m_io_ack || wb_s2m_io_err || !bridge_wb_cyc) begin
+            // Drop the held STB on ACK/ERR (or if the cycle ends).
+            bridge_wb_stb_held_q  <= 1'b0;
+        end
+    end
+
+    // Effective (held) request: live during the STB pulse, captured copy after.
+    wire        bridge_wb_stb_eff  = bridge_wb_stb | bridge_wb_stb_held_q;
+    wire [31:0] bridge_wb_adr_eff  = bridge_wb_stb ? bridge_wb_byte_addr     : bridge_wb_adr_hold_q;
+    wire [63:0] bridge_wb_data_eff = bridge_wb_stb ? bridge_wb_data_swizzled : bridge_wb_data_hold_q;
+    wire  [7:0] bridge_wb_sel_eff  = bridge_wb_stb ? bridge_wb_sel_swizzled  : bridge_wb_sel_hold_q;
+    wire        bridge_wb_we_eff   = bridge_wb_stb ? bridge_wb_we            : bridge_wb_we_hold_q;
+
 `ifdef DBG_AXI_MEM
     // ====================================================================
     // Bug #3 fix: debug Access-Memory -> single-beat AXI on the 'sb'
@@ -1147,12 +1375,14 @@ module soc_top import cvw::*; #(
     // writes hung. The WB IO master is left to the (idle-when-halted) bridge
     // path here; debug no longer takes it.
     // ====================================================================
-    assign wb_m2s_io_adr = bridge_wb_byte_addr;
-    assign wb_m2s_io_we  = bridge_wb_we;
+    // hw071: use the STB-held effective request so classic-WB peripherals
+    // (i2c/spi) see STB coincident with their ACK cycle and stable write data.
+    assign wb_m2s_io_adr = bridge_wb_adr_eff;
+    assign wb_m2s_io_we  = bridge_wb_we_eff;
     assign wb_m2s_io_cyc = bridge_wb_cyc;
-    assign wb_m2s_io_stb = bridge_wb_stb;
-    assign wb_m2s_io_dat = bridge_wb_data_swizzled;
-    assign wb_m2s_io_sel = bridge_wb_sel_swizzled;
+    assign wb_m2s_io_stb = bridge_wb_stb_eff;
+    assign wb_m2s_io_dat = bridge_wb_data_eff;
+    assign wb_m2s_io_sel = bridge_wb_sel_eff;
     assign bridge_wb_data_i = wb_rdata_deswizzled;
     assign bridge_wb_ack    = wb_s2m_io_ack;
     assign bridge_wb_err    = wb_s2m_io_err;
@@ -1161,16 +1391,13 @@ module soc_top import cvw::*; #(
     // when core_halted); reads xbar outputs sb_{awready,wready,bvalid,arready,
     // rvalid,rdata}. 8-byte-aligned addr + wstrb (from dbg_store_align) is
     // correct for the real MIG AND the behavioral mem.
-    reg        dbg_sb_awvalid, dbg_sb_wvalid, dbg_sb_wlast, dbg_sb_bready;
-    reg        dbg_sb_arvalid, dbg_sb_rready;
-    reg        dbg_sb_arid;   // toggled per read so consecutive reads to the same
-                              // 8B-aligned beat aren't dropped by the MIG id-adapter's
-                              // AR-duplicate filter (addr+id match). See bug #3.
-    reg [31:0] dbg_sb_awaddr,  dbg_sb_araddr;
-    reg [63:0] dbg_sb_wdata;
-    reg  [7:0] dbg_sb_wstrb;
-    reg [63:0] dbg_sb_rdata_q;
+    // dbg_sb_* declarations MOVED above the axi_intercon.vh include (~line 369) so
+    // VCS sees them before the .vh forward-reference. Attrs (Issue 18 / F-A7
+    // keep+dont_touch+mark_debug) preserved at the relocated declarations.
     reg        dbg_am_done_r;
+    // hw047: bridge_wb_byte_addr now has correct bit[2], so bridge swizzler
+    // (wb_rdata_deswizzled) properly places data per addr lane. dbg_sb_rdata_q
+    // arrives back from bridge in the canonical lane for load_aligner.
     wire [63:0] dbg_axi_rdata_aligned;
     load_aligner dbg_axi_load_align (
         .addr(dbg_am_ad[2:0]), .fun3(dbg_am_st[2:0]),
@@ -1179,59 +1406,383 @@ module soc_top import cvw::*; #(
     assign dbg_am_done = dbg_am_done_r;
 
 `ifdef ICACHE_CAP
-    // ---- bug#4 icache-fetch SHADOW CAPTURE (FFs only, no BRAM) ----
-    // Latch the FIRST DRAM-range (araddr[31]=1) icache burst after re-arm:
-    // araddr + the 4 returned rdata beats + beat count. Held until re-armed.
-    // Read via debug at 0x9000_00xx (mdw); re-arm by debug-WRITING any 0x90 addr.
-    reg [31:0] cap_first_araddr, cap_last_araddr;
-    reg [31:0] cap_first_rdlo, cap_last_rdlo, cap_last_rdhi;
-    reg [15:0] cap_ar_cnt, cap_r_cnt;
-    reg [15:0] cap_dbg_ar_cnt;  // REFERENCE: debug-bridge ARs (known to fire on mdw)
-    reg [15:0] cap_iv_cnt;      // REFERENCE: icache_axi_arvalid_o HIGH cycles (no &ready)
-    reg        cap_ar_seen, cap_r_seen;
-    // FREE-RUNNING counters (reset only on reset_n). No re-arm: the prior
-    // cap_rearm_r path was synth-flagged "set+reset same priority" and the
-    // counters never incremented (even the known-good bridge-AR ref read 0).
+    // ---- REPURPOSED (hw069 diag): UNCACHED-MMIO-PATH SHADOW CAPTURE ----
+    // Instrument the running-core uncached MMIO store/load path to localize where
+    // it dies. Free-running; RE-ARM by a debug-WRITE to the 0x87E window (resets
+    // counters). Read via DM at 0x87E0_00xx (cap_sel), selected by dbg_am_ad[5:3].
+    // The DM path works, so this is direct observation with NO Vivado ILA needed.
+    //  sel0: {aw_cnt, w_cnt, b_cnt, wbw_cnt}  = did each stage fire?
+    //  sel1: {core_awaddr, io_captured_addr}  = address core sent | bridge captured
+    //  sel2: {core_wdata[31:0], wb_data_to_uart[31:0]}
+    //  sel3: {wstrb, wb_adr_to_uart, ar_cnt, r_cnt}
+    //  sel4: {core_araddr, core_rdata[31:0]}  (load path)
+    //  sel5: {0xCA7E, run_cycle_cnt(core_halted=0), 0}
+    wire cap_sel   = (dbg_am_ad[31:20] == 12'h87E); // 0x87E0_0000 window
+    wire cap_rearm = cap_sel & dbg_am_en & dbg_am_wr & core_halted;
+    reg [15:0] cap_aw_cnt, cap_w_cnt, cap_b_cnt, cap_wbw_cnt, cap_ar_cnt, cap_r_cnt;
+    reg [31:0] cap_awaddr, cap_wdata, cap_araddr, cap_rdata, cap_iocap, cap_wbdat;
+    reg  [7:0] cap_wstrb, cap_wbadr;
+    reg [15:0] cap_run_cnt;
+    // ---- ICACHE DRAM line-fill capture (2026-06-15 fetch-corruption diag) ----
+    // The fdt_check_header fault fetches PA 0x80bbea84 and gets 0x715d (DRAM=0x0107).
+    // Capture the icache's OWN AXI read of the line containing 0x80bbea84 — invisible
+    // to the DM (separate cache). icap_target = the 64-bit beat @0x80bbea80 =
+    // {word@0x80bbea84, word@0x80bbea80}. If [63:32]==0x161b0107 the DRAM read is
+    // correct (bug is in the icache cache/extraction); else the AXI/MIG read corrupts.
+    reg [31:0] icap_rdata_lo, icap_rdata_hi, icap_pc_lo, icap_pc_hi;
+    reg [15:0] icap_lo_cnt, icap_hi_cnt;
+    reg        icap_done_lo, icap_done_hi;
+    // ---- INTERNAL I-cache lookup capture (2026-06-16 fetch-corruption diag) ----
+    // Latched on the SAME first-fault trigger as icap_rdata_hi (cache outputs a
+    // 0x715d-ending word in page 0x80bbe), gated by ~icap_done_hi so it snapshots
+    // the lookup state at the moment of the corrupting fetch.
+    reg [31:0] icap_idx, icap_dramaddr, icap_tag, icap_hitway;
+    // ---- Core fetch-FSM snapshot (2026-06-16 stale-ACK/redirect diag) ----
+    // Latched on the SAME first-fault trigger (~icap_done_hi) as the I-cache lookup
+    // snapshot, so it is the same cycle's view of the fetch FSM that let the stale
+    // ACK through. icap_fetchst bit layout matches rv64imac_top.dbg_fetchst:
+    //   [6:5]=ic_state_q [4]=redirect_pending_q [3]=redirect_active
+    //   [2]=redirect_now [1]=icache_ack [0]=icache_accept
+    reg [31:0] icap_outstanding, icap_fetchst;
     always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            cap_ar_cnt<=16'd0; cap_r_cnt<=16'd0; cap_ar_seen<=1'b0; cap_r_seen<=1'b0;
-            cap_dbg_ar_cnt<=16'd0; cap_iv_cnt<=16'd0;
+        if (!reset_n || cap_rearm) begin
+            cap_aw_cnt<=0; cap_w_cnt<=0; cap_b_cnt<=0; cap_wbw_cnt<=0; cap_ar_cnt<=0; cap_r_cnt<=0;
+            cap_awaddr<=0; cap_wdata<=0; cap_araddr<=0; cap_rdata<=0; cap_iocap<=0; cap_wbdat<=0;
+            cap_wstrb<=0; cap_wbadr<=0; cap_run_cnt<=0;
+            icap_rdata_lo<=0; icap_rdata_hi<=0; icap_pc_lo<=0; icap_pc_hi<=0;
+            icap_lo_cnt<=0; icap_hi_cnt<=0; icap_done_lo<=0; icap_done_hi<=0;
+            icap_idx<=0; icap_dramaddr<=0; icap_tag<=0; icap_hitway<=0;
+            icap_outstanding<=0; icap_fetchst<=0;
         end else begin
-            if (icache_axi_arvalid_o && icache_axi_arready_i) begin
-                cap_last_araddr <= icache_axi_araddr_o;
-                cap_ar_cnt      <= cap_ar_cnt + 16'd1;
-                if (!cap_ar_seen) begin cap_first_araddr<=icache_axi_araddr_o; cap_ar_seen<=1'b1; end
+            // Cache OUTPUT capture: what the icache RETURNS for the corrupting fetch (hit OR miss).
+            // current_pc = translated PA. 8-byte word @0x80bbea80: low half (pc[2]=0)=word@0x80bbea80,
+            // high half (pc[2]=1)=word@0x80bbea84 (the corrupting high-parcel source).
+            // Trigger A: cache output for ANY fetch in page 0x80bbe (the fault page) — context.
+            if (dbg_icache_ack & (current_pc[31:12]==20'h80bbe)) begin
+                icap_lo_cnt <= icap_lo_cnt + 16'd1;
+                if (~icap_done_lo) begin icap_rdata_lo <= dbg_icache_rdata; icap_pc_lo <= current_pc[31:0]; icap_done_lo <= 1'b1; end
             end
-            if (icache_axi_arvalid_o) begin
-                cap_iv_cnt <= cap_iv_cnt + 16'd1;       // arvalid high cycles (ready or not)
-                if (!cap_ar_seen) cap_first_araddr <= icache_axi_araddr_o;
+            // Trigger B (DATA SIGNATURE, gated to fault page): cache outputs 0x715d-ending word in page 0x80bbe.
+            // Fires => cache returns the corruption AT the fault fetch; never => corruption is downstream of cache.
+            if (dbg_icache_ack & (dbg_icache_rdata[15:0]==16'h715d) & (current_pc[31:12]==20'h80bbe)) begin
+                icap_hi_cnt <= icap_hi_cnt + 16'd1;
+                if (~icap_done_hi) begin
+                    icap_rdata_hi <= dbg_icache_rdata; icap_pc_hi <= current_pc[31:0]; icap_done_hi <= 1'b1;
+                    // Snapshot the internal I-cache lookup state at the corrupting fetch.
+                    icap_idx      <= dbg_ic_idx;
+                    icap_dramaddr <= dbg_ic_dramaddr;
+                    icap_tag      <= dbg_ic_tag;
+                    icap_hitway   <= dbg_ic_hitway;
+                    // Same-snapshot capture of the core fetch-FSM state.
+                    icap_outstanding <= dbg_outstanding;
+                    icap_fetchst     <= dbg_fetchst;
+                end
             end
-            if (dbg_sb_arvalid && sb_arready) cap_dbg_ar_cnt <= cap_dbg_ar_cnt + 16'd1;
-            if (icache_axi_rvalid_i && icache_axi_rready_o) begin
-                cap_last_rdlo <= icache_axi_rdata_i[31:0];
-                cap_last_rdhi <= icache_axi_rdata_i[63:32];
-                cap_r_cnt     <= cap_r_cnt + 16'd1;
-                if (!cap_r_seen) begin cap_first_rdlo<=icache_axi_rdata_i[31:0]; cap_r_seen<=1'b1; end
-            end
+            if (uncached_axi_awvalid_o & uncached_axi_awready_i) begin
+                cap_aw_cnt <= cap_aw_cnt + 16'd1; cap_awaddr <= uncached_axi_awaddr_o; end
+            if (uncached_axi_wvalid_o & uncached_axi_wready_i) begin
+                cap_w_cnt <= cap_w_cnt + 16'd1; cap_wdata <= uncached_axi_wdata_o[31:0];
+                cap_wstrb <= uncached_axi_wstrb_o; end
+            if (uncached_axi_bvalid_i) cap_b_cnt <= cap_b_cnt + 16'd1;
+            if (uncached_axi_arvalid_o & uncached_axi_arready_i) begin
+                cap_ar_cnt <= cap_ar_cnt + 16'd1; cap_araddr <= uncached_axi_araddr_o; end
+            if (uncached_axi_rvalid_i & uncached_axi_rready_o) begin
+                cap_r_cnt <= cap_r_cnt + 16'd1; cap_rdata <= uncached_axi_rdata_i[31:0]; end
+            if (wb_m2s_io_stb & wb_m2s_io_we & wb_s2m_io_ack & ~core_halted) begin
+                cap_wbw_cnt <= cap_wbw_cnt + 16'd1; cap_wbadr <= wb_m2s_io_adr[7:0];
+                cap_wbdat <= wb_m2s_io_dat[31:0]; cap_iocap <= io_captured_addr; end
+            if (~core_halted) cap_run_cnt <= cap_run_cnt + 16'd1;
         end
     end
     reg [63:0] cap_word;
+    // ---- FINAL cap_sel MAP (dbg_am_ad[5:3]), 64-bit read at 0x87E0_00xx via DM ----
+    // Each internal-icache value is 32-bit; placed in cap_word[31:0] (DM reads low
+    // dword), cap_word[63:32] tagged with a 16-bit marker for self-identification.
+    //  sel0: {0x1D00,16'd0, icap_idx}      = inport_addr_m_q  (registered request addr)
+    //  sel1: {0xDA00,16'd0, icap_dramaddr} = data_addr_m_r    (data-RAM read index, low10)
+    //  sel2: {0x7A00,16'd0, icap_tag}      = req_addr_tag_cmp_m_w (tag compared, low20=[31:12])
+    //  sel3: {0x4100,16'd0, icap_hitway}   = {tag3..0_hit, replace_way_q, tag_hit_any}
+    //  sel4: {0x05A4,16'd0, icap_outstanding} = outstanding_addr_q (issued fetch addr)
+    //  sel5: {0x05A5,16'd0, icap_fetchst}      = packed fetch-FSM state:
+    //           icap_fetchst[6:5]=ic_state_q (0=IDLE,1=WAIT_ACCEPT,2=WAIT_ACK)
+    //           icap_fetchst[4]=redirect_pending_q  [3]=redirect_active
+    //           icap_fetchst[2]=redirect_now  [1]=icache_ack  [0]=icache_accept
+    //  sel6: {icap_pc_lo,   icap_rdata_lo} = low half: PA + cache output (word@80=0x171b0025)
+    //  sel7: {icap_pc_hi,   icap_rdata_hi} = high half: PA + cache output (0x161b0107; 0x????715d=BUG)
+    // 2026-06-16: sel0..sel3 = INTERNAL I-cache lookup snapshot. sel4/sel5 REPURPOSED
+    // from the legacy uncached-MMIO load/liveness captures to the CORE FETCH-FSM
+    // snapshot (latched on the same first-fault trigger). sel6/sel7 unchanged.
     always @(*) begin
         case (dbg_am_ad[5:3])
-            3'd0: cap_word = {cap_ar_cnt, cap_r_cnt, cap_first_araddr};  // +4: {ar_cnt,r_cnt}
-            3'd1: cap_word = {cap_last_araddr, cap_first_araddr};        // +0 first, +4 last addr (dup)
-            3'd2: cap_word = {cap_first_rdlo, cap_last_araddr};          // +0 last araddr, +4 first rdata
-            3'd3: cap_word = {cap_last_rdhi, cap_last_rdlo};             // last beat data
-            3'd4: cap_word = {cap_iv_cnt, cap_dbg_ar_cnt, 16'd0, cap_ar_cnt}; // +0 {ar_cnt}, +4 {iv_cnt,dbg_ar_cnt}
+            3'd0: cap_word = {16'h1D00, 16'd0, icap_idx};      // registered request addr
+            3'd1: cap_word = {16'hDA00, 16'd0, icap_dramaddr}; // data-RAM read index
+            3'd2: cap_word = {16'h7A00, 16'd0, icap_tag};      // tag compared this lookup
+            3'd3: cap_word = {16'h4100, 16'd0, icap_hitway};   // {hit3..0,replace_way,hit_any}
+            3'd4: cap_word = {16'h05A4, 16'd0, icap_outstanding}; // outstanding_addr_q
+            3'd5: cap_word = {16'h05A5, 16'd0, icap_fetchst};     // packed fetch-FSM state
+            3'd6: cap_word = {icap_pc_lo, icap_rdata_lo}; // low half: PA + cache output (expect word@80=0x171b0025)
+            3'd7: cap_word = {icap_pc_hi, icap_rdata_hi}; // high half: PA + cache output (expect 0x161b0107; 0x????715d=BUG)
             default: cap_word = 64'hDEAD_BEEF_CAFE_F00D;
         endcase
     end
-    wire cap_sel = (dbg_am_ad[31:20] == 12'h87E); // 0x87E0_0000 window (in DRAM range, unused)
+`endif
+
+`ifdef HPTWPROBE
+    // ====================================================================
+    // HPTWPROBE (2026-06-16) — DTLB-fill / HPTW re-lookup LIVELOCK SHADOW CAPTURE
+    // --------------------------------------------------------------------
+    // Diagnoses the silicon-only sv39 DTLB-fill/re-lookup livelock: a virtual
+    // access misses the DTLB, the HPTW walks (L2_RD->L1_RD->L0_ADR->LEAF),
+    // installs a DTLB entry, but the re-lookup still misses -> DTLBMissM
+    // re-asserts ~every 9 cycles -> the walker re-walks forever. We need to read,
+    // ON SILICON, WHICH stage repeats. All capture is FF-based (NO BRAM), in the
+    // core_clk domain (every probed net is core_clk; the AXI memory handshakes use
+    // the CORE-DOMAIN dcache_axi_* master, NOT the post-CDC mig_* nets, so this is
+    // CDC-safe). Free-running; RE-ARM = a DM WRITE to the 0x87D0 window (resets all
+    // counters + latches). READ via DM at 0x87D0_00xx, selected by dbg_am_ad[5:3].
+    //
+    //  --------- DM sel -> address -> signal map (read 64-bit at 0x87D0_00xx) ---------
+    //  Each sel returns cap_hp_word[63:0]. 0x87D0_00(sel*8). RE-ARM: any write to 0x87D0_xxxx.
+    //
+    //  sel0  0x87D0_0000  {0xC0,counters[55:0] packed}:
+    //                       [55:48]=cnt_miss   (DTLBMissM rising edges = re-assert count)
+    //                       [47:40]=cnt_fill   (DTLBWriteM pulses     = TLB fills)
+    //                       [39:32]=cnt_leaf   (walk completions, WalkerState entered LEAF)
+    //                       [31:24]=cnt_rdacc  (dcache_axi AR handshakes = read-accepts)
+    //                       [23:16]=cnt_rdack  (dcache_axi R  handshakes = read-acks/rlast)
+    //                       [15: 8]=cnt_wracc  (dcache_axi AW handshakes = write-accepts)
+    //                       [ 7: 0]=cnt_wrack  (dcache_axi B  handshakes = write-acks)
+    //  sel1  0x87D0_0008  {0xC1,16'h0, cnt_walkstep[31:0]}:
+    //                       cnt_walkstep = #WalkerState transitions while sel_hptw=1
+    //                       (the "alive but spinning" tell — last-incrementing counter
+    //                        at a halt pinpoints the stuck stage vs sel0).
+    //  sel2  0x87D0_0010  dbg_hp_lsva[63:0]      = current D-side lookup VA (mem_addr_mem_virt)
+    //  sel3  0x87D0_0018  dbg_hp_pte[63:0]       = PTE captured by walker (leaf PTE at LEAF)
+    //  sel4  0x87D0_0020  live state word:
+    //                       [3:0]  =dbg_hp_wstate   WalkerState (0=L0_ADR,1=L0_RD,2=L1_ADR,
+    //                                3=L1_RD,4=L2_ADR,5=L2_RD,6=L3_ADR,7=L3_RD,8=LEAF,
+    //                                9=IDLE,10=UPDATE_PTE,11=FAULT)
+    //                       [4]    =dbg_hp_selhptw  [5]=dbg_hp_dtlbwalk
+    //                       [7:6]  =dbg_hp_hptwrw {rd,wr}
+    //                       [9:8]  =dbg_hp_pagetype (00=4K,01=2M,10=1G)
+    //                       [10]   =dbg_hp_dtlbmiss   [11]=dbg_hp_itlbmiss
+    //                       [12]   =dbg_hp_dtlbwrite  [13]=dbg_hp_itlbwrite
+    //                       [16]   =dbg_hp_rd_gated   [24:17]=dbg_hp_wr_gated
+    //                       [25]   =dbg_hp_cpu_accept [26]=dbg_hp_dcache_ack
+    //                       [27]   =dbg_hp_rd_accepted[28]=dbg_hp_own_ack [29]=dbg_hp_bus_stall
+    //                       [63:32]=0xHP54 marker | armed_cycles[15:0]
+    //  sel5  0x87D0_0028  LATCHED state @ the FIRST LEAF after re-arm (the install moment):
+    //                       same packing as sel4 [29:0]; [63:32]={0xLEAF marker, leaf_pte_lo16}
+    //  sel6  0x87D0_0030  {0xC6, 16'h0, run_cnt[31:0]} = free-running core-active cycles
+    //                       (sanity: increments while ~core_halted => probe is live).
+    //  sel7  0x87D0_0038  {0xC7, 16'h0, lk_after_fill[31:0]}:
+    //                       lk_after_fill = #cycles DTLBMissM stayed 1 in the window
+    //                       FOLLOWING a DTLBWriteM (the livelock fingerprint: a fill
+    //                       that does NOT clear the miss). Large => re-lookup never hits.
+    // --------------------------------------------------------------------
+    wire hp_win    = (dbg_am_ad[31:20] == 12'h87D);     // 0x87D0_0000 window
+    wire hp_rearm  = hp_win & dbg_am_en & dbg_am_wr & core_halted;
+
+    reg  [7:0]  hp_cnt_miss, hp_cnt_fill, hp_cnt_leaf;
+    reg  [7:0]  hp_cnt_rdacc, hp_cnt_rdack, hp_cnt_wracc, hp_cnt_wrack;
+    reg  [31:0] hp_cnt_walkstep, hp_run_cnt, hp_lk_after_fill;
+    reg  [15:0] hp_armed_cyc;
+    reg  [3:0]  hp_wstate_q;          // prev WalkerState for transition + LEAF-entry edge
+    reg         hp_dtlbmiss_q;        // prev DTLBMissM for rising edge
+    reg         hp_fill_window;       // 1 after a fill until DTLBMissM next deasserts
+    reg  [29:0] hp_leaf_latch;        // latched live-state[29:0] at first LEAF entry
+    reg  [15:0] hp_leaf_pte_lo;       // leaf PTE[15:0] at first LEAF entry
+    reg         hp_leaf_done;         // 1 once first post-rearm LEAF captured
+
+    // live packed state word (combinational view, also used for the LEAF latch)
+    wire [29:0] hp_live = {dbg_hp_bus_stall, dbg_hp_own_ack, dbg_hp_rd_accepted,
+                           dbg_hp_dcache_ack, dbg_hp_cpu_accept, dbg_hp_wr_gated,
+                           dbg_hp_rd_gated, dbg_hp_itlbwrite, dbg_hp_dtlbwrite,
+                           dbg_hp_itlbmiss, dbg_hp_dtlbmiss, dbg_hp_pagetype,
+                           dbg_hp_hptwrw, dbg_hp_dtlbwalk, dbg_hp_selhptw, dbg_hp_wstate};
+
+    localparam [3:0] HP_LEAF = 4'd8;  // WalkerState==LEAF encoding
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n || hp_rearm) begin
+            hp_cnt_miss<=0; hp_cnt_fill<=0; hp_cnt_leaf<=0;
+            hp_cnt_rdacc<=0; hp_cnt_rdack<=0; hp_cnt_wracc<=0; hp_cnt_wrack<=0;
+            hp_cnt_walkstep<=0; hp_run_cnt<=0; hp_lk_after_fill<=0;
+            hp_armed_cyc<=0; hp_wstate_q<=4'd9 /*IDLE*/; hp_dtlbmiss_q<=0;
+            hp_fill_window<=0; hp_leaf_latch<=0; hp_leaf_pte_lo<=0; hp_leaf_done<=0;
+        end else begin
+            hp_wstate_q   <= dbg_hp_wstate;
+            hp_dtlbmiss_q <= dbg_hp_dtlbmiss;
+            if (~core_halted) hp_run_cnt <= hp_run_cnt + 32'd1;
+            hp_armed_cyc  <= hp_armed_cyc + 16'd1;
+            // priority-1/6: DTLB miss RE-ASSERTS (rising edge) = the livelock heartbeat
+            if (dbg_hp_dtlbmiss & ~hp_dtlbmiss_q) hp_cnt_miss <= hp_cnt_miss + 8'd1;
+            // TLB fills
+            if (dbg_hp_dtlbwrite)                 hp_cnt_fill <= hp_cnt_fill + 8'd1;
+            // walk completion = WalkerState ENTERS LEAF
+            if ((dbg_hp_wstate==HP_LEAF) & (hp_wstate_q!=HP_LEAF)) hp_cnt_leaf <= hp_cnt_leaf + 8'd1;
+            // priority-6: HPTW walk-steps = any WalkerState transition while walking
+            if (dbg_hp_selhptw & (dbg_hp_wstate != hp_wstate_q)) hp_cnt_walkstep <= hp_cnt_walkstep + 32'd1;
+            // priority-5: CORE-DOMAIN dcache AXI memory handshakes (feed the PTE reads)
+            if (dcache_axi_arvalid_o & dcache_axi_arready_i) hp_cnt_rdacc <= hp_cnt_rdacc + 8'd1;
+            if (dcache_axi_rvalid_i  & dcache_axi_rready_o & dcache_axi_rlast_i) hp_cnt_rdack <= hp_cnt_rdack + 8'd1;
+            if (dcache_axi_awvalid_o & dcache_axi_awready_i) hp_cnt_wracc <= hp_cnt_wracc + 8'd1;
+            if (dcache_axi_bvalid_i  & dcache_axi_bready_o)  hp_cnt_wrack <= hp_cnt_wrack + 8'd1;
+            // livelock fingerprint: track DTLBMissM that persists AFTER a fill
+            if (dbg_hp_dtlbwrite)        hp_fill_window <= 1'b1;
+            else if (~dbg_hp_dtlbmiss)   hp_fill_window <= 1'b0;
+            if (hp_fill_window & dbg_hp_dtlbmiss) hp_lk_after_fill <= hp_lk_after_fill + 32'd1;
+            // latch the live state at the FIRST LEAF after re-arm = the install moment
+            if (~hp_leaf_done & (dbg_hp_wstate==HP_LEAF) & (hp_wstate_q!=HP_LEAF)) begin
+                hp_leaf_latch  <= hp_live;
+                hp_leaf_pte_lo <= dbg_hp_pte[15:0];
+                hp_leaf_done   <= 1'b1;
+            end
+        end
+    end
+
+    reg [63:0] cap_hp_word;
+    always @(*) begin
+        case (dbg_am_ad[5:3])
+            3'd0: cap_hp_word = {8'hC0, hp_cnt_miss, hp_cnt_fill, hp_cnt_leaf,
+                                 hp_cnt_rdacc, hp_cnt_rdack, hp_cnt_wracc, hp_cnt_wrack};
+            3'd1: cap_hp_word = {8'hC1, 16'h0, hp_cnt_walkstep};
+            3'd2: cap_hp_word = dbg_hp_lsva;
+            3'd3: cap_hp_word = dbg_hp_pte;
+            3'd4: cap_hp_word = {16'h4504, hp_armed_cyc, 2'b0, hp_live};  // 0x4504 = "sel4" marker
+            3'd5: cap_hp_word = {16'hEF00, hp_leaf_pte_lo, 2'b0, hp_leaf_latch};
+            3'd6: cap_hp_word = {8'hC6, 16'h0, hp_run_cnt};
+            3'd7: cap_hp_word = {8'hC7, 16'h0, hp_lk_after_fill};
+            default: cap_hp_word = 64'hDEAD_BEEF_CAFE_F00D;
+        endcase
+    end
+`endif
+
+`ifdef STWCAP
+    // ====================================================================
+    // STWCAP (2026-06-16) — SILICON STORE-CORRUPTION SHADOW CAPTURE
+    // --------------------------------------------------------------------
+    // Diagnoses the deterministic silicon store corruption: the last 2 bytes of
+    // each written record are DUPLICATED in DRAM ("SoC"->"SoCoC"). We instrument,
+    // ON SILICON, whether a store is REPLAYED at either of two stages:
+    //   (1) the D-cache DATA-RAM write port — does a single store write the data
+    //       RAM ONCE or TWICE (STATE_WRITE then a post-refill STATE_LOOKUP
+    //       re-write), and do the two writes' byte-strobe/data differ (a 2-byte
+    //       shift)?  -> dw_* counters + last-2 latches.
+    //   (2) the D-cache -> MIG AXI W-channel — are W-beats REPLAYED (more W
+    //       handshakes than AW, or duplicate {wdata,wstrb,wlast})?  -> aw/w/
+    //       wlast/b counters + last-2 W-beat latches.
+    // All taps are core_clk-domain (the data-RAM port is internal to the cache;
+    // the dcache_axi_* master is the CORE-side AXI, pre-CDC) => CDC-safe.
+    // FF-only, NO BRAM. Free-running; RE-ARM = a DM WRITE to the 0x87C window
+    // (resets all counters + latches). READ via DM at 0x87C0_00xx (dbg_am_ad[5:3]).
+    //
+    // -------- DM sel -> address -> signal map (read 64-bit at 0x87C0_00xx) --------
+    //  Each sel returns cap_st_word[63:0] @ 0x87C0_00(sel*8). RE-ARM: any DM WRITE to 0x87C_xxxx.
+    //
+    //  sel0  0x87C0_0000  {0x57C0, dwwr_cnt[15:0], dw_wr_cnt[15:0], dw_lk_cnt[15:0]}
+    //                       dwwr_cnt  = TOTAL data-RAM writes (any state, dbg_dw_we edges-not-
+    //                                   needed: counts every cycle dbg_dw_we=1)
+    //                       dw_wr_cnt = data-RAM writes while state_q==STATE_WRITE (5)
+    //                       dw_lk_cnt = data-RAM writes while state_q==STATE_LOOKUP (3)
+    //                       (a single store causing BOTH a WRITE and a LOOKUP data-RAM
+    //                        write => dw_wr_cnt AND dw_lk_cnt both increment = the
+    //                        DOUBLE-WRITE replay fingerprint.)
+    //  sel1  0x87C0_0008  LAST data-RAM write:  {0x71, dw_l_state[3:0], dw_l_lane[1:0], 2'b0,
+    //                                            dw_l_addr[15:0], dw_l_strb[31:0]}
+    //                       dw_l_strb = the 32-bit write strobe ({lane3..0}x8B); a 2-byte-
+    //                       shifted/duplicated tail shows as e.g. 0x0000_3F00 vs expected 0x0000_0F00.
+    //  sel2  0x87C0_0010  dw_l_data[63:0]  = data written by the LAST data-RAM write
+    //  sel3  0x87C0_0018  PREV data-RAM write: {0x73, dw_p_state[3:0], dw_p_lane[1:0], 2'b0,
+    //                                            dw_p_addr[15:0], dw_p_strb[31:0]}
+    //  sel4  0x87C0_0020  dw_p_data[63:0]  = data written by the PREV data-RAM write
+    //                       (compare sel1/sel3 + sel2/sel4: a replay = same addr, strobe
+    //                        shifted by 2 bytes, tail bytes duplicated.)
+    //  sel5  0x87C0_0028  AXI W-channel counters: {0x57A5, aw_cnt[15:0], w_cnt[15:0],
+    //                                              wlast_cnt[15:0]}  (b_cnt in sel7)
+    //                       w_cnt > aw_cnt*expected_beats  OR  w_cnt>wlast_cnt mismatch
+    //                       => a W-beat was REPLAYED on the wire.
+    //  sel6  0x87C0_0030  LAST W-beat: {wl_last(1), 7'b0, wl_strb[7:0], 16'b0, wl_data[31:0]}
+    //  sel7  0x87C0_0038  PREV W-beat + b_cnt: {wp_last(1),7'b0, wp_strb[7:0], b_cnt[15:0],
+    //                                           wp_data_lo16... } -> packed below; plus run_cnt
+    //                       (compare sel6/sel7: identical back-to-back {data,strb,last} = replay.)
+    // --------------------------------------------------------------------
+    wire st_win   = (dbg_am_ad[31:20] == 12'h87C);     // 0x87C0_0000 window
+    wire st_rearm = st_win & dbg_am_en & dbg_am_wr & core_halted;
+
+    // ---- item 1: D-cache data-RAM write-port capture ----
+    reg [15:0] dw_tot_cnt, dw_wr_cnt, dw_lk_cnt;
+    reg [3:0]  dw_l_state, dw_p_state;
+    reg [1:0]  dw_l_lane,  dw_p_lane;
+    reg [15:0] dw_l_addr,  dw_p_addr;
+    reg [31:0] dw_l_strb,  dw_p_strb;
+    reg [63:0] dw_l_data,  dw_p_data;
+    // ---- item 2: D-cache -> MIG AXI W-channel capture ----
+    reg [15:0] ax_aw_cnt, ax_w_cnt, ax_wlast_cnt, ax_b_cnt;
+    reg [31:0] wl_data, wp_data;
+    reg [7:0]  wl_strb, wp_strb;
+    reg        wl_last, wp_last;
+    reg [31:0] st_run_cnt;
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n || st_rearm) begin
+            dw_tot_cnt<=0; dw_wr_cnt<=0; dw_lk_cnt<=0;
+            dw_l_state<=0; dw_p_state<=0; dw_l_lane<=0; dw_p_lane<=0;
+            dw_l_addr<=0;  dw_p_addr<=0;  dw_l_strb<=0; dw_p_strb<=0;
+            dw_l_data<=0;  dw_p_data<=0;
+            ax_aw_cnt<=0; ax_w_cnt<=0; ax_wlast_cnt<=0; ax_b_cnt<=0;
+            wl_data<=0; wp_data<=0; wl_strb<=0; wp_strb<=0; wl_last<=0; wp_last<=0;
+            st_run_cnt<=0;
+        end else begin
+            if (~core_halted) st_run_cnt <= st_run_cnt + 32'd1;
+            // ---- data-RAM write-port event (dbg_dw_we high = a write this cycle) ----
+            if (dbg_dw_we) begin
+                dw_tot_cnt <= dw_tot_cnt + 16'd1;
+                if (dbg_dw_state == 4'd5) dw_wr_cnt <= dw_wr_cnt + 16'd1;  // STATE_WRITE
+                if (dbg_dw_state == 4'd3) dw_lk_cnt <= dw_lk_cnt + 16'd1;  // STATE_LOOKUP
+                // shift last->prev, capture new as last
+                dw_p_state<=dw_l_state; dw_p_lane<=dw_l_lane; dw_p_addr<=dw_l_addr;
+                dw_p_strb <=dw_l_strb;  dw_p_data<=dw_l_data;
+                dw_l_state<=dbg_dw_state; dw_l_lane<=dbg_dw_lane; dw_l_addr<=dbg_dw_addr;
+                dw_l_strb <=dbg_dw_strb;  dw_l_data<=dbg_dw_data;
+            end
+            // ---- AXI W-channel handshakes (core-side dcache_axi_* master) ----
+            if (dcache_axi_awvalid_o & dcache_axi_awready_i) ax_aw_cnt <= ax_aw_cnt + 16'd1;
+            if (dcache_axi_bvalid_i  & dcache_axi_bready_o)  ax_b_cnt  <= ax_b_cnt  + 16'd1;
+            if (dcache_axi_wvalid_o & dcache_axi_wready_i) begin
+                ax_w_cnt <= ax_w_cnt + 16'd1;
+                if (dcache_axi_wlast_o) ax_wlast_cnt <= ax_wlast_cnt + 16'd1;
+                // shift last->prev, capture new W beat as last
+                wp_data<=wl_data; wp_strb<=wl_strb; wp_last<=wl_last;
+                wl_data<=dcache_axi_wdata_o[31:0]; wl_strb<=dcache_axi_wstrb_o; wl_last<=dcache_axi_wlast_o;
+            end
+        end
+    end
+
+    reg [63:0] cap_st_word;
+    always @(*) begin
+        case (dbg_am_ad[5:3])
+            3'd0: cap_st_word = {16'h57C0, dw_tot_cnt, dw_wr_cnt, dw_lk_cnt};
+            3'd1: cap_st_word = {8'h71, dw_l_state, dw_l_lane, 2'b0, dw_l_addr, dw_l_strb};
+            3'd2: cap_st_word = dw_l_data;
+            3'd3: cap_st_word = {8'h73, dw_p_state, dw_p_lane, 2'b0, dw_p_addr, dw_p_strb};
+            3'd4: cap_st_word = dw_p_data;
+            3'd5: cap_st_word = {16'h57A5, ax_aw_cnt, ax_w_cnt, ax_wlast_cnt};
+            3'd6: cap_st_word = {wl_last, 7'b0, wl_strb, 16'h0, wl_data};
+            3'd7: cap_st_word = {wp_last, 7'b0, wp_strb, ax_b_cnt, wp_data};
+            default: cap_st_word = 64'hDEAD_BEEF_57C0_F00D;
+        endcase
+    end
 `endif
 
     localparam [2:0] DBGA_IDLE=3'd0, DBGA_AW=3'd1, DBGA_W=3'd2, DBGA_B=3'd3,
                      DBGA_AR=3'd4, DBGA_R=3'd5, DBGA_WAIT=3'd6;
-    reg [2:0] dbga_state;
+    // Issue 18 fix (2026-06-06): Vivado synth optimized this FSM away in regen #2,
+    // leaving dbg_sb_*valid signals constant 0 → abstract memory access silently
+    // succeeded at the DM level but never issued any AXI write. Force-keep so the
+    // state machine survives synthesis. See RTL_SPEC_VIOLATIONS_AND_FIXES.md and
+    // TEMPORARY_FPGA_CHANGES.md.
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) reg [2:0] dbga_state;
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             dbga_state <= DBGA_IDLE;
@@ -1252,14 +1803,51 @@ module soc_top import cvw::*; #(
                               dbga_state    <= DBGA_WAIT;
                           end else
 `endif
+`ifdef HPTWPROBE
+                          if (hp_win) begin
+                              // 0x87D0 window: read returns the HPTW shadow capture;
+                              // write re-arms (hp_rearm pulse, combinational). No AXI txn.
+                              if (!dbg_am_wr) dbg_sb_rdata_q <= cap_hp_word;
+                              dbg_am_done_r <= 1'b1;
+                              dbga_state    <= DBGA_WAIT;
+                          end else
+`endif
+`ifdef STWCAP
+                          if (st_win) begin
+                              // 0x87C0 window: read returns the store-corruption shadow
+                              // capture; write re-arms (st_rearm pulse). No AXI txn.
+                              if (!dbg_am_wr) dbg_sb_rdata_q <= cap_st_word;
+                              dbg_am_done_r <= 1'b1;
+                              dbga_state    <= DBGA_WAIT;
+                          end else
+`endif
                           if (dbg_am_wr) begin
-                              dbg_sb_awaddr  <= {dbg_am_ad[31:3], 3'b000};
+                              // hw047 fix: preserve addr[2] for non-doubleword access.
+                              // The old code zeroed bits[2:0] for 8-byte alignment,
+                              // but for 4-byte/2-byte/byte access this routes the
+                              // request to the wrong peripheral register (e.g. GPIO OUT
+                              // @ 0x104 hit RGPIO_IN @ 0x100). Now bridge sees the
+                              // proper address and its swizzler handles byte lanes
+                              // for the canonical store_aligner data placement.
+                              dbg_sb_awaddr  <= {dbg_am_ad[31:3],
+                                                 (dbg_am_st == 3'd3) ? 1'b0 : dbg_am_ad[2],
+                                                 2'b00};
                               dbg_sb_awvalid <= 1'b1;
-                              dbg_sb_wdata   <= dbg_wb_aligned_wdata;
-                              dbg_sb_wstrb   <= dbg_wb_sel;
+                              if (dbg_am_st == 3'd3) begin
+                                  dbg_sb_wdata   <= dbg_am_do;
+                                  dbg_sb_wstrb   <= 8'hFF;
+                              end else begin
+                                  // hw047: use aligned (NOT swizzled) — bridge swizzler
+                                  // will swap halves when it sees correct addr[2]=1.
+                                  dbg_sb_wdata   <= dbg_wb_aligned_wdata;
+                                  dbg_sb_wstrb   <= dbg_wb_sel;
+                              end
                               dbga_state     <= DBGA_AW;
                           end else begin
-                              dbg_sb_araddr  <= {dbg_am_ad[31:3], 3'b000};
+                              // hw047 fix: preserve addr[2] for non-doubleword read
+                              dbg_sb_araddr  <= {dbg_am_ad[31:3],
+                                                 (dbg_am_st == 3'd3) ? 1'b0 : dbg_am_ad[2],
+                                                 2'b00};
                               dbg_sb_arid    <= ~dbg_sb_arid;   // unique-ish id per read
                               dbg_sb_arvalid <= 1'b1;
                               dbg_sb_rready  <= 1'b1;
@@ -1305,14 +1893,17 @@ module soc_top import cvw::*; #(
     assign dbg_am_di   = dbg_wb_aligned_rdata;
     assign dbg_am_done = core_halted ? (wb_s2m_io_ack | wb_s2m_io_err) : 1'b0;
 
+    // hw071: STB-held effective request (bridge_wb_*_eff) is declared once above
+    // the `ifdef DBG_AXI_MEM and shared by both io-bus paths. See that block for
+    // the full root-cause + fix rationale. Here the running-core path uses the
+    // held request; the DM path (core_halted) keeps its own dbg_am_* signals.
     // MUX: debug takes WB bus when core is halted
-    assign wb_m2s_io_adr = core_halted ? dbg_am_ad            : bridge_wb_byte_addr;
-    assign wb_m2s_io_we  = core_halted ? dbg_am_wr            : bridge_wb_we;
-    assign wb_m2s_io_cyc = core_halted ? dbg_am_en            : bridge_wb_cyc;
-    assign wb_m2s_io_stb = core_halted ? dbg_am_en            : bridge_wb_stb;
-
-    assign wb_m2s_io_dat = core_halted ? dbg_wb_aligned_wdata : bridge_wb_data_swizzled;
-    assign wb_m2s_io_sel = core_halted ? dbg_wb_sel           : bridge_wb_sel_swizzled;
+    assign wb_m2s_io_adr = core_halted ? dbg_am_ad : bridge_wb_adr_eff;
+    assign wb_m2s_io_we  = core_halted ? dbg_am_wr : bridge_wb_we_eff;
+    assign wb_m2s_io_cyc = core_halted ? dbg_am_en : bridge_wb_cyc;
+    assign wb_m2s_io_stb = core_halted ? dbg_am_en : bridge_wb_stb_eff;
+    assign wb_m2s_io_dat = core_halted ? dbg_wb_aligned_wdata_swiz : bridge_wb_data_eff;
+    assign wb_m2s_io_sel = core_halted ? dbg_wb_sel_swiz           : bridge_wb_sel_eff;
 
     // WB responses go back to both (only one is active at a time)
     assign bridge_wb_data_i = core_halted ? wb_s2m_io_dat : wb_rdata_deswizzled;
@@ -1762,7 +2353,8 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .ack_o       (wb_s2m_clint_ack),
         .halt        (core_halted),
         .msip_out    (msip_out),
-        .timer_irq   (timer_irq)
+        .timer_irq   (timer_irq),
+        .mtime_o     (mtime_i)
     );
 
 

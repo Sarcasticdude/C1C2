@@ -25,7 +25,11 @@ module clint_wb #(
   input wire         halt,
   // Timer interrupt output: asserted when mtime >= mtimecmp
   output wire        timer_irq,
-  output wire        msip_out
+  output wire        msip_out,
+  // 64-bit mtime value, routed up to the core's csr_file for the
+  // `time` CSR (0xC01 / rdtime). Lets S/U-mode rdtime read the CLINT
+  // mtime directly instead of trapping to M-mode (OpenSBI emulation).
+  output wire [63:0] mtime_o
 );
 
   // 64-bit mtime registers (split into two 32-bit registers)
@@ -39,9 +43,11 @@ module clint_wb #(
   reg [31:0] msip;    // Software interruts reg
 
 `ifdef Y2_DUAL_CLOCK
-  // Y2: core_clk ≈ 27.08 MHz (ui_clk / 3). Mod-3 single-cycle pulse →
-  // mtime ticks at ~9.03 MHz. DTS timebase-frequency must be
-  // <9027778> when rebuilding for Y2. See CLAUDE.md Common Issue #35.
+  // Y2 (N=4 slow-clock 2026-06-07): core_clk = 20.3125 MHz (ui_clk / 4).
+  // Mod-3 single-cycle pulse → mtime ticks at 6.7708 MHz. DTS
+  // timebase-frequency must be <6770833> when rebuilding for Y2.
+  // See CLAUDE.md Common Issue #35 and
+  // SLOW_CLOCK_N4_ANALYSIS_2026_06_07.md §1.2.
   reg [1:0] tick_cnt;
   reg       tick_pulse;
   always @(posedge clk_i or posedge rst_i) begin
@@ -158,6 +164,7 @@ module clint_wb #(
   wire [63:0] mtime_val    = {mtime_hi, mtime_lo};
   wire [63:0] mtimecmp_val = {mtimecmp_hi, mtimecmp_lo};
   assign msip_out = msip[0];
+  assign mtime_o  = mtime_val;
 
   // The timer interrupt is asserted when mtime is greater than or equal to mtimecmp.
   assign timer_irq = (mtime_val >= mtimecmp_val);

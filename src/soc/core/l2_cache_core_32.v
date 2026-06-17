@@ -614,7 +614,7 @@ end
 
 
 // Data RAM write enable (way 0)
-reg [31:0] data0_write_m_r;
+// (declared at top of module; second declaration removed - Synth 8-976/2654 fix)
 always @ *
 begin
 data0_write_m_r = 32'b0;
@@ -823,8 +823,7 @@ endfunction
 
 
 // Data RAM write enable (way 1)
-
-reg [31:0] data1_write_m_r;
+// (declared at top of module; second declaration removed - Synth 8-976/2654 fix)
 always @ *
 begin
     data1_write_m_r = 32'b0;
@@ -1036,7 +1035,7 @@ endfunction
 
 
 // Data RAM write enable (way 2)
-reg [31:0] data2_write_m_r;
+// (declared at top of module; second declaration removed - Synth 8-976/2654 fix)
 always @ *
 begin
     data2_write_m_r = 32'b0;

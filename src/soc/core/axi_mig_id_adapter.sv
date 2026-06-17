@@ -200,12 +200,25 @@ module axi_mig_id_adapter (
     assign m_awqos   = aw_qos_r;
     assign m_awvalid = (aw_state_q == AW_PENDING);
 
-    // Write Data: pure pass-through
+    // Write Data: gated so W can never LEAD AW onto the MIG bus.
+    // RESTORED (2026-06-15): this is the project's SILICON-VERIFIED writeback fix
+    // (verified module tb_wb2/3/4 + 70/70 + MIG-LITE + the bitstream that booted to
+    // get_page_from_freelist). I had reverted it on a SIM-only argument (the MIG IP
+    // RTL buffers W-before-AW, so it "can't drop"), but silicon evidence trumps a
+    // sim-only read ("silicon finds what sim misses"): the bitstream WITHOUT this
+    // gate regressed the boot to an earlier deterministic wedge. W flows ONLY after
+    // AW has been ACCEPTED by the MIG (m_awvalid&&m_awready), held through wlast.
+    logic aw_accepted_q;
+    always_ff @(posedge clk) begin
+        if (rst)                                  aw_accepted_q <= 1'b0;
+        else if (m_awvalid && m_awready)          aw_accepted_q <= 1'b1;
+        else if (m_wvalid && m_wready && m_wlast)  aw_accepted_q <= 1'b0;
+    end
     assign m_wdata  = s_wdata;
     assign m_wstrb  = s_wstrb;
     assign m_wlast  = s_wlast;
-    assign m_wvalid = s_wvalid;
-    assign s_wready = m_wready;
+    assign m_wvalid = s_wvalid & aw_accepted_q;
+    assign s_wready = m_wready & aw_accepted_q;
 
     // Write Response: pure pass-through (6-bit ID, no table lookup needed)
     assign s_bid    = m_bid;
@@ -342,10 +355,17 @@ module axi_mig_id_adapter (
                     // Duplicates/X-addr: nothing to capture, just pop & stay IDLE
                 end
                 AR_WAIT_R: begin
-                    // Do NOT clear inflight_valid_q here - keep it valid
-                    // so that the next FIFO entry with same addr/id is detected
-                    // as a duplicate. It will be updated when a new DIFFERENT
-                    // real request is sent from AR_IDLE.
+                    // SILICON FIX (2026-06-14): clear inflight on READ COMPLETION.
+                    // The old code kept inflight_valid_q asserted indefinitely, so a
+                    // LEGITIMATE re-read of the same {addr,id} (e.g. the HPTW re-walk
+                    // reading the same PTE after sfence.vma) matched the STALE inflight
+                    // and was SILENTLY DISCARDED -> no R response -> core wedged (the
+                    // Linux-boot HPTW hang). Duplicate filtering only needs to cover the
+                    // genuinely in-flight window (the crossbar's phantom re-sends are
+                    // already prevented by s_arready=1); once the R returns, a same
+                    // {addr,id} read is a NEW legitimate request and must be served.
+                    if (m_rvalid && m_rready && m_rlast)
+                        inflight_valid_q <= 1'b0;
                 end
                 default: ;
             endcase

@@ -137,13 +137,14 @@ always @(posedge wb_clk_i or posedge wb_rst_i) begin
   end
 end
 
-// Readback mux
-assign wb_dat_o = rgpio_in_sel  ? {{(32-NO_OF_GPIO_PINS){1'b0}}, sync1}       :
-                  rgpio_out_sel ? {{(32-NO_OF_GPIO_PINS){1'b0}}, rgpio_out}   :
-                  rgpio_oe_sel  ? {{(32-NO_OF_GPIO_PINS){1'b0}}, rgpio_oe}    :
-                  rgpio_ie_sel  ? {{(32-NO_OF_GPIO_PINS){1'b0}}, rgpio_ie}    :
-                  rgpio_is_sel  ? {{(32-NO_OF_GPIO_PINS){1'b0}}, rgpio_is}    :
-                                  {{(32-NO_OF_SHARED_PINS){1'b0}}, io_sel_reg};
+// Readback mux. Use 32-bit-wide assignment to auto zero-extend; avoids
+// zero-replication warning when NO_OF_GPIO_PINS == 32 (Synth 8-693 fix).
+assign wb_dat_o = rgpio_in_sel  ? 32'(sync1)      :
+                  rgpio_out_sel ? 32'(rgpio_out)  :
+                  rgpio_oe_sel  ? 32'(rgpio_oe)   :
+                  rgpio_ie_sel  ? 32'(rgpio_ie)   :
+                  rgpio_is_sel  ? 32'(rgpio_is)   :
+                                  32'(io_sel_reg);
 
 // Acknowledge_ logic
 always @(posedge wb_clk_i or posedge wb_rst_i) begin

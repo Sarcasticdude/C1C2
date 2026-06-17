@@ -112,31 +112,83 @@ module soc_top_synth_wrapper
     BUFG u_clk_ref_200_bufg (.I(clk_ref_200_pre), .O(clk_ref_200));
 
 `ifdef Y2_DUAL_CLOCK
-    // Y2 dual-clock: core_clk = ui_clk_w / 3 via Johnson-style fabric divider
-    // + BUFG. core_reset_n is async-asserted from MIG locked & init_calib,
+    // Y2 dual-clock (N=4 slow-clock variant 2026-06-07): core_clk = ui_clk_w / 4
+    // via 2-bit free-running counter + BUFG. MSB toggles every 2 ui_clk cycles
+    // giving exact 50% duty by construction (no neg-edge re-time needed for
+    // even N). core_reset_n is async-asserted from MIG locked & init_calib,
     // sync-deasserted through a 4-stage ASYNC_REG shift register clocked by
-    // core_clk. See Y2_PLAN.md / CLAUDE.md Common Issues #32, #36.
-    reg [1:0] y2_div3_q_pos;
-    reg       y2_div3_q_neg;
+    // core_clk. See Y2_PLAN.md / CLAUDE.md Common Issues #32, #36 and
+    // SLOW_CLOCK_N4_ANALYSIS_2026_06_07.md §1.1.
+    // 2026-06-13: retargeted /4 -> /8 (core_clk ~10.16 MHz) to add timing margin
+    // to the marginal ROB-PC-CE critical path (production +1.127ns, 97% of /4 period)
+    // suspected of causing the silicon-only uncached-store PC corruption. DEBUG-FIRST:
+    // trade speed for working silicon until the banner prints.
+    reg [2:0] y2_div4_q;
     always @(posedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
-        if (ui_clk_sync_rst_w) y2_div3_q_pos <= 2'b00;
-        else                   y2_div3_q_pos <= (y2_div3_q_pos == 2'd2) ? 2'd0 : (y2_div3_q_pos + 2'd1);
+        if (ui_clk_sync_rst_w) y2_div4_q <= 3'b000;
+        else                   y2_div4_q <= y2_div4_q + 3'b001;
     end
-    always @(negedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
-        if (ui_clk_sync_rst_w) y2_div3_q_neg <= 1'b0;
-        else                   y2_div3_q_neg <= (y2_div3_q_pos == 2'd1);
-    end
-    wire y2_core_clk_pre = y2_div3_q_pos[1] | y2_div3_q_neg;
-    wire core_clk;
+    wire y2_core_clk_pre = y2_div4_q[2];   // bit2 toggles every 4 ui_clk cycles -> /8, 50% duty
+    // hw048: preserve core_clk net name through synthesis for ILA discovery
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) wire core_clk;
     BUFG u_core_clk_bufg (.I(y2_core_clk_pre), .O(core_clk));
 
-    wire y2_mig_rst_n = CPU_RESETN & mmcm_locked_w & ~ui_clk_sync_rst_w;
-    (* ASYNC_REG = "TRUE" *) reg [3:0] y2_core_rst_sync;
-    always @(posedge core_clk or negedge y2_mig_rst_n) begin
-        if (!y2_mig_rst_n) y2_core_rst_sync <= 4'b0;
-        else               y2_core_rst_sync <= {y2_core_rst_sync[2:0], init_calib_complete_w};
+    // 2026-06-08 Fix B: removed CPU_RESETN from sync-chain async reset.
+    // Silicon ILA across hw019 + hw021 (silicon_FINAL_ROOT_CAUSE_2026_06_08_1125.md)
+    // proved: mmcm_locked=1 const + ui_clk_sync_rst=0 const but core_reset_n=0
+    // const → async reset must be asserted; only remaining variable is
+    // CPU_RESETN. Hypothesis: CPU_RESETN glitches/stuck low on this board
+    // after re-plug. Decoupling here releases the sync chain. CPU_RESETN
+    // still routes to wrapper's sys_rst_w upstream → user can still reset
+    // the board via the button (resets MIG + everything else).
+    wire y2_mig_rst_n = mmcm_locked_w & ~ui_clk_sync_rst_w;
+    // 2026-06-08 silicon-root-cause fix: extend CDC sync chain 4->6 stages,
+    // explicit initial value 0, DONT_TOUCH so Vivado cannot collapse it.
+    // Silicon evidence (DEEP-C ILA): with the 4-stage chain and missing
+    // CDC constraints on init_calib_complete_w (ui_clk) -> sync[0] (core_clk),
+    // y2_core_rst_sync stayed at 4'b0 forever -> core never released from
+    // reset -> wedge across all bitstreams. Pair with set_max_delay
+    // -datapath_only + set_false_path -hold in run_impl_y2.tcl.
+    // 2026-06-09 hw040 axi_cdc-settle FIX:
+    // hw038 proved: AND-gate `sync[5] & hold_cnt[12]` was broken on silicon
+    //              (both = 1 but output stuck at 0; Vivado replication issue).
+    // hw039 proved: bypassing hold_cnt releases core_reset_n correctly,
+    //              core executes, BUT memory accesses are extremely slow
+    //              (axi_cdc bridge between core_clk and mig_clk not settled).
+    //
+    // hw040 approach: DELAY init_calib_complete_w by 4096 ui_clk cycles
+    //                 INSIDE ui_clk domain BEFORE feeding to sync chain.
+    //                 This gives axi_cdc 4096 mig-clk cycles to settle BEFORE
+    //                 sync[5] ever rises. After sync[5]=1, core releases ASAP.
+    // Benefits over prior hold_cnt approach:
+    //   - No final AND gate (the buggy pattern is eliminated)
+    //   - core_reset_n = sync[5] alone (proven to work in hw039)
+    //   - Settle delay is added pre-chain, in ui_clk domain (where init_calib lives)
+    //   - 4096 cycles * ~12.3 ns = ~50 µs settling time for axi_cdc gray FIFO
+    reg [12:0] init_calib_settle_cnt = 13'b0;
+    reg        init_calib_settled    = 1'b0;
+    always @(posedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
+        if (ui_clk_sync_rst_w) begin
+            init_calib_settle_cnt <= 13'b0;
+            init_calib_settled    <= 1'b0;
+        end else if (init_calib_complete_w) begin
+            if (~init_calib_settle_cnt[12])
+                init_calib_settle_cnt <= init_calib_settle_cnt + 13'b1;
+            else
+                init_calib_settled <= 1'b1;
+        end
     end
-    wire core_reset_n = y2_core_rst_sync[3];
+
+    // CDC sync chain: 6 stages from ui_clk → core_clk on init_calib_settled.
+    // Async reset still gated by y2_mig_rst_n (mmcm_locked & ~ui_sync_rst).
+    (* ASYNC_REG = "TRUE", DONT_TOUCH = "true" *) reg [5:0] y2_core_rst_sync = 6'b0;
+    always @(posedge core_clk or negedge y2_mig_rst_n) begin
+        if (!y2_mig_rst_n) y2_core_rst_sync <= 6'b0;
+        else               y2_core_rst_sync <= {y2_core_rst_sync[4:0], init_calib_settled};
+    end
+
+    // Simple direct release — no AND gate (avoids the high-fanout Vivado-replication bug).
+    wire core_reset_n = y2_core_rst_sync[5];
 `else
     // Single clock domain: core_clk == ui_clk.
     wire core_clk     = ui_clk_w;
@@ -260,7 +312,14 @@ module soc_top_synth_wrapper
         // while HW never came up. Confirmed by the LIVENESS_STATUS LED probe:
         // LD1 mmcm_locked=0, LD3 ui_clk dead, LD6 ui_clk_sync_rst=1.
         // (sys_rst_w stays active-high for the PLLE2 RST and the LED probe.)
-        .sys_rst                (CPU_RESETN),
+        // 2026-06-12 (4-dim audit fix C): the 200 MHz IDELAYCTRL refclk is driven
+        // by u_refclk_pll, and the MIG's own iodelay_ctrl.v requires the refclk
+        // PLL LOCKED to be folded into the IDELAYCTRL/MIG reset (UG586). Hold the
+        // MIG in reset (active-low) until refclk_pll_locked so IODELAY taps don't
+        // calibrate against an unstable 200 MHz clock -> marginal DQ/DQS capture
+        // (silicon-only at-speed memory failures). refclk_pll_locked was generated
+        // but previously unused.
+        .sys_rst                (CPU_RESETN & refclk_pll_locked),
 
         .init_calib_complete    (init_calib_complete_w),
         .ui_clk_o               (ui_clk_w),

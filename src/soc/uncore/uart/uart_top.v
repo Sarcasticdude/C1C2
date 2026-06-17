@@ -170,10 +170,17 @@ input 								 wb_rst_i;
 input [2:0] 	 wb_adr_i;
 input [7:0] 	 wb_dat_i;
 output [7:0] 	 wb_dat_o;
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) input 								 wb_we_i;
+(* mark_debug = "true" *) input 								 wb_stb_i;
+(* mark_debug = "true" *) input 								 wb_cyc_i;
+(* mark_debug = "true" *) output 								 wb_ack_o;
+`else
 input 								 wb_we_i;
 input 								 wb_stb_i;
 input 								 wb_cyc_i;
 output 								 wb_ack_o;
+`endif
 output 								 int_o;
 
 // UART	signals
@@ -192,13 +199,23 @@ output	baud_o;
 `endif
 
 
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) wire 									 stx_pad_o;
+`else
 wire 									 stx_pad_o;
+`endif
 wire 									 rts_pad_o;
 wire 									 dtr_pad_o;
 
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) wire [2:0] 	 wb_adr_i;
+(* mark_debug = "true" *) wire [7:0] 	 wb_dat_i;
+wire [7:0] 	 wb_dat_o;
+`else
 wire [2:0] 	 wb_adr_i;
 wire [7:0] 	 wb_dat_i;
 wire [7:0] 	 wb_dat_o;
+`endif
 
 wire [7:0] 							 wb_dat8_i; // 8-bit internal data input
 wire [7:0] 							 wb_dat8_o; // 8-bit internal data output

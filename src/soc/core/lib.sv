@@ -45,6 +45,7 @@ module mux4x1 #(
             1: out_ = in1;
             2: out_ = in2;
             3: out_ = in3;
+            default: out_ = in0;  // X-safe: avoid latch inference / X-optimism on sel
         endcase
     end
 
@@ -68,6 +69,7 @@ module mux8x1 #(
             5: out_ = in5;
             6: out_ = in6;
             7: out_ = in7;
+            default: out_ = in0;  // X-safe: avoid latch inference / X-optimism on sel
         endcase
     end
 
@@ -82,11 +84,12 @@ module mux2x1 #(
 );
 
      always_comb begin 
-        case(sel) 
+        case(sel)
             0: out_ = in0;
             1: out_ = in1;
+            default: out_ = in0;  // X-safe: avoid latch inference / X-optimism on sel
         endcase
-    end   
+    end
 
 endmodule
 

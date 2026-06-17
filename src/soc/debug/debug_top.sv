@@ -28,15 +28,15 @@ module debug_top
   output onebit_sig_e ar_wr_o,
   output [15:0] ar_ad_o,
   input  onebit_sig_e ar_done_i,
-  input [31:0]  ar_di_i,
-  output [31:0] ar_do_o,
+  input [63:0]  ar_di_i,                   // RV64 abstract-cmd result (Issue 11)
+  output [63:0] ar_do_o,                   // {data1, data0} for RV64 writes
 
   output onebit_sig_e am_en_o,
   output onebit_sig_e am_wr_o,
   output [2:0]  am_st_o,
   output [31:0] am_ad_o,
-  input [31:0]  am_di_i,
-  output [31:0] am_do_o,
+  input [63:0]  am_di_i,                   // widened for port-consistency with soc_top
+  output [63:0] am_do_o,
   input onebit_sig_e am_done_i,
   output wire [7:0] dbg_led_o          // BSCAN_LED_DEBUG sticky probes (0 otherwise)
 );

@@ -21,7 +21,11 @@ module sync #(
     output logic serial_o
 );
 
-   logic [STAGES-1:0] reg_q;
+   // 2026-06-12 (4-dim audit fix E): ASYNC_REG forces the placer to co-locate the
+   // synchronizer stages in one slice for max MTBF. Without it, all 100 axi_cdc
+   // gray-pointer sync flops were ASYNC_REG=FALSE (report_cdc CDC-2 x25), weakening
+   // metastability hardening on the one functional CDC on the DDR memory path.
+   (* ASYNC_REG = "TRUE" *) logic [STAGES-1:0] reg_q;
 
     always_ff @(posedge clk_i, negedge rst_ni) begin
         if (!rst_ni) begin

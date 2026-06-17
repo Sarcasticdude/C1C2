@@ -104,10 +104,11 @@ assign rp_p1 = rp + 2'h1;
 assign  dout = mem[ rp ];
 
 // Fifo Input
+integer i_fifo4;
 always @(posedge clk, negedge rst)
-    if(!rst) begin 
-        for(integer i = 0; i<4; i = i+1)
-            mem[i] <= 'b0;
+    if(!rst) begin
+        for(i_fifo4 = 0; i_fifo4<4; i_fifo4 = i_fifo4+1)
+            mem[i_fifo4] <= 'b0;
     end
     else if(we)    mem[ wp ] <=  din;
 

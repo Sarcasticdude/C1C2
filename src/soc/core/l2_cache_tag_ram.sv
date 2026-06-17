@@ -55,6 +55,18 @@ module l2_cache_tag_ram
 reg [21:0]   ram [2047:0] /*verilator public*/;
 /* verilator lint_on MULTIDRIVEN */
 
+// 2026-06-09 SILICON FIX: Force BRAM power-up content to 0 so that the
+// valid bit (bit 21) and dirty bit (bit 20) are NOT random on cold-boot.
+// Without this, on real FPGA silicon the cache "hits" on random addresses
+// with garbage data → wild JALR jumps in OpenSBI (PC observed at UART MMIO
+// 0x20000004). Verilator/VCS sim hide this because their BRAM defaults to 0.
+// Vivado recognises this `initial` block and emits INIT_xx bitstream
+// attributes so BRAM powers up zeroed.
+integer ii;
+initial begin
+    for (ii = 0; ii < 2048; ii++) ram[ii] = 22'd0;
+end
+
 reg [21:0] ram_read0_q;
 
 always @ (posedge clk1_i)

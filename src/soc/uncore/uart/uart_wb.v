@@ -164,11 +164,19 @@ output 		  wb_ack_o;
 output 		  we_o;
 output 		  re_o;
 
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) wire 			  we_o;
+reg 			  wb_ack_o;
+(* mark_debug = "true" *) reg [7:0] 	  wb_dat8_i;
+wire [7:0] 	  wb_dat8_o;
+(* mark_debug = "true" *) wire [2:0]	wb_adr_int; // internal signal for address bus
+`else
 wire 			  we_o;
 reg 			  wb_ack_o;
 reg [7:0] 	  wb_dat8_i;
 wire [7:0] 	  wb_dat8_o;
 wire [2:0]	wb_adr_int; // internal signal for address bus
+`endif
 reg [2:0]	wb_adr_is;
 reg 								wb_we_is;
 reg 								wb_cyc_is;

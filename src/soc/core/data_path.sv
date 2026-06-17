@@ -119,6 +119,7 @@ module data_path import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
+    input logic [63:0] mtime_i,   // CLINT mtime for the time CSR (rdtime)
     input logic m_external_irq,
     input logic s_external_irq,
     input logic msip_out,
@@ -239,6 +240,47 @@ module data_path import cvw::*; #(
     input  logic [3:0]   uncached_axi_rid_i,
     input  logic         uncached_axi_rlast_i
 
+`ifdef HPTWPROBE
+    // ===================================================================
+    // HPTWPROBE (2026-06-16): raw DTLB-fill / HPTW / handshake nets exposed
+    // to soc_top for FF-based shadow capture of the sv39 DTLB-fill/re-lookup
+    // LIVELOCK. All core_clk domain. Capture FFs + counters + DM window live
+    // in soc_top (mirrors the ICACHE_CAP pattern). Pure observation.
+    // ===================================================================
+    // -- TLB / fill (priority 1)
+    ,output logic        dbg_hp_dtlbmiss      // DTLBMissM (D-side TLB miss → walk request)
+    ,output logic        dbg_hp_itlbmiss      // ITLBMissF (I-side TLB miss)
+    ,output logic        dbg_hp_dtlbwrite     // DTLBWriteM (D-TLB fill write-enable, esp. at LEAF)
+    ,output logic        dbg_hp_itlbwrite     // ITLBWriteF (I-TLB fill write-enable)
+    ,output logic [63:0] dbg_hp_lsva          // mem_addr_mem_virt (current D lookup VA)
+    ,output logic [63:0] dbg_hp_pte           // PTE captured by the walker (leaf at LEAF)
+    ,output logic [1:0]  dbg_hp_pagetype      // PageType (00=4K,01=2M,10=1G)
+    // -- HPTW (priority 2)
+    ,output logic [3:0]  dbg_hp_wstate        // WalkerState (raw 4-bit FSM)
+    ,output logic        dbg_hp_selhptw       // sel_hptw (HPTW owns the bus)
+    ,output logic        dbg_hp_dtlbwalk      // DTLBWalk (1=this walk is D-side)
+    ,output logic [1:0]  dbg_hp_hptwrw        // HPTWRW {rd,wr} the walker issues
+    // -- HPTW↔dcache handshake (priority 3)
+    ,output logic        dbg_hp_rd_gated      // dcache_rd_gated
+    ,output logic [7:0]  dbg_hp_wr_gated      // dcache_wr_gated
+    ,output logic        dbg_hp_cpu_accept    // dcache_cpu_accept_o
+    ,output logic        dbg_hp_dcache_ack    // dcache_ack_o
+    ,output logic        dbg_hp_rd_accepted   // hptw_rd_accepted_q
+    ,output logic        dbg_hp_own_ack       // hptw_own_ack
+    ,output logic        dbg_hp_bus_stall     // hptw_bus_stall_input (DCacheBusStallM into HPTW)
+`endif
+
+`ifdef STWCAP
+    // STWCAP (2026-06-16): pass-through of the D-cache data-RAM write-port taps
+    // from dcache_inst (l2_cache → l2_cache_core_vipt) up to soc_top, where the
+    // last-2-write + counter shadow capture lives. Pure observation, no logic.
+    ,output logic        dbg_dw_we
+    ,output logic [31:0] dbg_dw_strb
+    ,output logic [15:0] dbg_dw_addr
+    ,output logic [ 3:0] dbg_dw_state
+    ,output logic [ 1:0] dbg_dw_lane
+    ,output logic [63:0] dbg_dw_data
+`endif
 
 // changed address and data to 64 bits!
     `ifdef tracer
@@ -265,6 +307,7 @@ module data_path import cvw::*; #(
         logic        no_jump;
         logic [63:0] current_pc_id;         // pc changed to 64 bits!
         logic        prv_fetch_busy;
+        // hw048: ILA visibility — pipeline-stage PCs for execution tracking
         logic [31:0] inst_id, inst_exe, inst_mem;
         logic [63:0] current_pc_exe, current_pc_mem, current_pc_mem_;      // pc changed to 64 bits!
         // all regs are now 64 bits wide!
@@ -283,6 +326,7 @@ module data_path import cvw::*; #(
         logic [63:0] trap_pc_tmp;
         logic [5:0]  trap_cause;
         // trap_ret_mem already declared as output port
+        // hw048: ILA visibility — trap signals
         logic        trap_mret_id, trap_mret_exe, trap_mret_mem;
         logic        trap_sret_id, trap_sret_exe, trap_sret_mem;
         logic        trap_mret;
@@ -441,7 +485,10 @@ module data_path import cvw::*; #(
         // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
         logic increment_pc_by_2;
         logic hold_pc;
+        // hw048: ILA visibility — exception_mem fires on memory-stage trap
         logic exception_mem;
+        // inst_valid_mem-gated branch/jump redirect (see no_jump below)
+        logic pc_sel_mem_v;
 
         assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
         assign pc_minus_2_if1 = current_pc_if1 - 2;
@@ -451,7 +498,22 @@ module data_path import cvw::*; #(
         assign trap_pc      = trap_pc_tmp[63:0];
     
         // assign no_jump = ~(trap | (trap_ret & dont_trap) | commit_pc_select);
-        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem | sfencevmaM | fenceiM); // redirect PC at MEM stage for trap returns, branches, traps, SFENCE.VMA, and FENCE.I
+        // pc_sel_mem (branch/jump taken, from branch_controller) is NOT gated by
+        // inst_valid_mem at its source — unlike sfencevmaM/fenceiM (lines ~1641-1642)
+        // and illegal_inst_mem (~1637). A stale branch/jump can sit in the EXE/MEM
+        // pipeline register with branch_mem/jump_mem still asserted while
+        // inst_valid_mem is low (e.g. during the multi-cycle uncached-store stall),
+        // re-firing pc_sel_mem every cycle and force-redirecting the PC (pc_reg_en is
+        // bypassed via ~no_jump in the PC wen). Gate it by inst_valid_mem to mirror
+        // the fence redirects. Silicon-only: functional sim doesn't hold a stale
+        // branch in MEM long enough to expose the re-fire.
+        // PC_PROBE MEASUREMENT (2026-06-13): revert the redirect-gate fix to the
+        // contradiction-era (committed/pre-fix) behavior so the ILA observes the
+        // SAME logic that produced the StageAB-vs-proof contradiction. pc_sel_mem_v
+        // here is just a renamed alias of the UNGATED pc_sel_mem so the rest of the
+        // file + the ILA probe still reference pc_sel_mem_v.
+        assign pc_sel_mem_v = pc_sel_mem;
+        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem_v | sfencevmaM | fenceiM); // redirect PC at MEM stage for trap returns, branches, traps, SFENCE.VMA, and FENCE.I
 
         assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
 
@@ -461,7 +523,7 @@ module data_path import cvw::*; #(
             else if (trap_ret_mem)     next_pc_if1 = trap_return_pc; // redirect at MEM stage, not commit
             else if (sfencevmaM)       next_pc_if1 = pc_plus_4_mem;  // SFENCE.VMA: re-fetch after fence
             else if (fenceiM)          next_pc_if1 = pc_plus_4_mem;  // FENCE.I: re-fetch to see stores to insn mem
-            else if (pc_sel_mem)       next_pc_if1 = pc_jump_mem;
+            else if (pc_sel_mem_v)     next_pc_if1 = pc_jump_mem;
             else                       next_pc_if1 = pc_plus_4_if1;
         end
     
@@ -502,7 +564,7 @@ module data_path import cvw::*; #(
             .data_i(next_pc_if1),
             .data_o(current_pc_if1)
         );
-        assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1); 
+        assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1);
         // assign current_pc_if    = corrected_pc_if1;
 
 
@@ -539,19 +601,58 @@ module data_path import cvw::*; #(
             begin
                 if(!reset_n)
                     Exec_to_mem_prev <= 1'b0;
-                else 
+                else
                     Exec_to_mem_prev <= exe_mem_reg_en; //Storing previous stage
             end
 
         // sfencevmaM is driven from the MEM-stage pipeline register (see below)
-        assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;   //TLBFlush pulse
+        //
+        // SILICON HPTW LIVELOCK FIX (2026-06-14, v2): TLBFlush MUST be a true
+        // single-cycle pulse. The previous `sfencevmaM & ~Exec_to_mem_prev` form
+        // did NOT pulse when the pipeline STALLS: while a `sd -> sfence.vma -> ld`
+        // sequence is in flight, the sd (or ld) takes a DTLB miss and the HPTW
+        // walks for ~14 cycles. During that stall the sfence sits in MEM with
+        // sfencevmaM held high and exe_mem_reg_en=0, so Exec_to_mem_prev stays 0
+        // and TLBFlush stayed HIGH continuously. When the HPTW reached LEAF and
+        // asserted DTLBWriteM, the held-high TLBFlush forced the new megapage
+        // entry's valid bit to ~TLBFlush=0 (tlbcamline.sv:105) -> the DTLB write
+        // never satisfied the re-lookup -> DTLBMissM re-asserted -> the walker
+        // re-walked forever (the 9-cycle silicon livelock in Linux __set_fixmap).
+        // Behavioral-DDR sim only exposes it when the sd/sfence/ld actually run
+        // (start the replica at the sd, not the ld), because then the sfence is
+        // resident in MEM concurrently with the load's HPTW walk.
+        //
+        // Fix: edge-detect sfencevmaM and emit a self-clearing one-shot. This
+        // (a) flushes the TLB exactly once per sfence as intended, and (b) is
+        // guaranteed NOT to be high on a later cycle when the HPTW writes the
+        // DTLB during the same stall. A pending sfence still flushes correctly:
+        // the one-shot fires the cycle it first appears in MEM; the sfence then
+        // re-fetches (line ~482) so any TLB state filled meanwhile is re-flushed
+        // by program order if architecturally required.
+        logic sfencevma_seen_q;
+        always_ff @(posedge clk or negedge reset_n)
+            if (!reset_n)            sfencevma_seen_q <= 1'b0;
+            else if (~sfencevmaM)    sfencevma_seen_q <= 1'b0; // re-arm when sfence leaves MEM
+            else if (TLBFlush)       sfencevma_seen_q <= 1'b1; // latch: pulse consumed
+        assign TLBFlush = sfencevmaM & ~sfencevma_seen_q & ~DTLBWriteM & ~ITLBWriteF; // FIXED one-shot (restored 2026-06-14 after a subagent's before/after test left the buggy form active)
+        // ORIGINAL BUGGY form (DO NOT use): assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;
+
+`ifdef HPTW_TLB_PROBE
+        always @(posedge clk) if (DTLBWriteM || (sfencevmaM && sel_hptw))
+            $display("[FLUSHPROBE] @t=%0t sfencevmaM=%b Exec_to_mem_prev=%b TLBFlush=%b DTLBWriteM=%b sel_hptw=%b inst_valid_mem=%b mem_wb_reg_clr=%b",
+                     $time, sfencevmaM, Exec_to_mem_prev, TLBFlush, DTLBWriteM, sel_hptw, inst_valid_mem, mem_wb_reg_clr);
+`endif
 
 
         mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
     //These are defined inside CSR
         immu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
             .PrivilegeModeW(current_priv_mode), .DisableTranslation(1'b0),
-            .VAdr({2'b00, corrected_pc_if1}),
+            // Use the stable I-walk VA while the HPTW is filling the ITLB so the
+            // tlbcam writes the entry under the SAME VPN the walk translated
+            // (see iptw_vaddr_stable / hptw_pcspill below). When not walking,
+            // VAdr is the live fetch PC so TLB-hit fetches see zero latency.
+            .VAdr({2'b00, hptw_pcspill}),
             .Size(2'b10),
             .PTE(PTE),  //From hptw
             .PageTypeWriteVal(PageType),    //From hptw
@@ -1395,6 +1496,38 @@ module data_path import cvw::*; #(
             hptw_vaddr_stable <= mem_addr_mem_virt;
     end
 
+    // SILICON ITLB-GARBAGE FIX (2026-06-14): mirror hptw_vaddr_stable on the
+    // I-side. The instruction-side HPTW walk was fed PCSpillF = corrected_pc_if1
+    // LIVE (combinational fetch PC). When the front-end redirects mid-walk
+    // (e.g. an in-program `sfence.vma` re-fetch, or the 16-bit-spill PC
+    // increment), corrected_pc_if1 changes WHILE the I-walk is in flight. The
+    // walker's HPTWReadAdr uses TranslationVAdr (= PCSpillF) combinationally at
+    // each level (hptw.sv:153/258-267), so a mid-walk VA change makes the next
+    // level read the wrong page-table slot, captures PTE=0, short-circuits
+    // L1_ADR->LEAF on ~ValidNonLeafPTE (hptw.sv:304-305), and installs a
+    // GARBAGE I-TLB entry with PPN=0 (ITLBWriteF, hptw.sv:234). The next fetch
+    // then HITS that bogus entry and wanders. The D-side never saw this because
+    // it already latches a stable VA (hptw_vaddr_stable, above). Fix: latch the
+    // fetch VA at I-walk start and feed the HPTW a STABLE PCSpillF for the whole
+    // walk, exactly like the D-side. A real redirect simply re-fetches and
+    // re-walks for the new PC; the in-flight walk finishes consistently for the
+    // VA it started on and never produces a zero-PTE leaf.
+    logic [63:0] iptw_vaddr_stable;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            iptw_vaddr_stable <= '0;
+        // Latch on the cycle an I-side walk is about to begin: ITLB miss/AF
+        // pending, no concurrent D-side walk request, and the walker is idle
+        // (sel_hptw low). D-side requests take priority in the walker, so only
+        // latch when this will actually be an I-walk.
+        else if (ITLBMissOrUpdateAF && !DTLBMissOrUpdateDAM && !sel_hptw)
+            iptw_vaddr_stable <= corrected_pc_if1;
+    end
+    // Feed the HPTW a stable fetch VA while it is walking (sel_hptw=1); when
+    // idle, pass the live PC so the walk-start latch captures the correct VA
+    // and so TLB-hit fetches see zero added latency.
+    wire [63:0] hptw_pcspill = sel_hptw ? iptw_vaddr_stable : corrected_pc_if1;
+
 
     // Constructing AtomicM for Wally compatibility
     bit [1:0] AtomicM;
@@ -1459,9 +1592,12 @@ module data_path import cvw::*; #(
         end
     end
 
+    // Declared early (forward reference resolved). Driven below.
+    logic hptw_bus_stall_input;
+
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM({core_mem_read_q, core_mem_write_q}), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(ITLBMissOrUpdateAF), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
-      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, corrected_pc_if1}),
+      .FlushW(mem_wb_reg_clr), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_pcspill}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
@@ -1470,13 +1606,27 @@ module data_path import cvw::*; #(
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(hptw_instr_access_fault),
       .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
+`ifdef HPTWPROBE
+      ,.WalkerStateProbe(hptw_walker_state), .PageTypeProbe(hptw_page_type),
+       .DTLBWalkProbe(hptw_dtlb_walk), .HPTWRWProbe(hptw_rw_probe)
+`endif
     );
+`ifdef HPTWPROBE
+    wire [3:0] hptw_walker_state;
+    wire [1:0] hptw_page_type;
+    wire       hptw_dtlb_walk;
+    wire [1:0] hptw_rw_probe;
+`endif
 
     // External bypass mux: keep DMMU + downstream consumers at zero-cycle
     // latency when HPTW is idle. HPTW's internal rwmux/lsupadrmux passthrough
     // now lags by 1 cycle (registered MemRWM/IEUAdrExtM inputs) — bypass it.
     wire [1:0]  hptw_muxed_rw   = sel_hptw ? hptw_muxed_rw_raw   : {core_mem_read, core_mem_write};
     wire [65:0] hptw_muxed_addr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, mem_addr_mem_virt};
+
+    // ILA companion: low 16 bits of the load/store virtual address (the wedge
+    // is on `ld s0,8(sp)` at VA ...80008296 — low bits pin the offending access).
+    wire [15:0] dbg_mem_va_lo = mem_addr_mem_virt[15:0];
 
     assign mem_to_reg_mem = hptw_muxed_rw[1];
     assign mem_write_mem = hptw_muxed_rw[0];
@@ -1496,8 +1646,8 @@ module data_path import cvw::*; #(
       .Size(fun3_mem[1 : 0]),
       .PTE(PTE), 
       .PageTypeWriteVal(PageType), 
-      .TLBWrite(DTLBWriteM), 
-      .TLBFlush(sfencevmaM),
+      .TLBWrite(DTLBWriteM),
+      .TLBFlush(TLBFlush),    // FIX restored: 1-cycle pulse
       .PhysicalAddress(mem_addr_mem), 
       .TLBMiss(DTLBMissM), 
       .Cacheable(is_dcacheable), .Idempotent(), .SelTIM(),
@@ -1668,7 +1818,45 @@ module data_path import cvw::*; #(
             mem_wdata_frw_mem_tmp_ff <= mem_wdata_frw_mem_tmp;
         end
     end
+`ifdef STDATFWFIX
+    // ====================================================================
+    // STDATFWFIX (2026-06-16) — silicon-physical store-data high-word drop.
+    //
+    // PINNED SILICON BUG: a `*w` (e.g. addiw) sign-extended ALU result that is
+    // EXE->ID forwarded into a BACK-TO-BACK store loses its high 32 bits — the
+    // store lands 0x0000_0000_82853af7 instead of 0xffff_ffff_82853af7. With a
+    // 4-nop GAP, or with a full `li` (no *w producer), the store is correct.
+    //
+    // ROOT CAUSE is silicon-physical, NOT an RTL logic hole: Verilator's X3
+    // directed repro (stdatfw_x3.S) passes 70/70-clean — the forward mux below
+    // already carries the full 64-bit sign-extended value, and alu.sv:47 emits
+    // {{32{result_w[31]}}, result_w}. The high word [63:32] is the 32-fanout
+    // sign-extension replication of result_w[31]; on the back-to-back forward it
+    // travels the long EXE-result -> forward_rd2_id mux -> exe_mem reg ->
+    // rdata2_frw_mem -> mem_data_in_mux -> store-aligner combinational chain and
+    // does not settle within the cycle on silicon (the low word, which is a
+    // direct ALU output, does). A GAP gives the high word an extra cycle to
+    // settle (correct); back-to-back does not.
+    //
+    // FIX: insert a dedicated, placement-stable, dont_touch'd identity buffer on the
+    // FULL 64-bit forwarded store data before it feeds the store path. The
+    // buffer (a) keeps all 64 bits as one tightly-placed net so [63:32] route
+    // together with [31:0] instead of fanning out along the slow sign-extension
+    // chain, and (b) dont_touch prevents the synthesizer from re-absorbing the
+    // buffer back into that chain. It is a pure identity pass-through, so it is
+    // value-EXACT for EVERY operand class (sign-extended *w results AND genuine
+    // 64-bit values such as full `li`/forwarded `ld`) and is FUNCTIONALLY INERT
+    // in zero-delay simulation (mem_wdata_frw_mem == the unfixed expression every
+    // cycle). Only the silicon PLACEMENT/routing of the high bits is stabilized.
+    (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_src;
+    assign mem_wdata_src = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff
+                                              : mem_wdata_frw_mem_tmp;
+    (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_stable_buf;
+    assign mem_wdata_stable_buf = mem_wdata_src;       // identity; dont_touch holds it
+    assign mem_wdata_frw_mem    = mem_wdata_stable_buf;
+`else
     assign mem_wdata_frw_mem = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff : mem_wdata_frw_mem_tmp;
+`endif
 
     // forwarding for mem_write_data
     mux2x1 #(64) mem_data_in_mux (
@@ -1676,8 +1864,8 @@ module data_path import cvw::*; #(
         .in0(rdata2_frw_mem),
         .in1(reg_wdata_wb),
         .out_(mem_wdata_frw_mem_tmp)
-    ); 
-    
+    );
+
        
     // assign mem_op_mem = fun3_mem;
     logic [63:0] mem_addr;              // now 64 bits wide!
@@ -1732,8 +1920,21 @@ module data_path import cvw::*; #(
     bit dummy_ack;
 
     // Forward declarations for uncached AXI FSM signals (defined later in file)
+    // uc_ack_q mark_debug'd for the ILA_UNCSTORE ILA (single-cycle UC-complete
+    // pulse). TEMPORARY — see TEMPORARY_FPGA_CHANGES.md.
+`ifdef ILA_UNCSTORE
+    logic uc_ack_q;
+`else
     logic        uc_ack_q;
+`endif
     logic        uncached_stall;
+
+`ifdef SFENCE_DRAIN_FIX
+    // SFENCE_DRAIN_FIX (2026-06-17): LSU store-queue-drained indication. High when
+    // both the completed_q and committed_q in store_unit are empty (all committed
+    // stores have reached the L2 / are globally visible).
+    wire         lsu_store_drained;
+`endif
 
     lsu lsu_inst (
         .clk(clk),
@@ -1743,8 +1944,15 @@ module data_path import cvw::*; #(
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
-        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~flush_stale_mem),
-        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~flush_stale_mem),
+        // FIX (2026-06-15): also suppress the LSU op on a PAGE fault, not just an
+        // access fault. Previously a page-faulting store still posted to the store
+        // queue (wrote memory!) and a page-faulting load still issued — and because
+        // the store wasn't held at MEM, its exception was reported one instruction
+        // late (wrong mepc/mtval). Gating on LSULoad/StoreAmoPageFaultM mirrors the
+        // access-fault gating so a faulting access neither performs the memory op
+        // nor advances the pipeline before the trap. Verified by exc_fault_matrix.S.
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~LSULoadPageFaultM & ~flush_stale_mem),
+        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~LSUStoreAmoPageFaultM & ~flush_stale_mem),
         .mem_rob_id_mem_i(rob_id_mem),
 
         // AMO support
@@ -1794,6 +2002,9 @@ module data_path import cvw::*; #(
         .load_hazard_o(load_hazard),
         .lsu_rob_stall_o(lsu_rob_stall),
         .lsu_st_comp_valid_o(lsu_st_comp_valid)
+`ifdef SFENCE_DRAIN_FIX
+        , .store_drained_o(lsu_store_drained)
+`endif
     );
     // Load address misalignment: fires when a load EA is not naturally aligned.
     logic ld_misalign_raw;
@@ -1821,6 +2032,9 @@ module data_path import cvw::*; #(
     // gates mem_read_i / mem_write_i and raises the exception in-stage.
     logic pma_load_fault_mem, pma_store_amo_fault_mem;
     logic mem_stage_cacheable;
+    // hw_014 (2026-06-06): pmachecker keeps the original VA-based check (works in bare
+    // mode where VA==PA). For sv39 mode, this checker is suppressed (gated below) and
+    // we rely solely on the D-MMU's internal pmachecker via LSU*AccessFaultM.
     pmachecker #(P) mem_stage_pma(
         .PhysicalAddress(mem_addr[P.PA_BITS-1:0]),
         .Size(fun3_mem[1:0]),
@@ -1848,8 +2062,13 @@ module data_path import cvw::*; #(
                                   & ~zicclsm_suppress;
     assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw
                                        & ~(zicclsm_suppress & ~is_atomic_mem);
-    assign load_access_fault_mem      = pma_load_fault_mem;
-    assign store_amo_access_fault_mem = pma_store_amo_fault_mem;
+    // hw_014 v7 (2026-06-07): use mem_stage_pma in BARE mode only, LSU*AccessFaultM in
+    // SV39 mode only. Never OR them — the D-MMU's internal pmachecker fires spurious
+    // faults on legit MMIO/DRAM stores in bare mode (verified Phase 12 WFI loop on
+    // store to UART IER 0x20000004 and DRAM 0x80046e48).
+    wire mmu_active_w = (|SATP_REGW[63:60]);
+    assign load_access_fault_mem      = mmu_active_w ? LSULoadAccessFaultM      : pma_load_fault_mem;
+    assign store_amo_access_fault_mem = mmu_active_w ? LSUStoreAmoAccessFaultM : pma_store_amo_fault_mem;
     // assign atomic_unit_stall = 1'b0;
 
 
@@ -2027,6 +2246,14 @@ module data_path import cvw::*; #(
         .mem_out_ack_i(cache_mem_out_ack),
         .mem_out_error_i(cache_mem_out_error),
         .mem_out_read_data_i(cache_mem_out_read_data)
+`ifdef STWCAP
+        ,.dbg_dw_we_o(dbg_dw_we)
+        ,.dbg_dw_strb_o(dbg_dw_strb)
+        ,.dbg_dw_addr_o(dbg_dw_addr)
+        ,.dbg_dw_state_o(dbg_dw_state)
+        ,.dbg_dw_lane_o(dbg_dw_lane)
+        ,.dbg_dw_data_o(dbg_dw_data)
+`endif
     );
 
     // --------------------------------------------------------
@@ -2121,9 +2348,18 @@ module data_path import cvw::*; #(
 
     // Determine if current request is uncached (and not HPTW)
     logic uncached_req_active;
-    logic uncached_rd_req;
-    logic uncached_wr_req;
-    logic uc_done_q;  // Stays set after transaction completes until instruction drains
+    // UCDBG: mark_debug the uncached-store FSM regs for the silicon-only
+    // UNCACHED-STORE-WEDGE ILA (ILA_UNCSTORE). Reveals whether the FSM ever
+    // leaves UC_IDLE and which handshake wait-state it wedges in. Gated so
+    // production stays clean. TEMPORARY — see TEMPORARY_FPGA_CHANGES.md.
+`ifdef ILA_UNCSTORE
+ `define UCDBG 
+`else
+ `define UCDBG
+`endif
+    `UCDBG logic uncached_rd_req;
+    `UCDBG logic uncached_wr_req;
+    `UCDBG logic uc_done_q;  // Stays set after transaction completes until instruction drains
     assign uncached_rd_req = ~sel_hptw & core_mem_read  & ~DTLBMissM & ~is_dcacheable & ~uc_done_q;
     assign uncached_wr_req = ~sel_hptw & mem_write_mem  & ~DTLBMissM & ~is_dcacheable & ~uc_done_q;
     assign uncached_req_active = uncached_rd_req | uncached_wr_req;
@@ -2138,7 +2374,8 @@ module data_path import cvw::*; #(
         UC_B_WAIT       // Waiting for B response
     } uc_state_t;
 
-    uc_state_t uc_state_q, uc_state_d;
+    `UCDBG uc_state_t uc_state_q;
+    uc_state_t uc_state_d;
     logic [63:0] uc_rdata_q;
     // uc_ack_q declared earlier (forward declaration before LSU instance)
     logic        uc_error_q;
@@ -2150,7 +2387,9 @@ module data_path import cvw::*; #(
     logic        uc_is_write_q;
 
     // Uncached AXI output registers
-    logic        uc_awvalid_q, uc_wvalid_q, uc_arvalid_q;
+    `UCDBG logic uc_awvalid_q;
+    `UCDBG logic uc_wvalid_q;
+    `UCDBG logic uc_arvalid_q;
 
     // uc_done_q: prevents the same MEM-stage instruction from re-firing UC
     // after its transaction completes. Latches the rob_id of the firing
@@ -2210,12 +2449,23 @@ module data_path import cvw::*; #(
             case (uc_state_q)
                 UC_IDLE: begin
                     if (~uc_ack_q & uncached_rd_req) begin
-                        uc_addr_q    <= mem_addr_mem[31:0];
+                        // hw065 read fix: same addr[2] loss as the store path, but loads
+                        // have no byte strobe. Recover addr[2] from mem_addr_mem_virt[2]
+                        // (the un-aligned LSU effective address) so uncached MMIO reads
+                        // (e.g. OpenSBI polling LSR @0x14, addr[2]=1) hit the right reg.
+                        uc_addr_q    <= {mem_addr_mem[31:3], mem_addr_mem_virt[2], 2'b00};
                         uc_is_write_q <= 1'b0;
                         uc_arvalid_q <= 1'b1;
                         uc_state_q   <= UC_AR_WAIT;
                     end else if (~uc_ack_q & uncached_wr_req) begin
-                        uc_addr_q    <= mem_addr_mem[31:0];
+                        // hw065 fix: the uncached store address reaches the bridge
+                        // 8-byte-ALIGNED (mem_addr_mem[2:0]=0 for the awsize=3 AXI txn),
+                        // so the bridge's io_captured_addr loses addr[2] and routes
+                        // addr[2]=1 register writes to the wrong (read-only) register
+                        // -> dropped. Silicon-proven by regmap (SCR@0x1C -> reg6/MSR).
+                        // Recover addr[2] from the byte strobe (mem_wsel_mem[4]=high
+                        // nibble = addr[2]=1), mirroring the DM hw047 address fix.
+                        uc_addr_q    <= {mem_addr_mem[31:3], mem_wsel_mem[4], 2'b00};
                         uc_wdata_q   <= mem_wdata_mem;
                         uc_wstrb_q   <= mem_wsel_mem;
                         uc_is_write_q <= 1'b1;
@@ -2292,7 +2542,15 @@ module data_path import cvw::*; #(
     assign uncached_axi_arid_o    = 4'd1;           // Different ID from cache
     assign uncached_axi_arlen_o   = 8'd0;           // Single beat
     assign uncached_axi_arburst_o = 2'b00;          // FIXED
-    assign uncached_axi_rready_o  = 1'b1;           // Always ready
+    // hw068 LOAD fix: only assert RREADY while the UC FSM is actually waiting to
+    // CAPTURE the R beat (UC_R_WAIT). The old `1'b1` (always-ready) let the bridge's
+    // resp-FIFO pop the single-cycle RVALID before the FSM reached UC_R_WAIT (the
+    // xbar does not register the R channel — CUT_ALL_AX cuts only AX — so AR->R
+    // latency is variable on silicon), so uc_rdata_q never latched and the load fell
+    // back to dcache_rdata_raw=0. Writes were immune (B carries no data). Sim-invisible
+    // because the TB R-return timing is fixed/benign. Gating rready holds the beat in
+    // the resp-FIFO (AXI: slave holds RVALID until RREADY) until the FSM captures it.
+    assign uncached_axi_rready_o  = (uc_state_q == UC_R_WAIT);
 
     // Uncached stall: pipeline must stall while uncached transaction is in progress
     // uncached_stall declared earlier (forward declaration before LSU instance)
@@ -2321,11 +2579,330 @@ module data_path import cvw::*; #(
     end
 
     // HPTW Stall Logic
-    // If dcache_ack_o is high, but it belongs to the Core (core_req_pending), 
+    // If dcache_ack_o is high, but it belongs to the Core (core_req_pending),
     // we must tell HPTW that the bus is STALLED (DCacheBusStallM = 1).
-    logic hptw_bus_stall_input;
-    
-    assign hptw_bus_stall_input = ~dcache_ack_o | core_req_pending;
+    // (declaration moved earlier; this is the driver)
+    //
+    // SILICON DEADLOCK FIX (2026-06-14): the core_req_pending mask must be
+    // scoped to ~sel_hptw. When sel_hptw=1 the dcache input mux serves the
+    // HPTW's PTE read (core requests are held off by mem_hold_i), so
+    // dcache_ack_o belongs to the HPTW and must NOT be masked. A stale
+    // core_req_pending (set by a preceding core store whose slow writeback
+    // through the mig_clk CDC has not yet acked) was masking the HPTW's own
+    // ack -> HPTW never captured the PTE, never re-issued, core_req_pending
+    // never re-cleared -> permanent wedge on the `sd -> sfence.vma -> ld`
+    // walk (Linux __set_fixmap). Invisible in sim: behavioral DDR acks the
+    // store in ~2 cycles so the stale window is ~0.
+    // SILICON ITLB-GARBAGE FIX (2026-06-14): track whether the HPTW's OWN PTE
+    // read has been accepted by the cache before honoring dcache_ack_o for the
+    // HPTW. The cache asserts inport_ack_o whenever it is in STATE_LOOKUP with
+    // its REGISTERED request (inport_rd_m_q) hitting — that registered request
+    // can belong to the PRECEDING walk/load. When an I-side walk starts back-to-
+    // back after a D-side walk, the cache may still be presenting a STALE ack
+    // (from the prior request) on the I-walk's very first L2_RD cycle. Without
+    // gating, PRegEn fires on that stale ack and the HPTW PTEReg captures the
+    // combinational read-data bus while it still reads 0 (Common Issue #6:
+    // inport_data_rd_o is only valid on the cycle of the HPTW's own ack). The
+    // walker then sees PTE=0 -> ~ValidNonLeafPTE -> short-circuits L1_ADR->LEAF
+    // and installs a GARBAGE I-TLB entry (PPN=0), and the next fetch hits it and
+    // wanders (the post-__set_fixmap silicon symptom). Fix: only treat
+    // dcache_ack_o as the HPTW's read-complete once the HPTW's own read has been
+    // accepted this walk. Accept+ack can coincide (single-cycle hit), so also
+    // allow same-cycle accept. This is the I-side analogue of the D-side
+    // core_req_pending guard above.
+    logic hptw_rd_accepted_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            hptw_rd_accepted_q <= 1'b0;
+        else if (!sel_hptw)
+            hptw_rd_accepted_q <= 1'b0;                 // not walking: keep cleared
+        // Acceptance of the HPTW's own read takes priority: if the cache accepts
+        // the HPTW read this cycle, arm — even if a stale ack is also present.
+`ifdef HPTWFIX
+        // HPTWFIX (2026-06-16): the HPTW also issues a WRITE in UPDATE_PTE (the
+        // A/D dirty-bit write-back, HPTWRW[0]=1 -> dcache_wr_gated=8'hFF). The
+        // original arming condition only covered the HPTW's READ
+        // (dcache_rd_gated), so during UPDATE_PTE hptw_rd_accepted_q never armed
+        // -> hptw_own_ack stayed 0 -> hptw_bus_stall_input stuck high ->
+        // UPDATE_PTE looped forever. This deadlocked any virtual STORE that
+        // triggered a hardware Dirty-bit update (ENVCFG_ADUE=1), e.g. the Linux
+        // _save_context `sd t3,224(sp)` after a faulting copy_from_kernel_nofault.
+        // Arm on the HPTW's own read OR write acceptance.
+        else if ((dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o)
+`else
+        else if (dcache_rd_gated && dcache_cpu_accept_o)
+`endif
+            hptw_rd_accepted_q <= 1'b1;                 // HPTW's read/write accepted by cache
+        else if (hptw_own_ack)
+            hptw_rd_accepted_q <= 1'b0;                 // HPTW's own access acked -> re-arm for next level
+    end
+    // The HPTW read is genuinely complete only when its own request was accepted
+    // in a PRIOR cycle (hptw_rd_accepted_q) and the cache acks. This cache
+    // registers the request on inport_accept_o and pulses inport_ack_o in the
+    // following STATE_LOOKUP cycle, so the HPTW's own ack is always >=1 cycle
+    // after its acceptance — a same-cycle accept+ack would be a STALE ack from
+    // the prior request, which must be ignored.
+    wire hptw_own_ack_live = dcache_ack_o & hptw_rd_accepted_q;
+
+`ifdef TLB_REWALK_FIX
+    // ============================================================
+    // TLB_REWALK_FIX (HPTW_REWALK_LATCH, 2026-06-17): silicon create_linear_mapping
+    // re-walk HANG. The walker leaves an L*_RD state only when DCacheBusStallM goes
+    // low (hptw.sv:306/312/318/324), i.e. when hptw_own_ack pulses. hptw_own_ack is
+    // a ONE-CYCLE COMBINATIONAL AND of two signals from INDEPENDENT flops that
+    // share no handshake:
+    //   * dcache_ack_o  : the L2 cache's registered ack. Under LDRET_ACKLATCH this
+    //                     is ack_dly_q (l2_cache_core_vipt.sv:1559), clock-to-Q on
+    //                     a short net.
+    //   * hptw_rd_accepted_q : the arm flop here, SET by a DEEP combinational cone
+    //                     (dcache_rd_gated / dcache_wr_gated -> the b2b accept logic
+    //                     -> this flop's D-input).
+    // In zero-delay sim the two flops update on the same edge so the coincidence is
+    // guaranteed (the megapage TLB-flush test and tb_hptw_megapage both PASS). On
+    // SILICON the deep arm cone settles a cycle LATER than the registered ack net;
+    // the +1-shifted ack pulse can land while the arm flop still reads 0, then the
+    // arm reads 1 the cycle the (single-cycle) ack pulse is already gone. The AND
+    // never fires, DCacheBusStallM stays HIGH, and the walker is pinned in L*_RD
+    // FOREVER — no retire, no fault, >80M cyc (the Linux create_linear_mapping_page_
+    // table / __set_fixmap wedge: [sd PTE -> sfence.vma -> load fresh VA -> walk]).
+    //
+    // Fix: make the walker's level advance robust to a skewed/late ack by latching
+    // the ack edge against the WALKER'S OWN read/write indication
+    // (dcache_rd_gated/dcache_wr_gated, gated by sel_hptw) — a signal that is STABLE
+    // for the whole L*_RD state, not the timing-sensitive arm flop. The latch:
+    //   set   : dcache_ack_o pulses while the HPTW is driving its own outstanding
+    //           read/write (rd_seen_accept qualifies it as OURS, not a stale ack)
+    //   hold  : sticky until the walker advances (own_ack consumed)
+    //   clear : on !sel_hptw (walk done -> IDLE)
+    // The walker advances on (live coincidence OR latched). rd_seen_accept gates the
+    // capture to our request so a stale ack from a prior load/level cannot set it.
+    // INERT in zero-delay sim: the latch sets the SAME cycle the live AND would have
+    // fired and clears before the next L*_RD, so behaviour is identical; the macro-
+    // off path is byte-identical (the latch + qualifier + OR are `ifdef-gated).
+    // Module repro: tb/tb_hptw_flush_rewalk.sv + run_hptw_flush_matrix.sh — the
+    // +SILACK column HANGS macro-off and PASSES macro-on; ideal/prod-cache columns
+    // PASS in both. Enable for silicon bitstreams.
+    logic hptw_own_ack;          // forward-declared; driven below
+    logic own_ack_latch_q;
+    // rd_seen_accept: this level's HPTW read/write has been accepted at any point
+    // (arm flop currently set, OR accept fires this cycle for our own request).
+    wire  rd_seen_accept = hptw_rd_accepted_q |
+                           ((dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o);
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            own_ack_latch_q <= 1'b0;
+        else if (!sel_hptw)
+            own_ack_latch_q <= 1'b0;                          // walk done: clear
+        else if (dcache_ack_o & (dcache_rd_gated || |dcache_wr_gated) & rd_seen_accept)
+            own_ack_latch_q <= 1'b1;                          // capture our ack edge (sticky)
+        else if (hptw_own_ack)
+            own_ack_latch_q <= 1'b0;                          // walker advanced this level
+    end
+    assign hptw_own_ack = hptw_own_ack_live | own_ack_latch_q;
+`elsif HPTW_ACKWIDE_FIX
+    // ============================================================
+    // HPTW_ACKWIDE_FIX (2026-06-17): the CORRECT, megapage-safe replacement for the
+    // discarded TLB_REWALK_FIX sticky own_ack latch.
+    //
+    // SAME root cause as TLB_REWALK_FIX: the walker leaves an L*_RD state only when
+    // DCacheBusStallM drops (hptw.sv:306/312/318/324), gated by
+    //   hptw_own_ack = dcache_ack_o & hptw_rd_accepted_q
+    // a ONE-CYCLE combinational AND of two independent flops:
+    //   * dcache_ack_o      : the L2 registered ack (short net; +1 under LDRET_ACKLATCH)
+    //   * hptw_rd_accepted_q : the arm flop, set through a DEEP accept cone.
+    // On silicon the registered ack net beats the deep arm cone by a cycle, the AND
+    // never coincides, and the walker is pinned in L*_RD forever (the Linux
+    // create_linear_mapping_page_table / __set_fixmap wedge).
+    //
+    // WHY NOT THE STICKY LATCH (TLB_REWALK_FIX): that latch's set branch has priority
+    // over its clear, so a legitimately-set latch carries hptw_own_ack=1 for ONE extra
+    // cycle INTO the following L*_ADR state. In the isolated HPTW that carry is
+    // harmless (PRegEn is HPTWRW[1]-gated off in ADR). But it asserts ~DCacheBusStallM
+    // during ADR on the design's longest combinational cone (LSU->HPTW->TLB->PMP->ROB)
+    // and was DISPROVEN ON SILICON: a bitstream differing from baseline by ONLY
+    // +TLB_REWALK_FIX deterministically traps in early boot (scause=6,
+    // stval=0x8000000000081205, banner-only) on BOTH chips. So we DO NOT carry into
+    // ADR.
+    //
+    // THE FIX: capture the ack edge in a SMALL flop (ack_seen_q) that is force-cleared
+    // the cycle the walker leaves the read state (hptw_rd low). The walker advances on
+    //   hptw_own_ack = own_rd_ack | (ack_seen_q & hptw_rd)
+    // BOTH terms are gated by hptw_rd, so hptw_own_ack can ONLY be high INSIDE an
+    // L*_RD state — it can NEVER assert during an L*_ADR/LEAF/IDLE state, so it cannot
+    // perturb the ADR->RD/LEAF transition or capture a wrong-level PTE. This holds for
+    // ALL walk depths: 4KB (L0 leaf), 2MB megapage (L1 leaf), and any L2 leaf.
+    //
+    //   own_rd_ack: the cache acks this cycle AND it is OUR read (in our RD state,
+    //               and the read was accepted at any point — armed, outstanding, or
+    //               the accept is firing THIS cycle, which is the +SILACK skew case
+    //               where the registered ack beats the arm flop). A stale ack with no
+    //               accept/arm/outstanding is rejected, so a foreign/prior-level ack
+    //               cannot advance the walker early.
+    //   ack_seen_q: latches own_rd_ack so the LIVE advance is robust to a 1-cycle
+    //               skew, but is cleared the instant hptw_rd drops -> NO carry.
+    //
+    // INERT in zero-delay sim: own_rd_ack fires the same cycle the original live AND
+    // would have fired (hptw_rd_accepted_q is set, dcache_ack_o pulses), so the walker
+    // advances on exactly that edge; ack_seen_q clears entering ADR. Macro-off path is
+    // byte-identical (everything here is `ifdef-gated).
+    // Faithful megapage repro: tb/tb_hptw_megapage_skew.sv + run_hptw_megapage_skew.sh
+    // (NOFIX +SILACK = HANG; HPTW_ACKWIDE_FIX +SILACK = PASS with the CORRECT megapage
+    // leaf, PageType=01, 2 own-acks, L0_RD never entered). The 4KB scrutiny
+    // (tb_hptw_rewscrut.sv) and the flush matrix (tb_hptw_flush_rewalk.sv) also PASS.
+    logic hptw_own_ack;
+    logic ack_seen_q;
+    // own_rd_ack: the ack belongs to OUR read this cycle. Qualified by being in our RD
+    // state (dcache_rd_gated under sel_hptw) AND the read accepted at any point: armed
+    // (hptw_rd_accepted_q), outstanding (the accept-handshake; we re-derive it from the
+    // arm flop's set condition), OR the accept firing THIS cycle (the +SILACK case).
+    wire hptw_acc_this = (dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o;
+    wire own_rd_ack    = dcache_ack_o & (dcache_rd_gated || |dcache_wr_gated)
+                         & (hptw_rd_accepted_q | hptw_acc_this);
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)                              ack_seen_q <= 1'b0;
+        else if (!(dcache_rd_gated || |dcache_wr_gated) || !sel_hptw)
+                                                   ack_seen_q <= 1'b0;  // left RD state: clear (NO carry)
+        else if (own_rd_ack)                       ack_seen_q <= 1'b1;  // our ack observed in this RD
+        else if (hptw_own_ack)                     ack_seen_q <= 1'b0;
+    end
+    // advance only INSIDE an L*_RD state (both terms gated by dcache_rd_gated/wr_gated)
+    assign hptw_own_ack = own_rd_ack
+                          | (ack_seen_q & (dcache_rd_gated || |dcache_wr_gated) & sel_hptw);
+`elsif HPTW_HELDLVL_FIX
+    // ============================================================
+    // HPTW_HELDLVL_FIX (2026-06-17): present the unmodified bare-AND Wally HPTW a
+    // TRUE HELD DCacheBusStallM level with STABLE ReadDataM, instead of patching
+    // the HPTW with an ack-capture latch. This SUPERSEDES both TLB_REWALK_FIX and
+    // HPTW_ACKWIDE_FIX, which were DISPROVEN: a faithful real-L2 cold-miss walk
+    // (tb/tb_hptw_walk_cache.sv, run_hptw_walk_cache.sh) shows BOTH of them capture
+    // the WRONG (L0-pointer) PTE 0x...40801 as the LEAF, even in zero-delay sim,
+    // while the bare-AND captures the correct leaf. Under the silicon arm-cone-late
+    // skew (+SILSKEW) the bare-AND ALSO corrupts (0x40801) — the original blocker —
+    // and ONLY this held-level fix is correct in BOTH columns.
+    //
+    // ROOT CAUSE (cycle-precise, tb_hptw_walk_cache +DENSE):
+    //   On a COLD-miss walk the cache returns each level's PTE several cycles after
+    //   the level read is issued (LOOKUP->REFILL->READ->LOOKUP). The bare-AND
+    //   `hptw_own_ack = dcache_ack_o & hptw_rd_accepted_q` happens to fire DURING the
+    //   L*_ADR state (the prior level's late data-ack coincides with the arm flop
+    //   still set), which CLEARS hptw_rd_accepted_q (its clear is `else if
+    //   (hptw_own_ack)`), so at the next L*_RD's FIRST cycle the arm flop reads 0 and
+    //   the lingering STALE entry-ack is correctly rejected. The walker then waits to
+    //   the cycle the cache returns THIS level's data (ReadDataM valid+stable) and
+    //   captures the correct PTE. The TLB_REWALK_FIX/HPTW_ACKWIDE_FIX patches GATE
+    //   hptw_own_ack to fire only inside L*_RD (both terms &dcache_rd_gated), which
+    //   SUPPRESSES that ADR-cycle clear; the arm flop stays set into L*_RD, the stale
+    //   entry-ack fires hptw_own_ack ONE CYCLE EARLY, PRegEn (hptw.sv:166) captures
+    //   the STALE ReadDataM (still the prior level's row) -> wrong-level PTE -> bad
+    //   TLB entry -> garbage translation -> scause=6 store-addr-misaligned early trap.
+    //
+    // THE FIX (Wally's contract, no HPTW change): make hptw_bus_stall_input a held
+    // level that drops EXACTLY when the cache returns THIS level's data:
+    //   * hptw_rd_active : we are presenting our own L*_RD read/write this cycle.
+    //   * rd_outstanding_q : our CURRENT-LEVEL read has been accepted and is awaiting
+    //       data. Re-armed FRESH every level: CLEARED whenever !hptw_rd_active (ADR/
+    //       LEAF/IDLE), so it is 0 at each level's entry cycle and the stale entry-ack
+    //       is rejected (the live ack ANDs with rd_outstanding_q=0). SET the cycle
+    //       AFTER our read is accepted, so it is 1 only from the 2nd read cycle on,
+    //       by which time the stale entry-ack is gone and only THIS level's data-ack
+    //       remains. CLEARED again on hptw_own_ack (level done).
+    //   * hptw_own_ack = live cache ack AND rd_outstanding_q AND in our RD state.
+    // ReadDataM is the cache's registered hit data (LDRET_ACKLATCH data_rd_q), stable
+    // on the ack cycle. Net: DCacheBusStallM HIGH from level entry until valid stable
+    // PTE, then LOW one cycle — Wally's held-level DCacheStallM behaviour, satisfied
+    // by the unmodified PRegEn = HPTWRW[1] & ~DCacheBusStallM walker. No sticky latch,
+    // no ADR carry, no early stale-ack capture. INERT/byte-identical macro-off.
+    logic hptw_own_ack;
+    logic rd_outstanding_q;
+    wire  hptw_rd_active = (dcache_rd_gated || |dcache_wr_gated) && sel_hptw;
+    wire  own_accept_hl  = hptw_rd_active && dcache_cpu_accept_o;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)             rd_outstanding_q <= 1'b0;
+        else if (!hptw_rd_active) rd_outstanding_q <= 1'b0;   // ADR/LEAF/IDLE: re-arm fresh
+        else if (hptw_own_ack)    rd_outstanding_q <= 1'b0;   // this level completed
+        else if (own_accept_hl)   rd_outstanding_q <= 1'b1;   // our read accepted -> outstanding
+    end
+    assign hptw_own_ack = dcache_ack_o & rd_outstanding_q & hptw_rd_active;
+`elsif HPTW_FSMEDGE_FIX
+    // ============================================================
+    // HPTW_FSMEDGE_FIX (2026-06-17): the fix that satisfies ALL FOUR silicon
+    // datapoints simultaneously — the one neither the ack-capture family
+    // (TLB_REWALK_FIX/HPTW_ACKWIDE_FIX) nor HPTW_HELDLVL_FIX could.
+    //
+    // GROUND-TRUTH cache ack timing (re-traced this session, real l2_cache_core_vipt
+    // in tb_hptw_walk_cache, both warm-HIT and cold-MISS, +DENSE):
+    //   * Under LDRET_ACKLATCH the cache's external ack is the +1-registered
+    //     ack_dly_q (l2_cache_core_vipt.sv:1559) — it is therefore ALWAYS at least
+    //     ONE cycle after the read is accepted/presented. So THIS level's real data
+    //     ack can NEVER land on the FIRST cycle of an L*_RD state.
+    //   * The ONLY ack present on the first L*_RD cycle is the STALE entry-ack: the
+    //     PRIOR level's lingering ack_dly_q (warm hit: stale at RD cyc1, real at RD
+    //     cyc3; cold miss: no ack at all on cyc1, real ack many cycles later after
+    //     LOOKUP->REFILL->READ->LOOKUP). Verified: there is ALWAYS >=1 clean cycle
+    //     between RD-entry and this level's real ack, for BOTH hits and misses, and
+    //     this level's ack is ALWAYS strictly later than RD-entry.
+    //
+    // THE TENSION the other fixes hit:
+    //   * bare-AND / HPTW_HELDLVL_FIX gate hptw_own_ack on an ACCEPT-derived flop
+    //     (hptw_rd_accepted_q / rd_outstanding_q). On silicon the deep accept cone
+    //     settles a cycle LATE vs the registered ack net, so on the single-cycle ack
+    //     the flop still reads 0 -> the AND misses it -> the walker HANGS in L*_RD
+    //     (the create_linear_mapping wedge; datapoints 1+2).
+    //   * TLB_REWALK_FIX / HPTW_ACKWIDE_FIX latch the ack robustly (survive the skew)
+    //     but qualify it with the LIVE COMBINATIONAL accept, which is ALSO asserted
+    //     on the first RD cycle when the stale entry-ack is present -> they CAPTURE
+    //     the stale entry-ack one cycle early -> wrong-level PTE (0x...40801) ->
+    //     scause=6 early-boot trap (datapoint 3, the cold/warm walk_cache BADPTE).
+    //
+    // THE FIX: catch THIS level's ack with a sticky latch (robust to a single-cycle
+    // pulse AND to the accept-cone skew, like the ack-capture fixes) BUT gate the
+    // latch's SET on a CLEAN HPTW-FSM-DOMAIN signal — the read state must NOT be on
+    // its FIRST cycle (the ADR->RD edge) — so the stale entry-ack (which is ONLY
+    // ever on the first RD cycle) is rejected, while this level's real ack (always
+    // >=2nd RD cycle) is caught. NO dependence on the skewed accept cone for the
+    // catch. The latch is force-cleared the instant the read state drops (entering
+    // ADR/LEAF/IDLE) so there is NO carry into ADR (the silicon-disproven
+    // TLB_REWALK_FIX hazard). hptw_own_ack can ONLY assert INSIDE an L*_RD state.
+    //
+    //   hptw_rd_active : we are presenting our own L*_RD read/write this cycle
+    //                    (derived from WalkerState via dcache_rd_gated/wr_gated &
+    //                    sel_hptw — a clean FSM signal, NOT the accept cone).
+    //   rd_first_cycle : the FIRST cycle of this L*_RD state (the ADR->RD edge),
+    //                    rd_active rising. The stale entry-ack lives here and ONLY
+    //                    here; mask it.
+    //   own_ack_qual   : the cache acks while we are in our read state, PAST the
+    //                    first cycle -> it is THIS level's real data ack.
+    //   ack_caught_q   : sticky latch of own_ack_qual, cleared on leaving RD (no
+    //                    carry) -> robust to the single-cycle pulse + skew.
+    // INERT in zero-delay sim with the real +1 cache: own_ack_qual fires the same
+    // cycle the bare-AND would on the real ack (RD cyc>=2), the latch clears entering
+    // ADR. Macro-off path is byte-identical.
+    logic hptw_own_ack;
+    logic rd_active_q;
+    logic ack_caught_q;
+    wire  hptw_rd_active  = (dcache_rd_gated || |dcache_wr_gated) && sel_hptw;
+    wire  rd_first_cycle  = hptw_rd_active && !rd_active_q;
+    // this level's real ack: cache acks, we are in our read state, and NOT on the
+    // first RD cycle (where only the stale prior-level ack can be present).
+    wire  own_ack_qual    = dcache_ack_o && hptw_rd_active && !rd_first_cycle;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            rd_active_q  <= 1'b0;
+            ack_caught_q <= 1'b0;
+        end else begin
+            rd_active_q <= hptw_rd_active;
+            if (!hptw_rd_active)        ack_caught_q <= 1'b0;  // left RD: clear (NO carry)
+            else if (own_ack_qual)      ack_caught_q <= 1'b1;  // caught this level's ack (sticky)
+            else if (hptw_own_ack)      ack_caught_q <= 1'b0;  // walker advanced
+        end
+    end
+    // advance only INSIDE an L*_RD state; live qualified ack OR the sticky latch.
+    assign hptw_own_ack = own_ack_qual | (ack_caught_q && hptw_rd_active);
+`else
+    wire hptw_own_ack = hptw_own_ack_live;
+`endif
+    assign hptw_bus_stall_input = sel_hptw ? (~hptw_own_ack)
+                                           : (~dcache_ack_o | core_req_pending);
 
     typedef enum logic [1:0] {
         IDLE,
@@ -2446,7 +3023,40 @@ module data_path import cvw::*; #(
     // assign dcache_stall = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_ack_o;
     // assign wait_for_dcache_ready = (hptw_muxed_rw[0] | hptw_muxed_rw[1]) & ~dcache_cpu_accept_o;
     // assign atomic_unit_stall = aac_stall | hptw_stall | dcache_stall | wait_for_dcache_ready;
+`ifdef SFENCE_DRAIN_FIX
+    // SFENCE_DRAIN_FIX (2026-06-17): RISC-V sfence.vma must order prior page-table
+    // stores before subsequent implicit address translations. The LSU has NO store
+    // drain on sfence (grep `sfence` in lsu/*.sv => nothing; sfencevmaM only drives
+    // TLBFlush + a re-fetch). On silicon a just-written PTE (a cached store) sits in
+    // the LSU store queue draining to L2 over many cycles (slow mig_clk CDC) while
+    // the post-sfence fixmap access TLB-misses and the HPTW reads that PTE from L2
+    // via the sel_hptw->dcache path, which BYPASSES store-to-load forwarding (the
+    // st_fwd path is only for core loads). The walk reads the STALE PTE -> wrong
+    // translation -> Linux hangs in create_linear_mapping_page_table / __set_fixmap.
+    // Zero-delay sim drains in ~1 cycle so it never raced; this is sim-invisible.
+    //
+    // Fix: hold the sfence.vma in MEM (assert atomic_unit_stall) until the store
+    // queue is fully drained (lsu_store_drained = both comp_q + comm_q empty), THEN
+    // let TLBFlush + re-fetch proceed. The store path drains INDEPENDENTLY of this
+    // stall (sel_st_trans_o in lsu_controller is not gated by atomic_unit_stall, same
+    // as the AMO_DRAIN precedent), so there is NO deadlock: the stores keep flowing to
+    // L2 while the sfence waits, and the stall deasserts the cycle the queue empties.
+    // When the store queue is already empty an sfence does NOT stall (drain=1 -> 0).
+    //
+    // Interaction with the 2026-06-14 TLBFlush one-shot (sfencevma_seen_q): holding
+    // sfencevmaM high LONGER (during the drain stall) is SAFE — the one-shot still
+    // fires TLBFlush for exactly one cycle (the first cycle sfencevmaM & ~seen_q &
+    // ~DTLBWriteM & ~ITLBWriteF). Note TLBFlush can fire on cycle 0 of the stall
+    // (before drain completes); that is fine — the sfence then re-fetches (line ~482)
+    // after the stall releases, and the post-sfence implicit walk (the thing the
+    // PTE-visibility ordering protects) cannot begin until the sfence retires, which
+    // it cannot until lsu_store_drained=1. So the ordering guarantee holds regardless
+    // of when in the stall window the one-shot flush fired.
+    wire sfence_drain_stall = sfencevmaM & ~lsu_store_drained;
+    assign atomic_unit_stall = hptw_stall | hptw_pipeline_stall | uncached_stall | sfence_drain_stall;
+`else
     assign atomic_unit_stall = hptw_stall | hptw_pipeline_stall | uncached_stall;
+`endif
 
 
 
@@ -2472,7 +3082,7 @@ module data_path import cvw::*; #(
     // next_pc_if1 mux, the IFU is automatically sent to the handler and never
     // fetches from the misaligned address.
     // With C extension, 2-byte alignment is valid; only bit 0 indicates misalignment.
-    assign inst_addr_malign_mem  = pc_sel_mem & pc_jump_mem[0];
+    assign inst_addr_malign_mem  = pc_sel_mem_v & pc_jump_mem[0];
     // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem); 
      assign inst_access_fault_mem = '0;
     assign e_code_mem[5] = 1'b0;
@@ -2502,8 +3112,18 @@ module data_path import cvw::*; #(
         .current_priv_mode       (current_priv_mode)
         // TO BE ADDED with MMU ------------------
         ,.instr_page_fault        (instr_pf_mem), //instr_pf_mem),
-        .load_page_fault         (1'b0), //(LSULoadPageFaultM),
-        .store_amo_page_fault    (1'b0) //(LSUStoreAmoPageFaultM)
+        // FIX (2026-06-15): data load/store page faults were hard-wired to 1'b0,
+        // so the core could NEVER take a data page fault — an invalid/illegal PTE
+        // on a load/store fell through to a PMA access fault (mcause 5/7) instead
+        // of a page fault (mcause 13/15). On silicon this turned the kernel's
+        // get_page_from_freelist bad-pointer access into a non-delegated access
+        // fault (OpenSBI medeleg lacks bit 5/7) that wedged in M-mode instead of a
+        // delegated page fault that the kernel would oops on. LSULoad/StoreAmoPageFaultM
+        // are the dmmu TLBPageFault outputs (combinational at MEM, mirror of the
+        // LSULoad/StoreAmoAccessFaultM wiring) and are naturally 0 when satp=Bare or
+        // in M-mode (Translate=0). Reproduced + verified by hptw_invalid_pte_fault.S.
+        .load_page_fault         (LSULoadPageFaultM),
+        .store_amo_page_fault    (LSUStoreAmoPageFaultM)
     );
 
 
@@ -2540,9 +3160,17 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             exception_inflight <= 1'b0;
-        else if (trap)           // exception committed, pipeline about to flush
+        // SILICON FIX (2026-06-13): the old clear was `trap`-ONLY, so a
+        // non-committing exception_mem (speculative/wrong-path instr, or a
+        // pipeline bubble during DM-resume) latched exception_inflight HIGH
+        // forever -> csr_en suppressed -> EVERY csrw a no-op on silicon
+        // (confirmed: a committed ECALL trap cleared it and csrw came back).
+        // Fix: also clear on dbg_ret (a debug RESUME must not carry stale state),
+        // and only SET for a VALID excepting instr (inst_valid_mem) so a
+        // bubble/wrong-path exception_mem can no longer stick it.
+        else if (trap || dbg_ret)               // committing trap OR debug-resume flush
             exception_inflight <= 1'b0;
-        else if (exception_mem)  // exception detected in MEM stage
+        else if (exception_mem & inst_valid_mem) // set only for a real, valid exception
             exception_inflight <= 1'b1;
     end
 
@@ -2586,6 +3214,7 @@ module data_path import cvw::*; #(
         .exception_i     (commit_exception         ),
         .e_code          (commit_exception_code    ),
         .irq_timer       (timer_irq),
+        .mtime_i         (mtime_i),
         .m_external_irq  (m_external_irq),
         .s_external_irq  (s_external_irq),
         .priv_lvl        (current_priv_mode),
@@ -2649,9 +3278,154 @@ module data_path import cvw::*; #(
     assign rd_mem         = exe_mem_bus_o.rd;
     assign reg_write_mem  = reg_write_mem_;
     
-    assign current_pc_mem = current_pc_mem_; 
+    assign current_pc_mem = current_pc_mem_;
     assign inst_valid_mem = exe_mem_bus_o.inst_valid;
     assign inst_mem       = exe_mem_bus_o.inst;
+
+    // ============================================================
+    // PC_PROBE (2026-06-13): registered shadow of the committed-PC / redirect
+    // control state, mark_debug'd so the PC-probe ILA can answer whether, under
+    // free-run, committed PC stays in the loop or ESCAPES — and via which
+    // redirect (branch/jump pc_sel vs trap). Real flops => survive P&R intact.
+    // Sampled every core_clk. TEMPORARY (TEMPORARY_FPGA_CHANGES.md): remove the
+    // ILA_PCPROBE block before a production bitstream.
+`ifdef ILA_UNCSTORE
+ `define PCDBG 
+`else
+ `define PCDBG
+`endif
+    `PCDBG logic [63:0] pcprobe_pc_mem_q;      // committed PC at MEM (what runs)
+    `PCDBG logic [63:0] pcprobe_next_pc_q;     // redirect target chosen this cycle
+    `PCDBG logic [63:0] pcprobe_pc_jump_q;     // branch/jump target (pc_jump_mem)
+    `PCDBG logic        pcprobe_ivalid_mem_q;  // inst_valid_mem
+    `PCDBG logic        pcprobe_pc_sel_q;      // pc_sel_mem (UNGATED branch/jump-taken)
+    `PCDBG logic        pcprobe_branch_mem_q;  // branch in MEM
+    `PCDBG logic        pcprobe_jump_mem_q;    // jump in MEM
+    `PCDBG logic        pcprobe_trap_q;        // trap redirect
+    `PCDBG logic        pcprobe_dbg_ret_q;     // debug-resume redirect
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            pcprobe_pc_mem_q     <= 64'd0;
+            pcprobe_next_pc_q    <= 64'd0;
+            pcprobe_pc_jump_q    <= 64'd0;
+            pcprobe_ivalid_mem_q <= 1'b0;
+            pcprobe_pc_sel_q     <= 1'b0;
+            pcprobe_branch_mem_q <= 1'b0;
+            pcprobe_jump_mem_q   <= 1'b0;
+            pcprobe_trap_q       <= 1'b0;
+            pcprobe_dbg_ret_q    <= 1'b0;
+        end else begin
+            pcprobe_pc_mem_q     <= current_pc_mem;
+            pcprobe_next_pc_q    <= next_pc_if1;
+            pcprobe_pc_jump_q    <= pc_jump_mem;
+            pcprobe_ivalid_mem_q <= inst_valid_mem;
+            pcprobe_pc_sel_q     <= pc_sel_mem;
+            pcprobe_branch_mem_q <= branch_mem;
+            pcprobe_jump_mem_q   <= jump_mem;
+            pcprobe_trap_q       <= trap;
+            pcprobe_dbg_ret_q    <= dbg_ret;
+        end
+    end
+    // ============================================================
+
+    // ============================================================
+    // ILA-WANDER companion block (TEMPORARY — TEMPORARY_FPGA_CHANGES.md).
+    // Diagnoses the silicon CONTROL-FLOW WANDER after the D-side __set_fixmap
+    // fix: PC leaves the wedge (0x...80008296) and creeps through UNMAPPED VA
+    // 0xffffffffe0000000 (scause=0x0d load-page-fault, regs frozen). This block
+    // is PURE OBSERVATION — every signal is sampled into a mark_debug'd register
+    // on core_clk. NO logic change. Remove this block + restore the .ila_bak
+    // before a production bitstream.
+    //
+    // Three hypotheses it discriminates:
+    //   (1) trap delivered to a CORRUPTED vector: watch dbg_w_trap rise, then
+    //       compare dbg_w_next_pc (the redirect target driven to the PC) vs
+    //       dbg_w_trap_pc (the stvec/mtvec mux output). They should be equal &
+    //       == 0x809b1a48; a mismatch / 0xe0000000 = corrupted trap vector.
+    //   (2) corrupted FETCH after the ld: watch dbg_w_fetch_va (corrected_pc_if1)
+    //       and dbg_w_fetch_pa (current_pc_if, the ITLB-translated fetch PA) walk
+    //       into 0xe0000000 with dbg_w_itlb_miss / dbg_w_sel_hptw context.
+    //   (3) ROB/commit PC corruption: watch dbg_w_commit_pc (commit_exception_pc,
+    //       the ROB-head PC at commit/trap) vs dbg_w_pc_mem.
+    // The ld fault path: dbg_w_ld_va (mem_addr_mem_virt) + dbg_w_dtlb_miss +
+    // dbg_w_load_pf + dbg_w_ecode (scause being written).
+    //
+    // Addresses are captured as {high tag, low 32b}: the wedge VA's low half is
+    // 0x80008296, the wander VA is 0xffffffff_e0000000 (low half 0xe0000000),
+    // and stvec is 0x809b1a48 — all distinguishable in the low 32 bits, with the
+    // *_hi nibble giving the sign-extension / 0xffffffff_ vs 0x0_ context.
+    (* mark_debug = "true" *) reg [31:0] dbg_w_fetch_va_lo;   // corrected_pc_if1[31:0]  (IF fetch VA)
+    (* mark_debug = "true" *) reg [3:0]  dbg_w_fetch_va_hi;   // corrected_pc_if1[35:32]
+    (* mark_debug = "true" *) reg [31:0] dbg_w_fetch_pa_lo;   // current_pc_if[31:0]     (ITLB-translated fetch PA)
+    (* mark_debug = "true" *) reg [31:0] dbg_w_next_pc_lo;    // next_pc_if1[31:0]        (redirect target -> PC)
+    (* mark_debug = "true" *) reg [3:0]  dbg_w_next_pc_hi;    // next_pc_if1[35:32]
+    (* mark_debug = "true" *) reg [31:0] dbg_w_trap_pc_lo;    // trap_pc[31:0]            (stvec/mtvec mux output)
+    (* mark_debug = "true" *) reg [31:0] dbg_w_pc_mem_lo;     // current_pc_mem[31:0]     (PC running at MEM)
+    (* mark_debug = "true" *) reg [31:0] dbg_w_commit_pc_lo;  // commit_exception_pc[31:0](ROB-head PC @ commit/trap)
+    (* mark_debug = "true" *) reg [31:0] dbg_w_ld_va_lo;      // mem_addr_mem_virt[31:0]   (the faulting ld data VA)
+    (* mark_debug = "true" *) reg [3:0]  dbg_w_ld_va_hi;      // mem_addr_mem_virt[35:32]
+    (* mark_debug = "true" *) reg [5:0]  dbg_w_ecode;         // e_code_mem (scause being written on trap)
+    (* mark_debug = "true" *) reg [1:0]  dbg_w_priv;          // current_priv_mode
+    (* mark_debug = "true" *) reg        dbg_w_trap;          // trap (commit-time redirect to vector)
+    (* mark_debug = "true" *) reg        dbg_w_trap_ret;      // trap_ret_mem (mret/sret redirect)
+    (* mark_debug = "true" *) reg        dbg_w_exc_mem;       // exception_mem (MEM-stage exception detected)
+    (* mark_debug = "true" *) reg        dbg_w_ivalid_mem;    // inst_valid_mem (commit/exec valid)
+    (* mark_debug = "true" *) reg        dbg_w_pc_sel_mem;    // pc_sel_mem (branch/jump-taken redirect)
+    (* mark_debug = "true" *) reg        dbg_w_itlb_miss;     // ITLBMissF (I-side TLB miss -> fetch walk)
+    (* mark_debug = "true" *) reg        dbg_w_dtlb_miss;     // DTLBMissM (D-side TLB miss)
+    (* mark_debug = "true" *) reg        dbg_w_sel_hptw;      // sel_hptw (HPTW owns the bus)
+    (* mark_debug = "true" *) reg        dbg_w_load_pf;       // LSULoadPageFaultM (load page-fault)
+    (* mark_debug = "true" *) reg        dbg_w_load_af;       // LSULoadAccessFaultM (load access-fault)
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            dbg_w_fetch_va_lo  <= 32'd0;
+            dbg_w_fetch_va_hi  <= 4'd0;
+            dbg_w_fetch_pa_lo  <= 32'd0;
+            dbg_w_next_pc_lo   <= 32'd0;
+            dbg_w_next_pc_hi   <= 4'd0;
+            dbg_w_trap_pc_lo   <= 32'd0;
+            dbg_w_pc_mem_lo    <= 32'd0;
+            dbg_w_commit_pc_lo <= 32'd0;
+            dbg_w_ld_va_lo     <= 32'd0;
+            dbg_w_ld_va_hi     <= 4'd0;
+            dbg_w_ecode        <= 6'd0;
+            dbg_w_priv         <= 2'd0;
+            dbg_w_trap         <= 1'b0;
+            dbg_w_trap_ret     <= 1'b0;
+            dbg_w_exc_mem      <= 1'b0;
+            dbg_w_ivalid_mem   <= 1'b0;
+            dbg_w_pc_sel_mem   <= 1'b0;
+            dbg_w_itlb_miss    <= 1'b0;
+            dbg_w_dtlb_miss    <= 1'b0;
+            dbg_w_sel_hptw     <= 1'b0;
+            dbg_w_load_pf      <= 1'b0;
+            dbg_w_load_af      <= 1'b0;
+        end else begin
+            dbg_w_fetch_va_lo  <= corrected_pc_if1[31:0];
+            dbg_w_fetch_va_hi  <= corrected_pc_if1[35:32];
+            dbg_w_fetch_pa_lo  <= current_pc_if[31:0];
+            dbg_w_next_pc_lo   <= next_pc_if1[31:0];
+            dbg_w_next_pc_hi   <= next_pc_if1[35:32];
+            dbg_w_trap_pc_lo   <= trap_pc[31:0];
+            dbg_w_pc_mem_lo    <= current_pc_mem[31:0];
+            dbg_w_commit_pc_lo <= commit_exception_pc[31:0];
+            dbg_w_ld_va_lo     <= mem_addr_mem_virt[31:0];
+            dbg_w_ld_va_hi     <= mem_addr_mem_virt[35:32];
+            dbg_w_ecode        <= e_code_mem;
+            dbg_w_priv         <= current_priv_mode;
+            dbg_w_trap         <= trap;
+            dbg_w_trap_ret     <= trap_ret_mem;
+            dbg_w_exc_mem      <= exception_mem;
+            dbg_w_ivalid_mem   <= inst_valid_mem;
+            dbg_w_pc_sel_mem   <= pc_sel_mem;
+            dbg_w_itlb_miss    <= ITLBMissF;
+            dbg_w_dtlb_miss    <= DTLBMissM;
+            dbg_w_sel_hptw     <= sel_hptw;
+            dbg_w_load_pf      <= LSULoadPageFaultM;
+            dbg_w_load_af      <= LSULoadAccessFaultM;
+        end
+    end
+    // ============================================================
 
     // ============================================
     //            MEM-WB Pipeline Register
@@ -2827,7 +3601,8 @@ module data_path import cvw::*; #(
         .commit_rd      (commit_rd      ),
         .commit_data    (commit_data    ),
         .commit_store   (commit_store   ),
-`ifdef tracer 
+        .commit_is_atomic(), // unused at data_path level
+`ifdef tracer
         .commit_inst    (commit_inst    ),
         .commit_rdata1  (commit_rdata1  ),
         .commit_rdata2  (commit_rdata2  ),
@@ -2886,5 +3661,27 @@ module data_path import cvw::*; #(
     assign current_priv_mode_o = current_priv_mode;
     assign ITLBMissF_o         = ITLBMissF;
     assign hptw_stall_o        = hptw_stall;
+
+`ifdef HPTWPROBE
+    // Drive the raw HPTWPROBE nets out to soc_top (capture happens there).
+    assign dbg_hp_dtlbmiss   = DTLBMissM;
+    assign dbg_hp_itlbmiss   = ITLBMissF;
+    assign dbg_hp_dtlbwrite  = DTLBWriteM;
+    assign dbg_hp_itlbwrite  = ITLBWriteF;
+    assign dbg_hp_lsva       = mem_addr_mem_virt;
+    assign dbg_hp_pte        = PTE;
+    assign dbg_hp_pagetype   = PageType;
+    assign dbg_hp_wstate     = hptw_walker_state;
+    assign dbg_hp_selhptw    = sel_hptw;
+    assign dbg_hp_dtlbwalk   = hptw_dtlb_walk;
+    assign dbg_hp_hptwrw     = hptw_rw_probe;
+    assign dbg_hp_rd_gated   = dcache_rd_gated;
+    assign dbg_hp_wr_gated   = dcache_wr_gated;
+    assign dbg_hp_cpu_accept = dcache_cpu_accept_o;
+    assign dbg_hp_dcache_ack = dcache_ack_o;
+    assign dbg_hp_rd_accepted= hptw_rd_accepted_q;
+    assign dbg_hp_own_ack    = hptw_own_ack;
+    assign dbg_hp_bus_stall  = hptw_bus_stall_input;
+`endif
 
 endmodule

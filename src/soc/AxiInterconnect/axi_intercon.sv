@@ -432,7 +432,7 @@ module axi_intercon
        .r_chan_t   (r_chan_slv_t),
        .axi_req_t  (mst_req_t),
        .axi_resp_t (mst_resp_t),
-       .LogDepth   (2)
+       .LogDepth   (4)  // Fix E1 (2026-06-08): 4→16 deeper FIFO buffering for axi_cdc
    ) i_ram_axi_cdc (
        .src_clk_i  (clk_i),
        .src_rst_ni (rst_ni),

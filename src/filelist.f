@@ -17,10 +17,12 @@
 # ---- Defines ----
 +define+VCS_SIM
 +define+USE_MIG_DDR2
++define+DBG_AXI_MEM
 +define+tracer
 # +define+crypto   # disabled — matches 100T FPGA build (AES/PQC removed to fit LUTs)
 # +define+pqc      # disabled — matches 100T FPGA build
 +define+x1Gb
++define+MAX_MEM_ASSOC
 +define+sg25E
 +define+x16
 

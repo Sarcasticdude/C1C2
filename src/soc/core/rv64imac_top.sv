@@ -33,6 +33,7 @@ module rv64imac_top import cvw::*; #(
 
     // timer interrupt from the clint
     input logic timer_irq,
+    input logic [63:0] mtime_i,   // CLINT mtime for the time CSR (rdtime)
     input logic m_external_irq,
     input logic s_external_irq,
     input logic msip_out,
@@ -142,6 +143,57 @@ module rv64imac_top import cvw::*; #(
     input  logic [1:0]   uncached_axi_rresp_i,
     input  logic [3:0]   uncached_axi_rid_i,
     input  logic         uncached_axi_rlast_i
+`ifdef ICACHE_CAP
+    ,output logic [31:0] dbg_icache_rdata   // icache cache OUTPUT (post-extraction)
+    ,output logic        dbg_icache_ack     // icache data valid
+    // Internal I-cache lookup observability (from u_icache), 2026-06-16 diag
+    ,output logic [31:0] dbg_ic_idx         // inport_addr_m_q (registered req addr)
+    ,output logic [31:0] dbg_ic_dramaddr    // data_addr_m_r (data-RAM read index)
+    ,output logic [31:0] dbg_ic_tag         // req_addr_tag_cmp_m_w (tag compared)
+    ,output logic [31:0] dbg_ic_hitway      // {tag3..0_hit, replace_way_q, hit_any}
+    // Core instruction-fetch FSM observability (2026-06-16 stale-ACK/redirect diag)
+    ,output logic [31:0] dbg_outstanding    // outstanding_addr_q (issued fetch addr)
+    // dbg_fetchst bit layout:
+    //   [6:5] = ic_state_q (0=IC_IDLE,1=IC_WAIT_ACCEPT,2=IC_WAIT_ACK)
+    //   [4]   = redirect_pending_q
+    //   [3]   = redirect_active (redirect_pending_q || redirect_now)
+    //   [2]   = redirect_now
+    //   [1]   = icache_ack
+    //   [0]   = icache_accept
+    ,output logic [31:0] dbg_fetchst         // packed fetch-FSM state, see layout above
+`endif
+`ifdef HPTWPROBE
+    // HPTWPROBE (2026-06-16): pass-through of the data_path DTLB/HPTW/handshake
+    // probe nets up to soc_top (bound via .* from data_path_inst to these wires).
+    ,output logic        dbg_hp_dtlbmiss
+    ,output logic        dbg_hp_itlbmiss
+    ,output logic        dbg_hp_dtlbwrite
+    ,output logic        dbg_hp_itlbwrite
+    ,output logic [63:0] dbg_hp_lsva
+    ,output logic [63:0] dbg_hp_pte
+    ,output logic [1:0]  dbg_hp_pagetype
+    ,output logic [3:0]  dbg_hp_wstate
+    ,output logic        dbg_hp_selhptw
+    ,output logic        dbg_hp_dtlbwalk
+    ,output logic [1:0]  dbg_hp_hptwrw
+    ,output logic        dbg_hp_rd_gated
+    ,output logic [7:0]  dbg_hp_wr_gated
+    ,output logic        dbg_hp_cpu_accept
+    ,output logic        dbg_hp_dcache_ack
+    ,output logic        dbg_hp_rd_accepted
+    ,output logic        dbg_hp_own_ack
+    ,output logic        dbg_hp_bus_stall
+`endif
+`ifdef STWCAP
+    // STWCAP (2026-06-16): D-cache data-RAM write-port taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the store-corruption shadow capture.
+    ,output logic        dbg_dw_we
+    ,output logic [31:0] dbg_dw_strb
+    ,output logic [15:0] dbg_dw_addr
+    ,output logic [ 3:0] dbg_dw_state
+    ,output logic [ 1:0] dbg_dw_lane
+    ,output logic [63:0] dbg_dw_data
+`endif
 );
 
     // if_id_reg_en is implicitly declared via output port
@@ -453,6 +505,17 @@ module rv64imac_top import cvw::*; #(
     logic redirect_active;
     assign redirect_active = redirect_pending_q || redirect_now;
 
+`ifdef SPANFIX
+    // SPANFIX stale-address-ACK detector: the cache acked a word whose in-flight
+    // fetch address (outstanding_addr_q) does not word-match the live fetch PC.
+    // Word-aligned compare ([31:2]) so the IADU's ±2 increment_pc_by_2 wiggle on
+    // current_pc[1] cannot spuriously trip it (the old, removed full-[31:0]
+    // compare deadlocked precisely because the ±2 wiggle broke it during stalls).
+    logic span_stale_ack;
+    assign span_stale_ack = icache_ack && !redirect_active &&
+                            (outstanding_addr_q[31:2] != current_pc[31:2]);
+`endif
+
     // Sequential Block
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) 
@@ -499,7 +562,7 @@ module rv64imac_top import cvw::*; #(
 
             IC_WAIT_ACK: begin
                 // 1. Allow the FSM to finish the stale transaction
-                // Even if the data is wrong, the cache hardware is done, so we must 
+                // Even if the data is wrong, the cache hardware is done, so we must
                 // go to IDLE to be ready for the *next* (correct) request.
                 if (icache_ack) begin
                     ic_state_d = IC_IDLE;
@@ -511,8 +574,29 @@ module rv64imac_top import cvw::*; #(
                 // branch_hazard and icache_ack fire on the SAME cycle.
                 if (icache_ack && redirect_active) begin
                     // STALE ACK: branch/trap redirect happened while waiting
-                    icache_stall = 1'b1; 
-                end else begin
+                    icache_stall = 1'b1;
+                end
+`ifdef SPANFIX
+                // SPANFIX (silicon spanning-instruction parcel corruption):
+                // An ACK whose in-flight fetch address (outstanding_addr_q) no
+                // longer word-matches the live fetch PC (current_pc) is a STALE
+                // word. On silicon a fetch can complete after the PC/icache have
+                // desynced (deep-capture: outstanding=0x80bbdad0, current_pc=
+                // 0x80bbea84, icache_ack=1, no redirect) and the IADU would pair
+                // this stale word's lower parcel into the upper half of a spanning
+                // 32-bit instruction. Refuse to release the pipeline on such an
+                // ACK: keep stalling so the IC FSM re-issues a fetch for the
+                // (frozen) current_pc and the matching word arrives. Word-aligned
+                // [31:2] compare so the IADU's combinational increment_pc_by_2 ±2
+                // wiggle (bit[1]) never trips it. INERT in event-driven sim — the
+                // PC stays frozen during an outstanding miss so the compare always
+                // holds (verified 0 mismatches under MIG-LITE), so behavior is
+                // byte-identical; the guard only fires on a silicon timing desync.
+                else if (span_stale_ack) begin
+                    icache_stall = 1'b1;
+                end
+`endif
+                else begin
                     // Normal behavior: Unstall when valid ACK arrives
                     icache_stall = ~icache_ack;
                 end
@@ -608,6 +692,12 @@ module rv64imac_top import cvw::*; #(
         .outport_bvalid_i(1'b0),
         .outport_bresp_i(2'b0),
         .outport_bid_i(4'b0)
+`ifdef ICACHE_CAP
+        ,.dbg_ic_idx_o(dbg_ic_idx)
+        ,.dbg_ic_dramaddr_o(dbg_ic_dramaddr)
+        ,.dbg_ic_tag_o(dbg_ic_tag)
+        ,.dbg_ic_hitway_o(dbg_ic_hitway)
+`endif
     );
     // Select upper or lower 32-bits based on PC[2]
     // If PC ends in 0 or 4, we align accordingly.
@@ -655,16 +745,98 @@ module rv64imac_top import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             inst_if_hold <= 32'h00000013; // NOP on reset
+`ifdef SPANFIX
+        // SPANFIX: only capture a word whose fetch address word-matches the live
+        // fetch PC. A stale-address ACK (silicon PC/icache desync) is dropped, so
+        // the IADU never ingests a foreign line's parcel; icache_stall is held
+        // (see IC FSM) until the matching fetch re-issues and acks.
+        else if (icache_ack && !redirect_active && !span_stale_ack)
+            inst_if_hold <= icache_rdata;
+`else
         else if (icache_ack && !redirect_active)
             inst_if_hold <= icache_rdata;  // Capture only valid (non-stale) ACKs
+`endif
     end
 
+`ifdef IADU_FIX
+    // ====================================================================
+    // IADU_FIX (2026-06-15) — break the combinational index<->icache loop.
+    //
+    // ROOT CAUSE of the silicon fetch corruption: the BRAM read index is
+    //   inport_addr_i = current_pc = IMMU(corrected_pc_if1),
+    //   corrected_pc_if1 = increment_pc_by_2 ? current_pc_if1-2 : current_pc_if1
+    // and increment_pc_by_2 is the IADU's COMBINATIONAL output, derived from
+    // inst_if2. inst_if2 (= inst_if when if_id_reg_en_ff) was, in the unfixed
+    // design, driven by the COMBINATIONAL pass-through "inst_if = icache_rdata"
+    // on an ack cycle. icache_rdata is the cache's combinational read of the
+    // current index (see CLAUDE.md Issue #6: inport_data_rd_o is combinational).
+    // That closes the loop:
+    //   index -> icache_rdata -> inst_if -> inst_if2 -> IADU.increment_pc_by_2
+    //         -> corrected_pc_if1 -> index.
+    // During a word-spanning / 2-byte-misaligned compressed fetch the IADU's
+    // increment_pc_by_2 depends on the very word the index just fetched, so the
+    // index oscillates mid-cycle. Zero-delay sim settles, but on silicon the
+    // BRAM latches a TRANSIENT wrong index and reads a foreign line.
+    //
+    // FIX: remove the combinational pass-through. inst_if is sourced ONLY from
+    // the registered inst_if_hold (a flop, updated on ack). The IADU therefore
+    // decodes a GLITCH-FREE registered word, so increment_pc_by_2 — and hence
+    // the BRAM index — no longer depends on THIS fetch's own combinational
+    // icache_rdata. The loop is broken: index now depends only on flop outputs
+    // (current_pc_if1, and increment_pc_by_2 computed off the registered word),
+    // never on the live cache data of the cycle being fetched.
+    //
+    // Progress / no-deadlock: inst_if is a pure flop output, so this only DELAYS
+    // a freshly-acked word's visibility to the IADU by the single cycle it takes
+    // inst_if_hold to capture it (it already captures on the same ack). The IF
+    // FSM waits for icache_ack regardless, and the PC pipeline is untouched —
+    // there is no held PC and no frozen select, so none of the first attempt's
+    // desync/deadlock conditions can arise. Every fetch still advances:
+    //  (1) STATE_NORMAL upper-half compressed (increment_pc_by_2=1): the word is
+    //      captured in inst_if_hold on its ack; the next cycle the IADU sees it
+    //      registered, sets increment_pc_by_2 off the flop -> index = the stable
+    //      current_pc_if1-2 word -> served, PC advances.
+    //  (2) STATE_FETCH_UPPER 32-bit spanning (increment_pc_by_2=0): each word is
+    //      captured registered; prev_inst (already registered in the IADU) +
+    //      registered current word assemble the spanning insn; PC advances +4.
+    //  (3) STATE_HOLD back-to-back compressed: served from the IADU's registered
+    //      prev_inst; index advances to the next word.
+    // Settled value is identical to the unfixed design (verified equal to the
+    // IDX_FIX golden instruction trace); only the fetch handshake is, like the
+    // mutually-exclusive in-cache IDX_FIX, one cycle later on a just-acked word.
+    assign inst_if = inst_if_hold;
+`else
     always_comb begin
         if (icache_ack && !redirect_active)
             inst_if = icache_rdata;     // Combinational pass-through on valid ACK
         else
             inst_if = inst_if_hold;     // Hold previous value otherwise
     end
+`endif
+
+`ifdef SPANPROBE
+    // Stale-ack-pairing probe: report every icache_ack whose outstanding fetch
+    // address differs from the live fetch PC (current_pc). This is the window in
+    // which inst_if_hold captures data for an OLD address while the IADU is at a
+    // NEW PC -> spanning-instruction upper/lower parcel mismatch on silicon.
+    always_ff @(posedge clk) begin
+        if (icache_ack && !redirect_active) begin
+            if (outstanding_addr_q != current_pc[31:0])
+                $display("[SPANPROBE] t=%0t STALE-ACK ic_state=%0d ack_addr(outstanding)=%08x current_pc=%08x rdata=%08x captured_into_inst_if_hold",
+                         $time, ic_state_q, outstanding_addr_q, current_pc[31:0], icache_rdata);
+        end
+    end
+`endif
+
+`ifdef ICACHE_CAP
+    assign dbg_icache_rdata = icache_rdata;  // cache OUTPUT (post addr[4:2] extraction)
+    assign dbg_icache_ack   = icache_ack;
+    // Core instruction-fetch FSM snapshot (all signals local to rv64imac_top).
+    assign dbg_outstanding  = outstanding_addr_q;
+    assign dbg_fetchst      = {25'b0, ic_state_q,
+                               redirect_pending_q, redirect_active, redirect_now,
+                               icache_ack, icache_accept};
+`endif
 
 
     

@@ -54,6 +54,16 @@ module l2_cache_tag_ram_32
 reg [21:0]   ram [2047:0] /*verilator public*/;
 /* verilator lint_on MULTIDRIVEN */
 
+// SILICON FIX (2026-06-15, ported from D-cache l2_cache_tag_ram.sv:63-68, 2026-06-09):
+// Force tag BRAM (incl. VALID bit[21]) power-up to 0 via Vivado-recognised `initial` block
+// (emits INIT_xx). Without it the icache tag VALID bits power up undefined on the FPGA ->
+// false tag hits return a foreign line's data (the observed silicon wrong-line fetch).
+// Sim defaults reg arrays to 0/X so the false-valid case is silicon-only.
+integer ii_tr32;
+initial begin
+    for (ii_tr32 = 0; ii_tr32 < 2048; ii_tr32 = ii_tr32 + 1) ram[ii_tr32] = 22'd0;
+end
+
 reg [21:0] ram_read0_q;
 
 always @ (posedge clk1_i)

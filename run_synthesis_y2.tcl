@@ -13,8 +13,13 @@ set PROJ_DIR  [file normalize [file dirname [info script]]]
 set SRC_DIR   $PROJ_DIR/src
 set SOC_DIR   $SRC_DIR/soc
 set MIG_DIR   $SOC_DIR/mig_7series_0/mig_7series_0/user_design
-set OUT_DIR   $SRC_DIR/vivado_synth_output_a7100t
+if {[info exists ::OUT_DIR]} { set OUT_DIR $::OUT_DIR } else { set OUT_DIR $SRC_DIR/vivado_synth_output_a7100t }
 file mkdir $OUT_DIR
+
+## ---- Apply documented warning suppressions FIRST (zero-warning policy) ----
+## Must be sourced before read_verilog / synth_design so set_msg_config catches
+## the earliest emitted messages. See PARALLEL/findings/warning_audit_hw020.md.
+source $SOC_DIR/warning_waivers.tcl
 
 ## ---- FPGA Part (Nexys A7-100T, upgraded from 50T) ----
 set PART xc7a100tcsg324-1
@@ -86,7 +91,7 @@ set DBG_AXI_MEM 1
 # burst. bug#4 fix — the real-MIG 4-beat burst read returns CORRUPT data on HW
 # (HW-confirmed: force-icache-miss still gave garbage; single-beat debug reads
 # are good). Single-beat refills are slower but correct.
-set SBEAT_FILL 0
+set SBEAT_FILL 1
 
 set DEFINES [list \
     USE_MIG_DDR2=1 \
@@ -106,7 +111,40 @@ if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
 if {$SBEAT_FILL}      { lappend DEFINES SBEAT_FILL=1 }
 # ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
 # run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
-if {[info exists ::ILA_BUILD] && $::ILA_BUILD} { lappend DEFINES ILA_ICACHE=1 }
+# NOTE: only when ILA_TARGET is "icache" (default) or unset; the dbg_sb ILA
+# does not require this define, and the commit-stage ILA uses ILA_COMMIT.
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD \
+    && (![info exists ::ILA_TARGET] || $::ILA_TARGET eq "icache")} {
+    lappend DEFINES ILA_ICACHE=1
+}
+# ILA_COMMIT: mark_debug commit-stage signals (regfile WE/wdata, ROB complete,
+# ld_q[3] addr, core_halted) for the slow-clock-N4 commit ILA. Set when
+# ILA_TARGET=commit on top of ILA_BUILD=1. Per SLOW_CLOCK_N4_ANALYSIS §6.
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD \
+    && [info exists ::ILA_TARGET] && $::ILA_TARGET eq "commit"} {
+    lappend DEFINES ILA_COMMIT=1
+}
+# ILA_UNCSTORE: mark_debug the core's uncached-MMIO master (uncached_axi_*),
+# the AXI->wb bridge output bus (wb_m2s_io_*), the wb->UART1 bus (wb_m2s_uart1_*)
+# and the LSU uncached-store FSM regs (uc_state_q / uc_*valid_q / uc_ack_q /
+# uc_done_q) for the silicon-only UNCACHED-STORE-WEDGE ILA. Set when
+# ILA_TARGET=uncstore on top of ILA_BUILD=1. TEMPORARY (TEMPORARY_FPGA_CHANGES).
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD \
+    && [info exists ::ILA_TARGET] && $::ILA_TARGET eq "uncstore"} {
+    lappend DEFINES ILA_UNCSTORE=1
+}
+# ILA_UARTINT: mark_debug the UART16550 INTERNAL nets (decoded reg we_o,
+# wb_adr_int, wb_dat8_i, scratch/dl/lcr/ier/fcr/mcr/lsr, tf_push, TX-FIFO
+# push/count/data_in/top/bottom, stx_pad_o) + the UART's own incoming wb ports
+# (wb_we_i/wb_stb_i/wb_cyc_i/wb_adr_i/wb_dat_i) — to see whether a CORE uncached
+# store's byte actually commits INSIDE the UART (vs a committing DM store). Set
+# when ILA_TARGET=uartint on top of ILA_BUILD=1. Does NOT mark wb_m2s_uart1_*
+# (that forces keep_hierarchy on wb_intercon -> Opt 31-37). TEMPORARY
+# (TEMPORARY_FPGA_CHANGES.md).
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD \
+    && [info exists ::ILA_TARGET] && $::ILA_TARGET eq "uartint"} {
+    lappend DEFINES ILA_UARTINT=1
+}
 # DCACHE_2WAY: cut dcache 4->2 ways (frees ~6 BRAM tiles) so the icache ILA fits.
 # DIAGNOSTIC ONLY (with the ILA build); production stays 4-way. dcache is not
 # exercised by the icache sled test, so 2-way is safe for the diagnostic.
@@ -115,9 +153,142 @@ if {[info exists ::ILA_BUILD] && $::ILA_BUILD} { lappend DEFINES DCACHE_2WAY=1 }
 # read via the debug bridge at 0x9000_00xx. Diagnostic for bug #4. Set by
 # run_cap_build.tcl via ::CAP_BUILD. OFF for production.
 if {[info exists ::CAP_BUILD] && $::CAP_BUILD} { lappend DEFINES ICACHE_CAP=1 }
+# IDX_FIX / IADU_FIX: 2026-06-15 silicon fetch-corruption parallel fix variants.
+# IDX_FIX  = stabilize the I-cache live combinational BRAM read index (l2_cache_core_32_vipt.v).
+# IADU_FIX = stabilize current_pc oscillation feeding the I-cache index (data_path.sv).
+# Both ifdef-gated so one read-only src tree builds all variants. Set via ::IDX_FIX / ::IADU_FIX.
+if {[info exists ::IDX_FIX]  && $::IDX_FIX}  { lappend DEFINES IDX_FIX=1 }
+if {[info exists ::IADU_FIX] && $::IADU_FIX} { lappend DEFINES IADU_FIX=1 }
+if {[info exists ::SPANFIX]  && $::SPANFIX}  { lappend DEFINES SPANFIX=1 }
+if {[info exists ::HPTWFIX]  && $::HPTWFIX}  { lappend DEFINES HPTWFIX=1 }
+if {[info exists ::STDATFWFIX] && $::STDATFWFIX} { lappend DEFINES STDATFWFIX=1 }
+if {[info exists ::STFWD_HIWORD_FIX] && $::STFWD_HIWORD_FIX} { lappend DEFINES STFWD_HIWORD_FIX=1 }
+# BRAMCOLFIX: 2026-06-16 silicon dual-port BRAM cross-port collision fix in the
+# L2 data BRAMs (l2_cache_data_ram.sv / l2_cache_data_ram_32.v). PORT0 read
+# (data_addr_x_r) collides with PORT1 write (data_addr_m_r) during a line REFILL;
+# a 7-series TDP BRAM same-address cross-port read-during-write is UNDEFINED ->
+# evicted-line writeback corruption. Byte-merges the PORT1 write data into the
+# PORT0 read on a same-address collision (WRITE_FIRST bypass), zero added latency,
+# ifdef-gated (macro-off = byte-identical baseline). Set via ::BRAMCOLFIX.
+if {[info exists ::BRAMCOLFIX] && $::BRAMCOLFIX} { lappend DEFINES BRAMCOLFIX=1 }
+# LDRET_ACKLATCH: 2026-06-16 silicon normal-load return high-word drop fix in
+# l2_cache_core_vipt.sv. The external inport_data_rd_o is a combinational
+# sync-RAM-read -> 4:1 way -> 4:1 word mux cone the core samples on the SAME
+# ack-cycle posedge; on silicon the deep cone is still settling at the capture
+# edge on back-to-back single-cycle L2 hits and the load's high word loses its
+# sign-extension. Registers the fully-selected doubleword into data_rd_q and
+# presents inport_data_rd_o + inport_ack_o from the registered stages (+1 cycle),
+# keeping the internal combinational inport_ack_r for the request-buffer/error_q
+# clears (internal throughput stays 1/cycle). ifdef-gated (macro-off = byte-
+# identical baseline). Set via ::LDRET_ACKLATCH.
+if {[info exists ::LDRET_ACKLATCH] && $::LDRET_ACKLATCH} { lappend DEFINES LDRET_ACKLATCH=1 }
+# DCACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon load-return
+# high-word-zero in l2_cache_core_vipt.sv. Module-level repro proved the cause is
+# a READ-ADDRESS-TRANSITION on the data-RAM read port: addr0_i (data_addr_x_r,
+# sourced from the X-stage request) transitions to a new BRAM row on the cycle
+# that row's registered read output is consumed, so in a marginal post-route cone
+# the far (high) word is still settling -> captured wrong. This re-instates the
+# commented-out back-to-back read stall as a single-bubble: de-asserts
+# inport_accept_o for ONE cycle whenever an incoming read maps to a different
+# data-RAM row than the read port pointed at last cycle, giving the new row a full
+# settled cycle before consume (addr0_i no longer transitions on the consume
+# edge). Unlike LDRET (a timing-margin re-time), this removes the trigger and is
+# module-verifiable (run_memsys_matrix.sh: SIL_ADDRTRANS CORRUPT->PASS). ifdef-
+# gated (macro-off = byte-identical baseline). Set via ::DCACHE_B2B_STALL.
+if {[info exists ::DCACHE_B2B_STALL] && $::DCACHE_B2B_STALL} { lappend DEFINES DCACHE_B2B_STALL=1 }
+# ICACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon FETCH-corruption
+# high-PARCEL drop (word-spanning 32-bit instruction's upper half captured wrong;
+# silicon high parcel 0x715d from a foreign line) in l2_cache_core_32_vipt.v. The
+# exact I-cache mirror of DCACHE_B2B_STALL. Module-level repro (run_memsys_matrix_i.sh)
+# proved the READ-ADDRESS-TRANSITION mechanism on the 32-bit I-cache data-RAM read
+# port: data_addr_x_r[..:3] (addr0_i, from the X-stage fetch request) transitions to a
+# new BRAM row on the cycle that row's registered read output is consumed, so the far
+# (high) parcel [31:16] is captured while still settling. De-asserts inport_accept_o
+# for ONE cycle when an incoming fetch maps to a different data-RAM row than the read
+# port pointed at last cycle. ONLY guard that flips sil SIL_ADDRTRANS CORRUPT->PASS
+# (IDX_FIX/BRAMCOLFIX do not); composes with IDX_FIX (arm held one cycle during the
+# bubble). ifdef-gated (macro-off = byte-identical baseline). Set via ::ICACHE_B2B_STALL.
+if {[info exists ::ICACHE_B2B_STALL] && $::ICACHE_B2B_STALL} { lappend DEFINES ICACHE_B2B_STALL=1 }
+# HPTW_ACKWIDE_FIX: 2026-06-17 silicon create_linear_mapping_page_table HPTW re-walk
+# HANG (the "memory-access-slowness" blocker). hptw_own_ack = dcache_ack_o &
+# hptw_rd_accepted_q is a ONE-CYCLE combinational AND of two INDEPENDENT flops (cache
+# LDRET_ACKLATCH ack short net; data_path arm flop set by a DEEP accept cone). On
+# silicon the registered ack net beats the deep arm cone by a cycle, the AND never
+# coincides, and the HPTW is pinned in L*_RD FOREVER (the __set_fixmap wedge).
+# Replaces the DISCARDED TLB_REWALK_FIX (a sticky own_ack latch), which was DISPROVEN
+# ON SILICON: differing from baseline by ONLY +TLB_REWALK_FIX deterministically traps
+# in early boot (scause=6, stval=0x8000000000081205, banner-only) on BOTH chips,
+# because its set-priority latch carries hptw_own_ack=1 one cycle INTO the L*_ADR
+# state, asserting ~DCacheBusStallM on the design's longest cone (LSU->HPTW->TLB->PMP
+# ->ROB). HPTW_ACKWIDE_FIX (data_path.sv ~2696) captures the ack in ack_seen_q
+# force-cleared the cycle hptw_rd drops, and advances on hptw_own_ack = own_rd_ack |
+# (ack_seen_q & rd_gated & sel_hptw) — BOTH terms RD-gated, so hptw_own_ack can ONLY
+# assert INSIDE an L*_RD state (NEVER into ADR/LEAF) for ALL walk depths (4KB, 2MB
+# megapage, any L2 leaf). Faithful repro: src/tb/tb_hptw_megapage_skew.sv +
+# src/run_hptw_megapage_skew.sh (NOFIX +SILACK = HANG; ACKWIDE +SILACK = PASS, correct
+# megapage leaf). Also PASSES the 4KB scrutiny + flush matrix. ifdef-gated (macro-off =
+# byte-identical baseline). Set via ::HPTW_ACKWIDE_FIX. DO NOT also set ::TLB_REWALK_FIX.
+if {[info exists ::HPTW_ACKWIDE_FIX] && $::HPTW_ACKWIDE_FIX} { lappend DEFINES HPTW_ACKWIDE_FIX=1 }
+# HPTW_HELDLVL_FIX: 2026-06-17 SUPERSEDES HPTW_ACKWIDE_FIX and TLB_REWALK_FIX. Both
+# ack-capture fixes were DISPROVEN by a faithful real-L2 cold-miss walk repro
+# (src/tb/tb_hptw_walk_cache.sv + src/run_hptw_walk_cache.sh): on a COLD walk through
+# the real l2_cache_core_vipt both capture the WRONG (L0-pointer) PTE 0x...40801 as
+# the LEAF even in zero-delay sim, while bare-AND is correct; under the arm-cone-late
+# skew (+SILSKEW) bare-AND also corrupts (the original blocker) and ONLY this fix is
+# correct in BOTH columns. Root cause: the ack-capture fixes gate hptw_own_ack to fire
+# only inside L*_RD, which suppresses the bare-AND's incidental ADR-cycle arm-flop
+# clear, so the stale entry-ack fires one cycle early and PRegEn captures the prior-
+# level (stale) ReadDataM -> wrong-level PTE -> scause=6 early trap. THE FIX
+# (data_path.sv ~2761): present a TRUE HELD DCacheBusStallM level via rd_outstanding_q
+# (re-armed fresh each level), so hptw_own_ack drops only when the cache returns THIS
+# level's valid+stable PTE — Wally's held-level contract, unmodified bare-AND HPTW.
+# ifdef-gated (macro-off byte-identical). Set ::HPTW_HELDLVL_FIX. DO NOT also set
+# ::HPTW_ACKWIDE_FIX or ::TLB_REWALK_FIX (superseded; both re-add the early-boot trap).
+if {[info exists ::HPTW_HELDLVL_FIX] && $::HPTW_HELDLVL_FIX} { lappend DEFINES HPTW_HELDLVL_FIX=1 }
+# HPTW_FSMEDGE_FIX: 2026-06-17 SUPERSEDES HPTW_HELDLVL_FIX (and ACKWIDE/REWALK). It is
+# the ONLY fix that passes ALL FOUR silicon datapoints under the FAITHFUL single-pulse
+# +SILACK skew (real +1 LDRET ack at RD cyc>=2 + accept-cone-late): bare-AND HANG,
+# HPTW_HELDLVL_FIX HANG, TLB_REWALK_FIX PASS-but-cold-trap, HPTW_FSMEDGE_FIX PASS-and-no-
+# cold-trap. Ground-truth (HPTW_ACK_GROUNDTRUTH_FIX_2026_06_17.md): the real +1 ack is
+# NEVER on the first L*_RD cycle (verified, real l2_cache_core_vipt warm-hit + cold-miss);
+# the ONLY thing on RD cyc1 is the STALE prior-level entry-ack. THE FIX (data_path.sv
+# HPTW_FSMEDGE_FIX block): catch this level's ack with a sticky latch (robust to the
+# single-cycle pulse + accept-cone skew that hang bare-AND/HELDLVL) but MASK the latch's
+# SET on the FIRST L*_RD cycle (the clean ADR->RD FSM edge), rejecting the stale entry-ack
+# that makes TLB_REWALK_FIX/ACKWIDE trap in cold boot. NO dependence on the skewed accept
+# flop for the catch; cleared on leaving RD (no ADR carry). ifdef-gated, macro-off byte-
+# identical. Set ::HPTW_FSMEDGE_FIX. DO NOT also set ::HPTW_HELDLVL_FIX / ::HPTW_ACKWIDE_FIX
+# / ::TLB_REWALK_FIX.
+if {[info exists ::HPTW_FSMEDGE_FIX] && $::HPTW_FSMEDGE_FIX} { lappend DEFINES HPTW_FSMEDGE_FIX=1 }
+# SFENCE_DRAIN_FIX: 2026-06-17 silicon create_linear_mapping_page_table / __set_fixmap
+# HANG (store->implicit-walk PTE-visibility race). sfence.vma does NOT drain the LSU
+# store queue (no `sfence` handling in lsu/*.sv; sfencevmaM only drives TLBFlush +
+# re-fetch) and the HPTW PTE-read (sel_hptw->dcache) BYPASSES store-to-load forwarding,
+# so on silicon the just-written PTE drains to L2 over many cycles (slow mig_clk CDC)
+# while the post-sfence fixmap walk reads it STALE -> wrong translation -> hang. RISC-V
+# spec: sfence.vma must order prior page-table stores before subsequent implicit
+# translations. FIX = stall sfence.vma in MEM until store_unit.empty_o (data_path.sv
+# atomic_unit_stall |= sfencevmaM & ~lsu_store_drained; lsu.sv exposes store_drained_o)
+# before TLBFlush+re-fetch. Store path drains independently (AMO_DRAIN precedent) -> no
+# deadlock; empty-queue sfence does not stall. ifdef-gated (macro-off byte-identical).
+# Set via ::SFENCE_DRAIN_FIX. Orthogonal to / compatible with HPTW_FSMEDGE_FIX.
+if {[info exists ::SFENCE_DRAIN_FIX] && $::SFENCE_DRAIN_FIX} { lappend DEFINES SFENCE_DRAIN_FIX=1 }
+# HPTWPROBE: FF-based shadow capture of the DTLB-fill / HPTW-re-lookup / dcache
+# memory-system path, read via the debug bridge at 0x87D0_00xx. Diagnostic for the
+# silicon-only sv39 DTLB-fill/re-lookup LIVELOCK (no BRAM; counters + state words).
+# Gated; OFF for production. Set via ::HPTWPROBE (see src/out_hptwprobe/wrap.tcl).
+if {[info exists ::HPTWPROBE] && $::HPTWPROBE} { lappend DEFINES HPTWPROBE=1 }
+# STWCAP: FF-based shadow capture of the D-cache data-RAM write port + the
+# D-cache->MIG AXI W-channel, read via the debug bridge at 0x87C0_00xx.
+# Diagnostic for the silicon store-corruption (last-2-bytes-duplicated). No BRAM;
+# last-2 write/beat latches + free-running counters. Gated; OFF for production.
+# Set via ::STWCAP (see src/out_stwcap/wrap.tcl).
+if {[info exists ::STWCAP] && $::STWCAP} { lappend DEFINES STWCAP=1 }
 # ICACHE_NOHIT: force the icache to always miss (every fetch refills from DRAM).
-# bug#4 bring-up test/workaround. Set by run_cap_build.tcl via ::CAP_BUILD.
-if {[info exists ::CAP_BUILD] && $::CAP_BUILD} { lappend DEFINES ICACHE_NOHIT=1 }
+# bug#4 bring-up test/workaround. DECOUPLED from CAP_BUILD 2026-06-12: it makes
+# the core wedge on back-to-back fetches before reaching the store, so the store
+# shadow-capture can't see the store. Now gated on ::NOHIT only.
+if {[info exists ::NOHIT] && $::NOHIT} { lappend DEFINES ICACHE_NOHIT=1 }
 
 ## ---------- Packages (must be read first) ----------
 read_verilog -sv $SOC_DIR/core/cvw.sv
@@ -460,6 +631,19 @@ if {$ONBOARD_JTAG} {
     read_xdc $SOC_DIR/pin-assignment-bscan.xdc
 } else {
     read_xdc $SOC_DIR/pin-assignment.xdc
+}
+
+# (warning_waivers.tcl already sourced at top of script — zero-warning policy)
+
+# 2026-06-08 ILA MARK_DEBUG attrs (hw021_clean_ila). Only read if env var
+# CONCORDIA_ILA_BUILD=1 — production builds skip this.
+if {[info exists ::env(CONCORDIA_ILA_BUILD)] && $::env(CONCORDIA_ILA_BUILD) == "1"} {
+    if {[file exists $SOC_DIR/ila_mark_debug.xdc]} {
+        read_xdc $SOC_DIR/ila_mark_debug.xdc
+        puts "INFO: ila_mark_debug.xdc loaded (CONCORDIA_ILA_BUILD=1)"
+    } else {
+        puts "WARN: CONCORDIA_ILA_BUILD=1 but ila_mark_debug.xdc not found"
+    }
 }
 
 ## =============================================================================

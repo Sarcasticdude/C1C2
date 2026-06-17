@@ -1110,7 +1110,10 @@ logic [1:0] data_sel_q;
 // else
 //  data_sel_q <= data_addr_x_r[2:1];
 
-assign data_sel_q = data_addr_x_r[2:1];
+// SILICON HPTW LIVELOCK FIX (2026-06-14): use M-stage addr (see l2_cache_core_vipt.sv).
+// This file is compiled but NOT instantiated (l2_cache.sv uses l2_cache_core_vipt);
+// kept in sync to avoid a latent regression if ever swapped.
+assign data_sel_q = inport_addr_m_q[4:3];
 // Data output mux
 reg [63:0]  data_r;
 reg [255:0] data_wide_r;

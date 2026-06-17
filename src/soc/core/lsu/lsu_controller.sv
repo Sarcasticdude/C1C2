@@ -64,7 +64,8 @@ module lsu_controller (
         AMO_COMPLETE
     } amo_state_t;
 
-    amo_state_t amo_state, amo_state_next;
+    amo_state_t amo_state;
+    amo_state_t amo_state_next;
 
     logic transaction_in_progress;
     logic store_in_progress;

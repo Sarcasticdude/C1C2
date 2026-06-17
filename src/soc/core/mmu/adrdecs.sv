@@ -80,17 +80,27 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // adrdec #(P.PA_BITS) sdcdec(PhysicalAddress, P.SDC_BASE[P.PA_BITS-1:0], P.SDC_RANGE[P.PA_BITS-1:0], P.SDC_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE & 4'b1100, SelRegions[10]);
   // adrdec #(P.PA_BITS) spidec(PhysicalAddress, P.SPI_BASE[P.PA_BITS-1:0], P.SPI_RANGE[P.PA_BITS-1:0], P.SPI_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[11]);
 
+  // SizeMask for all peripherals = 4'b1111 (accept byte/half/word/DOUBLEWORD).
+  // The core's UNCACHED MMIO path presents every peripheral access as an 8-byte
+  // AXI beat (Size=2'b11) with byte-enables selecting the real bytes (the axi2wb
+  // bridge handles the actual register width). The original CVW masks (4'b0101
+  // byte+word, 4'b0100 word-only) reject Size=3 -> SizeValid=0 -> no region match
+  // -> SelRegions[0] -> PMAStoreAmoAccessFault on EVERY S-mode (translated) MMIO
+  // store. That faulted the kernel's earlycon UART write (serial8250_early_out
+  // sw -> phys 0x20000000) -> die "Fatal exception in interrupt" -> panic ->
+  // silent boot (the silicon "banner then nothing"). DRAM decoders already use
+  // SUPPORTED_SIZE=4'b1111. (2026-06-14)
   adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[1]);
   adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
-  adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], UART1_MASK, P.UART1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[3]);
-  adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], UART2_MASK, P.UART2_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[4]);
-  adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], SPI1_MASK, P.SPI1_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[5]);
-  adrdec #(P.PA_BITS) spi2dec(PhysicalAddress, P.SPI2_BASE_ADDRESS[P.PA_BITS-1:0], SPI2_MASK, P.SPI2_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[6]);
-  adrdec #(P.PA_BITS) i2cdec(PhysicalAddress, P.I2C_BASE_ADDRESS[P.PA_BITS-1:0], I2C_MASK, P.I2C_SUPPORTED, AccessRW, Size, 4'b0101, SelRegions[7]);
-  adrdec #(P.PA_BITS) plicdec(PhysicalAddress, P.PLIC_BASE_ADDRESS[P.PA_BITS-1:0], PLIC_MASK, P.PLIC_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[8]);
-  adrdec #(P.PA_BITS) clintdec(PhysicalAddress, P.CLINT_BASE_ADDRESS[P.PA_BITS-1:0], CLINT_MASK, P.CLINT_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[9]);
-  adrdec #(P.PA_BITS) gpiodec(PhysicalAddress, P.GPIO_BASE_ADDRESS[P.PA_BITS-1:0], GPIO_MASK, P.GPIO_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[10]);
-  adrdec #(P.PA_BITS) ptcdec(PhysicalAddress, P.PTC_BASE_ADDRESS[P.PA_BITS-1:0], PTC_MASK, P.PTC_SUPPORTED, AccessRW, Size, 4'b0100, SelRegions[11]);
+  adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], UART1_MASK, P.UART1_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[3]);
+  adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], UART2_MASK, P.UART2_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[4]);
+  adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], SPI1_MASK, P.SPI1_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[5]);
+  adrdec #(P.PA_BITS) spi2dec(PhysicalAddress, P.SPI2_BASE_ADDRESS[P.PA_BITS-1:0], SPI2_MASK, P.SPI2_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[6]);
+  adrdec #(P.PA_BITS) i2cdec(PhysicalAddress, P.I2C_BASE_ADDRESS[P.PA_BITS-1:0], I2C_MASK, P.I2C_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[7]);
+  adrdec #(P.PA_BITS) plicdec(PhysicalAddress, P.PLIC_BASE_ADDRESS[P.PA_BITS-1:0], PLIC_MASK, P.PLIC_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[8]);
+  adrdec #(P.PA_BITS) clintdec(PhysicalAddress, P.CLINT_BASE_ADDRESS[P.PA_BITS-1:0], CLINT_MASK, P.CLINT_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[9]);
+  adrdec #(P.PA_BITS) gpiodec(PhysicalAddress, P.GPIO_BASE_ADDRESS[P.PA_BITS-1:0], GPIO_MASK, P.GPIO_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[10]);
+  adrdec #(P.PA_BITS) ptcdec(PhysicalAddress, P.PTC_BASE_ADDRESS[P.PA_BITS-1:0], PTC_MASK, P.PTC_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[11]);
 
 
   assign SelRegions[0] = ~|(SelRegions[11:1]); // none of the regions are selected

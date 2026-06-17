@@ -136,15 +136,13 @@ module tb_mig_top;
     // (= mig_clk_for_xbar = the CDC dst). Build with +define+Y2_DUAL_CLOCK.
     // Goal: reproduce the on-HW "hart won't halt / DRAM fetch wedges" symptom
     // (or prove the CDC is fine and the HW issue is elsewhere).
-    reg [1:0] y2_div3_pos_tb;
-    reg       y2_div3_neg_tb;
+    // Slow-clock N=4 retarget (2026-06-07): 2-bit free-running counter; MSB
+    // is /4 with exact 50% duty. Mirrors soc_top_synth_wrapper.sv §1.1 edit.
+    reg [1:0] y2_div4_q_tb;
     always @(posedge ui_clk or posedge ui_clk_sync_rst)
-        if (ui_clk_sync_rst) y2_div3_pos_tb <= 2'd0;
-        else                 y2_div3_pos_tb <= (y2_div3_pos_tb == 2'd2) ? 2'd0 : (y2_div3_pos_tb + 2'd1);
-    always @(negedge ui_clk or posedge ui_clk_sync_rst)
-        if (ui_clk_sync_rst) y2_div3_neg_tb <= 1'b0;
-        else                 y2_div3_neg_tb <= (y2_div3_pos_tb == 2'd1);
-    wire core_clk_tb = y2_div3_pos_tb[1] | y2_div3_neg_tb;   // ~50% duty /3 (no BUFG in sim)
+        if (ui_clk_sync_rst) y2_div4_q_tb <= 2'd0;
+        else                 y2_div4_q_tb <= y2_div4_q_tb + 2'd1;
+    wire core_clk_tb = y2_div4_q_tb[1];   // /4 with 50% duty (no BUFG in sim)
 
     // core_reset_n = 4-stage ASYNC_REG sync of init_calib_complete, clocked by
     // core_clk, async-asserted by ~(power-on & ~ui_clk_sync_rst). mmcm_locked=1
@@ -209,10 +207,42 @@ module tb_mig_top;
     wire [NO_OF_GPIO_PINS-1:0] o_gpio;
     wire O_UART_TX_PAD;
     reg  I_UART_RX_PAD;
+`ifdef JTAG_RBB
+    wire I_TCK_PAD;
+    wire I_TMS_PAD;
+    wire I_TDI_PAD;
+`else
     reg  I_TCK_PAD;
     reg  I_TMS_PAD;
     reg  I_TDI_PAD;
+`endif
     wire O_TDO_PAD;
+
+`ifdef JTAG_RBB
+    // External-openocd JTAG front-end: SimJTAG bridges a remote_bitbang TCP
+    // socket (port 5555) to the DUT's soft-DTM pins, so the real openocd+DM
+    // halt/resume path can be driven in sim exactly as on silicon. Enable with
+    // +jtag_rbb_enable=1. core_clk-rate ticks are gated by TICK_DELAY.
+    wire sj_tck, sj_tms, sj_tdi, sj_trstn, sj_srstn;
+    wire [31:0] sj_exit;
+    assign I_TCK_PAD = sj_tck;
+    assign I_TMS_PAD = sj_tms;
+    assign I_TDI_PAD = sj_tdi;
+    SimJTAG #(.TICK_DELAY(8)) u_simjtag (
+        .clock          (ui_clk),
+        .reset          (~soc_reset_n),
+        .enable         ($test$plusargs("jtag_rbb_enable")),
+        .init_done      (soc_reset_n),
+        .jtag_TCK       (sj_tck),
+        .jtag_TMS       (sj_tms),
+        .jtag_TDI       (sj_tdi),
+        .jtag_TRSTn     (sj_trstn),
+        .srstn          (sj_srstn),
+        .jtag_TDO_data  (O_TDO_PAD),
+        .jtag_TDO_driven(1'b1),
+        .exit           (sj_exit)
+    );
+`endif
 
     // ========================================================================
     // DUT: soc_top with MIG DDR2 inside
@@ -277,6 +307,133 @@ module tb_mig_top;
                      $time, uart_tx_prev, O_UART_TX_PAD);
             uart_tx_prev <= O_UART_TX_PAD;
         end
+    end
+
+    // ---- Resume-window PC-datapath monitor (root-cause the DM-resume skip) ----
+    // Trigger on dbg_ret (the 1-cycle resume pulse) and log the PC progression
+    // per CORE cycle so we can see dpc -> dpc+4 -> dpc+8 vs a skip.
+    // ---- I-cache resume-flush monitor (root-cause the staleness wedge) ----
+    reg [3:0] icst_p; reg icdbg_p;
+    always @(posedge ui_clk) begin
+        if (DUT.rv64imac_core_inst.u_icache.flush_w
+            || DUT.rv64imac_core_inst.u_icache.u_core.flush_pending_q
+            || (DUT.rv64imac_core_inst.u_icache.dbg_mode_i !== icdbg_p)
+            || (DUT.rv64imac_core_inst.u_icache.u_core.state_q !== icst_p))
+            $display("[ICFL] t=%0t dbgmode=%b flush_w=%b fpend=%b icstate=%0d icreq=%b icacc=%b",
+                     $time, DUT.rv64imac_core_inst.u_icache.dbg_mode_i,
+                     DUT.rv64imac_core_inst.u_icache.flush_w,
+                     DUT.rv64imac_core_inst.u_icache.u_core.flush_pending_q,
+                     DUT.rv64imac_core_inst.u_icache.u_core.state_q,
+                     DUT.rv64imac_core_inst.icache_req,
+                     DUT.rv64imac_core_inst.icache_accept);
+        icst_p  <= DUT.rv64imac_core_inst.u_icache.u_core.state_q;
+        icdbg_p <= DUT.rv64imac_core_inst.u_icache.dbg_mode_i;
+    end
+
+`ifdef ICACHE_MON
+    // ICACHE CONSISTENCY MONITOR (2026-06-15): flag any icache read whose 32-bit output
+    // != golden memory at current_pc. Reproduces the silicon fetch-corruption (icache
+    // returns wrong line/word) in sim. Sampled on the icache clock at icache_ack.
+    integer ic_mis_cnt = 0;
+    function automatic [31:0] mem_word32;
+        input [31:0] pa;
+        reg [26:0] base;
+        begin
+            base = (pa & 32'hFFFFFFFC) & 27'h7FFFFFF;
+            mem_word32 = { (DUT.u_behavioral_mem.mem.exists(base+3) ? DUT.u_behavioral_mem.mem[base+3] : 8'h00),
+                           (DUT.u_behavioral_mem.mem.exists(base+2) ? DUT.u_behavioral_mem.mem[base+2] : 8'h00),
+                           (DUT.u_behavioral_mem.mem.exists(base+1) ? DUT.u_behavioral_mem.mem[base+1] : 8'h00),
+                           (DUT.u_behavioral_mem.mem.exists(base+0) ? DUT.u_behavioral_mem.mem[base+0] : 8'h00) };
+        end
+    endfunction
+    always @(posedge DUT.rv64imac_core_inst.u_icache.clk_i) begin
+        if (DUT.rv64imac_core_inst.icache_ack && !DUT.rv64imac_core_inst.redirect_active) begin : icmon
+            reg [31:0] exp;
+            exp = mem_word32(DUT.rv64imac_core_inst.current_pc[31:0]);
+            if ((DUT.rv64imac_core_inst.icache_rdata !== exp) && (exp !== 32'h00000000)) begin
+                ic_mis_cnt = ic_mis_cnt + 1;
+                $display("[ICACHE_MISREAD] t=%0t pc=%08x exp=%08x got=%08x cnt=%0d",
+                         $time, DUT.rv64imac_core_inst.current_pc[31:0], exp,
+                         DUT.rv64imac_core_inst.icache_rdata, ic_mis_cnt);
+            end
+        end
+    end
+`endif
+
+`ifdef DUMP_FETCH
+    // Targeted VCD of just the core fetch signals (small) to root-cause the
+    // DM-resume every-other-instruction drop. Parse with a tiny python reader.
+    initial begin
+        $dumpfile("fetch.vcd");
+        $dumpvars(0, DUT.rv64imac_core_inst.current_pc);
+        $dumpvars(0, DUT.rv64imac_core_inst.icache_req);
+        $dumpvars(0, DUT.rv64imac_core_inst.icache_accept);
+        $dumpvars(0, DUT.rv64imac_core_inst.icache_ack);
+        $dumpvars(0, DUT.rv64imac_core_inst.icache_stall);
+        $dumpvars(0, DUT.rv64imac_core_inst.icache_stall_pc);
+        $dumpvars(0, DUT.rv64imac_core_inst.inst_if);
+        $dumpvars(0, DUT.rv64imac_core_inst.dbg_ret);
+        $dumpvars(0, DUT.rv64imac_core_inst.redirect_active);
+        $dumpvars(0, DUT.rv64imac_core_inst.core_running);
+    end
+`endif
+
+    // ---- Uncached MMIO path monitor (reproduce silicon core-MMIO bug in sim) ----
+    // Chain: UNC_AW (core AXI store) -> WB_IO_WR (bridge out) -> UART1_WR (UART reg write).
+    // If UNC_AW fires but WB_IO_WR doesn't -> dies in xbar/bridge. etc.
+    reg unc_aw_p, unc_ar_p, wbio_p, uart_p, uwr_p, urd_p;
+    always @(posedge ui_clk) begin
+        // core-side via data_path PORTS (kept by verilator, unlike soc_top wires)
+        if (`DATA_PATH.uncached_wr_req & ~uwr_p)
+            $display("[UNCWR_REQ] t=%0t addr=%h dcache=%b", $time, `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.is_dcacheable);
+        uwr_p <= `DATA_PATH.uncached_wr_req;
+        if (`DATA_PATH.uncached_rd_req & ~urd_p)
+            $display("[UNCRD_REQ] t=%0t addr=%h dcache=%b", $time, `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.is_dcacheable);
+        urd_p <= `DATA_PATH.uncached_rd_req;
+        if ((`DATA_PATH.mem_write_mem | `DATA_PATH.core_mem_read) & (`DATA_PATH.mem_addr_mem[31:20]==12'h200))
+            $display("[MMIO_TRY] t=%0t addr=%h wr=%b rd=%b dcache=%b uc_done=%b dtlb=%b hptw=%b chalt=%b",
+                $time, `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.mem_write_mem, `DATA_PATH.core_mem_read,
+                `DATA_PATH.is_dcacheable, `DATA_PATH.uc_done_q, `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw, DUT.core_halted);
+        if ((`DATA_PATH.uncached_axi_awvalid_o & `DATA_PATH.uncached_axi_awready_i) & ~unc_aw_p)
+            $display("[UNC_AW] t=%0t awaddr=%h wstrb=%h wdata_lo=%h", $time,
+                     `DATA_PATH.uncached_axi_awaddr_o, `DATA_PATH.uncached_axi_wstrb_o, `DATA_PATH.uncached_axi_wdata_o[31:0]);
+        unc_aw_p <= `DATA_PATH.uncached_axi_awvalid_o & `DATA_PATH.uncached_axi_awready_i;
+        if ((`DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i) & ~unc_ar_p)
+            $display("[UNC_AR] t=%0t araddr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
+        unc_ar_p <= `DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i;
+        if ((DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack) & ~wbio_p)
+            $display("[WB_IO_WR] t=%0t adr=%h iocap=%h dat_lo=%h", $time,
+                     DUT.wb_m2s_io_adr, DUT.io_captured_addr, DUT.wb_m2s_io_dat[31:0]);
+        wbio_p <= DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack;
+        if ((DUT.wb_m2s_uart1_stb & DUT.wb_m2s_uart1_we) & ~uart_p)
+            $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.wb_m2s_uart1_adr, DUT.wb_m2s_uart1_dat[7:0]);
+        uart_p <= DUT.wb_m2s_uart1_stb & DUT.wb_m2s_uart1_we;
+    end
+
+    // ---- Core-store debug: where does a sw to 0x200xxxxx (UART region) go? ----
+    reg cst_p;
+    always @(posedge ui_clk) begin
+        if ((`DATA_PATH.mem_write_mem & (`DATA_PATH.mem_addr_mem[31:20] == 12'h200)) & ~cst_p)
+            $display("[CORE_ST] t=%0t addr=%h dcacheable=%b uncwr=%b", $time,
+                     `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.is_dcacheable, `DATA_PATH.uncached_wr_req);
+        cst_p <= `DATA_PATH.mem_write_mem & (`DATA_PATH.mem_addr_mem[31:20] == 12'h200);
+    end
+
+    // ---- DUT.clk CANARY: the SoC clock (core ran on it) ----
+    integer cyc=0, n_uncwr=0, n_memwr=0, n_uncaw=0, n_memwr2k=0, n_uncrd=0;
+    always @(posedge DUT.clk) begin
+        cyc=cyc+1;
+        if (`DATA_PATH.uncached_wr_req) n_uncwr=n_uncwr+1;
+        if (`DATA_PATH.uncached_rd_req) n_uncrd=n_uncrd+1;
+        if (`DATA_PATH.mem_write_mem) n_memwr=n_memwr+1;
+        if (`DATA_PATH.mem_write_mem & (`DATA_PATH.mem_addr_mem[31:24]==8'h20)) n_memwr2k=n_memwr2k+1;
+        if (`DATA_PATH.uncached_axi_awvalid_o) n_uncaw=n_uncaw+1;
+        if ((`DATA_PATH.uncached_wr_req | `DATA_PATH.uncached_rd_req))
+            $display("[DUNC] t=%0t addr=%h wr=%b rd=%b dcache=%b", $time, `DATA_PATH.mem_addr_mem[31:0],
+                     `DATA_PATH.uncached_wr_req, `DATA_PATH.uncached_rd_req, `DATA_PATH.is_dcacheable);
+        if (cyc < 4 || cyc % 300 == 0)
+            $display("[CANARY] cyc=%0d n_memwr=%0d n_memwr@0x20=%0d n_uncwr=%0d n_uncrd=%0d n_uncaw=%0d",
+                     cyc, n_memwr, n_memwr2k, n_uncwr, n_uncrd, n_uncaw);
     end
 
     // ---- SPI1 (RTL instance: spi1, base 0x20000200). Sample MOSI on every
@@ -655,6 +812,41 @@ module tb_mig_top;
         // Adapter masks to 0x07FFFFFF — preload at byte_base (already DDR-relative).
         DUT.u_behavioral_mem.preload_from_hex(path, byte_base);
     endtask
+
+    // ====================================================================
+    // HPTW exact-replica preload: load a Verilog-$readmemh-style byte file
+    // with explicit "@HHHHHHHH" address markers (byte offsets, already
+    // DDR-relative / masked to 0x07FFFFFF) directly into the behavioral
+    // mem sparse array. Used by the +repro_dir HPTW-livelock reproduction.
+    // ====================================================================
+    task automatic preload_hexbytes_behavioral(input string path);
+        int fd, rc;
+        string tok;
+        longint cur;
+        int unsigned val;
+        begin
+            fd = $fopen(path, "r");
+            if (fd == 0) begin
+                $display("[REPRO] ERROR: cannot open %s", path);
+                $finish;
+            end
+            cur = 0;
+            while (!$feof(fd)) begin
+                rc = $fscanf(fd, "%s", tok);
+                if (rc != 1) break;
+                if (tok.len() == 0) continue;
+                if (tok[0] == "@") begin
+                    cur = tok.substr(1, tok.len()-1).atohex();
+                end else begin
+                    val = tok.atohex();
+                    DUT.u_behavioral_mem.mem[cur] = val[7:0];
+                    cur = cur + 1;
+                end
+            end
+            $fclose(fd);
+            $display("[REPRO] preloaded byte-hex %s", path);
+        end
+    endtask
 `endif
 
     // ========================================================================
@@ -721,11 +913,14 @@ module tb_mig_top;
     initial begin
         I_UART_RX_PAD = 1'b1;
 `ifndef JTAG_TEST
+`ifndef JTAG_RBB
         // Default: JTAG pins idle. Under +define+JTAG_TEST the directed JTAG
-        // driver near the end of this file owns tck/tms/tdi instead.
+        // driver near the end of this file owns tck/tms/tdi instead. Under
+        // +define+JTAG_RBB the SimJTAG instance (external openocd) owns them.
         I_TCK_PAD     = 1'b0;
         I_TMS_PAD     = 1'b0;
         I_TDI_PAD     = 1'b0;
+`endif
 `endif
         i_gpio        = '0;
         i_gpio[9]     = 1'b1;
@@ -738,6 +933,187 @@ module tb_mig_top;
     bit     boot_mode;
 
     initial boot_mode = $value$plusargs("boot_image_dir=%s", boot_image_dir);
+
+    // HPTW exact-replica reproduction mode (+repro_dir=/abs/path).
+    string  repro_dir;
+    bit     repro_mode;
+    initial repro_mode = $value$plusargs("repro_dir=%s", repro_dir);
+
+    // ====================================================================
+    // HPTW livelock instrumentation (active in any mode; only prints when the
+    // HPTW actually walks). Prints WalkerState transitions, the PTE captured,
+    // DTLBMissM, the TLB-write pulse, and counts re-walks. The reproduction
+    // criterion: the HPTW WalkerState keeps cycling (livelock) and the wedge
+    // load never retires; the fix criterion: the walk completes once, DTLBWriteM
+    // fires, DTLBMissM drops, and the load at PC 0x...8296 retires.
+    // ====================================================================
+`ifndef JTAG_TEST
+    logic [3:0] hr_wstate_prev;
+    int unsigned hr_walk_starts;
+    int unsigned hr_leaf_count;
+    bit         hr_enabled;
+    initial begin
+        hr_wstate_prev = 4'd9; // IDLE
+        hr_walk_starts = 0;
+        hr_leaf_count  = 0;
+        hr_enabled     = repro_mode;
+    end
+    function automatic string hr_sname(input [3:0] s);
+        case (s)
+          4'd0: return "L0_ADR"; 4'd1: return "L0_RD"; 4'd2: return "L1_ADR";
+          4'd3: return "L1_RD";  4'd4: return "L2_ADR"; 4'd5: return "L2_RD";
+          4'd6: return "L3_ADR"; 4'd7: return "L3_RD";  4'd8: return "LEAF";
+          4'd9: return "IDLE";   4'd10:return "UPD_PTE";4'd11:return "FAULT";
+          default: return "????";
+        endcase
+    endfunction
+    always @(posedge ui_clk) if (hr_enabled) begin
+        automatic logic [3:0] ws = `DATA_PATH.hptw.dbg_walker_state;
+        if (ws !== hr_wstate_prev) begin
+            $display("[HPTW] @t=%0t %s -> %s  PTE=%h PageType=%b DTLBMissM=%b DTLBWriteM=%b sel_hptw=%b stall=%b RData=%h DTLBWalk=%b VA=%h",
+                     $time, hr_sname(hr_wstate_prev), hr_sname(ws),
+                     `DATA_PATH.PTE, `DATA_PATH.PageType,
+                     `DATA_PATH.DTLBMissM, `DATA_PATH.hptw.DTLBWriteM,
+                     `DATA_PATH.sel_hptw, `DATA_PATH.hptw.DCacheBusStallM,
+                     `DATA_PATH.hptw.ReadDataM,
+                     `DATA_PATH.hptw.DTLBWalk,
+                     `DATA_PATH.hptw.TranslationVAdr);
+            // count walk starts (IDLE -> L2_ADR) and leaf visits
+            if (hr_wstate_prev == 4'd9 && ws == 4'd4) hr_walk_starts = hr_walk_starts + 1;
+            if (ws == 4'd8) hr_leaf_count = hr_leaf_count + 1;
+            if (hr_walk_starts == 200) begin
+                $display("[HPTW] *** LIVELOCK REPRODUCED: %0d walk-starts, %0d leaf visits, load never retired ***",
+                         hr_walk_starts, hr_leaf_count);
+                $finish;
+            end
+            hr_wstate_prev = ws;
+        end
+    end
+    // Retired-PC monitor: print when the wedge load (or any insn near it) retires.
+    always @(posedge ui_clk) if (hr_enabled && `DATA_PATH.rvfi_valid) begin
+        automatic logic [63:0] cpc = `DATA_PATH.rvfi_pc_rdata;
+        if (cpc >= 64'hffffffff80008280 && cpc <= 64'hffffffff800082c0) begin
+            $display("[RETIRE] @t=%0t PC=%h  <-- near/at the wedge", $time, cpc);
+            if (cpc == 64'hffffffff80008296) begin
+                $display("[RETIRE] *** WEDGE LOAD ld s0,8(sp) @0x...8296 RETIRED — FIX CONFIRMED ***");
+            end
+        end
+    end
+    // Front-end (I-side) probe: trace the instruction-fetch translation around
+    // the wedge so we can tell whether a non-retiring ld is the HPTW/DTLB (the
+    // fix) or the front-end I-fetch refetch after the in-program sfence.vma.
+    logic       fe_iaf_prev;
+    logic [3:0] fe_ws_prev;
+    initial begin fe_iaf_prev = 1'b0; fe_ws_prev = 4'd9; end
+    always @(posedge ui_clk) if (hr_enabled) begin
+        // ITLB write (I-side TLB fill) — show what PPN/PageType got installed.
+        if (`DATA_PATH.ITLBWriteF) begin
+            $display("[ITLB] @t=%0t ITLBWriteF=1 fetchVA=%h PTE=%h PageType=%b sel_hptw=%b TLBFlush=%b",
+                     $time, `DATA_PATH.current_pc_if, `DATA_PATH.PTE,
+                     `DATA_PATH.PageType, `DATA_PATH.sel_hptw, `DATA_PATH.TLBFlush);
+            if (`DATA_PATH.PTE[0] == 1'b0)
+                $display("[ITLB] *** GARBAGE I-TLB FILL: Valid=0 PTE=%h (squashed/incomplete I-walk) -> bogus PPN=%h installed ***",
+                         `DATA_PATH.PTE, `DATA_PATH.PTE[28+10-1:10]);
+        end
+        // I-side access-fault edge (the InstrAccessFault loop): print the
+        // fetch VA, ITLBMissF (is it a miss or a bad hit?), sfence/flush state.
+        if (`DATA_PATH.final_instr_af_if && !fe_iaf_prev)
+            $display("[IFAULT] @t=%0t fetchVA=%h ITLBMissF=%b sfencevmaM=%b TLBFlush=%b sel_hptw=%b DTLBMissM=%b",
+                     $time, `DATA_PATH.current_pc_if, `DATA_PATH.ITLBMissF,
+                     `DATA_PATH.sfencevmaM, `DATA_PATH.TLBFlush, `DATA_PATH.sel_hptw,
+                     `DATA_PATH.DTLBMissM);
+        fe_iaf_prev = `DATA_PATH.final_instr_af_if;
+    end
+`endif
+
+    // ====================================================================
+    // 400-INSTRUCTION EXACT-REPLICA full-trace instrumentation (+repro_full).
+    // Prints the COMPLETE retired-PC stream plus trap/redirect/fault events so
+    // the silicon fault->trap->wander cascade is fully observable. Gated on a
+    // separate plusarg so it never disturbs the existing +repro_dir runs.
+    //   - every retired PC (commit) with the instruction word
+    //   - every trap delivery (trap rises): the faulting PC, scause (e_code),
+    //     the trap vector mux output (trap_pc), and the redirect target
+    //   - every mret/sret redirect
+    //   - DTLB/ITLB miss + load page/access fault context
+    //   - a WANDER detector: if a retired or fetched PC lands in the unmapped
+    //     0xe0000000 window (or the fetch PA != expected), flag it.
+    // ====================================================================
+`ifndef JTAG_TEST
+    bit          rf_enabled;
+    int unsigned rf_retire_count;
+    int unsigned rf_trap_count;
+    logic        rf_trap_prev, rf_tret_prev;
+    logic [63:0] rf_last_commit_pc;
+    initial begin
+        rf_enabled        = $value$plusargs("repro_full=%d", rf_retire_count); // presence-only
+        rf_enabled        = $test$plusargs("repro_full");
+        rf_retire_count   = 0;
+        rf_trap_count     = 0;
+        rf_trap_prev      = 1'b0;
+        rf_tret_prev      = 1'b0;
+        rf_last_commit_pc = 64'hx;
+        if (rf_enabled) $display("[RF] 400-insn full-trace instrumentation ENABLED");
+    end
+    function automatic string rf_ecode_name(input [5:0] c);
+        case (c)
+          6'd0:  return "InstrMisalign";   6'd1:  return "InstrAccessFault";
+          6'd2:  return "IllegalInstr";    6'd3:  return "Breakpoint";
+          6'd4:  return "LoadMisalign";    6'd5:  return "LoadAccessFault";
+          6'd6:  return "StoreMisalign";   6'd7:  return "StoreAccessFault";
+          6'd8:  return "ECallU";          6'd9:  return "ECallS";
+          6'd11: return "ECallM";          6'd12: return "InstrPageFault";
+          6'd13: return "LoadPageFault";   6'd15: return "StorePageFault";
+          default: return "?";
+        endcase
+    endfunction
+    always @(posedge ui_clk) if (rf_enabled) begin
+        // ---- retired-PC stream ----
+        if (`DATA_PATH.rvfi_valid) begin
+            rf_retire_count = rf_retire_count + 1;
+            rf_last_commit_pc = `DATA_PATH.rvfi_pc_rdata;
+            $display("[RF-RET] #%0d @t=%0t PC=%h insn=%h priv=%0d",
+                     rf_retire_count, $time, `DATA_PATH.rvfi_pc_rdata,
+                     `DATA_PATH.rvfi_insn, `DATA_PATH.current_priv_mode_o);
+            // WANDER detector on the retire stream
+            if (`DATA_PATH.rvfi_pc_rdata[31:28] == 4'he)
+                $display("[RF-WANDER] *** retired PC in unmapped 0xe0000000 window: %h ***",
+                         `DATA_PATH.rvfi_pc_rdata);
+            if (rf_retire_count >= 400) begin
+                $display("[RF] *** reached 400 retired instructions — done ***");
+                $finish;
+            end
+        end
+        // ---- trap delivery edge ----
+        if (`DATA_PATH.trap && !rf_trap_prev) begin
+            rf_trap_count = rf_trap_count + 1;
+            $display("[RF-TRAP] #%0d @t=%0t faultPC(mem)=%h e_code=%0d(%s) trap_pc(vec)=%h next_pc=%h priv=%0d",
+                     rf_trap_count, $time,
+                     `DATA_PATH.current_pc_mem, `DATA_PATH.e_code_mem,
+                     rf_ecode_name(`DATA_PATH.e_code_mem),
+                     `DATA_PATH.trap_pc, `DATA_PATH.next_pc_if1,
+                     `DATA_PATH.current_priv_mode_o);
+            $display("[RF-TRAP]    DTLBMissM=%b ITLBMissF=%b LoadPF=%b LoadAF=%b ld_va=%h sel_hptw=%b",
+                     `DATA_PATH.DTLBMissM, `DATA_PATH.ITLBMissF_o,
+                     `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.LSULoadAccessFaultM,
+                     `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.sel_hptw);
+            // If the trap vector itself is wrong, flag it.
+            if (`DATA_PATH.trap_pc[31:0] !== 32'h809b1a48 && `DATA_PATH.current_priv_mode_o != 2'b11)
+                $display("[RF-TRAP] *** TRAP VECTOR MISMATCH: trap_pc=%h expected stvec low 0x809b1a48 ***",
+                         `DATA_PATH.trap_pc);
+            if (rf_trap_count >= 50) begin
+                $display("[RF] *** 50 traps — TRAP STORM reproduced — done ***");
+                $finish;
+            end
+        end
+        rf_trap_prev = `DATA_PATH.trap;
+        // ---- mret/sret redirect edge ----
+        if (`DATA_PATH.trap_ret_mem && !rf_tret_prev)
+            $display("[RF-RET-XCPT] @t=%0t mret/sret redirect next_pc=%h priv=%0d",
+                     $time, `DATA_PATH.next_pc_if1, `DATA_PATH.current_priv_mode_o);
+        rf_tret_prev = `DATA_PATH.trap_ret_mem;
+    end
+`endif
 
     // OpenSBI's fw_jump expects: a0 = hartid (0), a1 = DTB physical address.
     // Renode's boot.resc sets these via SetRegister; do the equivalent in
@@ -854,7 +1230,13 @@ module tb_mig_top;
         #1;  // Small delay to let model initialize
         $write("[TB_DBG] post #1 in preload-decision @ t=%0t\n", $time); $fflush;
 `ifdef BEHAVIORAL_DDR
-        if (boot_mode) begin
+        if (repro_mode) begin
+            // HPTW exact-replica: bootstrap at offset 0 (PA 0x80000000) + the
+            // silicon page tables / code / stack byte-hex at their masked offsets.
+            $display("[REPRO] HPTW exact-replica preload from %s", repro_dir);
+            preload_file_behavioral({repro_dir, "/fw_jump.bin"}, 32'h0000_0000);
+            preload_hexbytes_behavioral({repro_dir, "/pagetables.hex"});
+        end else if (boot_mode) begin
             $display("[TB_MIG] BEHAVIORAL_DDR + BOOT_MODE: loading from %s", boot_image_dir);
             preload_file_behavioral({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
             preload_file_behavioral({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
@@ -978,14 +1360,14 @@ module tb_mig_top;
                 forever begin
                     @(posedge ui_clk);
                     if (`DATA_PATH.rvfi_valid) begin
-                        $display("[TB_MIG] COMMIT #%0d: PC=%h INSN=%h RD=%0d WDATA=%h",
+                        if ((mon_count % 5000) == 0) $display("[TB_MIG] COMMIT #%0d: PC=%h INSN=%h RD=%0d WDATA=%h",
                                  mon_count,
                                  `DATA_PATH.rvfi_pc_rdata,
                                  `DATA_PATH.rvfi_insn,
                                  `DATA_PATH.rvfi_rd_addr,
                                  `DATA_PATH.rvfi_rd_wdata);
                         mon_count = mon_count + 1;
-                        if (mon_count >= 50) disable early_monitor;
+                        if (mon_count >= 100000000) disable early_monitor; // raised; print every Nth via gate // raised from 50 for OpenSBI boot trace (2026-06-05)
                     end
                 end
             end
@@ -1008,6 +1390,16 @@ module tb_mig_top;
                         $display("[UC_AXI] t=%0t AR handshake: addr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
                         $display("[UC_AXI] t=%0t R response: data=%h resp=%b", $time, `DATA_PATH.uncached_axi_rdata_i, `DATA_PATH.uncached_axi_rresp_i);
+                    // io_captured_addr (public): the bridge reg-select. On AR/R, is it the
+                    // read's 0x14, or stale (prior write's addr -> reads wrong reg)?
+                    if (`DATA_PATH.uncached_axi_arvalid_o && `DATA_PATH.uncached_axi_arready_i)
+                        $display("[IOCAP-AR] t=%0t araddr=%h io_captured=%h", $time, `DATA_PATH.uncached_axi_araddr_o, DUT.io_captured_addr);
+                    if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
+                        $display("[IOCAP-R] t=%0t io_captured=%h rdata=%h", $time, DUT.io_captured_addr, `DATA_PATH.uncached_axi_rdata_i);
+                    // UART config writes: which reg + what data the UART actually receives
+                    if (DUT.wb_m2s_uart1_stb && DUT.wb_m2s_uart1_we)
+                        $display("[UARTWR] t=%0t reg=%0d data=%h (full=%h)", $time,
+                                 DUT.wb_m2s_uart1_adr[4:2], DUT.wb_m2s_uart1_dat[7:0], DUT.wb_m2s_uart1_dat);
                     // Monitor FSM state
                     if (`DATA_PATH.uncached_rd_req || `DATA_PATH.uncached_wr_req)
                         $display("[UC_AXI] t=%0t UC req: rd=%b wr=%b cacheable=%b addr=%h state=%0d",
@@ -1378,7 +1770,11 @@ module tb_mig_top;
             trap_seen  = 0;
             wait(soc_reset_n === 1'b1);
             // Phase 1: poll for ecall_mem until sim timeout.
-            while (sim_to_cycles > 0 && !ecall_seen) begin
+            // boot_mode (Linux boot via +boot_image_dir): the kernel issues SBI
+            // ecalls that are NOT test-end; ignore ecall_seen so the sim runs the
+            // full sim_timeout. riscv-dv path (no boot_mode) is unchanged → does
+            // not regress Common Issue #14.
+            while (sim_to_cycles > 0 && (!ecall_seen || boot_mode)) begin
                 @(posedge ui_clk);
                 if (`DATA_PATH.ecall_mem) ecall_seen = 1;
                 sim_to_cycles = sim_to_cycles - 1;
@@ -1674,6 +2070,9 @@ module tb_mig_top;
   // DM register addresses (debug_pkg::dm_addresses_e)
   localparam [6:0] JA_DATA0     = 7'h04;
   localparam [6:0] JA_DATA1     = 7'h05;
+  // hw_015 (2026-06-07): DATA2/DATA3 = XLEN=64 abstract memory address per Debug Spec §3.6.1.1
+  localparam [6:0] JA_DATA2     = 7'h06;
+  localparam [6:0] JA_DATA3     = 7'h07;
   localparam [6:0] JA_DMCONTROL = 7'h10;
   localparam [6:0] JA_DMSTATUS  = 7'h11;
   localparam [6:0] JA_ABSTRACTCS= 7'h16;
@@ -1756,11 +2155,11 @@ module tb_mig_top;
     data = d[33:2];
   endtask
 
-  // Abstract Access Memory (cmdtype=2). This custom DM carries the address in
-  // DATA1 (am_ad_o=data1), the write payload in DATA0 (am_do_o=data0), and
-  // returns read data into DATA0 (data0<=am_di_i). aamsize=2 => 32-bit word.
-  // Busy is abstractcs[12]. This is the exact path boot_load.gdb uses to load
-  // images into DRAM over JTAG: DM -> WB IO master (when halted) -> AXI -> DRAM.
+  // Abstract Access Memory (cmdtype=2). hw_015 (2026-06-07): per RISC-V Debug
+  // Spec §3.6.1.1, for XLEN=64 the address (arg1) lives in DATA2+DATA3, NOT
+  // DATA1. am_ad_o = data2 in the DM. Write payload arg0 = DATA0; read result
+  // goes to DATA0. aamsize=2 => 32-bit word. Busy is abstractcs[12]. This is
+  // the exact path boot_load.gdb uses to load images into DRAM over JTAG.
   localparam [31:0] JCMD_AM_WRITE = 32'h0221_0000; // cmdtype=2,aamsize=2,write=1
   localparam [31:0] JCMD_AM_READ  = 32'h0220_0000; // cmdtype=2,aamsize=2,write=0
 
@@ -1772,13 +2171,15 @@ module tb_mig_top;
 
   task automatic jam_write(input [31:0] addr, input [31:0] data);
     jdmi_write(JA_DATA0, data);
-    jdmi_write(JA_DATA1, addr);
+    jdmi_write(JA_DATA2, addr);          // hw_015: address low (arg1 low)
+    jdmi_write(JA_DATA3, 32'd0);         // hw_015: address high (32-bit PA on this SoC)
     jdmi_write(JA_COMMAND, JCMD_AM_WRITE);
     jam_wait_idle();
   endtask
 
   task automatic jam_read(input [31:0] addr, output [31:0] data);
-    jdmi_write(JA_DATA1, addr);
+    jdmi_write(JA_DATA2, addr);          // hw_015: address low
+    jdmi_write(JA_DATA3, 32'd0);
     jdmi_write(JA_COMMAND, JCMD_AM_READ);
     jam_wait_idle();
     jdmi_read(JA_DATA0, data);
@@ -1788,12 +2189,14 @@ module tb_mig_top;
   // be sub-word, so the byte/half path must work too.
   task automatic jam_write_sz(input [31:0] addr, input [31:0] data, input [2:0] sz);
     jdmi_write(JA_DATA0, data);
-    jdmi_write(JA_DATA1, addr);
+    jdmi_write(JA_DATA2, addr);
+    jdmi_write(JA_DATA3, 32'd0);
     jdmi_write(JA_COMMAND, 32'h0201_0000 | ({29'd0, sz} << 20)); // cmdtype=2,write,aamsize=sz
     jam_wait_idle();
   endtask
   task automatic jam_read_sz(input [31:0] addr, input [2:0] sz, output [31:0] data);
-    jdmi_write(JA_DATA1, addr);
+    jdmi_write(JA_DATA2, addr);
+    jdmi_write(JA_DATA3, 32'd0);
     jdmi_write(JA_COMMAND, 32'h0200_0000 | ({29'd0, sz} << 20)); // cmdtype=2,aamsize=sz
     jam_wait_idle();
     jdmi_read(JA_DATA0, data);
@@ -1964,6 +2367,102 @@ module tb_mig_top;
     jcheck("DMSTATUS allhalted (real core)", st[9], 1'b1);
     jcheck("core_halted (DUT probe)", DUT.core_halted, 1'b1);
 
+`ifdef MMIO_DMRESUME_TEST
+    // ============================================================
+    // EXACT silicon mmiochar reproduction: DM halt -> DM pre-write SCR ->
+    // load a core stub that does an uncached MMIO store+load -> DM-resume ->
+    // run -> re-halt -> DM-read SCR + core's load reg. This is the ONE flow
+    // the from-reset sims never exercise (silicon ALWAYS runs via DM-resume).
+    begin
+      automatic logic [31:0] amrd;
+      $display("================================================================");
+      $display(" MMIO DM-RESUME TEST (exact silicon mmiochar flow)");
+      $display("================================================================");
+      // warm-up AM round-trips (B1 runs these before its resume; the first
+      // post-park resume only fetches loaded code AFTER them — icache/sb priming)
+      jam_write(32'h8000_1000, 32'hAAAA_0000); jam_read(32'h8000_1000, amrd);
+      jam_write(32'h8000_0040, 32'h1234_5678); jam_read(32'h8000_0040, amrd);
+      // FAITHFUL SILICON REPRO: prime the i-cache with STALE data at 0x80001000
+      // (core fetches+caches a j-self), THEN DM-overwrite DRAM with the markers,
+      // THEN resume -> tests whether the resume-flush invalidates the stale line
+      // (the silicon scenario: OpenSBI loaded into already-cached DRAM).
+      // stale V1 stub (distinct immediates) ending in a j-self at the END (0x1010),
+      // NOT at the resume PC -> faithful (no pathological self-loop at 0x1000).
+      jam_write(32'h8000_1000, 32'h0550_0293);     // addi x5,  x0, 0x55  (stale V1)
+      jam_write(32'h8000_1004, 32'h0660_0313);     // addi x6,  x0, 0x66
+      jam_write(32'h8000_1008, 32'h0770_0393);     // addi x7,  x0, 0x77
+      jam_write(32'h8000_100C, 32'h0880_0E13);     // addi x28, x0, 0x88
+      jam_write(32'h8000_1010, 32'h0000_006F);     // j .  (self-loop at END)
+      jar_write(16'h07b1, 32'h8000_1000);          // dpc = 0x80001000
+      jdmi_write(JA_DMCONTROL, 32'h4000_0001);     // resume -> core caches V1 lines, loops at 0x1010
+      guard = 0; do begin jdmi_read(JA_DMSTATUS, st); guard++; end while (!st[17] && guard < 60);
+      jdmi_write(JA_DMCONTROL, 32'h0000_0001);
+      repeat (300) @(posedge ui_clk);              // loop a while -> line resident in i-cache
+      jdmi_write(JA_DMCONTROL, 32'h8000_0001);     // halt
+      guard = 0; do begin jdmi_read(JA_DMSTATUS, st); guard++; end while (!st[9] && guard < 60);
+      $display("  [PRIME] i-cache now holds j-self @0x80001000 (stale); overwriting DRAM with markers...");
+      // REG-MARKER STUB at 0x80001000: 4 distinct addi's then j. (no store, no
+      // fault). Reading x5/x6/x7/x28 after resume tells EXACTLY which post-resume
+      // instructions executed -> isolates "dpc+4 skipped" vs "executed-but-lost".
+      // OpenSBI-style entry: fence.i; fence; then the 4 marker addi's. Reproduces
+      // the silicon symptom (core wedges at PC=0x80000004 after DM-resume, sp=0).
+      jam_write(32'h8000_1000, 32'h0000_100F);   // fence.i  (OpenSBI _start[0]) — the silicon wedge
+      jam_write(32'h8000_1004, 32'h0330_000F);   // fence    (OpenSBI _start[1])
+      jam_write(32'h8000_1008, 32'h0110_0293);   // addi x5,  x0, 0x11
+      jam_write(32'h8000_100C, 32'h0220_0313);   // addi x6,  x0, 0x22
+      jam_write(32'h8000_1010, 32'h0330_0393);   // addi x7,  x0, 0x33
+      jam_write(32'h8000_1014, 32'h0440_0E13);   // addi x28, x0, 0x44
+      jam_write(32'h8000_1018, 32'h0000_006F);   // j .
+      // VERIFY what the abstract-mem writes actually landed (backdoor-read DRAM):
+`ifdef BEHAVIORAL_DDR
+      $display("  [MEMCHK] @1000=%02h%02h%02h%02h @1004=%02h%02h%02h%02h",
+               DUT.u_behavioral_mem.mem[32'h1003], DUT.u_behavioral_mem.mem[32'h1002],
+               DUT.u_behavioral_mem.mem[32'h1001], DUT.u_behavioral_mem.mem[32'h1000],
+               DUT.u_behavioral_mem.mem[32'h1007], DUT.u_behavioral_mem.mem[32'h1006],
+               DUT.u_behavioral_mem.mem[32'h1005], DUT.u_behavioral_mem.mem[32'h1004]);
+      $display("  [MEMCHK] @1008=%02h%02h%02h%02h @100C=%02h%02h%02h%02h",
+               DUT.u_behavioral_mem.mem[32'h100B], DUT.u_behavioral_mem.mem[32'h100A],
+               DUT.u_behavioral_mem.mem[32'h1009], DUT.u_behavioral_mem.mem[32'h1008],
+               DUT.u_behavioral_mem.mem[32'h100F], DUT.u_behavioral_mem.mem[32'h100E],
+               DUT.u_behavioral_mem.mem[32'h100D], DUT.u_behavioral_mem.mem[32'h100C]);
+`endif
+      // DM pre-writes SCR=0xA5 via Abstract-Memory (the DM MMIO path that WORKS on silicon)
+      jam_write(32'h2000_001C, 32'h0000_00A5);
+      jam_read (32'h2000_001C, amrd);
+      $display("  [DMR] DM MMIO pre-write SCR -> readback = %02h (expect a5)", amrd[7:0]);
+      jcheck("DM MMIO write/read works", amrd[7:0], 8'hA5);
+      // clear x5/x6/x7/x28, set dpc, resume into the stub
+      jar_write(16'h1005, 32'h0); jar_write(16'h1006, 32'h0);
+      jar_write(16'h1007, 32'h0); jar_write(16'h101C, 32'h0);
+      jar_write(16'h07b1, 32'h8000_1000);        // dpc = 0x80001000 (fresh-line stub)
+      jdmi_write(JA_DMCONTROL, 32'h4000_0001);   // resumereq | dmactive (free-run)
+      guard = 0; do begin jdmi_read(JA_DMSTATUS, st); guard++; end while (!st[17] && guard < 60);
+      jdmi_write(JA_DMCONTROL, 32'h0000_0001);   // drop resumereq
+      repeat (3000) @(posedge ui_clk);           // let the stub run to its j-loop
+      jdmi_write(JA_DMCONTROL, 32'h8000_0001);   // re-halt
+      guard = 0; do begin jdmi_read(JA_DMSTATUS, st); guard++; end while (!st[9] && guard < 60);
+      jcheck("re-halt after DM-resume run", st[9], 1'b1);
+      // RESULTS — which post-resume instructions executed (register markers):
+      begin
+        automatic logic [31:0] r5, r6, r7, r28;
+        jar_read(16'h1005, r5); jar_read(16'h1006, r6);
+        jar_read(16'h1007, r7); jar_read(16'h101C, r28);
+        $display("  [DMR] *** post-resume regs: x5=%0h(exp11) x6=%0h(exp22) x7=%0h(exp33) x28=%0h(exp44) ***",
+                 r5, r6, r7, r28);
+        jcheck("dpc+0 addi x5 executed",  r5,  32'h11);
+        jcheck("dpc+4 addi x6 executed",  r6,  32'h22);
+        jcheck("dpc+8 addi x7 executed",  r7,  32'h33);
+        jcheck("dpc+C addi x28 executed", r28, 32'h44);
+      end
+      $display("================================================================");
+      $display(" MMIO DM-RESUME RESULT: %0d passed, %0d failed", jpass, jfail);
+      if (jfail == 0) $display(" RESULT: PASS - core uncached MMIO works after DM-resume (bug NOT here)");
+      else            $display(" RESULT: *** REPRODUCED *** - core uncached MMIO fails after DM-resume");
+      $display("================================================================");
+      $finish;
+    end
+`endif
+
     // ---- Abstract Access Memory round-trip (the boot_load.gdb DRAM path) -
 `ifdef DBG_AXI_MEM
     // With the debug->AXI bridge (bug #3 fix) the halted-debug Access-Memory
@@ -1976,16 +2475,20 @@ module tb_mig_top;
       jam_write(32'h8000_1000, 32'hAAAA_0000);
       jdmi_read(JA_ABSTRACTCS, csr1);
       jcheck("AM busy clears after write",      csr1[12], 1'b0);
+`ifdef BEHAVIORAL_DDR
       jcheck("AM write reached DRAM [0x1002]",  DUT.u_behavioral_mem.mem[32'h0000_1002], 8'haa);
       jcheck("AM write reached DRAM [0x1003]",  DUT.u_behavioral_mem.mem[32'h0000_1003], 8'haa);
+`endif
       // contiguous words (image stream), distinct values, read each back
       jam_write(32'h8000_1004, 32'hBBBB_1111);
       jam_write(32'h8000_1008, 32'hCCCC_2222);
       jam_write(32'h8000_100C, 32'hDDDD_3333);
       // DIAGNOSTIC: peek DRAM directly to localize write-side vs read-side bug.
+`ifdef BEHAVIORAL_DDR
       $display("  [AMDBG] mem 0x1004w(exp bb)=%02h 0x1008w(exp cc)=%02h 0x100Cw(exp dd)=%02h",
                DUT.u_behavioral_mem.mem[32'h0000_1007], DUT.u_behavioral_mem.mem[32'h0000_100B],
                DUT.u_behavioral_mem.mem[32'h0000_100F]);
+`endif
       jam_read(32'h8000_1000, amrd); jcheck("AM round-trip @0x1000", amrd, 32'hAAAA_0000);
       jam_read(32'h8000_1004, amrd); jcheck("AM round-trip @0x1004", amrd, 32'hBBBB_1111);
       jam_read(32'h8000_1008, amrd); jcheck("AM round-trip @0x1008", amrd, 32'hCCCC_2222);
@@ -2003,7 +2506,9 @@ module tb_mig_top;
       jam_write(32'h8000_5000, 32'h0000_0000);            // clear the word first
       jam_write_sz(32'h8000_5002, 32'h0000_00A5, 3'd0);   // byte to offset 2
       jam_read_sz (32'h8000_5002, 3'd0, amrd); jcheck("A4 byte RB @0x80005002", amrd[7:0], 8'hA5);
+`ifdef BEHAVIORAL_DDR
       jcheck("A4 byte landed in DRAM[0x5002]", DUT.u_behavioral_mem.mem[32'h0000_5002], 8'hA5);
+`endif
       jam_write_sz(32'h8000_5004, 32'h0000_BEEF, 3'd1);   // halfword
       jam_read_sz (32'h8000_5004, 3'd1, amrd); jcheck("A4 half RB @0x80005004", amrd[15:0], 16'hBEEF);
 
@@ -2089,7 +2594,9 @@ module tb_mig_top;
       jam_write(32'h8000_1000, 32'hAAAA_0000);
       jdmi_read(JA_ABSTRACTCS, csr1);
       $display("  [AM] busy after write = %0d (1 => no DRAM write path)", csr1[12]);
+`ifdef BEHAVIORAL_DDR
       $display("  [AM] DRAM byte[0x1002] = 0x%02h (00 => write did not reach DRAM)", DUT.u_behavioral_mem.mem[32'h0000_1002]);
+`endif
       jam_read(32'h8000_1000, amrd);
       $display("  [AM] read-back = 0x%08h (data0 echo, not a real read)", amrd);
     end

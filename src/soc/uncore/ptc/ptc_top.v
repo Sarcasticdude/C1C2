@@ -314,15 +314,20 @@ assign rptc_cntr = `DEF_RPTC_CNTR;
 //
 // Read PTC registers
 //
-always @(wb_adr_i or rptc_hrc or rptc_lrc or rptc_ctrl or rptc_cntr)
+// Auto zero-extension via dw-wide LHS slice avoids the {{dw-cw{1'b0}}, ...}
+// construct, which evaluates to a zero-replication when cw == dw (default).
+// (Synth 8-693 fix; preserves PTC_READREGS semantics.)
+always @(wb_adr_i or rptc_hrc or rptc_lrc or rptc_ctrl or rptc_cntr) begin
+	wb_dat_o[dw-1:0] = {dw{1'b0}};
 	case (wb_adr_i[`PTC_OFS_BITS])	// sinopsys full_case parallel_case
 `ifdef PTC_READREGS
-		`PTC_RPTC_HRC: wb_dat_o[dw-1:0] = {{dw-cw{1'b0}}, rptc_hrc};
-		`PTC_RPTC_LRC: wb_dat_o[dw-1:0] = {{dw-cw{1'b0}}, rptc_lrc};
-		`PTC_RPTC_CTRL: wb_dat_o[dw-1:0] = {{dw-9{1'b0}}, rptc_ctrl};
+		`PTC_RPTC_HRC:  wb_dat_o[cw-1:0]  = rptc_hrc;
+		`PTC_RPTC_LRC:  wb_dat_o[cw-1:0]  = rptc_lrc;
+		`PTC_RPTC_CTRL: wb_dat_o[dw-1:0]  = {{dw-9{1'b0}}, rptc_ctrl};
 `endif
-		default: wb_dat_o[dw-1:0] = {{dw-cw{1'b0}}, rptc_cntr};
+		default:        wb_dat_o[cw-1:0]  = rptc_cntr;
 	endcase
+end
 
 //
 // A match when RPTC_HRC is equal to RPTC_CNTR

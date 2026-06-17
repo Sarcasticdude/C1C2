@@ -126,4 +126,18 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   // For superpages, some segments are considered offsets into a larger page.
   tlbmixer #(P) Mixer(.VPN, .PPN, .HitPageType, .Offset(VAdr[11:0]), .TLBHit, .PTE_N, .TLBPAdr);
 
+`ifdef HPTW_TLB_PROBE
+  // HPTW-livelock diagnostic probe (gated; off in production). DTLB only.
+  if (ITLB == 0) begin : dtlb_probe
+    always @(posedge clk) begin
+      if (TLBWrite)
+        $display("[DTLB_WR] @t=%0t VPN(key)=%h VAdr=%h PageTypeWr=%b WE=%b PTE=%h TLBFlush=%b SATP_ASID=%h",
+                 $time, VPN, VAdr, PageTypeWriteVal, WriteEnables, PTE, TLBFlush, SATP_ASID);
+      if (TLBMiss && !TLBFlush)
+        $display("[DTLB_LK] @t=%0t MISS VAdr=%h VPN=%h CAMHit=%b Matches=%b HitPT=%b Translate=%b DisXlate=%b",
+                 $time, VAdr, VPN, CAMHit, Matches, HitPageType, Translate, DisableTranslation);
+    end
+  end
+`endif
+
 endmodule

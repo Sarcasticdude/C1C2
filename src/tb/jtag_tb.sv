@@ -49,6 +49,10 @@ module jtag_tb;
   // DM register addresses (debug_pkg::dm_addresses_e), 7-bit DMI address field
   localparam [6:0] A_DATA0      = 7'h04;
   localparam [6:0] A_DATA1      = 7'h05;
+  // hw_015 (2026-06-07): DATA2/DATA3 hold the XLEN=64 abstract memory address
+  // (arg1 low+high). Per RISC-V Debug Spec §3.6.1.1.
+  localparam [6:0] A_DATA2      = 7'h06;
+  localparam [6:0] A_DATA3      = 7'h07;
   localparam [6:0] A_DMCONTROL  = 7'h10;
   localparam [6:0] A_DMSTATUS   = 7'h11;
   localparam [6:0] A_ABSTRACTCS = 7'h16;
@@ -74,16 +78,16 @@ module jtag_tb;
   // abstract register access port (debug_top <-> core_dbg_fsm + TB regfile)
   wire onebit_sig_e ar_en, ar_wr;
   wire [15:0]       ar_ad;
-  wire [31:0]       ar_do;
-  logic [31:0]      ar_di;
+  wire [63:0]       ar_do;                  // Issue 11: RV64 abstract data path
+  logic [63:0]      ar_di;
   logic             ar_done;
 
   // abstract memory access port (debug_top <-> TB memory model)
   wire onebit_sig_e am_en, am_wr;
   wire [2:0]        am_st;
   wire [31:0]       am_ad;
-  wire [31:0]       am_do;
-  logic [31:0]      am_di;
+  wire [63:0]       am_do;                  // widened for port match; mem model 32-bit
+  logic [63:0]      am_di;
   logic             am_done;
 
   // --------------------------------------------------------------------------
@@ -148,7 +152,7 @@ module jtag_tb;
     .dbg_ar_en       (logic'(ar_en)),
     .dbg_ar_wr       (logic'(ar_wr)),
     .dbg_ar_ad       (ar_ad),
-    .dbg_ar_do       ({32'd0, ar_do})
+    .dbg_ar_do       (ar_do)
   );
 
   // --------------------------------------------------------------------------
@@ -163,15 +167,15 @@ module jtag_tb;
   always_comb begin
     ar_done = logic'(ar_en);
     case (ar_ad)
-      16'h07b0: ar_di = dcsr_o[31:0];   // dcsr
-      16'h07b1: ar_di = dpc_o[31:0];    // dpc
-      default : ar_di = reg_model[ar_ad];
+      16'h07b0: ar_di = {32'd0, dcsr_o[31:0]};      // dcsr (32-bit per spec)
+      16'h07b1: ar_di = dpc_o;                      // dpc (XLEN=64)
+      default : ar_di = {32'd0, reg_model[ar_ad]};  // 32-bit reg model
     endcase
   end
 
   always_ff @(posedge clk) begin
     if (ar_en == TRUE && ar_wr == TRUE)
-      reg_model[ar_ad] <= ar_do;
+      reg_model[ar_ad] <= ar_do[31:0];
   end
 
   // --------------------------------------------------------------------------
@@ -193,14 +197,14 @@ module jtag_tb;
       if (!am_inflight) begin
         am_inflight <= 1'b1;
         am_done_q   <= 1'b1;                 // assert ack for exactly 1 cycle
-        if (am_wr == TRUE) mem_model[mem_idx] <= am_do;
+        if (am_wr == TRUE) mem_model[mem_idx] <= am_do[31:0];
       end
     end else begin
       am_inflight <= 1'b0;
     end
   end
   always_comb begin
-    am_di   = mem_model[mem_idx];
+    am_di   = {32'd0, mem_model[mem_idx]};
     am_done = am_done_q;
   end
 
@@ -316,16 +320,37 @@ module jtag_tb;
     dmi_read(A_DATA0, val);
   endtask
 
+  // 64-bit variants — aarsize=3. Required for OpenOCD RV64 examine.
+  // (Silicon bring-up 2026-06-06: dm.sv:136 hardcoded aasize=2 only → cmderr=2;
+  //  fixed to also accept aasize=3. This task gates that fix from regressing.)
+  task automatic abs_reg_write64(input [15:0] regno, input [63:0] val);
+    dmi_write(A_DATA0, val[31:0]);
+    dmi_write(A_DATA1, val[63:32]);
+    dmi_write(A_COMMAND, {8'h00, 1'b0, 3'd3, 1'b0, 1'b0, 1'b1, 1'b1, regno});
+  endtask
+
+  task automatic abs_reg_read64(input [15:0] regno, output [63:0] val);
+    logic [31:0] lo, hi;
+    dmi_write(A_COMMAND, {8'h00, 1'b0, 3'd3, 1'b0, 1'b0, 1'b1, 1'b0, regno});
+    dmi_read(A_DATA0, lo);
+    dmi_read(A_DATA1, hi);
+    val = {hi, lo};
+  endtask
+
   // Abstract memory access: cmdtype=2
   //   command = {8'h02, 1'b0, aamsize[2:0], 1'b0, postinc, 1'b0, write, 16'd0}
+  // hw_015 (2026-06-07): XLEN=64 memory address goes in data2 (low) + data3 (high).
+  // Updated to match the spec-compliant DM register layout. (See dm.sv hw_015.)
   task automatic abs_mem_write(input [31:0] addr, input [31:0] val);
-    dmi_write(A_DATA1, addr);
-    dmi_write(A_DATA0, val);
+    dmi_write(A_DATA2, addr);       // arg1 low (address low 32)
+    dmi_write(A_DATA3, 32'd0);      // arg1 high (PA is 32-bit on this SoC)
+    dmi_write(A_DATA0, val);        // arg0 low (data low 32)
     dmi_write(A_COMMAND, {8'h02, 1'b0, 3'd2, 1'b0, 1'b0, 1'b0, 1'b1, 16'd0});
   endtask
 
   task automatic abs_mem_read(input [31:0] addr, output [31:0] val);
-    dmi_write(A_DATA1, addr);
+    dmi_write(A_DATA2, addr);       // arg1 low
+    dmi_write(A_DATA3, 32'd0);      // arg1 high
     dmi_write(A_COMMAND, {8'h02, 1'b0, 3'd2, 1'b0, 1'b0, 1'b0, 1'b0, 16'd0});
     dmi_read(A_DATA0, val);
   endtask
@@ -444,10 +469,147 @@ module jtag_tb;
     abs_reg_read (16'h07b1, rd);
     check("CSR dpc write/readback", rd, 32'h8000_0040);
 
-    // abstractcs: cmderr clean, datacount=1
+    // abstractcs: cmderr clean, datacount=2 (post-2026-06-05 patch enabling RV64 abstract CSR R/W via OpenOCD)
     dmi_read(A_ABSTRACTCS, s);
     check("ABSTRACTCS cmderr==0", s[10:8], 3'd0);
-    check("ABSTRACTCS datacount==1", s[3:0], 4'd1);
+    // hw_015 (2026-06-07): datacount=4 now (data0..data3) to expose data2/data3
+    // for XLEN=64 abstract memory address per Debug Spec §3.6.1.1.
+    check("ABSTRACTCS datacount==4", s[3:0], 4'd4);
+
+    // ----------------------------------------------------------------
+    // Layer 3b: aarsize=3 (RV64) abstract reads/writes — Issue 11 Part 2.
+    // Silicon-discovered bug (2026-06-06): dm.sv hardcoded a check rejecting
+    // anything but aasize=2 with cmderr=Not-Supported. OpenOCD examine uses
+    // aarsize=3 for RV64 misa read → cmderr=2 → mis-detects XLEN=32. Fixed
+    // by allowing aasize=3. These checks verify both:
+    //   1) aarsize=3 command does NOT set cmderr=2 (the regression target)
+    //   2) The full 64-bit value round-trips through data0 + data1.
+    // ----------------------------------------------------------------
+    $display("-- Layer 3b: aarsize=3 (RV64 abstract) --");
+    begin
+      logic [63:0] dr64;
+
+      // Clear any prior cmderr by writing 1s into abstractcs[10:8] (W1C semantics)
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      dmi_read(A_ABSTRACTCS, s);
+      check("aarsize3.precondition cmderr cleared", s[10:8], 3'd0);
+
+      // Round-trip dpc (XLEN=64 via core_dbg_fsm) using aarsize=3
+      abs_reg_write64(16'h07b1, 64'hDEAD_BEEF_CAFE_F00D);
+      abs_reg_read64 (16'h07b1, dr64);
+      check("aarsize3.dpc roundtrip (full 64)", dr64, 64'hDEAD_BEEF_CAFE_F00D);
+
+      // No cmderr from the aarsize=3 command — proves dm.sv:136 fix
+      dmi_read(A_ABSTRACTCS, s);
+      check("aarsize3.cmderr==0", s[10:8], 3'd0);
+
+      // Sanity: aarsize=1 (16-bit, illegal for our RV64) must still set cmderr=2
+      // to prove the gate still rejects truly unsupported sizes.
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      dmi_write(A_COMMAND, {8'h00, 1'b0, 3'd1, 1'b0, 1'b0, 1'b1, 1'b0, 16'h07b1});
+      dmi_read(A_ABSTRACTCS, s);
+      check("aarsize=1 rejected (cmderr==2)", s[10:8], 3'd2);
+
+      // Reset cmderr for any tests that follow
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+    end
+
+    // ----------------------------------------------------------------
+    // Layer 3c: OpenOCD-flavor scenarios — Priv Spec §3.5 / Debug Spec §3.7
+    // Exercises edges that OpenOCD examine + runtime hammer in real use.
+    // ----------------------------------------------------------------
+    $display("-- Layer 3c: OpenOCD-flavor scenarios --");
+    begin
+      logic [63:0] dr64;
+      logic ok_back2back;
+      int i_b2b;
+
+      // 1) Back-to-back abstract reads (OpenOCD does this during exam to read
+      // misa, then dpc, then dcsr in rapid succession). Each command must
+      // complete before the next is issued — verify cmderr stays clean.
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      ok_back2back = 1'b1;
+      for (i_b2b = 0; i_b2b < 4; i_b2b++) begin
+        abs_reg_read(16'h1005, rd);
+        dmi_read(A_ABSTRACTCS, s);
+        if (s[10:8] !== 3'd0) ok_back2back = 1'b0;
+      end
+      check("4x back-to-back abs_reg_read cmderr clean", ok_back2back, 1'b1);
+
+      // 2) Abstract write then immediate read (OpenOCD GDB session pattern)
+      abs_reg_write(16'h1005, 32'h11223344);
+      abs_reg_read (16'h1005, rd);
+      check("abs write→read round-trip", rd, 32'h11223344);
+      dmi_read(A_ABSTRACTCS, s);
+      check("post write→read cmderr==0", s[10:8], 3'd0);
+
+      // 3) DPC aarsize=3 vs aarsize=2 — OpenOCD examines mixed-width during boot.
+      // Spec: abstract command behavior with valid sizes both work without
+      // sticky cmderr from prior aarsize-1 attempt.
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      abs_reg_write64(16'h07b1, 64'hF1F2_F3F4_A1A2_A3A4);
+      abs_reg_read64 (16'h07b1, dr64);
+      check("dpc aarsize3 round-trip clean state", dr64, 64'hF1F2_F3F4_A1A2_A3A4);
+      // Now read same dpc with aarsize=2 — should return low 32 only
+      abs_reg_read(16'h07b1, rd);
+      check("dpc aarsize2 sees low 32", rd, 32'hA1A2_A3A4);
+    end
+
+    // ----------------------------------------------------------------
+    // Layer 3d: Preemptive failure tests (silicon never hit these, but
+    // OpenOCD edge paths could). Added 2026-06-06 per user directive: "add
+    // additional tests that can cause failure or causing failure in this
+    // bitstream and everytime rtl should pass all of them".
+    // ----------------------------------------------------------------
+    $display("-- Layer 3d: preemptive failure-mode tests --");
+    begin
+      // Test B: sticky cmderr requires W1C to clear.
+      // (1) Cause a cmderr=2 by issuing aarsize=1 (illegal for RV64).
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);   // W1C any prior cmderr
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.B1 cmderr cleared after W1C", s[10:8], 3'd0);
+      dmi_write(A_COMMAND, {8'h00, 1'b0, 3'd1, 1'b0, 1'b0, 1'b1, 1'b0, 16'h07b1});
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.B2 cmderr=2 after aarsize=1", s[10:8], 3'd2);
+      // (2) Issue valid aarsize=2 — must FAIL because cmderr is sticky.
+      // Spec: "If cmderr != 0, the command does not execute."
+      dmi_write(A_COMMAND, {8'h00, 1'b0, 3'd2, 1'b0, 1'b0, 1'b1, 1'b0, 16'h1005});
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.B3 valid cmd blocked while cmderr sticky", s[10:8], 3'd2);
+      // (3) Clear via W1C and retry — must succeed.
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.B4 cmderr cleared by W1C", s[10:8], 3'd0);
+      abs_reg_read(16'h1005, rd);
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.B5 valid cmd succeeds after W1C clear", s[10:8], 3'd0);
+
+      // Test C: aamsize=3 (64-bit memory access) — DM policy varies.
+      // Our DM should either accept (cmderr=0) or reject with cmderr=2.
+      // The hang case (cmderr stays busy) is the bug we guard against.
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      dmi_write(A_DATA1, 32'h0000_0040);            // dummy address
+      dmi_write(A_COMMAND, {8'h02, 1'b0, 3'd3, 1'b0, 1'b0, 1'b0, 1'b0, 16'd0});
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.C aamsize=3 does not hang (cmderr in {0,2})",
+            (s[10:8] === 3'd0) || (s[10:8] === 3'd2), 1'b1);
+      check("3d.C abstractcs busy bit clear", s[12], 1'b0);
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);       // cleanup
+
+      // Test E: DMI access during DM-reset cycle.
+      // Clear dmactive (dmcontrol=0), then re-enable, then re-issue an
+      // abstract read — must produce clean state, not stale data.
+      dmi_write(A_DMCONTROL, 32'h0000_0000);        // dmactive=0
+      dmi_write(A_DMCONTROL, 32'h0000_0001);        // dmactive=1
+      // After dmactive cycle, halt the hart again for abstract access
+      dm_halt();
+      dmi_write(A_ABSTRACTCS, 32'h0000_0700);
+      abs_reg_write(16'h1005, 32'hFEEDFACE);
+      abs_reg_read (16'h1005, rd);
+      check("3d.E abs cmd clean after DM-reset cycle", rd, 32'hFEEDFACE);
+      dmi_read(A_ABSTRACTCS, s);
+      check("3d.E cmderr clean after DM-reset cycle", s[10:8], 3'd0);
+    end
 
     // ----------------------------------------------------------------
     // Layer 4: abstract memory access + image load

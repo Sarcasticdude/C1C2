@@ -11,11 +11,231 @@
 
 # Defines
 +define+VIVADO_SIM
-+define+tracer
 # SIM_DEBUG disabled: tb_mig_top SIM_DEBUG block has bitwise ops on unpacked
 # rob_entries[] arrays that Verilator codegens as VlUnpacked &/~.
 +define+USE_MIG_DDR2
 +define+BEHAVIORAL_DDR
+# IDX_FIX (2026-06-15): silicon I-cache fetch-corruption fix — glitch-free
+# registered BRAM read index in l2_cache_core_32_vipt.v. Gated behind +define+IDX_FIX
+# so the macro-off path is byte-identical. Remove this line to build the baseline.
+# IADU_FIX (2026-06-15): mutually-exclusive UPSTREAM variant — breaks the
+# combinational icache-index<->increment_pc_by_2 loop in rv64imac_top.sv so
+# current_pc (the BRAM read index) stops oscillating mid-fetch. Verified 70/70
+# PASS @ ITER=10 + span_sv39 gp=1 in isolation (IDX_FIX commented, IADU_FIX on).
+# Enable exactly ONE of the two. Default left on IDX_FIX (the parallel baseline);
+# switch to +define+IADU_FIX (and comment IDX_FIX) to build the upstream variant.
++define+IDX_FIX
+# +define+IADU_FIX
+# SPANFIX (2026-06-16): defensive stale-address-ACK guard in rv64imac_top.sv.
+# Drops/stalls any icache ACK whose in-flight fetch address (outstanding_addr_q)
+# does not word-match ([31:2]) the live fetch PC, so the IADU can never assemble
+# a spanning 32-bit instruction's upper half from a foreign (stale) cache line —
+# the silicon fdt_check_header slliw@0x80bbea82 corruption. INERT in event-driven
+# sim (the PC is frozen during an outstanding miss so the compare always holds;
+# verified 0 stale-ACKs under MIG-LITE), so the macro-off path is byte-identical.
+# Complements IDX_FIX (index glitch) at the data-pairing boundary. Enable for
+# silicon bitstreams. Comment out for a baseline build.
++define+SPANFIX
+
+# STDATFWFIX (2026-06-16): silicon-physical store-data high-word drop. A *w
+# (e.g. addiw) sign-extended ALU result EXE->ID forwarded into a BACK-TO-BACK
+# store loses its high 32 bits on silicon (stores 0x0000_0000_82853af7 instead
+# of 0xffff_ffff_82853af7); a 4-nop GAP or a full `li` is correct. RTL is clean
+# (X3 directed repro stdatfw_x3.S passes in Verilator) -> the high word's slow
+# forwarded sign-extension fanout does not settle in the back-to-back cycle on
+# silicon. Fix = dont_touch'd placement-stable identity buffer on the full
+# 64-bit forwarded store data (data_path.sv, mem_wdata_frw_mem) so [63:32] route
+# with [31:0]. Pure identity -> value-EXACT for all operand classes -> INERT in
+# zero-delay sim (macro-off path byte-identical). Enable for silicon bitstreams.
++define+STDATFWFIX
+
+# STFWD_HIWORD_FIX (2026-06-16): PRODUCER-SIDE companion to STDATFWFIX, targeting
+# the actual capture point of the high-word drop. The corrupt [63:32] is captured
+# into reg_rdata2_exe (id_exe pipe reg) via the COMBINATIONAL EXE->ID forward of
+# result_exe (data_path.sv:1081). At the producer (alu.sv:47) the *w high word is
+# one 32-FANOUT replication of alu_result_w[31]; on a back-to-back forward that
+# single high-fanout net skews/hold-violates vs the direct-ALU low word [31:0].
+# Fix = build [63:32] from 4 independently-buffered, dont_touch'd, max_fanout=8
+# copies of the sign bit so the high word co-routes/co-arrives with the low word.
+# Value-EXACT (each net == alu_result_w[31]) -> INERT in zero-delay sim; macro-off
+# path is byte-identical. Enable for silicon bitstreams.
++define+STFWD_HIWORD_FIX
+
+# BRAMCOLFIX (2026-06-16): silicon-physical dual-port BRAM cross-port collision.
+# The L2 data BRAMs (l2_cache_data_ram.sv / l2_cache_data_ram_32.v) have a
+# read-only PORT0 (addr0_i = data_addr_x_r) and a write PORT1 (addr1_i =
+# data_addr_m_r). During a line REFILL the cache core drives both addresses
+# equal while PORT1 writes the refill beat -> a 7-series TDP BRAM same-address
+# cross-port read-during-write returns UNDEFINED data, which feeds
+# evict_data_w -> the DRAM writeback and corrupts evicted lines (trailing record
+# bytes duplicated in DRAM). Fix = byte-merge the PORT1 write data into the
+# PORT0 read on a same-address collision (Xilinx-native WRITE_FIRST bypass), so
+# PORT0 is DETERMINISTIC with ZERO added latency. The PORT0 read during the
+# refill collision is a functional don't-care; macro-off path is byte-identical
+# -> INERT in zero-delay sim. Enable for silicon bitstreams.
++define+BRAMCOLFIX
+
+# LDRET_ACKLATCH (2026-06-16): silicon-physical normal-load return high-word
+# drop. On a cached load that hits L2 in a single cycle, the EXTERNAL
+# inport_data_rd_o (l2_cache_core_vipt.sv) is a pure combinational mux off the
+# SYNC-read data BRAM (data0..3_data_out_m_w) -> 4:1 way-mux -> 4:1 word-mux,
+# and the core/ROB samples it on the SAME ack-cycle posedge (Common Issue #6:
+# "inport_data_rd_o combinational, NOT stable post-ack; latch on ack cycle").
+# On back-to-back single-cycle L2 hits the deep BRAM-read+way+word mux cone is
+# still settling at the capture edge on silicon (the NEXT request's addr is
+# already on addr0_i) and the load's high word loses sign-extension
+# (0xffffffff82853af7 -> 0x0000000082853af7). The AMO path already latches on
+# the ack cycle (lsu.sv:134-141); the normal-load path never did. Fix = register
+# the FULLY-SELECTED doubleword into data_rd_q and present inport_data_rd_o +
+# inport_ack_o from registered stages (+1 cycle), KEEPING the cache-internal
+# combinational inport_ack_r for the request-buffer/error_q clears so internal
+# throughput stays 1/cycle. The dummy_ack FSM, LSU completion, and HPTW own-ack
+# all consume the external ack and shift +1 together -> the registered data and
+# the delayed ack stay aligned; the core samples a STATIC flop, not a live mux
+# cone. INERT in zero-delay sim (registered value == combinational value one
+# cycle later); macro-off path is byte-identical. Enable for silicon bitstreams.
++define+LDRET_ACKLATCH
+
+# DCACHE_B2B_STALL (2026-06-16): the LOGICAL fix for the silicon load-return
+# high-word-zero. Module-level repro (run_memsys_matrix.sh) PROVED the mechanism
+# is a READ-ADDRESS-TRANSITION on the data-RAM read port: addr0_i (sourced from
+# the X-stage request, data_addr_x_r in l2_cache_core_vipt.sv) transitions to a
+# new BRAM row on the cycle that row's registered read output is consumed, and in
+# a marginal post-route cone the far (high) word is still settling -> captured
+# wrong (got=0x00000000_82851ad8 exp=0xffffffff_82851ad8). Unlike LDRET (a
+# same-ack-edge re-time that zero-delay sim cannot validate), this stall removes
+# the trigger ENTIRELY and IS module-verifiable: it de-asserts inport_accept_o
+# for exactly ONE cycle whenever an incoming read maps to a different data-RAM
+# row than the read port pointed at last cycle, so the new row gets a full
+# settled cycle before it is accepted/consumed (addr0_i does not transition on
+# the consume edge). Matrix result: the sil SIL_ADDRTRANS (H2) and H1+H2 rows
+# flip CORRUPT 476 -> PASS with this on; clean/H1 stay PASS; 918/918 checks, no
+# deadlock. Throughput cost: one bubble only on a row-crossing back-to-back read
+# (intra-line dword sweeps and idle-spaced reads to the same row are unaffected).
+# Macro-off: byte-identical (the accept branch + hazard tracker are `ifdef-gated).
++define+DCACHE_B2B_STALL
+
+# ICACHE_B2B_STALL (2026-06-16): the LOGICAL fix for the silicon FETCH-corruption
+# high-PARCEL drop (word-spanning 32-bit instruction's upper half captured wrong:
+# silicon high parcel 0x715d from a foreign line). The exact I-cache mirror of
+# DCACHE_B2B_STALL, in l2_cache_core_32_vipt.v. Module-level repro
+# (run_memsys_matrix_i.sh + tb/l2_cache_data_ram_32_silmodel.sv) PROVED the same
+# READ-ADDRESS-TRANSITION mechanism on the 32-bit I-cache data-RAM read port:
+# data_addr_x_r[..:3] (addr0_i, sourced from the X-stage fetch request) transitions
+# to a new BRAM row on the cycle that row's registered read output is consumed; in
+# a marginal post-route cone the far (high) PARCEL [31:16] — the half-word the IADU
+# pairs into o_inst={i_inst[15:0],prev_inst[31:16]} — is still settling -> captured
+# wrong (module repro got=0x0000_3378 exp=0xAAAA_3378; merged span_got=0x3378_0000
+# vs span_exp=0x3378_AAAA). De-asserts inport_accept_o for exactly ONE cycle when an
+# incoming fetch maps to a different data-RAM row than the read port pointed at last
+# cycle, so the new row settles before consume (addr0_i does not transition on the
+# consume edge). DISCRIMINATION (run_memsys_matrix_i.sh): only this guard flips the
+# sil SIL_ADDRTRANS (H2) + H1+H2 rows CORRUPT(499/266)->PASS — IDX_FIX, BRAMCOLFIX,
+# and IDX+COL all leave them CORRUPT (IDX_FIX stabilizes a transient live index but
+# the registered index still transitions on the consume edge). Composes with IDX_FIX
+# (the arm is held one extra cycle during the bubble, see the lookup_armed_q gate).
+# 1456/1456 checks, no deadlock. Macro-off: byte-identical (accept branch + tracker
+# + arm-compose are `ifdef-gated). Enable for silicon bitstreams.
++define+ICACHE_B2B_STALL
+
+# HPTWFIX (2026-06-16): silicon HPTW post-flush/post-fault RE-WALK deadlock on the
+# A/D hardware-update (UPDATE_PTE) write-back. ENVCFG_ADUE=1 (Linux sets
+# menvcfg.ADUE), so a virtual STORE (or a store after a faulting load, the
+# __set_fixmap / _save_context pattern) to a writable page whose leaf PTE has D=0
+# makes the HPTW reach LEAF -> HPTWUpdateDA=1 -> WalkerState=UPDATE_PTE, which
+# issues a PTE WRITE-BACK (HPTWRW[0]=1 -> dcache_wr_gated=8'hFF) to set the Dirty
+# bit. The HPTW's own-ack tracker hptw_rd_accepted_q (data_path.sv ~2603) was
+# armed ONLY on the HPTW's READ (dcache_rd_gated & dcache_cpu_accept_o); it never
+# armed on the UPDATE_PTE WRITE -> hptw_own_ack stayed 0 -> hptw_bus_stall_input
+# (DCacheBusStallM into the walker) stuck HIGH -> the FSM's UPDATE_PTE state loops
+# on `if (DCacheBusStallM) UPDATE_PTE` (hptw.sv:329) FOREVER -> the store never
+# retires (silicon: ~1 store / 200 s). The LDRET_ACKLATCH +1 ack-shift on the PTE-
+# read path makes this worse but is not the root; the root is the missing WRITE
+# arm. Fix = arm hptw_rd_accepted_q on the HPTW's own READ *or* WRITE acceptance
+# ((dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o). Module-repro:
+# hade_a_bit_update_test / hade_store_after_fault_test livelock to the sim_timeout
+# (gp=0) macro-off, gp=1 PASS with this on; the megapage TLB-flush re-walk
+# (hptw_megapage_tlbflush_test, no ADUE) passes either way. INERT for any walk that
+# does not enter UPDATE_PTE (ADUE=0, or A=1 & D=1 leaves) -> macro-off path is
+# byte-identical. Enable for silicon bitstreams.
++define+HPTWFIX
+
+# HPTW_ACKWIDE_FIX (2026-06-17): silicon create_linear_mapping_page_table HPTW
+# re-walk HANG (the "memory-access-slowness" blocker). SAME root cause as the
+# DISCARDED TLB_REWALK_FIX: the HPTW leaves an L*_RD state only when
+# hptw_own_ack = dcache_ack_o & hptw_rd_accepted_q pulses (hptw.sv:306/312/318/324
+# gate on ~DCacheBusStallM), a ONE-CYCLE combinational AND of two INDEPENDENT flops
+# (dcache_ack_o = cache LDRET_ACKLATCH ack_dly_q short net; hptw_rd_accepted_q =
+# data_path arm flop set by a DEEP accept cone). On SILICON the registered ack net
+# beats the deep arm cone by a cycle, the AND never coincides, and the walker is
+# pinned in L*_RD forever.
+# TLB_REWALK_FIX (a sticky own_ack latch) was DISPROVEN ON SILICON: a bitstream
+# differing from baseline by ONLY +TLB_REWALK_FIX deterministically traps in early
+# boot (scause=6, stval=0x8000000000081205, banner-only) on BOTH chips, because its
+# set-priority latch carries hptw_own_ack=1 ONE CYCLE into the next L*_ADR state and
+# that carry drives ~DCacheBusStallM on the design's longest cone (LSU->HPTW->TLB->
+# PMP->ROB). HPTW_ACKWIDE_FIX is the megapage-safe replacement (data_path.sv): it
+# captures the ack edge in ack_seen_q force-cleared the cycle hptw_rd drops, and
+# advances on hptw_own_ack = own_rd_ack | (ack_seen_q & rd_gated & sel_hptw) — BOTH
+# terms gated by the walker's RD indication, so hptw_own_ack can ONLY assert INSIDE
+# an L*_RD state (NEVER into ADR/LEAF) for ALL walk depths (4KB L0, 2MB megapage L1,
+# any L2 leaf). Faithful megapage repro: tb/tb_hptw_megapage_skew.sv +
+# run_hptw_megapage_skew.sh (NOFIX +SILACK = HANG; ACKWIDE +SILACK = PASS, correct
+# megapage leaf, PageType=01, 2 own-acks, L0_RD never entered). Also PASSES the 4KB
+# scrutiny (tb_hptw_rewscrut.sv, incl FOREIGN_ACK/EARLY_ACK adversarial) and the
+# flush matrix (tb_hptw_flush_rewalk.sv +SILACK). INERT in zero-delay sim (own_rd_ack
+# fires the same cycle the live AND would; ack_seen_q clears entering ADR) ->
+# macro-off path byte-identical. Enable for silicon. DO NOT also enable
+# TLB_REWALK_FIX (discarded; would re-add the early-boot trap).
+#
+# HPTW_HELDLVL_FIX (2026-06-17): SUPERSEDES both HPTW_ACKWIDE_FIX and TLB_REWALK_FIX.
+# Both of those were DISPROVEN by a FAITHFUL real-L2 cold-miss walk repro
+# (tb/tb_hptw_walk_cache.sv + run_hptw_walk_cache.sh): on a COLD walk through the
+# real l2_cache_core_vipt, BOTH ack-capture fixes capture the WRONG (L0-pointer) PTE
+# 0x...40801 as the LEAF (BADPTE) even in zero-delay sim, while the bare-AND captures
+# the correct leaf. Under the silicon arm-cone-late skew (+SILSKEW) the bare-AND ALSO
+# corrupts to 0x40801 (the original create_linear blocker); ONLY HPTW_HELDLVL_FIX is
+# correct in BOTH columns. ROOT CAUSE: the bare-AND happens to fire hptw_own_ack
+# DURING L*_ADR (the prior level's late data-ack + still-set arm flop), which clears
+# the arm flop so the stale entry-ack at the next L*_RD is rejected; the ack-capture
+# fixes gate hptw_own_ack to fire ONLY inside RD, suppressing that ADR-cycle clear,
+# so the stale entry-ack fires one cycle early and PRegEn captures the STALE prior-
+# level ReadDataM -> wrong-level PTE -> bad TLB -> scause=6 store-addr-misalign trap.
+# THE FIX (data_path.sv, Wally's contract, no HPTW change): present a TRUE HELD
+# DCacheBusStallM level via rd_outstanding_q (re-armed FRESH each level: cleared
+# whenever !hptw_rd_active, set the cycle after our read is accepted), so
+# hptw_own_ack = dcache_ack_o & rd_outstanding_q & hptw_rd_active drops ONLY when the
+# cache returns THIS level's valid+stable PTE data. Macro-off byte-identical.
+# ENABLE THIS; leave HPTW_ACKWIDE_FIX and TLB_REWALK_FIX OFF (superseded).
+#+define+HPTW_ACKWIDE_FIX
+# HPTW_FSMEDGE_FIX (2026-06-17): SUPERSEDES HPTW_HELDLVL_FIX. Catches THIS level's
+# ack with an FSM-edge-masked sticky latch (rejects the RD-cyc1 stale entry-ack via
+# the ADR->RD edge, catches the real +1 ack at RD cyc>=2), with NO dependence on the
+# skewed accept-derived flop — so it survives the silicon accept-cone skew that
+# hangs both bare-AND and HPTW_HELDLVL_FIX, while still rejecting the stale entry-ack
+# that makes TLB_REWALK_FIX/HPTW_ACKWIDE_FIX trap in cold boot. See data_path.sv
+# HPTW_FSMEDGE_FIX block + HPTW_ACK_GROUNDTRUTH_FIX_2026_06_17.md. Macro-off
+# byte-identical. ENABLE THIS; leave the other three HPTW fixes OFF.
+#+define+HPTW_HELDLVL_FIX
++define+HPTW_FSMEDGE_FIX
+
+# SFENCE_DRAIN_FIX (2026-06-17): silicon Linux create_linear_mapping_page_table /
+# __set_fixmap HANG (store->walk visibility race). sfence.vma does NOT drain the LSU
+# store queue (no `sfence` handling in lsu/*.sv; sfencevmaM only drives TLBFlush +
+# re-fetch in data_path.sv) and the HPTW PTE-read (sel_hptw->dcache path) bypasses
+# store-to-load forwarding (st_fwd is core-load only). On silicon the just-written
+# PTE (a cached store) drains to L2 over many cycles (slow mig_clk CDC) while the
+# post-sfence fixmap access TLB-misses and the walk reads the STALE PTE from L2 ->
+# wrong translation -> hang (delay-sensitive: ecall round-trips between fixmap ops
+# let it progress; removing them hangs). RISC-V SPEC VIOLATION: sfence.vma must order
+# prior page-table stores before subsequent implicit translations. FIX (data_path.sv
+# + lsu.sv): expose store_unit.empty_o as lsu_store_drained and stall the sfence in
+# MEM (atomic_unit_stall |= sfencevmaM & ~lsu_store_drained) until the store queue is
+# fully drained, THEN flush+re-fetch. Store path drains independently of the stall
+# (AMO_DRAIN precedent) -> no deadlock; an sfence with an empty queue does NOT stall.
+# INERT in zero-delay sim (queue drains in ~1 cyc) -> macro-off path byte-identical.
+# Enable for silicon bitstreams.
++define+SFENCE_DRAIN_FIX
 
 # Packages and libs (must be compiled first)
 soc/core/lib.sv

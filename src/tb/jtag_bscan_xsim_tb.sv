@@ -30,10 +30,10 @@ module jtag_bscan_xsim_tb;
   // ---- DM status / abstract ports ----
   wire onebit_sig_e haltreq, resumereq, ndmreset;
   logic core_resumeack, core_running, core_halted;
-  wire onebit_sig_e ar_en, ar_wr;  wire [15:0] ar_ad;  wire [31:0] ar_do;
-  logic [31:0] ar_di;  logic ar_done;
-  wire onebit_sig_e am_en, am_wr;  wire [2:0] am_st;  wire [31:0] am_ad, am_do;
-  logic [31:0] am_di;  logic am_done;
+  wire onebit_sig_e ar_en, ar_wr;  wire [15:0] ar_ad;  wire [63:0] ar_do;   // Issue 11
+  logic [63:0] ar_di;  logic ar_done;
+  wire onebit_sig_e am_en, am_wr;  wire [2:0] am_st;  wire [31:0] am_ad;  wire [63:0] am_do;
+  logic [63:0] am_di;  logic am_done;
 
   // ---- DUT: debug_top (USE_FPGA_JTAG) -> bscan_tap + REAL BSCANE2 + dm ----
   debug_top dut (
@@ -57,7 +57,7 @@ module jtag_bscan_xsim_tb;
     .core_halted_o(core_halted), .dbg_ret(), .dont_trap(),
     .cinst_pc(64'd0), .next_pc_if1(64'd0), .dcsr_o(dcsr_o), .dpc_o(dpc_o),
     .dbg_ar_en(logic'(ar_en)), .dbg_ar_wr(logic'(ar_wr)),
-    .dbg_ar_ad(ar_ad), .dbg_ar_do({32'd0, ar_do})
+    .dbg_ar_ad(ar_ad), .dbg_ar_do(ar_do)
   );
 
   // ---- responders (abstract reg-file + memory), as in jtag_bscan_tb ----
@@ -66,12 +66,12 @@ module jtag_bscan_xsim_tb;
   always_comb begin
     ar_done = logic'(ar_en);
     case (ar_ad)
-      16'h07b0: ar_di = dcsr_o[31:0];
-      16'h07b1: ar_di = dpc_o[31:0];
-      default : ar_di = reg_model[ar_ad];
+      16'h07b0: ar_di = {32'd0, dcsr_o[31:0]};
+      16'h07b1: ar_di = dpc_o;
+      default : ar_di = {32'd0, reg_model[ar_ad]};
     endcase
   end
-  always_ff @(posedge clk) if (ar_en==TRUE && ar_wr==TRUE) reg_model[ar_ad] <= ar_do;
+  always_ff @(posedge clk) if (ar_en==TRUE && ar_wr==TRUE) reg_model[ar_ad] <= ar_do[31:0];
 
   localparam MEM_WORDS=4096;
   logic [31:0] mem_model [0:MEM_WORDS-1];
@@ -81,10 +81,10 @@ module jtag_bscan_xsim_tb;
     am_done_q <= 1'b0;
     if (am_en==TRUE && core_halted) begin
       if (!am_inflight) begin am_inflight<=1'b1; am_done_q<=1'b1;
-        if (am_wr==TRUE) mem_model[mem_idx] <= am_do; end
+        if (am_wr==TRUE) mem_model[mem_idx] <= am_do[31:0]; end
     end else am_inflight <= 1'b0;
   end
-  always_comb begin am_di = mem_model[mem_idx]; am_done = am_done_q; end
+  always_comb begin am_di = {32'd0, mem_model[mem_idx]}; am_done = am_done_q; end
 
   // ---- scoreboard ----
   int pass_cnt=0, fail_cnt=0;

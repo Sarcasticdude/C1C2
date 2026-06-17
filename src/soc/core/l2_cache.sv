@@ -36,6 +36,15 @@ module l2_cache
     ,input           mem_out_ack_i
     ,input           mem_out_error_i
     ,input  [255:0]  mem_out_read_data_i
+`ifdef STWCAP
+    // STWCAP (2026-06-16): pass-through of the data-RAM write-port taps.
+    ,output          dbg_dw_we_o
+    ,output [31:0]   dbg_dw_strb_o
+    ,output [15:0]   dbg_dw_addr_o
+    ,output [ 3:0]   dbg_dw_state_o
+    ,output [ 1:0]   dbg_dw_lane_o
+    ,output [63:0]   dbg_dw_data_o
+`endif
 );
 
 reg dbg_mode_q;
@@ -78,6 +87,14 @@ u_core
     ,.outport_ack_i(mem_out_ack_i)
     ,.outport_error_i(mem_out_error_i)
     ,.outport_read_data_i(mem_out_read_data_i)
+`ifdef STWCAP
+    ,.dbg_dw_we_o(dbg_dw_we_o)
+    ,.dbg_dw_strb_o(dbg_dw_strb_o)
+    ,.dbg_dw_addr_o(dbg_dw_addr_o)
+    ,.dbg_dw_state_o(dbg_dw_state_o)
+    ,.dbg_dw_lane_o(dbg_dw_lane_o)
+    ,.dbg_dw_data_o(dbg_dw_data_o)
+`endif
 );
 
 endmodule

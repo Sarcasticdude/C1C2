@@ -49,15 +49,15 @@ module jtag_bscan_tb;
 
   wire onebit_sig_e ar_en, ar_wr;
   wire [15:0]       ar_ad;
-  wire [31:0]       ar_do;
-  logic [31:0]      ar_di;
+  wire [63:0]       ar_do;                  // Issue 11
+  logic [63:0]      ar_di;
   logic             ar_done;
 
   wire onebit_sig_e am_en, am_wr;
   wire [2:0]        am_st;
   wire [31:0]       am_ad;
-  wire [31:0]       am_do;
-  logic [31:0]      am_di;
+  wire [63:0]       am_do;
+  logic [63:0]      am_di;
   logic             am_done;
 
   // --------------------------------------------------------------------------
@@ -115,7 +115,7 @@ module jtag_bscan_tb;
     .dbg_ar_en       (logic'(ar_en)),
     .dbg_ar_wr       (logic'(ar_wr)),
     .dbg_ar_ad       (ar_ad),
-    .dbg_ar_do       ({32'd0, ar_do})
+    .dbg_ar_do       (ar_do)
   );
 
   // TB responder: abstract register file (GPR/CSR), dcsr/dpc from core_dbg_fsm.
@@ -124,13 +124,13 @@ module jtag_bscan_tb;
   always_comb begin
     ar_done = logic'(ar_en);
     case (ar_ad)
-      16'h07b0: ar_di = dcsr_o[31:0];
-      16'h07b1: ar_di = dpc_o[31:0];
-      default : ar_di = reg_model[ar_ad];
+      16'h07b0: ar_di = {32'd0, dcsr_o[31:0]};
+      16'h07b1: ar_di = dpc_o;
+      default : ar_di = {32'd0, reg_model[ar_ad]};
     endcase
   end
   always_ff @(posedge clk)
-    if (ar_en == TRUE && ar_wr == TRUE) reg_model[ar_ad] <= ar_do;
+    if (ar_en == TRUE && ar_wr == TRUE) reg_model[ar_ad] <= ar_do[31:0];
 
   // TB responder: abstract memory, single-cycle ack, gated on core_halted.
   localparam MEM_WORDS = 4096;
@@ -143,14 +143,14 @@ module jtag_bscan_tb;
       if (!am_inflight) begin
         am_inflight <= 1'b1;
         am_done_q   <= 1'b1;
-        if (am_wr == TRUE) mem_model[mem_idx] <= am_do;
+        if (am_wr == TRUE) mem_model[mem_idx] <= am_do[31:0];
       end
     end else begin
       am_inflight <= 1'b0;
     end
   end
   always_comb begin
-    am_di   = mem_model[mem_idx];
+    am_di   = {32'd0, mem_model[mem_idx]};
     am_done = am_done_q;
   end
 

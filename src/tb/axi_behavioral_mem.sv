@@ -35,7 +35,28 @@ module axi_behavioral_mem #(
     // the real MIG's PHASER_REF "Invalid average CLKIN frequency detected"
     // check (mig_7series_0/.../unisims/PHASER_REF.v:155). Set to 0 to disable.
     parameter int EXPECTED_CLK_PERIOD_PS   = 10000,
-    parameter int CLK_PERIOD_TOLERANCE_PCT = 5
+    parameter int CLK_PERIOD_TOLERANCE_PCT = 5,
+    // Phase 12-MIG-LITE timing params (default = previous fast behaviour). When
+    // configured at the soc_top instantiation site to realistic values, the model
+    // exposes silicon-MIG-shaped timing: long calibration, multi-cycle read/write
+    // latency, periodic refresh stalls, and bursty awready/arready back-pressure.
+    // This surfaces RTL bugs that hide on the 1-cycle behavioural path (e.g.
+    // stores never draining because the LSU assumes 1-cycle bvalid).
+    // INIT_CALIB_CYCLES: how many ui_clk cycles before init_calib_complete asserts.
+    //   Real MIG ~32k @ 81 MHz; fast default 64.
+    parameter int INIT_CALIB_CYCLES        = 64,
+    // READ_LATENCY_CYC: cycles from arvalid+arready acceptance to rvalid (first beat).
+    //   Real MIG ~5-8; fast default 0 (= 1-cycle assoc-array lookup).
+    parameter int READ_LATENCY_CYC         = 0,
+    // WRITE_RESP_LATENCY_CYC: cycles from wlast handshake to bvalid.
+    //   Real MIG ~4-6; fast default 0 (= same cycle).
+    parameter int WRITE_RESP_LATENCY_CYC   = 0,
+    // REFRESH_PERIOD_CYC / REFRESH_STALL_CYC: simulate DDR refresh by deasserting
+    //   awready/arready for REFRESH_STALL_CYC cycles every REFRESH_PERIOD_CYC.
+    //   Real DDR2 refresh ~7.8 µs (≈635 cyc @ 81 MHz) × ~12 cyc stall.
+    //   Fast default 0/0 = disabled.
+    parameter int REFRESH_PERIOD_CYC       = 0,
+    parameter int REFRESH_STALL_CYC        = 0
 )(
     input  logic         clk,
     input  logic         rst,                  // active-high; gates calib counter
@@ -86,16 +107,50 @@ module axi_behavioral_mem #(
     bit [7:0] mem [longint];
 
     // ==========================================================
-    // Calibration delay — 64 cycles after rst deasserts, then high.
+    // Calibration delay — INIT_CALIB_CYCLES (default 64) after rst deasserts.
+    // Real MIG takes ~32k ui_clk cycles for memory training; the lite mode bumps
+    // this so RTL paths that touch DRAM during calibration (e.g. premature L2
+    // refill, or a debug load before DM has stalled the core) are exercised the
+    // same way as on silicon.
     // ==========================================================
-    logic [6:0] calib_cnt;
+    logic [31:0] calib_cnt;
     always_ff @(posedge clk or posedge rst) begin
         if (rst) begin
             calib_cnt <= '0;
             init_calib_complete <= 1'b0;
         end else begin
-            if (calib_cnt < 7'd64) calib_cnt <= calib_cnt + 1;
-            init_calib_complete <= (calib_cnt >= 7'd50);
+            if (calib_cnt < INIT_CALIB_CYCLES) calib_cnt <= calib_cnt + 1;
+            // assert exactly when count reaches the threshold (one shot via the
+            // < condition above stops counting at that value).
+            init_calib_complete <= (calib_cnt >= INIT_CALIB_CYCLES);
+        end
+    end
+
+    // ==========================================================
+    // Refresh-stall generator (Phase 12-MIG-LITE). Every REFRESH_PERIOD_CYC
+    // cycles, deassert awready/arready for REFRESH_STALL_CYC cycles, modelling
+    // a DDR refresh. Disabled (period=0) by default.
+    // ==========================================================
+    logic [31:0] refresh_cnt;
+    logic        refresh_stall;
+    always_ff @(posedge clk or posedge rst) begin
+        if (rst) begin
+            refresh_cnt   <= '0;
+            refresh_stall <= 1'b0;
+        end else if (REFRESH_PERIOD_CYC == 0 || !init_calib_complete) begin
+            refresh_cnt   <= '0;
+            refresh_stall <= 1'b0;
+        end else begin
+            if (refresh_cnt + 1 >= REFRESH_PERIOD_CYC + REFRESH_STALL_CYC) begin
+                refresh_cnt   <= '0;
+                refresh_stall <= 1'b0;
+            end else if (refresh_cnt + 1 >= REFRESH_PERIOD_CYC) begin
+                refresh_cnt   <= refresh_cnt + 1;
+                refresh_stall <= 1'b1;
+            end else begin
+                refresh_cnt   <= refresh_cnt + 1;
+                refresh_stall <= 1'b0;
+            end
         end
     end
 
@@ -199,24 +254,35 @@ module axi_behavioral_mem #(
     logic [7:0]  wr_beat_cnt;
     logic [7:0]  wr_len;
 
-    assign awready = (wr_state == WR_IDLE) && init_calib_complete;
+    assign awready = (wr_state == WR_IDLE) && init_calib_complete && !refresh_stall;
     assign wready  = (wr_state == WR_BURST);
+
+    // Pending write-response delay counter (for WRITE_RESP_LATENCY_CYC).
+    logic [15:0] wr_resp_delay_cnt;
+    typedef enum logic [1:0] { WR_IDLE2 = 2'b00, WR_BURST2 = 2'b01, WR_RESP_WAIT2 = 2'b10, WR_RESP2 = 2'b11 } wr_state_ext_t;
+    // (Note: keeping the original wr_state_t/wr_state for compatibility — we
+    // add a separate response-delay phase by latching WR_RESP only after the
+    // delay timer elapses.)
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            wr_state    <= WR_IDLE;
-            wr_addr     <= '0;
-            wr_id       <= '0;
-            wr_beat_cnt <= '0;
-            wr_len      <= '0;
-            bvalid      <= 1'b0;
-            bresp       <= 2'b00;
-            bid         <= '0;
+            wr_state          <= WR_IDLE;
+            wr_addr           <= '0;
+            wr_id             <= '0;
+            wr_beat_cnt       <= '0;
+            wr_len            <= '0;
+            bvalid            <= 1'b0;
+            bresp             <= 2'b00;
+            bid               <= '0;
+            wr_resp_delay_cnt <= '0;
         end else begin
             case (wr_state)
                 WR_IDLE: begin
                     if (awvalid && awready) begin
-                        wr_addr     <= awaddr;
+                        // AXI awsize=3 (8-byte) transfer: wstrb selects bytes within the
+                        // 8-byte-aligned word. Align the base so awaddr bit[2]=1 + wstrb=0xF0
+                        // lands in the upper word (a compliant slave/MIG does this). DIAGNOSTIC.
+                        wr_addr     <= {awaddr[31:3], 3'b000};
                         wr_id       <= awid;
                         wr_len      <= awlen;
                         wr_beat_cnt <= '0;
@@ -231,15 +297,32 @@ module axi_behavioral_mem #(
                         wr_addr     <= wr_addr + 8;
                         wr_beat_cnt <= wr_beat_cnt + 1;
                         if (wlast) begin
-                            wr_state <= WR_RESP;
-                            bvalid   <= 1'b1;
-                            bresp    <= 2'b00;
-                            bid      <= wr_id;
+                            if (WRITE_RESP_LATENCY_CYC == 0) begin
+                                wr_state <= WR_RESP;
+                                bvalid   <= 1'b1;
+                                bresp    <= 2'b00;
+                                bid      <= wr_id;
+                            end else begin
+                                // Delay bvalid by WRITE_RESP_LATENCY_CYC cycles
+                                // — encoded as a transient state holding wr_state
+                                // == WR_BURST with bvalid still low; we reuse
+                                // wr_beat_cnt as the countdown sentinel by
+                                // dropping back into WR_IDLE only when delay done.
+                                wr_state          <= WR_RESP;
+                                wr_resp_delay_cnt <= WRITE_RESP_LATENCY_CYC;
+                                bvalid            <= 1'b0;
+                                bresp             <= 2'b00;
+                                bid               <= wr_id;
+                            end
                         end
                     end
                 end
                 WR_RESP: begin
-                    if (bvalid && bready) begin
+                    if (wr_resp_delay_cnt != 0) begin
+                        wr_resp_delay_cnt <= wr_resp_delay_cnt - 1;
+                        if (wr_resp_delay_cnt == 1)
+                            bvalid <= 1'b1;
+                    end else if (bvalid && bready) begin
                         bvalid   <= 1'b0;
                         wr_state <= WR_IDLE;
                     end
@@ -257,7 +340,7 @@ module axi_behavioral_mem #(
     logic [7:0]  rd_beat_cnt;
     logic [7:0]  rd_len;
 
-    assign arready = (rd_state == RD_IDLE) && init_calib_complete;
+    assign arready = (rd_state == RD_IDLE) && init_calib_complete && !refresh_stall;
 
     // Read data: gather 8 bytes from sparse mem (default 0 for unwritten).
     function automatic [63:0] read_qword(input longint base);
@@ -268,9 +351,17 @@ module axi_behavioral_mem #(
         return r;
     endfunction
 
+    // Read-latency delay counter (READ_LATENCY_CYC > 0). When non-zero, the
+    // first beat's rvalid asserts that many cycles after arvalid acceptance.
+    logic [15:0] rd_lat_cnt;
+    typedef enum logic [1:0] { RD_IDLE_S = 2'b00, RD_LAT_S = 2'b01, RD_BURST_S = 2'b10 } rd_state_ext_t;
+    // We extend rd_state with a latency state via a second rd_state variable.
+    rd_state_ext_t rd_state2;
+
     always_ff @(posedge clk) begin
         if (rst) begin
             rd_state    <= RD_IDLE;
+            rd_state2   <= RD_IDLE_S;
             rd_addr     <= '0;
             rd_beat_cnt <= '0;
             rd_len      <= '0;
@@ -279,27 +370,46 @@ module axi_behavioral_mem #(
             rlast       <= 1'b0;
             rresp       <= 2'b00;
             rdata       <= '0;
+            rd_lat_cnt  <= '0;
         end else begin
-            case (rd_state)
-                RD_IDLE: begin
+            unique case (rd_state2)
+                RD_IDLE_S: begin
                     if (arvalid && arready) begin
                         rd_addr     <= araddr;
                         rd_len      <= arlen;
                         rd_beat_cnt <= '0;
                         rid         <= arid;
                         rresp       <= 2'b00;
-                        rdata       <= read_qword(araddr);
-                        rlast       <= (arlen == 8'd0);
-                        rvalid      <= 1'b1;
-                        rd_state    <= RD_BURST;
+                        if (READ_LATENCY_CYC == 0) begin
+                            rdata    <= read_qword(araddr);
+                            rlast    <= (arlen == 8'd0);
+                            rvalid   <= 1'b1;
+                            rd_state <= RD_BURST;
+                            rd_state2 <= RD_BURST_S;
+                        end else begin
+                            rd_lat_cnt <= READ_LATENCY_CYC;
+                            rd_state2  <= RD_LAT_S;
+                        end
                     end
                 end
-                RD_BURST: begin
+                RD_LAT_S: begin
+                    if (rd_lat_cnt > 1) begin
+                        rd_lat_cnt <= rd_lat_cnt - 1;
+                    end else begin
+                        rdata     <= read_qword(rd_addr);
+                        rlast     <= (rd_len == 8'd0);
+                        rvalid    <= 1'b1;
+                        rd_state  <= RD_BURST;
+                        rd_state2 <= RD_BURST_S;
+                    end
+                end
+                RD_BURST_S: begin
                     if (rvalid && rready) begin
                         if (rd_beat_cnt == rd_len) begin
-                            rvalid   <= 1'b0;
-                            rlast    <= 1'b0;
-                            rd_state <= RD_IDLE;
+                            rvalid    <= 1'b0;
+                            rlast     <= 1'b0;
+                            rd_state  <= RD_IDLE;
+                            rd_state2 <= RD_IDLE_S;
                         end else begin
                             rd_addr     <= rd_addr + 8;
                             rd_beat_cnt <= rd_beat_cnt + 1;

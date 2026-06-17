@@ -87,16 +87,31 @@ module bscan_tap
       .TDO     (dmi[0]),
       .UPDATE  (dmi_update));
 
+   // F-A13 (2026-06-06): DTMCS dmistat[11:10] must reflect real DMI busy,
+   // not the constant 0 wired in from debug_top.sv:81. OpenOCD's rv13 driver
+   // reads DTMCS.dmistat to gate retries; with constant 0 it never throttles.
+   // The actual busy signal is computed inside the BSCAN_UPDATE_FIX block
+   // (see line ~199); forward it here so the DTMCS scan-out advertises it.
+`ifdef BSCAN_UPDATE_FIX
+   // Forward declaration so dmi_busy (driven below inside the same `ifdef) is
+   // visible here. SystemVerilog allows forward use of a wire declared later
+   // in the same module/scope.
+   wire dmi_busy_dtmcs;
+`endif
    always @(posedge dmi_tck) begin
       if (dmi_sel)
 	if (dmi_capture)
+`ifdef BSCAN_UPDATE_FIX
+	  dmi <= {17'd0, idle, dmi_busy_dtmcs ? 2'b11 : 2'b00, AWIDTH[5:0], version};
+`else
 	  dmi <= {17'd0, idle, dmi_stat, AWIDTH[5:0], version};
+`endif
 	else if (dmi_shift)
 	  dmi <= {dmi_tdi,dmi[31:1]};
       dmi_hard_reset <= 1'b0;
       if (dmi_update & dmi_sel)
 	dmi_hard_reset <= dmi[17];
-   end      
+   end
 
    reg [40:0] dtmcs;
    reg [40:0] dtmcs_r;
@@ -175,11 +190,31 @@ module bscan_tap
    end
    assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
 
+   // hw057 FIX (2026-06-10): reset ALL FOUR handshake flops (req_tgl, ack_sync,
+   // tgl_sync, ack_tgl) from the SAME reset so the req/ack toggle PARITY can
+   // never be half-cleared. BUG: req_tgl/ack_sync reset on `bscan_rst`
+   // (= rst | dtmcs_reset, i.e. also a JTAG Test-Logic-Reset), but tgl_sync and
+   // ack_tgl reset on `rst` ONLY. A TLR (or a metastable/short BSCANE2 UPDATE)
+   // then cleared req_tgl/ack_sync but NOT tgl_sync/ack_tgl -> the toggle
+   // parity desynced -> dmi_busy = req_tgl ^ ack_sync[2] latched HIGH forever ->
+   // DTMCS scanned out dmistat=2'b11 (busy) on every read -> the DM became
+   // unrecoverable (examine + all DMI ops fail) until a full reprogram (the only
+   // thing that asserts `rst` and resets ack_tgl). Matches the silicon signature
+   // exactly (works once, then stuck; survives JTAG reset).
+   // Fix: synchronize bscan_rst into core_clk (async-assert / sync-deassert) and
+   // reset tgl_sync + ack_tgl from it, matching req_tgl/ack_sync.
+   reg [1:0] bscan_rst_sync_q;
+   always @(posedge clk or posedge bscan_rst) begin
+      if (bscan_rst) bscan_rst_sync_q <= 2'b11;
+      else           bscan_rst_sync_q <= {bscan_rst_sync_q[0], 1'b0};
+   end
+   wire bscan_rst_core = bscan_rst_sync_q[1];
+
    // Toggle synchronizer into core_clk -> one clean request pulse per UPDATE.
    reg [2:0] tgl_sync;
-   always @(posedge clk or posedge rst) begin
-      if (rst) tgl_sync <= '0;
-      else     tgl_sync <= {tgl_sync[1:0], req_tgl};
+   always @(posedge clk or posedge bscan_rst_core) begin
+      if (bscan_rst_core) tgl_sync <= '0;
+      else                tgl_sync <= {tgl_sync[1:0], req_tgl};
    end
    wire req_pulse = tgl_sync[2] ^ tgl_sync[1];
    assign dmi_reg_en    = req_pulse & (wr_en | rd_en);   // only real r/w ops
@@ -187,8 +222,8 @@ module bscan_tap
 
    // Ack toggle (core_clk) -> sync back to TCK -> busy until request consumed.
    reg ack_tgl;
-   always @(posedge clk or posedge rst) begin
-      if (rst)            ack_tgl <= 1'b0;
+   always @(posedge clk or posedge bscan_rst_core) begin
+      if (bscan_rst_core) ack_tgl <= 1'b0;
       else if (req_pulse) ack_tgl <= ~ack_tgl;
    end
    reg [2:0] ack_sync;
@@ -197,6 +232,12 @@ module bscan_tap
       else           ack_sync <= {ack_sync[1:0], ack_tgl};
    end
    assign dmi_busy = req_tgl ^ ack_sync[2];
+
+   // F-A13 (2026-06-06): expose dmi_busy to the DTMCS scan path (line ~93).
+   // CDC note: dmi_busy is on the tck domain (`dtmcs_tck`); the DTMCS capture
+   // (line ~93) is also clocked by dmi_tck (same JTAG tck domain via BSCANE2),
+   // so this alias does not cross clock domains.
+   assign dmi_busy_dtmcs = dmi_busy;
 
 `else
    // ---- ORIGINAL (buggy on real BSCANE2) — kept for the xsim A/B repro ----

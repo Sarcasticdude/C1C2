@@ -67,8 +67,14 @@ set_property -dict {PACKAGE_PIN C12 IOSTANDARD LVCMOS33} [get_ports CPU_RESETN]
 ## ---------------------------------------------------------------------------
 
 ##USB-RS232 Interface (UART0 console)
-set_property -dict {PACKAGE_PIN C4 IOSTANDARD LVCMOS33} [get_ports i_uart_rx]
+## CORRECTED 2026-06-11 against the AUTHORITATIVE Digilent Nexys-A7-100T-Master.xdc
+## (github.com/Digilent/digilent-xdc). Verbatim from that file:
+##   C4 = uart_txd_in   (FT2232H ch B TXD -> FPGA RX)  => i_uart_rx
+##   D4 = uart_rxd_out  (FPGA TX -> FT2232H ch B RXD -> host reads on ttyUSB1) => o_uart_tx
+## hw061 had these BACKWARDS (o_uart_tx on C4, the host->FPGA line) so the host NEVER
+## saw the banner. Sim-invisible: the TB reads stx_pad_o directly, never through a pin.
 set_property -dict {PACKAGE_PIN D4 IOSTANDARD LVCMOS33} [get_ports o_uart_tx]
+set_property -dict {PACKAGE_PIN C4 IOSTANDARD LVCMOS33} [get_ports i_uart_rx]
 
 set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
 set_property BITSTREAM.CONFIG.CONFIGRATE 50 [current_design]

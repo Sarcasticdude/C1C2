@@ -157,9 +157,15 @@ parameter fifo_counter_w = `UART_FIFO_COUNTER_W;
 
 input				clk;
 input				wb_rst_i;
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) input				push;
+(* mark_debug = "true" *) input				pop;
+(* mark_debug = "true" *) input	[fifo_width-1:0]	data_in;
+`else
 input				push;
 input				pop;
 input	[fifo_width-1:0]	data_in;
+`endif
 input				fifo_reset;
 input       reset_status;
 
@@ -169,11 +175,19 @@ output	[fifo_counter_w-1:0]	count;
 wire	[fifo_width-1:0]	data_out;
 
 // FIFO pointers
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) reg	[fifo_pointer_w-1:0]	top;
+(* mark_debug = "true" *) reg	[fifo_pointer_w-1:0]	bottom;
+
+(* mark_debug = "true" *) reg	[fifo_counter_w-1:0]	count;
+reg				overrun;
+`else
 reg	[fifo_pointer_w-1:0]	top;
 reg	[fifo_pointer_w-1:0]	bottom;
 
 reg	[fifo_counter_w-1:0]	count;
 reg				overrun;
+`endif
 wire [fifo_pointer_w-1:0] top_plus_1 = top + 4'd1;
 
 raminfr #(fifo_pointer_w,fifo_width,fifo_depth) tfifo  

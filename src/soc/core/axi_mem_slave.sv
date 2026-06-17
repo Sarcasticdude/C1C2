@@ -6,7 +6,13 @@
 // - 64-bit data bus (8 bytes per beat, 32 bytes per 4-beat burst)
 //-----------------------------------------------------------------------------
 module axi_mem_slave #(
-    parameter MEM_BYTES = 1 << 14
+    parameter MEM_BYTES = 1 << 14,
+    // Optional synthesis-time BRAM preload. When non-empty, $readmemh loads the
+    // file (byte-wide hex with @addr markers, e.g. produced by bin2mem.py) into
+    // `mem` at elaboration. Vivado uses this to initialize the inferred BRAM at
+    // bitstream-gen so the core boots from BRAM at reset with no JTAG load.
+    // Default "" keeps the original (uninitialized) behavior for sim/MIG flows.
+    parameter MEM_INIT_FILE = ""
 )(
     input  logic clk,
     input  logic rst,
@@ -62,8 +68,33 @@ module axi_mem_slave #(
     // ==========================================================
     // MEMORY STORAGE
     // ==========================================================
-    byte mem [0:MEM_BYTES-1];
+    // The read path (rd_beat_data) is combinational/asynchronous, so Vivado
+    // cannot infer block RAM here — it builds distributed (LUT) RAM. That is
+    // fine for the small single-clock BRAM-boot diagnostic memory (a few KB),
+    // but would be enormous at the 256KB sim default, hence MEM_BYTES is kept
+    // small for the FPGA diagnostic. ram_style="distributed" makes the intent
+    // explicit and silences the inference-failed warning.
+    (* ram_style = "distributed" *) byte mem [0:MEM_BYTES-1];
+`ifndef SYNTH_BRAM
+    // Sim-only write-tracking shadow (used by waveform debug). Excluded from the
+    // single-clock FPGA diagnostic synthesis (SYNTH_BRAM) so it doesn't bloat
+    // into registers / block BRAM inference of `mem`.
     bit  written_mask [0:MEM_BYTES-1];
+`endif
+
+    // ----------------------------------------------------------------
+    // Optional synthesis-time BRAM preload (single-clock BRAM-boot
+    // diagnostic). $readmemh is synthesizable for BRAM init in Vivado.
+    // The .mem is byte-wide (one byte per entry) with @addr markers, so
+    // it maps 1:1 onto the `byte mem[]` array. Address in the .mem is the
+    // byte offset from the start of the image (i.e. 0 == 0x80000000 after
+    // the & (MEM_BYTES-1) mask), which matches bin2mem.py's output.
+    // ----------------------------------------------------------------
+    initial begin
+        if (MEM_INIT_FILE != "") begin
+            $readmemh(MEM_INIT_FILE, mem);
+        end
+    end
 
     // ------------------------------------------------------------
     // DEBUG FUNCTION — read one byte from internal memory
@@ -164,7 +195,9 @@ module axi_mem_slave #(
             for (int b = 0; b < 8; b++) begin
                 if (wstrb[b]) begin
                     mem[(wr_curr_addr_q + b) & (MEM_BYTES - 1)] <= wdata[b*8 +: 8];
+`ifndef SYNTH_BRAM
                     written_mask[(wr_curr_addr_q + b) & (MEM_BYTES - 1)] <= 1;
+`endif
                 end
             end
         end
@@ -277,6 +310,7 @@ module axi_mem_slave #(
     // DEBUG MEMORY DUMP (for waveform viewing)
     // Cap at 1024 bytes to avoid huge generate unroll with large MEM_BYTES
     // ==========================================================
+`ifndef SYNTH_BRAM
     localparam int DUMP_LIMIT = (MEM_BYTES < 1024) ? MEM_BYTES : 1024;
     genvar n;
     generate
@@ -285,6 +319,7 @@ module axi_mem_slave #(
             assign mem_ = mem[n];
         end
     endgenerate
+`endif
 
 endmodule
 

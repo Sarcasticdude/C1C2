@@ -179,9 +179,38 @@ module mmu import cvw::*;  #(parameter cvw_t P,
 
   // Access faults
   // If TLB miss and translating we want to not have faults from the PMA and PMP checkers.
-  assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss;
-  assign LoadAccessFaultM     = (PMALoadAccessFaultM     | PMPLoadAccessFaultM     | AtomicMisalignedCausesAccessFaultM & ReadNoAmoAccessM)     & ~TLBMiss;
-  assign StoreAmoAccessFaultM = (PMAStoreAmoAccessFaultM | PMPStoreAmoAccessFaultM | AtomicMisalignedCausesAccessFaultM & WriteAccessM) & ~TLBMiss;
+  // A page fault (invalid/illegal PTE) means address translation FAILED, so the
+  // physical access never happens and any PMA/PMP access fault on the bogus
+  // physical address (e.g. PPN=0 from an invalid leaf) must be suppressed —
+  // page fault has priority over access fault per the privileged spec. Without
+  // the ~TLBPageFault gate an invalid PTE reports mcause=1/5/7 (access fault)
+  // instead of 12/13/15 (page fault); on silicon this stopped the kernel oops
+  // from being delegated to S-mode (OpenSBI medeleg has the page-fault bits but
+  // not the access-fault bits). Reproduced by hptw_invalid_pte_fault.S.
+  assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss & ~TLBPageFault;
+
+  // hw_013/hw_014 diag (2026-06-06): show I-side, D-side load, and D-side store fault paths
+  always @(posedge clk) if (InstrAccessFaultF) begin
+    $display("MMU_DBG[%s]: InstrAccessFault VA=%h PA=%h PMA=%b PMP=%b TLBMiss=%b",
+             IMMU ? "I" : "D", VAdr, PhysicalAddress, PMAInstrAccessFaultF, PMPInstrAccessFaultF, TLBMiss);
+  end
+  always @(posedge clk) if (LoadAccessFaultM) begin
+    $display("MMU_DBG[%s]: LoadAccessFault  VA=%h PA=%h PMA=%b PMP=%b TLBMiss=%b",
+             IMMU ? "I" : "D", VAdr, PhysicalAddress, PMALoadAccessFaultM, PMPLoadAccessFaultM, TLBMiss);
+  end
+  always @(posedge clk) if (StoreAmoAccessFaultM) begin
+    $display("MMU_DBG[%s]: StoreAccessFault VA=%h PA=%h PMA=%b PMP=%b TLBMiss=%b",
+             IMMU ? "I" : "D", VAdr, PhysicalAddress, PMAStoreAmoAccessFaultM, PMPStoreAmoAccessFaultM, TLBMiss);
+  end
+  assign LoadAccessFaultM     = (PMALoadAccessFaultM     | PMPLoadAccessFaultM     | AtomicMisalignedCausesAccessFaultM & ReadNoAmoAccessM)     & ~TLBMiss & ~TLBPageFault;
+  assign StoreAmoAccessFaultM = (PMAStoreAmoAccessFaultM | PMPStoreAmoAccessFaultM | AtomicMisalignedCausesAccessFaultM & WriteAccessM) & ~TLBMiss & ~TLBPageFault;
+
+  // diag (2026-06-15): show page-fault path so the access-fault-vs-page-fault
+  // priority can be confirmed in sim (hptw_invalid_pte_fault.S).
+  always @(posedge clk) if (LoadPageFaultM | StoreAmoPageFaultM | InstrPageFaultF) begin
+    $display("MMU_DBG[%s]: PageFault VA=%h Load=%b Store=%b Instr=%b TLBPageFault=%b",
+             IMMU ? "I" : "D", VAdr, LoadPageFaultM, StoreAmoPageFaultM, InstrPageFaultF, TLBPageFault);
+  end
 
   // Specify which type of page fault is occurring
   assign InstrPageFaultF    = TLBPageFault & ExecuteAccessF;

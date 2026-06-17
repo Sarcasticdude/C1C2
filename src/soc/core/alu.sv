@@ -24,25 +24,68 @@ module alu (
     
     //word operands
     logic [31:0] op1_w, op2_w;
-    
+
     assign op1_w = op1[31:0];
     assign op2_w = op2[31:0];
+
+`ifdef STFWD_HIWORD_FIX
+    // ====================================================================
+    // STFWD_HIWORD_FIX (2026-06-16) — silicon-physical store-data high-word drop.
+    //
+    // PINNED BUG (silicon-only, see data_path.sv:1080-1087 EXE->ID forward):
+    //   a `*w` ALU result (e.g. addiw producing 0xffff_ffff_82853af7) that is
+    //   EXE->ID forwarded into a BACK-TO-BACK `sd` loses its high 32 bits on
+    //   silicon — the store lands 0x0000_0000_82853af7. A NOP gap, or a full
+    //   `li` producer (genuine 64-bit value, no sign-extend replicate), is
+    //   correct. Verilator 70/70 + 4-state VCS + plan_e all PASS, and /8 slow
+    //   clock does not help — so it is NOT setup-timing / NOT X-init. The high
+    //   word [63:32] below is one 32-FANOUT replication of alu_result_w[31];
+    //   on the back-to-back forward that single high-fanout net hold-violates /
+    //   skews vs the low word [31:0] (a direct ALU output) at the
+    //   reg_rdata2_exe (id_exe) capture.
+    //
+    // FIX: build the high word from SEVERAL independently-buffered, dont_touch'd
+    //   copies of the sign bit, each with a bounded fanout (~8), instead of one
+    //   32-way replicate. The 4 buffered sign nets co-route with the low word
+    //   and prevent the synthesizer from collapsing them back into a single
+    //   high-fanout sign-extension net. Value-EXACT (each net == alu_result_w[31])
+    //   and FUNCTIONALLY INERT in zero-delay sim; only silicon placement/timing
+    //   of the high bits is stabilized.
+    (* keep = "true", dont_touch = "true", max_fanout = 8 *) logic alu_signbit_b0;
+    (* keep = "true", dont_touch = "true", max_fanout = 8 *) logic alu_signbit_b1;
+    (* keep = "true", dont_touch = "true", max_fanout = 8 *) logic alu_signbit_b2;
+    (* keep = "true", dont_touch = "true", max_fanout = 8 *) logic alu_signbit_b3;
+    assign alu_signbit_b0 = alu_result_w[31];
+    assign alu_signbit_b1 = alu_result_w[31];
+    assign alu_signbit_b2 = alu_result_w[31];
+    assign alu_signbit_b3 = alu_result_w[31];
+    // 4 buffered copies, each driving 8 of the 32 high bits -> co-timed [63:32].
+    (* keep = "true", dont_touch = "true" *) logic [31:0] alu_hiword_buf;
+    assign alu_hiword_buf = { {8{alu_signbit_b3}}, {8{alu_signbit_b2}},
+                              {8{alu_signbit_b1}}, {8{alu_signbit_b0}} };
+`endif
     assign add_o = op1 + op2;
     assign add_ow = op1_w + op2_w;
     assign sub_o = op1 - op2;
     assign sub_ow = op1_w - op2_w;
 
-    always_comb begin 
+    always_comb begin
+        alu_result_w = 32'd0; // default to avoid latch inference (Synth 8-327 fix)
         if(is_word)
         begin
         case(alu_ctrl)
             ADD: alu_result_w    = add_ow;
             SUB: alu_result_w    = sub_ow;
-            SLL_: alu_result_w   = op1_w << op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits 
-            SRL_: alu_result_w   = op1_w >> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits                                   
+            SLL_: alu_result_w   = op1_w << op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits
+            SRL_: alu_result_w   = op1_w >> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits
             SRA_: alu_result_w   = $signed(op1_w) >>> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits
+            default: alu_result_w = 32'd0;
         endcase
+`ifdef STFWD_HIWORD_FIX
+            alu_result = {alu_hiword_buf, alu_result_w};
+`else
             alu_result = {{32{alu_result_w[31]}}, alu_result_w};
+`endif
         end
         
         else 

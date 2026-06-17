@@ -286,6 +286,16 @@ wire [2:0] 		wb_addr_i;
 wire [7:0] 								wb_dat_i;
 
 
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) reg [3:0] 								ier;
+reg [3:0] 								iir;
+(* mark_debug = "true" *) reg [1:0] 								fcr;  /// bits 7 and 6 of fcr. Other bits are ignored
+(* mark_debug = "true" *) reg [4:0] 								mcr;
+(* mark_debug = "true" *) reg [7:0] 								lcr;
+reg [7:0] 								msr;
+(* mark_debug = "true" *) reg [15:0] 								dl;  // 32-bit divisor latch
+(* mark_debug = "true" *) reg [7:0] 								scratch; // UART scratch register
+`else
 reg [3:0] 								ier;
 reg [3:0] 								iir;
 reg [1:0] 								fcr;  /// bits 7 and 6 of fcr. Other bits are ignored
@@ -294,6 +304,7 @@ reg [7:0] 								lcr;
 reg [7:0] 								msr;
 reg [15:0] 								dl;  // 32-bit divisor latch
 reg [7:0] 								scratch; // UART scratch register
+`endif
 reg 										start_dlc; // activate dlc on writing to UART_DL1
 reg 										lsr_mask_d; // delay for lsr_mask condition
 reg 										msi_reset; // reset MSR 4 lower bits indicator
@@ -313,7 +324,11 @@ wire                    cts_c, dsr_c, ri_c, dcd_c; // Complement effective signa
 wire 										rts_pad_o, dtr_pad_o;		   // modem control outputs
 
 // LSR bits wires and regs
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) wire [7:0] 								lsr;
+`else
 wire [7:0] 								lsr;
+`endif
 wire 										lsr0, lsr1, lsr2, lsr3, lsr4, lsr5, lsr6, lsr7;
 reg										lsr0r, lsr1r, lsr2r, lsr3r, lsr4r, lsr5r, lsr6r, lsr7r;
 wire 										lsr_mask; // lsr_mask
@@ -345,7 +360,11 @@ wire										thre_int; // transmitter holding register empty interrupt
 wire 										ms_int;   // modem status interrupt
 
 // FIFO signals
+`ifdef ILA_UARTINT
+(* mark_debug = "true" *) reg 										tf_push;
+`else
 reg 										tf_push;
+`endif
 reg 										rf_pop;
 wire [`UART_FIFO_REC_WIDTH-1:0] 	rf_data_out;
 wire 										rf_error_bit; // an error (parity or framing) is inside the fifo

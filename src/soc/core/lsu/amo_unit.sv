@@ -11,6 +11,10 @@ module amo_unit #(
     input  logic [DATA_WIDTH-1:0]  rdata_i,        // Data read from memory
     input  logic [DATA_WIDTH-1:0]  rs2_data_i,     // Operand from RS2
     input  logic [DATA_WIDTH-1:0]  addr_i,         // Address (needed for LR/SC)
+    // F-A3 (2026-06-06): RISC-V Priv 1.12 §8.5: "An LR can be invalidated by any trap that
+    // takes the hart to a higher privilege mode." Linux relies on this for cmpxchg
+    // correctness across context switches. Plumb the ROB flush + trap from lsu.sv.
+    input  logic                   flush_i,        // ROB flush or trap → invalidate reservation
 
     output logic                   is_word_o,
     output logic [DATA_WIDTH-1:0]  addr_o,         // Address (needed for LR/SC)
@@ -38,7 +42,8 @@ module amo_unit #(
         EXECUTE // Calculate result
     } state_t;
 
-    state_t state, next_state;
+    state_t state;
+    state_t next_state;
 
     logic [DATA_WIDTH-1:0] computed_val;
     logic [DATA_WIDTH-1:0] computed_val_ff;
@@ -51,6 +56,13 @@ module amo_unit #(
     // Reservation for LR/SC
     logic                  reservation_valid;
     logic [DATA_WIDTH-1:0] reservation_addr;
+    // hw_009 attempt reverted (2026-06-06): tried tracking reservation_size for
+    // Priv 1.12 §8.4 enforcement; spike's behavior is asymmetric — it FAILS
+    // LR.D+SC.W but ACCEPTS LR.W+SC.D, so neither match-strict nor reject-strict
+    // alignes with spike. Reverting preserves prior 69/70 baseline; iter 8 cross-
+    // width divergence is documented as known fuzzy edge in PARALLEL/findings/hw_010.md.
+    // Linux uses matched-width LR/SC only (cmpxchg32 = lr.w+sc.w, cmpxchg64 = lr.d+sc.d),
+    // so this divergence does not affect silicon Linux boot.
 
     logic [2:0]             amo_funct3_ff;
 
@@ -77,11 +89,17 @@ module amo_unit #(
             reservation_valid <= 1'b0;
             reservation_addr <= '0;
             result_ff <= '0;
+            computed_val_ff <= '0; // explicit reset to avoid Synth 8-5788 (set+reset same priority)
         end else begin
             state <= next_state;
             amo_funct3_ff <= amo_funct3_i;
 
-            if (state == IDLE && enable_i) begin
+            // F-A3 (2026-06-06): invalidate reservation on flush/trap per Priv 1.12 §8.5.
+            // This must take priority over the LR-set below so a flushed LR doesn't leave
+            // a valid reservation behind.
+            if (flush_i) begin
+                reservation_valid <= 1'b0;
+            end else if (state == IDLE && enable_i) begin
                 stored_addr  <= addr_i;
                 computed_val_ff <= computed_val;
                 result_ff <= result_comb;  // Latch result for ROB
@@ -90,15 +108,16 @@ module amo_unit #(
                 if (amo_op_i == AMO_LR) begin
                     reservation_valid <= 1'b1;
                     reservation_addr  <= addr_i;
-                end 
+                end
                 // Invalidate reservation if SC (regardless of success/fail, standard says so usually, or on any write?)
                 // Standard: "An SC instruction invalidates the reservation... regardless of success or failure."
                 else if (amo_op_i == AMO_SC) begin
                     reservation_valid <= 1'b0;
                 end
             end
-            
-            
+
+
+
         end
     end
 
