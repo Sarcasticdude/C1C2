@@ -1280,9 +1280,17 @@ always @ (posedge clk_i )
 if (rst_i)
     replace_way_q <= 0;
 else if (state_q == STATE_WRITE || state_q == STATE_READ)
+`ifdef DCACHE_2WAY
+    replace_way_q <= {1'b0, ~replace_way_q[0]};   // DCACHE_2WAY clean 2-way: cycle ways 0,1 only (NEVER dead 2,3 -> no dead-way fill/store wedge)
+`else
     replace_way_q <= replace_way_q + 1;
+`endif
 else if (flushing_q && tag_dirty_any_m_w && !evict_way_w && state_q != STATE_FLUSH_ADDR)
+`ifdef DCACHE_2WAY
+    replace_way_q <= {1'b0, ~replace_way_q[0]};
+`else
     replace_way_q <= replace_way_q + 1;
+`endif
 else if (state_q == STATE_EVICT_WAIT && next_state_r == STATE_FLUSH_ADDR)
     replace_way_q <= 0;
 else if (state_q == STATE_FLUSH && next_state_r == STATE_LOOKUP)
