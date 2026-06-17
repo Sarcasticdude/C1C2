@@ -1420,7 +1420,18 @@ begin
     // the core has sampled it.
     if (inport_ack_r)
         data_rd_q <= data_r;
+`ifdef HPTW_STALE_ACK_FIX
+    // HPTW_STALE_ACK_FIX (2026-06-17): the +1-delayed EXTERNAL ack is for READ
+    // hits ONLY. A STORE hit must NOT arm ack_dly_q, otherwise its +1 delayed ack
+    // pulses on the NEXT cycle carrying the stale Read-First data_rd_q and can
+    // coincide with a freshly-presented SelHPTW read (stale-acks-seen). A store's
+    // ack is delivered same-cycle (combinationally) at the external port below, so
+    // there is no lingering store-ack pulse to masquerade as a read's data ack.
+    // See the external inport_ack_o assignment + the design note below.
+    ack_dly_q <= inport_ack_r && inport_rd_m_q;
+`else
     ack_dly_q <= inport_ack_r;
+`endif
 end
 
 assign inport_data_rd_o  = data_rd_q;
@@ -1561,10 +1572,54 @@ else if (flush_i)
 // inport_ack_r (combinational internal ack) is declared/driven above the data
 // output mux so LDRET_ACKLATCH's data_rd_q can latch on it. See that block.
 `ifdef LDRET_ACKLATCH
+`ifdef HPTW_STALE_ACK_FIX
+//-----------------------------------------------------------------
+// HPTW_STALE_ACK_FIX (2026-06-17): source-side fix for the stale external-ack
+// pulse that LDRET_ACKLATCH produces on a STORE hit.
+//
+// THE DEFECT (proven on the real RTL by tb_storewalk_latency, see
+// SIM_REPRO_STORE_WALK_2026_06_17 §3.3): with LDRET_ACKLATCH, a STORE that hits in
+// STATE_LOOKUP at cycle N raises inport_ack_r=1 (the internal ack condition ~1336
+// covers writes too), so at the N->N+1 edge ack_dly_q<=1 and data_rd_q<=data_r.
+// The store's data_r is the data-RAM port-0 read output captured WHILE the store's
+// own port-1 write commits (Read-First collision, l2_cache_data_ram.sv:108-153) ->
+// a STALE doubleword. At N+1 the unmodified external inport_ack_o(=ack_dly_q)
+// pulses for one cycle carrying that stale data. If a SelHPTW PTE read is presented
+// that same N+1, the store's delayed-ack pulse coincides with the read on the bus
+// while carrying stale data; in zero-delay sim the walker dodges it (its own-ack
+// arm is offset a cycle) but on silicon clock-to-Q-vs-deep-cone skew could align
+// the walker's capture edge to it -> stale PTE -> wrong translation ->
+// create_linear_mapping / __set_fixmap hang. Signature: stale-acks-seen=16 at
+// HPTW_DELAY=0, 0 at HPTW_DELAY>=1 (the window is exactly the store's delayed-ack
+// cycle).
+//
+// WHY SOURCE-SIDE, NOT WALKER-SIDE: the prior walker fixes (own_ack latch /
+// TLB_REWALK_FIX / HPTW_ACKWIDE_FIX / HPTW_HELDLVL_FIX) tried to make the walker
+// robust to the stale pulse; all passed sim but were REJECTED on silicon (e.g.
+// TLB_REWALK_FIX deterministically broke EARLY boot with scause=6). Eliminating
+// the spurious pulse AT ITS SOURCE means the walker can never see stale data
+// regardless of skew, and the walker logic is untouched (no early-boot regression
+// risk).
+//
+// THE FIX: the +1 ack-delay+data-latch exists solely to give READ-return data a
+// settled cycle on a static flop (the silicon high-word fix). A STORE returns no
+// read data, so its ack does not need the +1 delay at all. ack_dly_q is now armed
+// for READ hits only (above), and a store's external ack is presented
+// SAME-CYCLE combinationally (inport_ack_r & |inport_wr_m_q). A store therefore
+// produces NO lingering next-cycle ack pulse -> nothing can collide with a
+// presented SelHPTW read. The read path is byte-identical to plain LDRET_ACKLATCH
+// (still ack_dly_q + data_rd_q). The store ack is a pure combinational hit-ack,
+// exactly like the no-LDRET path, and carries no read data, so it cannot
+// reintroduce the high-word settling issue (that was about read DATA, not the ack
+// strobe). The cache-internal inport_ack_r still drives the request-buffer and
+// error_q clears (1/cycle throughput unchanged).
+assign inport_ack_o = ack_dly_q | (inport_ack_r && (|inport_wr_m_q));
+`else
 // External ack port is the +1 registered version (paired with data_rd_q). The
 // internal combinational inport_ack_r is still used for the request-buffer and
 // error_q clears so internal throughput stays 1/cycle. See LDRET_ACKLATCH block.
 assign inport_ack_o = ack_dly_q;
+`endif
 `else
 assign inport_ack_o = inport_ack_r;
 `endif
