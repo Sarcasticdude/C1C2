@@ -282,6 +282,74 @@ module data_path import cvw::*; #(
     ,output logic [63:0] dbg_dw_data
 `endif
 
+`ifdef RFLPROBE
+    // RFLPROBE (2026-06-18): pass-through of the L2-outport REFILL/READ-path taps
+    // from dcache_outport_inst up to soc_top (bound via .*). Pure observation.
+    ,output logic [31:0] dbg_rf_araddr
+    ,output logic        dbg_rf_arvalid
+    ,output logic        dbg_rf_arready
+    ,output logic        dbg_rf_rvalid
+    ,output logic        dbg_rf_rready
+    ,output logic        dbg_rf_rlast
+    ,output logic [ 1:0] dbg_rf_rresp
+    ,output logic        dbg_rf_read_active
+    ,output logic [ 1:0] dbg_rf_read_beat
+    ,output logic        dbg_rf_read_done
+    ,output logic        dbg_rf_read_error
+    ,output logic        dbg_rf_read_block
+    ,output logic        dbg_rf_req_valid
+    ,output logic        dbg_rf_req_rd
+    ,output logic        dbg_rf_req_accept
+    ,output logic        dbg_rf_wr_active
+    ,output logic        dbg_rf_wr_pending
+    ,output logic [13:0] dbg_rf_wdog
+    ,output logic        dbg_rf_retry
+    ,output logic [ 3:0] dbg_rf_retry_cnt
+    ,output logic        dbg_rf_giveup
+`endif
+
+`ifdef COREPROBE
+    // ===================================================================
+    // COREPROBE (2026-06-18): raw CORE-PIPELINE / FETCH / TRAP nets exposed to
+    // soc_top for the create_linear core-wedge ILA. The L2 D-outport is IDLE at
+    // the hang (no pending refill) — so the core is wedged with no data-memory
+    // transaction. These taps read off WHERE the core PC is stuck and WHY (stall
+    // reasons, pipeline occupancy, retire/trap activity). All core_clk domain,
+    // pure observation (driven by `assign` below). Bound .* up through
+    // rv64imac_top -> soc_top, mark_debug'd via core_mark_debug.xdc.
+    // ===================================================================
+    // -- WHERE: fetch PC + pipeline-stage occupancy (ESSENTIAL)
+    ,output logic [63:0] dbg_c_pc_if          // current_pc_if (the fetch PC)
+    ,output logic        dbg_c_iv_if2         // inst_valid_if2
+    ,output logic        dbg_c_iv_id          // inst_valid_id
+    ,output logic        dbg_c_iv_exe         // inst_valid_exe
+    ,output logic        dbg_c_iv_mem         // inst_valid_mem
+    ,output logic        dbg_c_iv_wb          // inst_valid_wb
+    // -- WHY (stalls)
+    ,output logic        dbg_c_rob_stall      // rob_stall (ROB full)
+    ,output logic        dbg_c_rob_stall_id   // rob_stall_id
+    ,output logic        dbg_c_rob_empty      // rob_empty
+    ,output logic        dbg_c_lsu_stall      // lsu_stall
+    ,output logic        dbg_c_atomic_stall   // atomic_unit_stall
+    ,output logic        dbg_c_flush_div      // flush_div
+    // -- TRAP / retire (is it redirecting/trapping at commit?)
+    ,output logic        dbg_c_commit_reg     // commit_reg (a reg-write retired)
+    ,output logic        dbg_c_commit_store   // commit_store (a store retired)
+    ,output logic        dbg_c_cmt_exc        // commit_exception
+    ,output logic [5:0]  dbg_c_cmt_exc_code   // commit_exception_code
+    ,output logic        dbg_c_cmt_pc_sel     // commit_pc_select
+    ,output logic        dbg_c_cmt_mret       // commit_trap_mret
+    ,output logic        dbg_c_cmt_sret       // commit_trap_sret
+    ,output logic        dbg_c_exc_inflight   // exception_inflight (sticky latch)
+    // -- ROB pointers (full/empty/stuck)
+    ,output logic [3:0]  dbg_c_rob_head       // rob_head
+    ,output logic [3:0]  dbg_c_next_rob_id    // next_rob_id
+    ,output logic [4:0]  dbg_c_rob_n          // rob_n (occupancy)
+    // -- HIGH VALUE: 64-bit PC flow at retire
+    ,output logic [63:0] dbg_c_cmt_exc_pc     // commit_exception_pc (faulting PC)
+    ,output logic [63:0] dbg_c_cmt_next_pc    // commit_next_pc (retire PC flow)
+`endif
+
 // changed address and data to 64 bits!
     `ifdef tracer
         ,output logic [31:0] rvfi_insn,
@@ -1090,7 +1158,47 @@ module data_path import cvw::*; #(
         assign rob_read_stall = (forward_rd1_id == 3'b100 && !rob_rs1_ready) | 
                                 (forward_rd2_id == 3'b100 && !rob_rs2_ready);
     
+`ifdef STFWD_STALL
+        // ====================================================================
+        // STFWD_STALL (2026-06-19) — FUNCTIONAL fix for the silicon *w->sd
+        // store-data high-word drop (the Linux login blocker).
+        //
+        // PINNED SILICON BUG: a `*w` op (sext.w/addiw/addw/sllw — sign-extends a
+        // 32-bit result to 64-bit, high word = 0xffffffff for bit31=1) whose
+        // result is forwarded BACK-TO-BACK into a `sd` (64-bit store) loses its
+        // high 32 bits on silicon — the store lands 0x0000_0000_XXXXXXXX instead
+        // of 0xffff_ffff_XXXXXXXX. A 4-nop GAP, or a full `li` producer, is
+        // correct. The high word [63:32] is alu.sv's 32-fanout replication of the
+        // *w sign bit; on the combinational EXE->ID store-data forward
+        // (reg_rdata2_id = result_exe, line 1149) it does NOT settle within the
+        // back-to-back cycle when captured at reg_rdata2_exe, while the low word
+        // (a direct ALU output) does. The prior STDATFWFIX / STFWD_HIWORD_FIX are
+        // placement-only (dont_touch buffers) and INSUFFICIENT — the drop
+        // persists on silicon because they do not give the high word a settled
+        // cycle, they only re-route the same single-cycle combinational forward.
+        //
+        // FIX (option a — the robust functional fix): when the store in ID takes
+        // its store-data (rs2) via the EXE-result forward (forward_rd2_id==001)
+        // AND the producer in EXE is a *w op (is_word_exe), STALL the store one
+        // cycle by OR-ing into rob_stall_id. rob_stall_id freezes IF/ID/PC and
+        // clears the id_exe register (a bubble into EXE), while exe_mem_reg_en is
+        // NOT gated by rob_stall_id — so the *w producer advances to MEM. Next
+        // cycle the store reads rs2 from the SETTLED MEM-forward
+        // (forward_rd2_id==010 -> result_mem, a pipe register) or the regfile,
+        // exactly mirroring the working "4-nop gap" / `li` cases. This is a pure
+        // one-cycle, self-clearing bubble (is_word_exe for that producer is gone
+        // once it leaves EXE), so it cannot deadlock and does not perturb AMO or
+        // normal (non-*w) stores. Unlike the placement fixes it CHANGES CYCLE
+        // TIMING, so it is directly verifiable in zero-delay simulation.
+        logic stfwd_wsd_hazard;
+        assign stfwd_wsd_hazard = mem_write_id
+                                & (forward_rd2_id == 3'b001)
+                                & is_word_exe;
+        assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall
+                            | stfwd_wsd_hazard;
+`else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall;
+`endif
         assign rob_id_id   = next_rob_id;
 
         `ifdef SIM_DEBUG
@@ -2306,6 +2414,29 @@ module data_path import cvw::*; #(
         .outport_rresp_i(cache_axi_rresp),
         .outport_rid_i(cache_axi_rid),
         .outport_rlast_i(cache_axi_rlast)
+`ifdef RFLPROBE
+        ,.dbg_rf_araddr_o(dbg_rf_araddr)
+        ,.dbg_rf_arvalid_o(dbg_rf_arvalid)
+        ,.dbg_rf_arready_o(dbg_rf_arready)
+        ,.dbg_rf_rvalid_o(dbg_rf_rvalid)
+        ,.dbg_rf_rready_o(dbg_rf_rready)
+        ,.dbg_rf_rlast_o(dbg_rf_rlast)
+        ,.dbg_rf_rresp_o(dbg_rf_rresp)
+        ,.dbg_rf_read_active_o(dbg_rf_read_active)
+        ,.dbg_rf_read_beat_o(dbg_rf_read_beat)
+        ,.dbg_rf_read_done_o(dbg_rf_read_done)
+        ,.dbg_rf_read_error_o(dbg_rf_read_error)
+        ,.dbg_rf_read_block_o(dbg_rf_read_block)
+        ,.dbg_rf_req_valid_o(dbg_rf_req_valid)
+        ,.dbg_rf_req_rd_o(dbg_rf_req_rd)
+        ,.dbg_rf_req_accept_o(dbg_rf_req_accept)
+        ,.dbg_rf_wr_active_o(dbg_rf_wr_active)
+        ,.dbg_rf_wr_pending_o(dbg_rf_wr_pending)
+        ,.dbg_rf_wdog_o(dbg_rf_wdog)
+        ,.dbg_rf_retry_o(dbg_rf_retry)
+        ,.dbg_rf_retry_cnt_o(dbg_rf_retry_cnt)
+        ,.dbg_rf_giveup_o(dbg_rf_giveup)
+`endif
     );
 
     // --------------------------------------------------------
@@ -2894,6 +3025,103 @@ module data_path import cvw::*; #(
             if (!hptw_rd_active)        ack_caught_q <= 1'b0;  // left RD: clear (NO carry)
             else if (own_ack_qual)      ack_caught_q <= 1'b1;  // caught this level's ack (sticky)
             else if (hptw_own_ack)      ack_caught_q <= 1'b0;  // walker advanced
+        end
+    end
+    // advance only INSIDE an L*_RD state; live qualified ack OR the sticky latch.
+    assign hptw_own_ack = own_ack_qual | (ack_caught_q && hptw_rd_active);
+`elsif HPTW_FIRSTACK_FIX
+    // ============================================================
+    // HPTW_FIRSTACK_FIX (2026-06-18): the fix for the silicon create_linear wedge
+    // that HPTW_FSMEDGE_FIX cannot satisfy. ROOT CAUSE (proven on silicon ILA,
+    // silicon_tests/core_wedge.csv, and reproduced in sim — tb_hptw_megapage_skew
+    // +SILACK): FSMEDGE masks the level-advance ack on the FIRST cycle of an L*_RD
+    // (own_ack_qual = dcache_ack_o && hptw_rd_active && !rd_first_cycle). That mask
+    // rests on the assumption (data_path.sv:2925-2934) that this level's real data
+    // ack can NEVER land on the first L*_RD cycle. On SILICON the single-beat PTE
+    // read / fast L2 hit returns dcache_ack on cycle 1 (rd_first_cycle=1) ->
+    // own_ack_qual=0 -> ack_caught_q never sets -> sel_hptw drops on the next
+    // accept -> hptw_rd_active=0 -> hptw_own_ack=0 FOREVER -> bus_stall stuck ->
+    // walker pinned in L*_RD -> fetch frozen -> core wedged, D-outport idle.
+    //
+    // THE DISCRIMINATOR (real first-cycle ack vs stale prior-level ack):
+    //   The stale ack the FSMEDGE first-cycle mask was protecting against is the
+    //   PRIOR level's lingering ack present on THIS level's RD-entry cycle (the
+    //   cold-walk L0_RD-entry stale ack that captures the wrong 0x...40801 PTE and
+    //   produces the scause=6 early-boot trap that killed TLB_REWALK_FIX /
+    //   HPTW_ACKWIDE_FIX — tb_hptw_walk_cache walks 1+). The defect in those two
+    //   fixes is that they qualified the ack with hptw_rd_accepted_q, which can be
+    //   CARRIED-SET from the PRIOR level (re-armed in the intervening L*_ADR cycle)
+    //   -> the lingering ack is mis-caught.
+    //
+    //   The correct "this read's ack" qualifier is a PER-RD-EPISODE request-issued
+    //   flag (req_issued_q) that is RESET to 0 at EVERY RD entry (cleared whenever
+    //   !hptw_rd_active, i.e. in every ADR/LEAF/IDLE cycle) and SET only when the
+    //   cache ACCEPTS OUR read during THIS L*_RD episode (hptw_acc_this). Because it
+    //   is force-cleared between levels it CANNOT carry a stale arm across the
+    //   ADR->RD edge. An ack is OURS iff our read was issued/accepted in THIS RD
+    //   episode: req_issued_q (accepted on an earlier cycle of this RD) OR
+    //   hptw_acc_this (accept firing THIS cycle — the silicon cycle-1 hit, where the
+    //   cache accepts and acks our single-beat read on the same cycle). This catches
+    //   the cycle-1 ack (which FSMEDGE masks) WHILE rejecting the prior-level stale
+    //   ack (whose qualifier in those configs was the carried arm flop, not a
+    //   fresh-this-RD accept).
+    //
+    //   ack_caught_q: sticky latch of own_ack_qual, cleared on leaving RD (NO carry
+    //   into ADR -> never perturbs the ADR->RD/LEAF transition, the silicon-disproven
+    //   TLB_REWALK_FIX hazard) -> robust to the single-cycle ack pulse AND to the
+    //   deep accept-cone skew. hptw_own_ack can ONLY assert INSIDE an L*_RD state.
+    //
+    // INERT in zero-delay sim with the real +1 cache: own_ack_qual fires the same
+    // cycle the bare-AND / FSMEDGE would on a >=2nd-cycle ack (req_issued_q is set by
+    // then); the latch clears entering ADR. Macro-off path is byte-identical
+    // (everything here is `ifdef-gated).
+    // Directed repro: tb_hptw_firstack.sv + run_hptw_firstack.sh (the cycle-1-ack
+    // pin) plus tb_hptw_megapage_skew (+SILACK) and tb_hptw_walk_cache (warm-hit
+    // stale-ack rejection) all PASS macro-on.
+    logic hptw_own_ack;
+    logic rd_active_q;
+    logic req_issued_q;
+    logic ack_caught_q;
+    wire  hptw_rd_active  = (dcache_rd_gated || |dcache_wr_gated) && sel_hptw;
+    // the cache is ACCEPTING our own L*_RD read/write THIS cycle (RAW accept, no arm
+    // gate). This sets the per-RD request-issued flag below.
+    wire  hptw_acc_raw    = (dcache_rd_gated || |dcache_wr_gated) && dcache_cpu_accept_o;
+    // TWO qualifiers for "this read's real ack", differing only by WHEN the accept
+    // happened relative to the ack:
+    //   (a) NORMAL / +1 ack: our read was accepted on an EARLIER cycle of THIS L*_RD
+    //       (req_issued_q, set by hptw_acc_raw and RESET at every RD entry, so it can
+    //       NEVER carry a prior level's accept). This is the FSMEDGE/HELDLVL-correct
+    //       path and it already rejects the prior-level stale ack: in the cold-walk
+    //       stale case the lingering ack lands on the RD-entry cycle BEFORE
+    //       req_issued_q has set, so (a) does not fire on it.
+    //   (b) SILICON cycle-1 hit: the cache accepts AND acks our single-beat read on
+    //       the SAME (first) RD cycle. This is the case FSMEDGE masks and hangs on.
+    //       It is a GENUINE first-cycle ack ONLY when the global arm flop is NOT
+    //       carried-set (hptw_rd_accepted_q=0): on a real cycle-1 hit the prior
+    //       level's own_ack cleared the arm and the accept fires THIS cycle; on the
+    //       COLD prior-level stale ack the arm was re-armed in the intervening
+    //       L*_ADR (hptw_rd_accepted_q=1) and the ack present is the lingering prior-
+    //       level ack with this level's data not yet returned. ~hptw_rd_accepted_q is
+    //       THE discriminator (tb_hptw_megapage_skew +SILACK PASS vs
+    //       tb_hptw_walk_cache walks 1+ rejecting the 0x...40801 capture).
+    wire  cyc1_fresh_ack  = hptw_acc_raw && !hptw_rd_accepted_q;
+    wire  req_issued_eff  = (req_issued_q | cyc1_fresh_ack) && hptw_rd_active;
+    wire  own_ack_qual    = dcache_ack_o && req_issued_eff;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            rd_active_q  <= 1'b0;
+            req_issued_q <= 1'b0;
+            ack_caught_q <= 1'b0;
+        end else begin
+            rd_active_q <= hptw_rd_active;
+            if (!hptw_rd_active) begin
+                req_issued_q <= 1'b0;                          // left RD: re-arm fresh per level
+                ack_caught_q <= 1'b0;                          // clear (NO carry into ADR)
+            end else begin
+                if (hptw_acc_raw)      req_issued_q <= 1'b1;    // our read accepted this RD
+                if (own_ack_qual)      ack_caught_q <= 1'b1;    // caught this level's ack (sticky)
+                else if (hptw_own_ack) ack_caught_q <= 1'b0;    // walker advanced
+            end
         end
     end
     // advance only INSIDE an L*_RD state; live qualified ack OR the sticky latch.
@@ -3682,6 +3910,35 @@ module data_path import cvw::*; #(
     assign dbg_hp_rd_accepted= hptw_rd_accepted_q;
     assign dbg_hp_own_ack    = hptw_own_ack;
     assign dbg_hp_bus_stall  = hptw_bus_stall_input;
+`endif
+
+`ifdef COREPROBE
+    // Drive the raw COREPROBE pipeline/trap nets out to soc_top (capture there).
+    assign dbg_c_pc_if       = current_pc_if;
+    assign dbg_c_iv_if2      = inst_valid_if2;
+    assign dbg_c_iv_id       = inst_valid_id;
+    assign dbg_c_iv_exe      = inst_valid_exe;
+    assign dbg_c_iv_mem      = inst_valid_mem;
+    assign dbg_c_iv_wb       = inst_valid_wb;
+    assign dbg_c_rob_stall   = rob_stall;
+    assign dbg_c_rob_stall_id= rob_stall_id;
+    assign dbg_c_rob_empty   = rob_empty;
+    assign dbg_c_lsu_stall   = lsu_stall;
+    assign dbg_c_atomic_stall= atomic_unit_stall;
+    assign dbg_c_flush_div   = flush_div;
+    assign dbg_c_commit_reg  = commit_reg;
+    assign dbg_c_commit_store= commit_store;
+    assign dbg_c_cmt_exc     = commit_exception;
+    assign dbg_c_cmt_exc_code= commit_exception_code;
+    assign dbg_c_cmt_pc_sel  = commit_pc_select;
+    assign dbg_c_cmt_mret    = commit_trap_mret;
+    assign dbg_c_cmt_sret    = commit_trap_sret;
+    assign dbg_c_exc_inflight= exception_inflight;
+    assign dbg_c_rob_head    = rob_head;
+    assign dbg_c_next_rob_id = next_rob_id;
+    assign dbg_c_rob_n       = rob_n;
+    assign dbg_c_cmt_exc_pc  = commit_exception_pc;
+    assign dbg_c_cmt_next_pc = commit_next_pc;
 `endif
 
 endmodule

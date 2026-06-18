@@ -163,6 +163,12 @@ if {[info exists ::SPANFIX]  && $::SPANFIX}  { lappend DEFINES SPANFIX=1 }
 if {[info exists ::HPTWFIX]  && $::HPTWFIX}  { lappend DEFINES HPTWFIX=1 }
 if {[info exists ::STDATFWFIX] && $::STDATFWFIX} { lappend DEFINES STDATFWFIX=1 }
 if {[info exists ::STFWD_HIWORD_FIX] && $::STFWD_HIWORD_FIX} { lappend DEFINES STFWD_HIWORD_FIX=1 }
+# STFWD_STALL: 2026-06-19 FUNCTIONAL fix for the silicon *w->sd store-data high-word
+# drop (the Linux login blocker). Stalls a store one cycle when its rs2 store-data is
+# forwarded back-to-back from a *w (word-op) producer in EXE, so the high word is read
+# from a settled source (mirrors the working 4-nop-gap). Supersedes the placement-only
+# STDATFWFIX / STFWD_HIWORD_FIX (which do NOT settle the high word). data_path.sv.
+if {[info exists ::STFWD_STALL] && $::STFWD_STALL} { lappend DEFINES STFWD_STALL=1 }
 # BRAMCOLFIX: 2026-06-16 silicon dual-port BRAM cross-port collision fix in the
 # L2 data BRAMs (l2_cache_data_ram.sv / l2_cache_data_ram_32.v). PORT0 read
 # (data_addr_x_r) collides with PORT1 write (data_addr_m_r) during a line REFILL;

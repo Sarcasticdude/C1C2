@@ -61,6 +61,23 @@
 # path is byte-identical. Enable for silicon bitstreams.
 +define+STFWD_HIWORD_FIX
 
+# STFWD_STALL (2026-06-19): FUNCTIONAL fix for the silicon *w->sd store-data
+# high-word drop — the Linux login blocker. A `*w` op (sext.w/addiw/addw/sllw)
+# whose sign-extended result is forwarded BACK-TO-BACK into a `sd` loses its high
+# 32 bits on silicon (stores 0x0000_0000_XXXXXXXX instead of 0xffff_ffff_XXXXXXXX);
+# a 4-nop GAP or a full `li` is correct. The placement-only STDATFWFIX /
+# STFWD_HIWORD_FIX above are INSUFFICIENT (drop persists on silicon) because they
+# only re-route the same single-cycle combinational forward, they do not give the
+# high word a settled cycle. STFWD_STALL detects "store in ID takes rs2 via the
+# EXE-result forward (forward_rd2_id==001) AND producer in EXE is a *w op
+# (is_word_exe)" and stalls the store ONE cycle (OR into rob_stall_id), so the
+# store reads rs2 from a SETTLED source next cycle — mirrors the 4-nop gap. Unlike
+# the placement fixes this CHANGES CYCLE TIMING, so it is verifiable in zero-delay
+# sim (macro-OFF path is byte-identical: rob_stall_id reverts to the original
+# expression). One-cycle self-clearing bubble; no deadlock; AMO/normal stores
+# untouched. data_path.sv. Enable for silicon bitstreams.
++define+STFWD_STALL
+
 # BRAMCOLFIX (2026-06-16): silicon-physical dual-port BRAM cross-port collision.
 # The L2 data BRAMs (l2_cache_data_ram.sv / l2_cache_data_ram_32.v) have a
 # read-only PORT0 (addr0_i = data_addr_x_r) and a write PORT1 (addr1_i =
