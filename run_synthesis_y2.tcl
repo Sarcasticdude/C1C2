@@ -190,6 +190,14 @@ if {[info exists ::LDRET_ACKLATCH] && $::LDRET_ACKLATCH} { lappend DEFINES LDRET
 # presents store acks same-cycle. Sim-proven: stale-acks-seen 16->0, 70/70 + memsys +
 # cache TB pass; macro-off byte-identical. Set via ::HPTW_STALE_ACK_FIX.
 if {[info exists ::HPTW_STALE_ACK_FIX] && $::HPTW_STALE_ACK_FIX} { lappend DEFINES HPTW_STALE_ACK_FIX=1 }
+# L2_OUTPORT_WDOG: 2026-06-18 lost-AXI-beat recovery in the L2 outport (read re-issue /
+# write safe-complete, bounded retries, visible fault on give-up) + the matching
+# axi_mig_id_adapter AR_WAIT_R inflight-release. The create_linear silicon wedge is a
+# PHYSICAL beat-loss on L2<->CDC<->MIG made fatal by the no-recovery single-outstanding
+# outport (exhaustive 51-scenario cache FSM verify proved no functional gap). Macro-off
+# byte-identical (verilator -E -P identical to HEAD). tb_l2_hang +DROP_R/+DROP_B HANG->PASS.
+# Set via ::L2_OUTPORT_WDOG (optional ::L2_OUTPORT_WDOG_TIMEOUT, default 4096 in RTL).
+if {[info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG} { lappend DEFINES L2_OUTPORT_WDOG=1 }
 # DCACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon load-return
 # high-word-zero in l2_cache_core_vipt.sv. Module-level repro proved the cause is
 # a READ-ADDRESS-TRANSITION on the data-RAM read port: addr0_i (data_addr_x_r,

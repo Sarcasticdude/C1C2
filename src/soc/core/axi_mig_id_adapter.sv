@@ -315,6 +315,33 @@ module axi_mig_id_adapter (
 
     logic [1:0] ar_state_q, ar_state_d;
 
+    // ---------------------------------------------------------------
+    // L2_OUTPORT_WDOG — AR_WAIT_R recovery timeout (macro-gated)
+    // ---------------------------------------------------------------
+    // The single-outstanding AR FSM clears inflight_valid_q and returns to
+    // AR_IDLE only on m_rlast. If the MIG R is lost on the L2<->CDC<->MIG path,
+    // this FSM wedges in AR_WAIT_R forever AND keeps inflight_valid_q set, so the
+    // L2 outport's recovery RE-ISSUE (same {addr,id}) is silently discarded as a
+    // duplicate. To let the outport's re-fetch through, time out AR_WAIT_R: clear
+    // inflight and return to AR_IDLE so the re-issued AR is treated as a fresh,
+    // legitimate request. Timeout must be >= the outport read timeout so the
+    // outport drives the recovery and the adapter merely unblocks behind it.
+`ifdef L2_OUTPORT_WDOG
+`ifndef L2_OUTPORT_WDOG_TIMEOUT
+`define L2_OUTPORT_WDOG_TIMEOUT 4096
+`endif
+    localparam ADP_WDOG_CW = $clog2(`L2_OUTPORT_WDOG_TIMEOUT + 1);
+    logic [ADP_WDOG_CW-1:0] ar_wdog_q;
+    wire ar_wdog_to_w = (ar_state_q == AR_WAIT_R) &&
+                        (ar_wdog_q == ADP_WDOG_CW'(`L2_OUTPORT_WDOG_TIMEOUT));
+    always_ff @(posedge clk) begin
+        if (rst)                          ar_wdog_q <= '0;
+        else if (ar_state_q != AR_WAIT_R) ar_wdog_q <= '0;
+        else if (ar_wdog_to_w)            ar_wdog_q <= '0;
+        else                              ar_wdog_q <= ar_wdog_q + 1'b1;
+    end
+`endif
+
     // Registered AR for MIG output
     logic [5:0]  ar_out_id_r;
     logic [31:0] ar_out_addr_r;
@@ -366,6 +393,12 @@ module axi_mig_id_adapter (
                     // {addr,id} read is a NEW legitimate request and must be served.
                     if (m_rvalid && m_rready && m_rlast)
                         inflight_valid_q <= 1'b0;
+`ifdef L2_OUTPORT_WDOG
+                    // Lost-R recovery: time out and release inflight so the L2
+                    // outport's re-fetch (same {addr,id}) is no longer discarded.
+                    else if (ar_wdog_to_w)
+                        inflight_valid_q <= 1'b0;
+`endif
                 end
                 default: ;
             endcase
@@ -392,6 +425,10 @@ module axi_mig_id_adapter (
             AR_WAIT_R: begin
                 if (m_rvalid && m_rready && m_rlast)
                     ar_state_d = AR_IDLE;
+`ifdef L2_OUTPORT_WDOG
+                else if (ar_wdog_to_w)   // lost-R recovery: bail to IDLE
+                    ar_state_d = AR_IDLE;
+`endif
             end
             default: ar_state_d = AR_IDLE;
         endcase

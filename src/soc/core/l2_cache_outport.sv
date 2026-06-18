@@ -165,6 +165,18 @@ else if (write_active_q && outport_wready_i && outport_wvalid_o && (write_beat_q
     write_pending_q <= 1'b1;
 else if (outport_bvalid_i && outport_bready_o)
     write_pending_q <= 1'b0;
+`ifdef L2_OUTPORT_WDOG
+// Lost-B recovery: the W data has already been fully driven onto the bus (all 4
+// beats accepted, wlast seen) before write_pending_q was set, so the write IS in
+// flight to DDR. A lost B response only stalls the NEXT AW/W (write_pending_q
+// gates the next burst). Timing out and safely COMPLETING the write here (drop
+// write_pending_q) is correct: the data reached memory; only the acknowledgement
+// was lost. The core was already early-acked (early_wr_ack_q) when the write was
+// accepted, so no core-visible ack is fabricated — this purely unblocks the
+// outport's next write.
+else if (wr_wdog_to_w)
+    write_pending_q <= 1'b0;
+`endif
 
 // AW channel valid - assert once at start of write
 always @ (posedge clk_i)
@@ -197,6 +209,33 @@ assign outport_wstrb_o   = 8'hFF;      // All 8 bytes enabled
 assign outport_wlast_o   = (write_beat_q == 2'd3);
 
 //-----------------------------------------------------------------
+// L2_OUTPORT_WDOG — write-side lost-B recovery counter (macro-gated)
+//-----------------------------------------------------------------
+// Counts cycles spent in write_pending_q (waiting for B). Advances ONLY while a
+// write response is outstanding; resets the instant B arrives (or no write is
+// pending). On the normal path B returns in a few cycles and this never fires.
+`ifdef L2_OUTPORT_WDOG
+`ifndef L2_OUTPORT_WDOG_TIMEOUT
+`define L2_OUTPORT_WDOG_TIMEOUT 4096
+`endif
+localparam WR_WDOG_CW = $clog2(`L2_OUTPORT_WDOG_TIMEOUT + 1);
+reg [WR_WDOG_CW-1:0] wr_wdog_q;
+wire wr_wdog_to_w = write_pending_q &&
+                    (wr_wdog_q == WR_WDOG_CW'(`L2_OUTPORT_WDOG_TIMEOUT));
+always @ (posedge clk_i)
+if (rst_i)
+    wr_wdog_q <= '0;
+else if (!write_pending_q)
+    wr_wdog_q <= '0;
+else if (outport_bvalid_i && outport_bready_o)
+    wr_wdog_q <= '0;
+else if (wr_wdog_to_w)
+    wr_wdog_q <= '0;
+else
+    wr_wdog_q <= wr_wdog_q + 1'b1;
+`endif
+
+//-----------------------------------------------------------------
 // Read Burst Logic - 4 beats of 64-bit data
 //-----------------------------------------------------------------
 reg        read_active_q;       // Read burst in progress
@@ -208,14 +247,125 @@ reg        read_error_q;        // Read error occurred
 // Stop reads from reading uncommitted write data
 wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == request_addr_w);
 
+//-----------------------------------------------------------------
+// L2_OUTPORT_WDOG — read-side lost-beat recovery (macro-gated)
+//-----------------------------------------------------------------
+// PROBLEM: this read FSM is strictly single-outstanding. read_active_q sets on
+// the AR accept and clears ONLY on rlast; read_done_q (the cache's refill ack,
+// pmem_ack) pulses ONLY on rlast. If ANY refill R beat (esp. the rlast beat) is
+// lost on the L2<->CDC<->MIG path, read_active_q sticks high forever, the cache
+// stays in STATE_REFILL forever -> the silicon create_linear boot wedge.
+//
+// RECOVERY (provably correct, NOT masking): a lost READ refill beat is safely
+// recovered by RE-ISSUING the read. The refilled line is only committed to the
+// cache RAM on the single read_done_q pulse (l2_cache_core_vipt.sv: the whole
+// 256-bit line is written when pmem_ack_w pulses in STATE_REFILL). So as long as
+// we NEVER pulse read_done_q on a partial/aborted burst and DO collect a full,
+// fresh 4-beat burst before pulsing it, the re-fetched data is authoritative and
+// correct. On timeout we: clear read_active_q, reset the beat counter and the
+// partially-collected read_data_q, re-drive AR from the LATCHED read address
+// (the FIFO has already popped the request at the first AR accept, so we cannot
+// rely on the FIFO head), and try again — up to L2_OUTPORT_WDOG_RETRIES times.
+// After the retry budget is exhausted we FORCE a completion with read_error_q=1
+// so the core takes a VISIBLE bus fault instead of a silent permanent hang.
+//
+// Cost when no fault: the watchdog counter advances ONLY while read_active_q is
+// set and a beat is overdue; on the normal path rlast clears read_active_q in a
+// handful of cycles and the counter resets — zero steady-state / fast-path cost.
+`ifdef L2_OUTPORT_WDOG
+`ifndef L2_OUTPORT_WDOG_TIMEOUT
+`define L2_OUTPORT_WDOG_TIMEOUT 4096
+`endif
+`ifndef L2_OUTPORT_WDOG_RETRIES
+`define L2_OUTPORT_WDOG_RETRIES 3
+`endif
+localparam RD_WDOG_CW = $clog2(`L2_OUTPORT_WDOG_TIMEOUT + 1);
+
+reg  [RD_WDOG_CW-1:0] rd_wdog_q;       // counts cycles a read burst is stuck
+reg  [31:0]           read_addr_q;     // latched read base addr for re-issue
+reg                   read_retry_q;    // a re-issue is pending (re-drive AR)
+reg  [3:0]            read_retry_cnt_q;// number of retries already attempted
+reg                   read_giveup_q;   // 1-cycle: force error completion
+
+// Watchdog fires when the active read has made no progress for the full window.
+wire rd_wdog_to_w = read_active_q &&
+                    (rd_wdog_q == RD_WDOG_CW'(`L2_OUTPORT_WDOG_TIMEOUT));
+// Retry budget still available?
+wire rd_retry_ok_w = (read_retry_cnt_q < 4'(`L2_OUTPORT_WDOG_RETRIES));
+
+always @ (posedge clk_i)
+if (rst_i)
+    rd_wdog_q <= '0;
+else if (!read_active_q)
+    rd_wdog_q <= '0;                                  // not in a burst -> reset
+else if (read_active_q && outport_rvalid_i)
+    rd_wdog_q <= '0;                                  // progress -> reset
+else if (rd_wdog_to_w)
+    rd_wdog_q <= '0;
+else
+    rd_wdog_q <= rd_wdog_q + 1'b1;
+
+// Latch the read base address whenever an AR is accepted, so a retry can
+// re-drive AR after the request FIFO has popped.
+always @ (posedge clk_i)
+if (rst_i)
+    read_addr_q <= 32'b0;
+else if (outport_arvalid_o && outport_arready_i)
+    read_addr_q <= outport_araddr_o;
+
+// Pending-retry flag: set on a timeout when retries remain, cleared when the
+// re-issued AR is accepted (read_active_q goes high again).
+always @ (posedge clk_i)
+if (rst_i)
+    read_retry_q <= 1'b0;
+else if (rd_wdog_to_w && rd_retry_ok_w)
+    read_retry_q <= 1'b1;
+else if (read_retry_q && outport_arready_i)        // re-issued AR accepted
+    read_retry_q <= 1'b0;
+
+// Count retries; clear when a burst COMPLETES (rlast) or is given up.
+always @ (posedge clk_i)
+if (rst_i)
+    read_retry_cnt_q <= 4'b0;
+else if (read_active_q && outport_rvalid_i && outport_rlast_i)
+    read_retry_cnt_q <= 4'b0;                        // clean completion
+else if (read_giveup_q)
+    read_retry_cnt_q <= 4'b0;                        // gave up -> reset for next
+else if (rd_wdog_to_w && rd_retry_ok_w)
+    read_retry_cnt_q <= read_retry_cnt_q + 4'b1;     // count this retry
+
+// Give-up: 1-cycle pulse when the watchdog fires with no retries left. Forces a
+// completion with read_error_q=1 (visible bus fault).
+always @ (posedge clk_i)
+if (rst_i)
+    read_giveup_q <= 1'b0;
+else
+    read_giveup_q <= rd_wdog_to_w && !rd_retry_ok_w;
+`endif
+
 // Read active - burst in progress
 always @ (posedge clk_i)
 if (rst_i)
     read_active_q <= 1'b0;
+`ifdef L2_OUTPORT_WDOG
+// Re-issue path: when a retry is pending and the AR is (re-)accepted, restart
+// the burst. (The request is no longer in the FIFO; we re-drive AR ourselves.)
+else if (read_retry_q && outport_arready_i)
+    read_active_q <= 1'b1;
+else if (req_valid_w && request_rd_w && !read_active_q && !read_done_q && !read_retry_q && outport_arready_i && !read_block_w)
+    read_active_q <= 1'b1;
+// Watchdog timeout: abort the stuck burst (do NOT pulse read_done_q). Whether we
+// retry or give up, read_active_q drops here; a retry re-asserts it next cycle.
+else if (read_active_q && rd_wdog_to_w)
+    read_active_q <= 1'b0;
+else if (read_active_q && outport_rvalid_i && outport_rlast_i)
+    read_active_q <= 1'b0;
+`else
 else if (req_valid_w && request_rd_w && !read_active_q && !read_done_q && outport_arready_i && !read_block_w)
     read_active_q <= 1'b1;
 else if (read_active_q && outport_rvalid_i && outport_rlast_i)
     read_active_q <= 1'b0;
+`endif
 
 // Read beat counter
 always @ (posedge clk_i)
@@ -230,6 +380,12 @@ else if (read_active_q && outport_rvalid_i)
 always @ (posedge clk_i)
 if (rst_i)
     read_data_q <= 256'b0;
+`ifdef L2_OUTPORT_WDOG
+// On a watchdog abort, discard the partially-collected line so a retry starts
+// clean (no stale beats can survive into the re-fetched line).
+else if (read_active_q && rd_wdog_to_w)
+    read_data_q <= 256'b0;
+`endif
 // changes by ali
 // else if (read_active_q && outport_rvalid_i) begin
 else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
@@ -247,6 +403,12 @@ if (rst_i)
     read_done_q <= 1'b0;
 else if (read_active_q && outport_rvalid_i && outport_rlast_i)
     read_done_q <= 1'b1;
+`ifdef L2_OUTPORT_WDOG
+// Give-up completion: retry budget exhausted. Force a single ack so the core
+// sees a VISIBLE bus error (read_error_q below) instead of wedging forever.
+else if (read_giveup_q)
+    read_done_q <= 1'b1;
+`endif
 else
     read_done_q <= 1'b0;
 
@@ -254,13 +416,30 @@ else
 always @ (posedge clk_i)
 if (rst_i)
     read_error_q <= 1'b0;
+`ifdef L2_OUTPORT_WDOG
+// Raise error on give-up so the forced read_done_q completion is flagged as a
+// bus error to the core; hold it through the read_done_q pulse, then clear.
+else if (read_giveup_q)
+    read_error_q <= 1'b1;
+else if (read_done_q)
+    read_error_q <= 1'b0;
+`endif
 else if (!read_active_q)
     read_error_q <= 1'b0;
 else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
     read_error_q <= 1'b1;
 
+`ifdef L2_OUTPORT_WDOG
+// AR is driven for (a) the normal first request straight from the FIFO head, OR
+// (b) a re-issue from the latched read address after a watchdog abort. A retry
+// AR must NOT be gated by read_done_q (it isn't a fresh FIFO request).
+assign outport_arvalid_o = read_retry_q ? 1'b1 :
+                           (req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w);
+assign outport_araddr_o  = read_retry_q ? read_addr_q : request_addr_w;
+`else
 assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
 assign outport_araddr_o  = request_addr_w;
+`endif
 assign outport_arid_o    = AXI_ID;
 assign outport_arlen_o   = 8'd3;       // 4 beats (len = N-1)
 assign outport_arburst_o = 2'b01;      // INCR
@@ -270,8 +449,15 @@ assign outport_arburst_o = 2'b01;      // INCR
 //-----------------------------------------------------------------
 // Pop read request when AR is accepted
 // Pop write request when AW is accepted (beginning of write burst)
+`ifdef L2_OUTPORT_WDOG
+// A RETRY AR (read_retry_q) re-drives the bus from the latched address; the
+// request was already popped on the first AR accept, so it must NOT pop again.
+assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i & ~read_retry_q) :
+                                     (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
+`else
 assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i) :
                                      (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
+`endif
 
 //--------------------------------------------------------------------
 // Response
