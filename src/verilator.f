@@ -115,6 +115,27 @@
 # Macro-off: byte-identical (the accept branch + hazard tracker are `ifdef-gated).
 +define+DCACHE_B2B_STALL
 
+# L2RD_SETTLE_STALL (2026-06-18): the ROBUST generalisation of DCACHE_B2B_STALL for
+# the silicon L2 data-RAM high-word-zero. Grounded from out_*/build.log: each
+# l2_cache_data_ram (2K x 64) maps to 4 RAMB36E1 tiles (16b each), and Synth
+# [Synth 8-4480] could NOT merge the registered read into the BRAM output register,
+# so a 64-bit read doubleword is stitched from 4 hard-macro tiles whose CLK-to-OUT
+# can skew; on an addr0_i transition the far (high) tiles can still be settling at
+# the consume edge -> high word zeroed (silmodel H2 sil_at). core_clk is ui_clk/8
+# (~98 ns, huge setup slack) so this is a settling/skew effect, NOT setup-limited;
+# only PREVENTING the read-row transition on the consume edge cures it (a downstream
+# re-time like LDRET cannot, since the corruption is on the BRAM output the flop
+# samples). Unlike DCACHE_B2B_STALL (STATE_LOOKUP + LOOKUP-only validity + a
+# SelHPTW/NextSet-derived PREDICTED row), this tracks the ACTUAL read-port row
+# (data_addr_x_r[..:3] == addr0_i) on EVERY cycle in EVERY state and stalls one
+# bubble on ANY presented LOOKUP read whose real row transitions -> no predictor
+# mismatch, no LOOKUP-only blind spot, so the "uncovered allocator pattern" cannot
+# slip through. Strict one-shot (settle1_stalled_q) -> at most one bubble per
+# transition, no deadlock. Composes with DCACHE_B2B_STALL (both `ifdef-gated accept
+# branches; bubble stays a one-shot). Macro-off: byte-identical. Enable for silicon
+# bitstreams (intended standalone D-cache read-settle setting).
++define+L2RD_SETTLE_STALL
+
 # ICACHE_B2B_STALL (2026-06-16): the LOGICAL fix for the silicon FETCH-corruption
 # high-PARCEL drop (word-spanning 32-bit instruction's upper half captured wrong:
 # silicon high parcel 0x715d from a foreign line). The exact I-cache mirror of

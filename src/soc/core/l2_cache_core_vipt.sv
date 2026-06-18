@@ -306,6 +306,94 @@ begin
 end
 `endif
 
+`ifdef L2RD_SETTLE_STALL
+//-----------------------------------------------------------------
+// L2RD_SETTLE_STALL (2026-06-18): unconditional read-row settling stall — the
+// robust generalisation of DCACHE_B2B_STALL for the silicon L2 data-RAM
+// high-word-zero (0xffffffff8278ee73 -> 0x000000008278ee73).
+//
+// GROUNDED MECHANISM (out_*/build.log + utilization_routed_y2.rpt):
+//   Each l2_cache_data_ram (2K x 64) maps to FOUR RAMB36E1 primitives
+//   (Synth "ram_reg_0..3 : 2 K x 64 -> RAMB36 4"), so a single 64-bit read
+//   doubleword is assembled from 4 separate hard-macro tiles, each contributing
+//   16 bits. Synth [Synth 8-4480] reports the registered read (ram_read0_q)
+//   could NOT be merged into the BRAM output register, so the 64-bit read output
+//   is driven by 4 tiles whose CLK-to-OUT can skew tile-to-tile. core_clk is
+//   ui_clk/8 (~10.16 MHz, ~98 ns) with huge setup slack, so this is NOT a
+//   setup-limited path — it is a settling/skew effect on a read-ADDRESS
+//   transition: on the cycle addr0_i changes, the new row's far (high) 16-bit
+//   tiles can still be settling when the consume edge (the way/word mux ->
+//   data_rd_q / inport_data_rd_o capture) latches, zeroing the high word.
+//   l2_cache_data_ram_silmodel.sv H2 (sil_at) models this faithfully: the
+//   corruption is PRESENT ON THE BRAM COMBINATIONAL OUTPUT on the consume edge,
+//   so a downstream re-time (LDRET_ACKLATCH) does NOT cure it (the registered
+//   flop just latches the corrupt value); only PREVENTING the read row from
+//   transitioning on the consume edge cures it.
+//
+// WHY UNCONDITIONAL (vs DCACHE_B2B_STALL): DCACHE_B2B_STALL only fires in
+// STATE_LOOKUP, only when b2b_prevrow_vld_q was set (LOOKUP-only) AND only when
+// a PREDICTED incoming row (b2b_xrow_w, derived from SelHPTW_m_q + NextSet/
+// PNextSet) differs from the predicted previous row. Any access pattern whose
+// real addr0_i transition is not captured by that predictor (e.g. a LOOKUP read
+// immediately following a non-LOOKUP state where the read port pointed at a
+// different row, or a SelHPTW/index corner the predictor mis-tracks) can slip
+// through and consume a transitioning row. L2RD_SETTLE_STALL closes that gap by
+// tracking the ACTUAL read-port row (data_addr_x_r[..:3], the exact bits that
+// drive addr0_i, see the l2_cache_data_ram instances ~827) on EVERY cycle in
+// EVERY state, and inserting exactly one bubble whenever a presented LOOKUP read
+// would transition that row, regardless of state history or predicted index.
+// No predictor, no LOOKUP-only validity gate -> no uncovered pattern.
+//
+// NO DEADLOCK: settle1_stalled_q is a strict one-shot — set when the bubble is
+// inserted, cleared as soon as a request is accepted (the read advanced). So at
+// most ONE bubble per row transition; the held X-stage request is accepted on
+// the very next cycle. Throughput is 1 read / 2 cycles only on row transitions
+// (acceptable for bring-up); same-row repeats and non-LOOKUP states are
+// unaffected. settle1_prevrow_q tracks data_addr_x_r each cycle so the "row last
+// driven" reference is always exact.
+//
+// MACRO-OFF: byte-identical (all logic + the accept branch are `ifdef-gated; the
+// held X-stage request keeps data_addr_x_r on the new row across the bubble via
+// the existing default assignment, so no datapath override is needed). Compatible
+// with DCACHE_B2B_STALL if both are set (the accept branch ORs in; the bubble is
+// still a strict one-shot via the combined guard), but L2RD_SETTLE_STALL is the
+// intended standalone production setting.
+//-----------------------------------------------------------------
+reg                              settle1_stalled_q;   // a settle bubble was inserted, awaiting accept
+reg  [CACHE_DATA_ADDR_W-1-3:0]   settle1_prevrow_q;   // the data-RAM row addr0_i pointed at LAST cycle
+reg                              settle1_prevvld_q;   // a read port row was driven last cycle
+// The row the INCOMING (X-stage) read maps to is exactly data_addr_x_r[..:3]
+// (== addr0_i on the l2_cache_data_ram instances). Use it directly so there is
+// no predictor mismatch vs the real read-port index.
+wire [CACHE_DATA_ADDR_W-1-3:0] settle1_xrow_w = data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
+// Hazard: a LOOKUP read is presented whose data-RAM row DIFFERS from the row the
+// read port pointed at last cycle (a real addr0_i transition on the consume
+// edge). Fire only in STATE_LOOKUP (single-cycle hit consume path); refill/evict/
+// flush sequence the read port deterministically and park the row (proven clean
+// by tb_l2_refill_hiword). The one-shot prevents re-firing on the held cycle.
+wire settle1_haz_w = (state_q == STATE_LOOKUP) && inport_rd_i
+                     && settle1_prevvld_q && (settle1_xrow_w != settle1_prevrow_q)
+                     && !settle1_stalled_q;
+always @ (posedge clk_i)
+if (rst_i)
+begin
+    settle1_stalled_q <= 1'b0;
+    settle1_prevrow_q <= {(CACHE_DATA_ADDR_W-3){1'b0}};
+    settle1_prevvld_q <= 1'b0;
+end
+else
+begin
+    // Track the row currently driving the read port (addr0_i = data_addr_x_r>>3),
+    // valid in EVERY state so a LOOKUP read following any state is referenced
+    // against the true last-driven row.
+    settle1_prevrow_q <= data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
+    settle1_prevvld_q <= 1'b1;
+    // strict one-shot: set when we de-assert accept for the bubble, clear once the
+    // request is actually accepted (advanced) so the next transition stalls afresh.
+    settle1_stalled_q <= settle1_haz_w ? 1'b1 : (inport_accept_r ? 1'b0 : settle1_stalled_q);
+end
+`endif
+
 always @ *
 begin
     inport_accept_r = 1'b0;
@@ -322,6 +410,14 @@ begin
         // Back-to-back read hit: insert exactly one bubble so the read-port index
         // is held (below) and does not transition on the consume cycle.
         else if (b2b_read_haz_w)
+            inport_accept_r = 1'b0;
+`endif
+`ifdef L2RD_SETTLE_STALL
+        // Unconditional read-row settling bubble (the robust generalisation of
+        // the DCACHE_B2B_STALL hit-only/predicted-row trigger). De-assert accept
+        // for exactly one cycle on any LOOKUP read whose real data-RAM row
+        // transitions, so the new row settles in the BRAM tiles before consume.
+        else if (settle1_haz_w)
             inport_accept_r = 1'b0;
 `endif
         else

@@ -217,6 +217,21 @@ if {[info exists ::ICWAIT_REDIRECT_FIX] && $::ICWAIT_REDIRECT_FIX} { lappend DEF
 # module-verifiable (run_memsys_matrix.sh: SIL_ADDRTRANS CORRUPT->PASS). ifdef-
 # gated (macro-off = byte-identical baseline). Set via ::DCACHE_B2B_STALL.
 if {[info exists ::DCACHE_B2B_STALL] && $::DCACHE_B2B_STALL} { lappend DEFINES DCACHE_B2B_STALL=1 }
+# L2RD_SETTLE_STALL: 2026-06-18 the ROBUST generalisation of DCACHE_B2B_STALL for the
+# silicon L2 data-RAM high-word-zero. Grounded from out_*/build.log: each
+# l2_cache_data_ram (2K x 64) maps to 4 RAMB36E1 tiles (16b each), Synth 8-4480 could
+# NOT merge the registered read into the BRAM output register -> a 64-bit read
+# doubleword is stitched from 4 hard-macro tiles whose CLK-to-OUT can skew; on an
+# addr0_i transition the far (high) tiles can still be settling at the consume edge ->
+# high word zeroed (silmodel H2 sil_at). core_clk=ui_clk/8 (~98 ns, huge setup slack)
+# so this is settling/skew, not setup-limited; only preventing the read-row transition
+# on the consume edge cures it. Unlike DCACHE_B2B_STALL (STATE_LOOKUP, LOOKUP-only
+# validity, predicted row), this tracks the ACTUAL read-port row (data_addr_x_r[..:3]
+# = addr0_i) every cycle in every state and stalls one bubble on ANY presented LOOKUP
+# read whose real row transitions -> no predictor mismatch, no LOOKUP-only blind spot.
+# Strict one-shot (settle1_stalled_q), no deadlock. Composes with DCACHE_B2B_STALL.
+# ifdef-gated (macro-off = byte-identical baseline). Set via ::L2RD_SETTLE_STALL.
+if {[info exists ::L2RD_SETTLE_STALL] && $::L2RD_SETTLE_STALL} { lappend DEFINES L2RD_SETTLE_STALL=1 }
 # ICACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon FETCH-corruption
 # high-PARCEL drop (word-spanning 32-bit instruction's upper half captured wrong;
 # silicon high parcel 0x715d from a foreign line) in l2_cache_core_32_vipt.v. The
