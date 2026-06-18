@@ -198,6 +198,11 @@ if {[info exists ::HPTW_STALE_ACK_FIX] && $::HPTW_STALE_ACK_FIX} { lappend DEFIN
 # byte-identical (verilator -E -P identical to HEAD). tb_l2_hang +DROP_R/+DROP_B HANG->PASS.
 # Set via ::L2_OUTPORT_WDOG (optional ::L2_OUTPORT_WDOG_TIMEOUT, default 4096 in RTL).
 if {[info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG} { lappend DEFINES L2_OUTPORT_WDOG=1 }
+# ICWAIT_REDIRECT_FIX: 2026-06-18 fetch-FSM deadlock fix. IC_WAIT_ACK aborts to IC_IDLE on a
+# redirect (sfence.vma/fence.i/branch) when the superseded fetch's ack never lands on silicon
+# = the create_linear boot hang (core ILA core_wedge.csv: IC_WAIT_ACK + redirect_pending + no ack).
+# Macro-off byte-identical. Set via ::ICWAIT_REDIRECT_FIX.
+if {[info exists ::ICWAIT_REDIRECT_FIX] && $::ICWAIT_REDIRECT_FIX} { lappend DEFINES ICWAIT_REDIRECT_FIX=1 }
 # DCACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon load-return
 # high-word-zero in l2_cache_core_vipt.sv. Module-level repro proved the cause is
 # a READ-ADDRESS-TRANSITION on the data-RAM read port: addr0_i (data_addr_x_r,
@@ -300,6 +305,24 @@ if {[info exists ::HPTWPROBE] && $::HPTWPROBE} { lappend DEFINES HPTWPROBE=1 }
 # last-2 write/beat latches + free-running counters. Gated; OFF for production.
 # Set via ::STWCAP (see src/out_stwcap/wrap.tcl).
 if {[info exists ::STWCAP] && $::STWCAP} { lappend DEFINES STWCAP=1 }
+# RFLPROBE: 2026-06-18 — expose the L2 outport REFILL/READ path (l2_cache_outport
+# read FSM + the L2<->MIG AR/R handshake) as dbg_rf_* output ports threaded
+# data_path -> rv64imac_top -> soc_top (bound via .*), so an ILA can see the stuck
+# refill AR address, whether AR was accepted, whether any R beats returned, and
+# which read-FSM state is wedged at the create_linear silicon hang. Pure
+# observation (combinational taps of existing FSM regs/AXI wires; no BRAM, no
+# functional change). Gated; OFF for production. Set via ::RFLPROBE
+# (see src/out_refill/wrap.tcl).
+if {[info exists ::RFLPROBE] && $::RFLPROBE} { lappend DEFINES RFLPROBE=1 }
+# COREPROBE: 2026-06-18 — expose the CORE pipeline / fetch / trap state (current_pc_if,
+# inst_valid_if2/id/exe/mem/wb, rob_stall/lsu_stall/atomic_unit_stall/flush_div, commit
+# exception/mret/sret/exception_inflight, rob_head/next_rob_id/rob_n) as dbg_c_* output
+# ports threaded data_path -> rv64imac_top -> soc_top (bound via .*), so an ILA can read
+# off WHERE the core PC is wedged and WHY at the create_linear silicon hang (the L2 D-
+# outport is IDLE — core wedge, no data-mem transaction). Pure observation (combinational
+# taps of existing pipeline regs; no BRAM, no functional change). Gated; OFF for
+# production. Set via ::COREPROBE (see src/out_core/wrap.tcl).
+if {[info exists ::COREPROBE] && $::COREPROBE} { lappend DEFINES COREPROBE=1 }
 # ICACHE_NOHIT: force the icache to always miss (every fetch refills from DRAM).
 # bug#4 bring-up test/workaround. DECOUPLED from CAP_BUILD 2026-06-12: it makes
 # the core wedge on back-to-back fetches before reaching the store, so the store

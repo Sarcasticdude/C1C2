@@ -194,6 +194,61 @@ module rv64imac_top import cvw::*; #(
     ,output logic [ 1:0] dbg_dw_lane
     ,output logic [63:0] dbg_dw_data
 `endif
+
+`ifdef RFLPROBE
+    // RFLPROBE (2026-06-18): L2-outport REFILL/READ-path taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the refill-wedge ILA.
+    ,output logic [31:0] dbg_rf_araddr
+    ,output logic        dbg_rf_arvalid
+    ,output logic        dbg_rf_arready
+    ,output logic        dbg_rf_rvalid
+    ,output logic        dbg_rf_rready
+    ,output logic        dbg_rf_rlast
+    ,output logic [ 1:0] dbg_rf_rresp
+    ,output logic        dbg_rf_read_active
+    ,output logic [ 1:0] dbg_rf_read_beat
+    ,output logic        dbg_rf_read_done
+    ,output logic        dbg_rf_read_error
+    ,output logic        dbg_rf_read_block
+    ,output logic        dbg_rf_req_valid
+    ,output logic        dbg_rf_req_rd
+    ,output logic        dbg_rf_req_accept
+    ,output logic        dbg_rf_wr_active
+    ,output logic        dbg_rf_wr_pending
+    ,output logic [13:0] dbg_rf_wdog
+    ,output logic        dbg_rf_retry
+    ,output logic [ 3:0] dbg_rf_retry_cnt
+    ,output logic        dbg_rf_giveup
+`endif
+`ifdef COREPROBE
+    // COREPROBE (2026-06-18): core-pipeline / fetch / trap taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the core-wedge ILA.
+    ,output logic [63:0] dbg_c_pc_if
+    ,output logic        dbg_c_iv_if2
+    ,output logic        dbg_c_iv_id
+    ,output logic        dbg_c_iv_exe
+    ,output logic        dbg_c_iv_mem
+    ,output logic        dbg_c_iv_wb
+    ,output logic        dbg_c_rob_stall
+    ,output logic        dbg_c_rob_stall_id
+    ,output logic        dbg_c_rob_empty
+    ,output logic        dbg_c_lsu_stall
+    ,output logic        dbg_c_atomic_stall
+    ,output logic        dbg_c_flush_div
+    ,output logic        dbg_c_commit_reg
+    ,output logic        dbg_c_commit_store
+    ,output logic        dbg_c_cmt_exc
+    ,output logic [5:0]  dbg_c_cmt_exc_code
+    ,output logic        dbg_c_cmt_pc_sel
+    ,output logic        dbg_c_cmt_mret
+    ,output logic        dbg_c_cmt_sret
+    ,output logic        dbg_c_exc_inflight
+    ,output logic [3:0]  dbg_c_rob_head
+    ,output logic [3:0]  dbg_c_next_rob_id
+    ,output logic [4:0]  dbg_c_rob_n
+    ,output logic [63:0] dbg_c_cmt_exc_pc
+    ,output logic [63:0] dbg_c_cmt_next_pc
+`endif
 );
 
     // if_id_reg_en is implicitly declared via output port
@@ -567,6 +622,21 @@ module rv64imac_top import cvw::*; #(
                 if (icache_ack) begin
                     ic_state_d = IC_IDLE;
                 end
+`ifdef ICWAIT_REDIRECT_FIX
+                // FETCH DEADLOCK FIX (silicon create_linear hang, core_wedge.csv:
+                // ic_state_q=IC_WAIT_ACK, redirect_pending_q=1, icache_accept=1,
+                // icache_ack=0, PC frozen at __set_fixmap's post-sfence return).
+                // A redirect (sfence.vma/fence.i/branch/trap) superseded this in-flight
+                // fetch; the superseded request's icache_ack NEVER arrives on silicon, so
+                // IC_WAIT_ACK (whose only other exit is icache_ack) hangs forever. When the
+                // real ack is absent and a redirect is pending, abandon the dead wait and
+                // return to IC_IDLE so the next cycle re-fetches the redirected PC. The
+                // icache_ack branch above takes priority, so a genuine ack is never dropped;
+                // the stall logic below holds the pipeline frozen until the re-fetch lands.
+                else if (redirect_active) begin
+                    ic_state_d = IC_IDLE;
+                end
+`endif
 
                 // 2. CONTROL THE STALL
                 // Use redirect_active (registered flag OR same-cycle redirect)
