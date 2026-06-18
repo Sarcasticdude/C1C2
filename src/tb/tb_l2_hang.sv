@@ -244,23 +244,29 @@ module tb_l2_hang;
       arready<=1'b1;                       // always ready to accept AR
       rvalid<=1'b0; rlast<=1'b0;           // default: no R this cycle
       if (arvalid && arready) begin
-        // launch a 4-beat read burst (arlen is 3). model latency + drop.
-        automatic int unsigned base = araddr;
+        // launch a read burst. arlen-AWARE: emit (arlen+1) beats starting at
+        // araddr. The 4-beat burst path uses arlen=3 (base+0/8/16/24); the
+        // SBEAT_FILL path issues 4 SEPARATE arlen=0 ARs, each at its own
+        // beat address (base = araddr already includes the +beat*8 offset
+        // computed by the outport), so each AR here returns exactly 1 beat
+        // with rlast. model latency + drop.
+        automatic int unsigned base    = araddr;
         automatic int unsigned bid_now = r_burst_id;
+        automatic int unsigned nbeats  = arlen + 1;   // 1 (SBEAT) or 4 (burst)
         r_burst_id <= r_burst_id + 1;
         fork
           begin
             automatic int beat;
             automatic int lw;
             for (lw=0; lw<LAT; lw++) @(posedge clk);
-            for (beat=0; beat<4; beat++) begin
+            for (beat=0; beat<nbeats; beat++) begin
               // optional drop: skip emitting the LAST beat (rlast) of burst
               // # DROP_R-1. Dropping rlast means read_active_q never clears and
               // read_done_q never pulses -> the cache's pmem_ack (refill ack)
               // never arrives -> STATE_REFILL deadlock (the read-side fault).
-              if (DROP_R!=0 && (bid_now >= (DROP_R-1)) && (bid_now < (DROP_R-1+DROP_R_CNT)) && (beat==3)) begin
-                // emit nothing for this beat -> outport read_beat_q never
-                // reaches rlast -> deadlock (the fault-inject case).
+              if (DROP_R!=0 && (bid_now >= (DROP_R-1)) && (bid_now < (DROP_R-1+DROP_R_CNT)) && (beat==(nbeats-1))) begin
+                // emit nothing for this beat -> outport never sees its rlast/
+                // last single beat -> deadlock (the fault-inject case).
                 // DROP_R_CNT consecutive bursts dropped exercises the bounded-retry
                 // give-up path (re-fetches also fail -> forced error completion).
               end else begin
@@ -269,7 +275,7 @@ module tb_l2_hang;
                 rid    <= 0;
                 rresp  <= 2'b00;
                 rdata  <= rdmem(base + beat*8);
-                rlast  <= (beat==3);
+                rlast  <= (beat==(nbeats-1));
                 // hold until accepted
                 @(posedge clk);
                 while (!(rvalid && rready)) @(posedge clk);

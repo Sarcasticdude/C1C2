@@ -84,6 +84,34 @@ module l2_cache_outport
     ,output [  7:0]  outport_arlen_o
     ,output [  1:0]  outport_arburst_o
     ,output          outport_rready_o
+
+`ifdef RFLPROBE
+    // RFLPROBE (2026-06-18): pure-observation taps of the REFILL/READ path so an
+    // ILA can read off the stuck refill transaction at the create_linear silicon
+    // hang. Combinational copies of existing FSM regs / AXI handshake wires — no
+    // functional effect. Threaded up data_path -> rv64imac_top -> soc_top.
+    ,output [ 31:0]  dbg_rf_araddr_o     // AR address the refill is fetching (= request_addr_w / read_addr_q)
+    ,output          dbg_rf_arvalid_o    // outport_arvalid_o (we are asking for the refill)
+    ,output          dbg_rf_arready_o    // outport_arready_i (was AR accepted this cycle)
+    ,output          dbg_rf_rvalid_o     // outport_rvalid_i (an R beat is present)
+    ,output          dbg_rf_rready_o     // outport_rready_o (always 1; sanity)
+    ,output          dbg_rf_rlast_o      // outport_rlast_i (last beat of the burst)
+    ,output [  1:0]  dbg_rf_rresp_o      // outport_rresp_i (R response code)
+    ,output          dbg_rf_read_active_o// read_active_q (a read burst is in progress / stuck)
+    ,output [  1:0]  dbg_rf_read_beat_o  // read_beat_q (how many R beats collected, 0-3)
+    ,output          dbg_rf_read_done_o  // read_done_q (refill ack pulse = pmem_ack to the core)
+    ,output          dbg_rf_read_error_o // read_error_q (bus error on the refill)
+    ,output          dbg_rf_read_block_o // read_block_w (read held off by an in-flight write to same addr)
+    ,output          dbg_rf_req_valid_o  // req_valid_w (a request is at the FIFO head)
+    ,output          dbg_rf_req_rd_o     // request_rd_w (the head request is a READ)
+    ,output          dbg_rf_req_accept_o // req_accept_w (the head request popped this cycle)
+    ,output          dbg_rf_wr_active_o  // write_active_q (a write burst is in progress)
+    ,output          dbg_rf_wr_pending_o // write_pending_q (waiting for B of a write)
+    ,output [ 13:0]  dbg_rf_wdog_o       // read watchdog counter (low 14b; 0 if L2_OUTPORT_WDOG off)
+    ,output          dbg_rf_retry_o      // read_retry_q (a re-issue is pending; 0 if WDOG off)
+    ,output [  3:0]  dbg_rf_retry_cnt_o  // read_retry_cnt_q (0 if WDOG off)
+    ,output          dbg_rf_giveup_o     // read_giveup_q (forced error completion; 0 if WDOG off)
+`endif
 );
 
 //-----------------------------------------------------------------
@@ -343,6 +371,92 @@ else
     read_giveup_q <= rd_wdog_to_w && !rd_retry_ok_w;
 `endif
 
+`ifdef SBEAT_FILL
+// =====================================================================
+// SINGLE-BEAT line fill (bug#4: the real Xilinx-MIG DDR2 returns CORRUPT
+// data on a 4-beat INCR burst read on silicon — HW-confirmed, documented
+// at run_synthesis_y2.tcl:90-94. Single-beat reads are proven good.) The
+// icache outport (l2_cache_outport_32.v) already does this; this is the
+// IDENTICAL scheme adapted to the 64-bit D-outport: the 256-bit line is
+// 4 x 64-bit beats, so the 4 single-beat ARs are at base+0/8/16/24 — the
+// SAME base+beat*8 arithmetic as the icache.
+//
+// We issue 4 separate arlen=0 (single-beat) reads. read_active_q tracks a
+// single AR outstanding: it sets on the AR accept and clears on THAT AR's
+// single R beat (rvalid). read_beat_q (0-3) persists across the 4 ARs and
+// selects both which 64-bit slot of read_data_q gets the beat AND the AR
+// address offset (base + {read_beat_q,3'b0}). read_done_q pulses when the
+// 4th (read_beat_q==3) beat lands, assembling the full 256-bit line. AR
+// re-issues for the next beat when not active and not done. rlast is
+// ignored (each single beat is implicitly its own last). The L2_OUTPORT_WDOG
+// read-side retry/give-up logic is NOT used in this path (single-beat reads
+// don't have the lost-rlast wedge mode the watchdog targets); the watchdog
+// counter regs still exist but the SBEAT FSM never consults them.
+// =====================================================================
+
+// AR outstanding: set on accept, clear on its single R beat.
+always @ (posedge clk_i)
+if (rst_i)
+    read_active_q <= 1'b0;
+else if (outport_arvalid_o && outport_arready_i)
+    read_active_q <= 1'b1;
+else if (read_active_q && outport_rvalid_i)
+    read_active_q <= 1'b0;
+
+// Beat index 0-3, persists across the 4 single-beat ARs of one line fill.
+always @ (posedge clk_i)
+if (rst_i)
+    read_beat_q <= 2'b0;
+else if (read_done_q || !req_valid_w || !request_rd_w)
+    read_beat_q <= 2'b0;
+else if (read_active_q && outport_rvalid_i)
+    read_beat_q <= read_beat_q + 2'b1;
+
+// Collect each single beat into its 64-bit slot (base+0/8/16/24).
+always @ (posedge clk_i)
+if (rst_i)
+    read_data_q <= 256'b0;
+else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
+    case (read_beat_q)
+        2'd0: read_data_q[63:0]    <= outport_rdata_i;
+        2'd1: read_data_q[127:64]  <= outport_rdata_i;
+        2'd2: read_data_q[191:128] <= outport_rdata_i;
+        2'd3: read_data_q[255:192] <= outport_rdata_i;
+    endcase
+end
+
+// Done: pulse when the 4th (last) single beat lands.
+always @ (posedge clk_i)
+if (rst_i)
+    read_done_q <= 1'b0;
+else
+    read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
+
+// Error tracking: sticky across the 4 beats of one fill, cleared at idle.
+always @ (posedge clk_i)
+if (rst_i)
+    read_error_q <= 1'b0;
+else if (!req_valid_w || !request_rd_w)
+    read_error_q <= 1'b0;
+else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
+    read_error_q <= 1'b1;
+
+// AR for the NEXT beat: re-issue when not active and the line isn't done.
+assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
+assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
+assign outport_arid_o    = AXI_ID;
+assign outport_arlen_o   = 8'd0;       // SINGLE beat
+assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
+
+//-----------------------------------------------------------------
+// Request Pop
+//-----------------------------------------------------------------
+// single-beat fill: pop the read request only when the whole 256-bit line
+// is assembled (read_done_q), NOT per-AR (the request stays at the FIFO
+// head across all 4 ARs so request_addr_w is stable for the address math).
+assign req_accept_w = request_rd_w ? read_done_q :
+                                     (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
+`else
 // Read active - burst in progress
 always @ (posedge clk_i)
 if (rst_i)
@@ -458,6 +572,7 @@ assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i & ~r
 assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i) :
                                      (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
 `endif
+`endif
 
 //--------------------------------------------------------------------
 // Response
@@ -476,6 +591,41 @@ else
 assign inport_ack_o       = read_done_q | early_wr_ack_q;
 assign inport_error_o     = read_done_q ? read_error_q : 1'b0;
 assign inport_read_data_o = read_data_q;
+
+`ifdef RFLPROBE
+//-----------------------------------------------------------------
+// RFLPROBE — refill/read-path observation taps (no functional effect)
+//-----------------------------------------------------------------
+assign dbg_rf_araddr_o      = outport_araddr_o;
+assign dbg_rf_arvalid_o     = outport_arvalid_o;
+assign dbg_rf_arready_o     = outport_arready_i;
+assign dbg_rf_rvalid_o      = outport_rvalid_i;
+assign dbg_rf_rready_o      = outport_rready_o;
+assign dbg_rf_rlast_o       = outport_rlast_i;
+assign dbg_rf_rresp_o       = outport_rresp_i;
+assign dbg_rf_read_active_o = read_active_q;
+assign dbg_rf_read_beat_o   = read_beat_q;
+assign dbg_rf_read_done_o   = read_done_q;
+assign dbg_rf_read_error_o  = read_error_q;
+assign dbg_rf_read_block_o  = read_block_w;
+assign dbg_rf_req_valid_o   = req_valid_w;
+assign dbg_rf_req_rd_o      = request_rd_w;
+assign dbg_rf_req_accept_o  = req_accept_w;
+assign dbg_rf_wr_active_o   = write_active_q;
+assign dbg_rf_wr_pending_o  = write_pending_q;
+`ifdef L2_OUTPORT_WDOG
+// rd_wdog_q is RD_WDOG_CW bits ($clog2(TIMEOUT+1)); zero-extend to the 14b probe.
+assign dbg_rf_wdog_o        = 14'(rd_wdog_q);
+assign dbg_rf_retry_o       = read_retry_q;
+assign dbg_rf_retry_cnt_o   = read_retry_cnt_q;
+assign dbg_rf_giveup_o      = read_giveup_q;
+`else
+assign dbg_rf_wdog_o        = 14'b0;
+assign dbg_rf_retry_o       = 1'b0;
+assign dbg_rf_retry_cnt_o   = 4'b0;
+assign dbg_rf_giveup_o      = 1'b0;
+`endif
+`endif
 
 endmodule
 
