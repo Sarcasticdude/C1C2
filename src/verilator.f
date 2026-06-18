@@ -237,6 +237,39 @@
 # Enable for silicon bitstreams.
 +define+SFENCE_DRAIN_FIX
 
+# L2_OUTPORT_WDOG (2026-06-18): recovery watchdog in l2_cache_outport.sv +
+# axi_mig_id_adapter.sv. The L2 outport (and the id_adapter AR FSM) are strictly
+# single-outstanding with NO timeout: a single lost/anomalous AXI beat on the
+# L2<->CDC<->MIG path (a rare silicon CDC/timing event, NOT an RTL-functional
+# defect — see L2_CACHE_HANG_2026_06_18.md / L2_OUTPORT_WDOG_2026_06_18.md)
+# wedges the cache PERMANENTLY (the create_linear_mapping silicon boot hang:
+# storewalk_B.csv DCacheBusStallM stuck, dcache_ack=0, STATE_REFILL/EVICT_WAIT).
+# The watchdog converts that silent permanent wedge into a bounded, provably-
+# correct recovery: a lost R re-issues the AR (re-fetches the whole line; data is
+# authoritative), a lost B safely completes the write (W already in DDR). Bounded
+# retries; on give-up the read force-completes WITH an error so the core faults
+# VISIBLY instead of hanging. Off the fast path (counters run only while a txn is
+# outstanding). Macro-off = byte-identical (verified by preprocessor diff vs HEAD).
+# Default timeout 4096 core cycles (>> worst-case MIG latency; observed legit
+# refill/evict maxstall in sim = 129). Enable for silicon bitstreams.
++define+SBEAT_FILL +define+HPTW_STALE_ACK_FIX +define+L2_OUTPORT_WDOG
+
+# ICWAIT_REDIRECT_FIX (2026-06-18): fetch FSM IC_WAIT_ACK redirect-deadlock fix
+# (rv64imac_top.sv). When a redirect (sfence.vma/fence.i/branch/trap) supersedes
+# an in-flight fetch, the superseded request's icache_ack never arrives on
+# silicon, so IC_WAIT_ACK (whose only other exit was icache_ack) hangs forever —
+# the create_linear silicon boot hang, confirmed by core ILA (core_wedge.csv:
+# ic_state_q=IC_WAIT_ACK, redirect_pending_q=1, ack=0).
+# The fix is a BOUNDED NO-ACK WATCHDOG (counter ic_wait_cnt_q, trips at 1024 cyc):
+# abort IC_WAIT_ACK to IC_IDLE only when `redirect_active && ic_wait_timeout`, so
+# the FSM re-fetches the redirected PC. A naive instantaneous `else if
+# (redirect_active)` abort was REJECTED — it desyncs the icache req/ack handshake
+# on normal late-acking fetches (riscv-dv 0/70, 1-instr stall). The watchdog
+# never trips in normal operation (real fetch acks << 1024 cyc) → riscv-dv 70/70
+# PASS, byte-identical macro-off. icache_ack keeps priority (a real ack is never
+# dropped). Enable for silicon bitstreams.
++define+ICWAIT_REDIRECT_FIX
+
 # Packages and libs (must be compiled first)
 soc/core/lib.sv
 soc/debug/debug_pkg.sv

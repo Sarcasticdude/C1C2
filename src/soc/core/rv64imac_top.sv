@@ -560,6 +560,39 @@ module rv64imac_top import cvw::*; #(
     logic redirect_active;
     assign redirect_active = redirect_pending_q || redirect_now;
 
+`ifdef ICWAIT_REDIRECT_FIX
+    // ============================================================
+    // IC_WAIT_ACK no-ACK watchdog (silicon create_linear fetch hang)
+    // ============================================================
+    // On silicon, when a redirect (sfence.vma/fence.i/branch/trap) supersedes an
+    // in-flight fetch, the superseded request's icache_ack can NEVER arrive
+    // (core_wedge.csv: ic_state_q=IC_WAIT_ACK, redirect_pending_q=1,
+    // icache_accept=1, icache_ack=0, PC frozen >80M cycles at __set_fixmap's
+    // post-sfence return). IC_WAIT_ACK's only exit is icache_ack, so it hangs
+    // forever. A naive "abort the moment a redirect is pending and no ack this
+    // cycle" is WRONG: in normal operation the ack is merely a cycle or two late,
+    // so it would abandon an outstanding transaction the cache still owns and
+    // desync the req/ack handshake (riscv-dv: 1-instruction stall). Instead a
+    // bounded counter distinguishes a PERMANENT hang from a normal multi-cycle
+    // miss: it only trips after IC_WAIT_ACK_TIMEOUT cycles of no-ack while a
+    // redirect is pending. A real L2(+MIG) fetch acks in far fewer cycles than
+    // the threshold, so the watchdog never fires in normal operation — behavior
+    // is byte-identical (riscv-dv unaffected) and it fires only on the true
+    // silicon deadlock. Same philosophy as L2_OUTPORT_WDOG.
+    localparam int unsigned IC_WAIT_ACK_TIMEOUT_BIT = 10;  // trips at 1024 cyc
+    logic [IC_WAIT_ACK_TIMEOUT_BIT:0] ic_wait_cnt_q;
+    logic                             ic_wait_timeout;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            ic_wait_cnt_q <= '0;
+        else if (ic_state_q != IC_WAIT_ACK || icache_ack)
+            ic_wait_cnt_q <= '0;                                // reset out of state / on ack
+        else if (!ic_wait_cnt_q[IC_WAIT_ACK_TIMEOUT_BIT])
+            ic_wait_cnt_q <= ic_wait_cnt_q + 1'b1;              // saturate, don't wrap
+    end
+    assign ic_wait_timeout = ic_wait_cnt_q[IC_WAIT_ACK_TIMEOUT_BIT];
+`endif
+
 `ifdef SPANFIX
     // SPANFIX stale-address-ACK detector: the cache acked a word whose in-flight
     // fetch address (outstanding_addr_q) does not word-match the live fetch PC.
@@ -623,17 +656,17 @@ module rv64imac_top import cvw::*; #(
                     ic_state_d = IC_IDLE;
                 end
 `ifdef ICWAIT_REDIRECT_FIX
-                // FETCH DEADLOCK FIX (silicon create_linear hang, core_wedge.csv:
-                // ic_state_q=IC_WAIT_ACK, redirect_pending_q=1, icache_accept=1,
-                // icache_ack=0, PC frozen at __set_fixmap's post-sfence return).
+                // FETCH DEADLOCK FIX (silicon create_linear hang, core_wedge.csv).
                 // A redirect (sfence.vma/fence.i/branch/trap) superseded this in-flight
-                // fetch; the superseded request's icache_ack NEVER arrives on silicon, so
-                // IC_WAIT_ACK (whose only other exit is icache_ack) hangs forever. When the
-                // real ack is absent and a redirect is pending, abandon the dead wait and
-                // return to IC_IDLE so the next cycle re-fetches the redirected PC. The
-                // icache_ack branch above takes priority, so a genuine ack is never dropped;
-                // the stall logic below holds the pipeline frozen until the re-fetch lands.
-                else if (redirect_active) begin
+                // fetch; on silicon the superseded request's icache_ack NEVER arrives, so
+                // IC_WAIT_ACK (whose only other exit is icache_ack) hangs forever (frozen
+                // >80M cycles). Only abandon the wait once the no-ack watchdog has elapsed
+                // (>=1024 cycles) AND a redirect is pending — far longer than any real
+                // L2/MIG fetch, so normal operation never trips this and stays
+                // byte-identical (riscv-dv unaffected). The icache_ack branch above takes
+                // priority, so a genuine (late) ack is never dropped; the stall logic below
+                // holds the pipeline frozen until the re-fetch lands.
+                else if (redirect_active && ic_wait_timeout) begin
                     ic_state_d = IC_IDLE;
                 end
 `endif
