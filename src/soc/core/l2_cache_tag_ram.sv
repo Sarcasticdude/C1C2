@@ -68,6 +68,7 @@ initial begin
 end
 
 reg [21:0] ram_read0_q;
+initial ram_read0_q = 22'd0; // 4-state: match silicon BRAM power-up (sim faithfulness)
 
 always @ (posedge clk1_i)
 begin

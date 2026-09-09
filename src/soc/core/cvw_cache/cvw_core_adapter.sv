@@ -1,0 +1,155 @@
+///////////////////////////////////////////
+// cvw_core_adapter.sv
+//
+// Concordia-2 glue (2026-07-28), NOT part of upstream CVW.
+//
+// Purpose: Translate our l2_cache-style core inport (accept/ack, 64-bit word,
+//          8-bit byte mask) to/from the CVW `cache` module's STALL-pipelined
+//          core interface (CacheRW / NextSet / PAdr / ByteMask / WriteData /
+//          CacheStall / ReadDataWord).
+//
+// CVW timing model (with the vendored REGISTERED-DATA SRAM read): the SRAM read
+// address is captured on the clock edge and the tag/data appear the NEXT cycle.
+// So a request needs one "address-setup" cycle (present the set index on NextSet)
+// before the operation cycle (assert CacheRW on the held PAdr). This adapter is a
+// 2-state FSM: C_IDLE presents the incoming set index (address setup, no commit)
+// and C_ACTIVE holds PAdr/CacheRW/NextSet STABLE and asserts the operation until
+// CacheStall deasserts (hit: 1 cycle; miss: FSM sequences the line fill). Holding
+// the address stable through CacheStall is the stable-address-through-capture
+// property the SoC requires.
+//
+// SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+////////////////////////////////////////////////////////////////////////////////////////////////
+
+module cvw_core_adapter #(
+  parameter int PA_BITS = 32,
+  parameter int WORDLEN = 64,
+  parameter int SETIDX  = 12   // NextSet width (low VA index bits used by CVW $)
+)(
+  input  logic                  clk,
+  input  logic                  reset,          // active-high
+
+  // ---- l2_cache-style core inport ----
+  input  logic [31:0]           inport_addr_i,
+  input  logic [63:0]           inport_data_wr_i,
+  input  logic                  inport_rd_i,
+  input  logic [7:0]            inport_wr_i,     // byte-enable mask (write when nonzero)
+  input  logic                  SelHPTW_i,
+  output logic [63:0]           inport_data_rd_o,
+  output logic                  inport_accept_o,
+  output logic                  inport_ack_o,
+  output logic                  inport_error_o,
+
+  // ---- CVW `cache` core-side interface ----
+  output logic [1:0]            CacheRW,         // [1]=Read, [0]=Write
+  output logic [SETIDX-1:0]     NextSet,         // set index for the registered SRAM read
+  output logic [PA_BITS-1:0]    PAdr,            // physical address (tag compare)
+  output logic [WORDLEN/8-1:0]  ByteMask,        // write byte enables
+  output logic [WORDLEN-1:0]    WriteData,
+  output logic                  SelHPTW,
+  output logic                  FlushStage,
+  output logic                  Stall,
+  input  logic [WORDLEN-1:0]    ReadDataWord,
+  input  logic                  CacheStall,
+  input  logic                  CacheCommitted
+);
+
+  // Under CVW_DATA_DOREG the DATA SRAM read is latency-2 (BRAM DOA_REG, anti-tear),
+  // so an extra address-setup-hold cycle (C_WAIT) is inserted before C_ACTIVE to let
+  // the second register stage settle. CacheRW is asserted ONLY in C_ACTIVE (one
+  // cycle) so the cache FSM commits the hit / LRU exactly once. The tag SRAM stays
+  // latency-1; holding the address stable across C_IDLE+C_WAIT keeps tag/valid/dirty
+  // and the latency-2 data JOINTLY valid on the single C_ACTIVE hit-check cycle.
+  typedef enum logic [1:0] {C_IDLE, C_WAIT, C_ACTIVE} cstate_t;
+  cstate_t          st_q, st_n;
+
+  logic [31:0]      addr_q;
+  logic [63:0]      wdata_q;
+  logic [7:0]       bmask_q;
+  logic             rd_q, wr_q;
+
+  wire              wrreq = (|inport_wr_i);
+  wire              req   = inport_rd_i | wrreq;
+
+  // Static tie-offs: this glue never externally stalls/flushes the CVW cache;
+  // the cache's own CacheStall sequences multi-cycle misses.
+  assign Stall          = 1'b0;
+  assign FlushStage     = 1'b0;
+  assign SelHPTW        = SelHPTW_i;
+  assign inport_error_o = 1'b0;
+
+  // ---- state + request latch ----
+  always_ff @(posedge clk) begin
+    if (reset) begin
+      st_q    <= C_IDLE;
+      addr_q  <= '0;
+      wdata_q <= '0;
+      bmask_q <= '0;
+      rd_q    <= 1'b0;
+      wr_q    <= 1'b0;
+    end else begin
+      st_q <= st_n;
+      if ((st_q == C_IDLE) && req) begin
+        addr_q  <= inport_addr_i;
+        wdata_q <= inport_data_wr_i;
+        bmask_q <= inport_wr_i;
+        rd_q    <= inport_rd_i;
+        wr_q    <= wrreq;
+      end
+    end
+  end
+
+  // ---- next state ----
+  always_comb begin
+    st_n = st_q;
+    case (st_q)
+`ifdef CVW_DATA_DOREG
+      C_IDLE:   if (req)         st_n = C_WAIT;    // extra setup-hold for latency-2 data
+      C_WAIT:                    st_n = C_ACTIVE;
+`else
+      C_IDLE:   if (req)         st_n = C_ACTIVE;
+`endif
+      C_ACTIVE: if (!CacheStall) st_n = C_IDLE;
+      default:                   st_n = C_IDLE;
+    endcase
+  end
+
+  // ---- cache-side request drive ----
+  // C_IDLE: address-setup only (present incoming index on NextSet, no operation).
+  // C_ACTIVE: assert CacheRW on the held physical address, stable until CacheStall
+  // deasserts.
+  always_comb begin
+    if (st_q == C_ACTIVE) begin
+      CacheRW   = {rd_q, wr_q};                       // [1]=Read, [0]=Write
+      NextSet   = addr_q[SETIDX-1:0];
+      PAdr      = addr_q[PA_BITS-1:0];
+      ByteMask  = wr_q ? bmask_q : {(WORDLEN/8){1'b1}};
+      WriteData = wdata_q;
+`ifdef CVW_DATA_DOREG
+    end else if (st_q == C_WAIT) begin
+      // Extra setup-hold: keep the LATCHED address stable (so the SRAM read pipeline
+      // stays pinned to this line) but do NOT commit (CacheRW=00) until C_ACTIVE.
+      CacheRW   = 2'b00;
+      NextSet   = addr_q[SETIDX-1:0];
+      PAdr      = addr_q[PA_BITS-1:0];
+      ByteMask  = wr_q ? bmask_q : {(WORDLEN/8){1'b1}};
+      WriteData = wdata_q;
+`endif
+    end else begin
+      CacheRW   = 2'b00;                              // no commit during setup
+      NextSet   = inport_addr_i[SETIDX-1:0];
+      PAdr      = inport_addr_i[PA_BITS-1:0];
+      ByteMask  = wrreq ? inport_wr_i : {(WORDLEN/8){1'b1}};
+      WriteData = inport_data_wr_i;
+    end
+  end
+
+  // ---- responses ----
+  assign inport_accept_o  = (st_q == C_IDLE);                 // ready to take a request
+  assign inport_ack_o     = (st_q == C_ACTIVE) & ~CacheStall; // completion pulse
+  assign inport_data_rd_o = ReadDataWord;
+
+  // CacheCommitted is informational for the outer pipeline; unused here.
+  wire _unused_cc = CacheCommitted;
+
+endmodule

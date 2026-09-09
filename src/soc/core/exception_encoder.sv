@@ -49,22 +49,29 @@ module exception_encoder (
     assign U_ecall = (current_priv_mode == 2'b00) & ecall;
 
     // Exception code encoding (priority-based)
+    // AUDIT-FIX CORE-B1 (cvw decoder.sv:1860-1889 / cva6_mmu.sv:576-579, priv-spec
+    // synchronous-exception priority table): per the spec, for the SAME fetch/mem op
+    //   page-fault OUTRANKS access-fault, and illegal-instruction OUTRANKS ebreak.
+    // The old order had inst_access_fault > instr_page_fault, load_access_fault >
+    // load_page_fault, and ebreak > illegal_inst — all inverted. A simultaneous
+    // page+access fault reported scause=1/5/7 instead of 12/13/15, so Linux's page-
+    // fault handler wouldn't fix it up -> spurious SIGSEGV / boot oops.
     always_comb begin
-        unique case (1'b1)
-            inst_addr_malign:          exception_code_o = EXC_INST_ADDR_MISALIGNED;
+        priority case (1'b1)
+            inst_addr_malign:          exception_code_o = EXC_INST_ADDR_MISALIGNED; // breakpoint/bit0
+            instr_page_fault:          exception_code_o = EXC_INSTR_PAGE_FAULT;     // page-fault > access-fault
             inst_access_fault:         exception_code_o = EXC_INST_ACCESS_FAULT;
-            instr_page_fault:          exception_code_o = EXC_INSTR_PAGE_FAULT;
-            illegal_inst:              exception_code_o = EXC_ILLEGAL_INSTRUCTION;
+            illegal_inst:              exception_code_o = EXC_ILLEGAL_INSTRUCTION;  // illegal > ebreak
             ebreak:                    exception_code_o = EXC_BREAKPOINT;
-            load_addr_malign:          exception_code_o = EXC_LOAD_ADDR_MISALIGNED;
-            load_access_fault:         exception_code_o = EXC_LOAD_ACCESS_FAULT;
-            load_page_fault:           exception_code_o = EXC_LOAD_PAGE_FAULT;
-            store_amo_addr_malign:     exception_code_o = EXC_STORE_AMO_ADDR_MISALIGNED;
-            store_amo_access_fault:    exception_code_o = EXC_STORE_AMO_ACCESS_FAULT;
-            store_amo_page_fault:      exception_code_o = EXC_STORE_AMO_PAGE_FAULT;
             U_ecall:                   exception_code_o = EXC_ECALL_UMODE;
             S_ecall:                   exception_code_o = EXC_ECALL_SMODE;
             M_ecall:                   exception_code_o = EXC_ECALL_MMODE;
+            load_addr_malign:          exception_code_o = EXC_LOAD_ADDR_MISALIGNED;
+            store_amo_addr_malign:     exception_code_o = EXC_STORE_AMO_ADDR_MISALIGNED;
+            load_page_fault:           exception_code_o = EXC_LOAD_PAGE_FAULT;      // page-fault > access-fault
+            load_access_fault:         exception_code_o = EXC_LOAD_ACCESS_FAULT;
+            store_amo_page_fault:      exception_code_o = EXC_STORE_AMO_PAGE_FAULT; // page-fault > access-fault
+            store_amo_access_fault:    exception_code_o = EXC_STORE_AMO_ACCESS_FAULT;
             default:                   exception_code_o = 5'd0;
         endcase
     end
@@ -84,16 +91,20 @@ module exception_encoder (
                        | ecall;
 
     // mtval value generation based on exception type
+    // AUDIT-FIX CORE-B3 (cva6 decoder.sv:1880 ecall tval='0, :1889 ebreak tval=pc;
+    // Wally matches): illegal-instruction -> instruction bits (correct); ecall -> 0;
+    // ebreak -> PC of the breakpoint. The old code wrote instruction bits for ALL
+    // three (ecall/ebreak wrong).
     always_comb begin
         mtval_value_o = 64'd0;
-        unique case (1'b1)
+        priority case (1'b1)
             inst_addr_malign,
             inst_access_fault,
             instr_page_fault:         mtval_value_o = faulting_inst_addr;
 
-            illegal_inst,
-            ecall,                     
-            ebreak:                    mtval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
+            illegal_inst:              mtval_value_o = {32'h0, faulting_instr};
+            ebreak:                    mtval_value_o = faulting_inst_addr; // PC of the ebreak
+            ecall:                     mtval_value_o = 64'd0;
 
             load_addr_malign,
             load_access_fault,
@@ -102,19 +113,31 @@ module exception_encoder (
             store_amo_access_fault,
             store_amo_page_fault:       mtval_value_o = faulting_lsu_addr;
 
+`ifdef DPRECHECK_FIX
+            // Complete the mtval case to match stval (2026-09-06): misaligned / access / LOAD page
+            // faults fell to the default 0. M-mode reads mtval from the ROB-captured value, so OpenSBI's
+            // misaligned-load emulation was fed mtval=0 (=> silent garbage from PA 0).
+            inst_addr_malign,
+            inst_access_fault:          mtval_value_o = faulting_inst_addr;
+            load_addr_malign,
+            load_access_fault,
+            load_page_fault,
+            store_amo_addr_malign,
+            store_amo_access_fault:     mtval_value_o = faulting_lsu_addr;
+`endif
         default:                        mtval_value_o = 64'b0;
         endcase
     end
     always_comb begin
         stval_value_o = 64'b0;
-        unique case (1'b1)
+        priority case (1'b1)
             inst_addr_malign,
             inst_access_fault,
             instr_page_fault:           stval_value_o = faulting_inst_addr;
 
-            illegal_inst,
-            ecall,                     
-            ebreak:                     stval_value_o = {32'h0, faulting_instr}; // TODO 3.1.16 Should be 16bits for C inst??
+            illegal_inst:               stval_value_o = {32'h0, faulting_instr};
+            ebreak:                     stval_value_o = faulting_inst_addr; // PC of the ebreak
+            ecall:                      stval_value_o = 64'd0;
 
             load_addr_malign,
             load_access_fault,

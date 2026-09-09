@@ -44,7 +44,13 @@ module iadu (
     logic mxl_misa;
     
     assign pc_misaligned = i_pc[1]; // PC bit[1] indicates 2-byte misalignment
-    assign mxl_misa = i_misa[63:62];
+    // AUDIT-FIX RVC-note (AUDIT_RVC_VS_UPSTREAM.md C1): the previous
+    // `assign mxl_misa = i_misa[63:62];` truncated a 2-bit MXL field into a 1-bit net
+    // (lint width-mismatch; relied on lossy truncation keeping bit[62]). Decode MXL
+    // explicitly: the decompressor uses mxl_misa==1 to select the RV32 (c.jal) path,
+    // so mxl_misa = (MXL == 2'b01). RV64 MXL=2'b10 -> 0 (c.addiw path), RV32 MXL=2'b01
+    // -> 1 (c.jal). Same result for both real cases, no truncation.
+    assign mxl_misa = (i_misa[63:62] == 2'b01);
 
     // Register to save the previous 32-bit word from I-cache
     // Used by STATE_FETCH_UPPER and STATE_HOLD to access prev word's upper half

@@ -67,6 +67,9 @@ module cache_axi_32
         .clk_i(clk_i),
         .rst_i(rst_i),
         .dbg_mode_i(1'b0),
+`ifdef FENCEI_ICACHE_INVAL
+        .icache_inval_i(1'b0),  // AUDIT FLUSH F-1: AXI wrapper is not the fetch path; tie off
+`endif
 
         // CPU <-> cache core
         .SelHPTW (SelHPTW),

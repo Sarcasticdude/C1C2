@@ -52,6 +52,19 @@ module lsu_controller (
     output logic amo_compute_en_o,    // trigger amo_unit enable
     output logic amo_store_issue_o,   // issue memory write for AMO store (direct to memory)
     output logic amo_complete_o       // signal ROB completion + dequeue load
+`ifdef STLD_SAMELINE_STALL
+    //-----------------------------------------------------------------
+    // STLD_SAMELINE_STALL (2026-07-25): same-cache-line store->load ordering
+    // interlock. Asserted by lsu.sv when the load queue HEAD targets the same
+    // cache line as a store that recently ack'd to the L2 (settle window still
+    // open). Gates the load-issue select below so the load does not read the
+    // L2 line until the store's write (+ any store-triggered refill) has had a
+    // full settle window to become coherently latched in the BRAM. Bounded
+    // countdown in lsu.sv -> cannot deadlock. Macro-off: port absent, byte-
+    // identical.
+    //-----------------------------------------------------------------
+    , input logic stld_load_hold_i
+`endif
 );
 
     // AMO FSM states
@@ -80,7 +93,11 @@ module lsu_controller (
     // Mux select logic — blocked during AMO and when AMO is at load queue head
     // Exception: during AMO_DRAIN, allow committed stores to drain to memory
     always_comb begin
-        sel_ld_trans_o = (ld_has_entry_i & ~st_fwd_hit & ~amo_active_o & ~amo_at_head_i) & !store_in_progress;
+        sel_ld_trans_o = (ld_has_entry_i & ~st_fwd_hit & ~amo_active_o & ~amo_at_head_i) & !store_in_progress
+`ifdef STLD_SAMELINE_STALL
+                         & ~stld_load_hold_i
+`endif
+                         ;
         sel_st_trans_o = (st_has_entry_i & ~st_fwd_hit & (~amo_active_o | (amo_state == AMO_DRAIN))) & !load_in_progress;
     end
 
@@ -224,5 +241,85 @@ module lsu_controller (
             end
         endcase
     end
+
+`ifdef TRACE_RTL
+    //-----------------------------------------------------------------
+    // TRACE_RTL (instrumentation, gated): LSU controller stall-cause + AMO
+    // FSM + progress trace. Tag = LSU. Prints lsu_stall edges WITH the reason
+    // breakdown (mem_read&!ld_ready / mem_write&!st_ready / amo_active /
+    // amo_at_head), AMO FSM transitions, and load/store-in-progress edges.
+    // Macro-off folds away -> byte-identical.
+    //-----------------------------------------------------------------
+    function [63:0] lsu_amo_sname;
+        input amo_state_t s;
+        begin
+            case (s)
+                IDLE:            lsu_amo_sname = "IDLE";
+                AMO_DRAIN:       lsu_amo_sname = "DRAIN";
+                AMO_LOAD:        lsu_amo_sname = "LOAD";
+                AMO_COMPUTE:     lsu_amo_sname = "COMPUTE";
+                AMO_STORE_WRITE: lsu_amo_sname = "STORE_WR";
+                AMO_COMPLETE:    lsu_amo_sname = "COMPLETE";
+                default:         lsu_amo_sname = "?";
+            endcase
+        end
+    endfunction
+
+    logic       trc_lsu_stall_q;
+    logic       trc_ld_inprog_q;
+    logic       trc_st_inprog_q;
+    amo_state_t trc_amo_state_q;
+    always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n)
+    begin
+        trc_lsu_stall_q <= 1'b0;
+        trc_ld_inprog_q <= 1'b0;
+        trc_st_inprog_q <= 1'b0;
+        trc_amo_state_q <= IDLE;
+    end
+    else
+    begin
+        trc_lsu_stall_q <= lsu_stall_o;
+        trc_ld_inprog_q <= load_in_progress;
+        trc_st_inprog_q <= store_in_progress;
+        trc_amo_state_q <= amo_state;
+        if (lsu_stall_o != trc_lsu_stall_q)
+            $display("[%0t] LSU STALL %0d->%0d  why: rd&!ldrdy=%0d wr&!strdy=%0d amo_active=%0d amo_head&ld=%0d (mem_rd=%0d mem_wr=%0d ld_rdy=%0d st_rdy=%0d)",
+                     $time, trc_lsu_stall_q, lsu_stall_o,
+                     (mem_read_i && !ld_ready_i), (mem_write_i && !st_ready_i),
+                     amo_active_o, (amo_at_head_i && ld_has_entry_i),
+                     mem_read_i, mem_write_i, ld_ready_i, st_ready_i);
+        if (amo_state != trc_amo_state_q)
+            $display("[%0t] LSU AMO-FSM %0s->%0s  amo_at_head=%0d unit_done=%0d mem_ack=%0d mem_err=%0d",
+                     $time, lsu_amo_sname(trc_amo_state_q), lsu_amo_sname(amo_state),
+                     amo_at_head_i, amo_unit_done_i, mem_ack_i, mem_err_i);
+        // Transaction launch (head selected to memory) — addr/data live in lsu.sv mux
+        if (~transaction_in_progress && ~mem_hold_i && (sel_ld_trans_o || sel_st_trans_o))
+            $display("[%0t] LSU TXN-LAUNCH sel_ld=%0d sel_st=%0d st_fwd_hit=%0d",
+                     $time, sel_ld_trans_o, sel_st_trans_o, st_fwd_hit);
+        if (load_in_progress != trc_ld_inprog_q)
+            $display("[%0t] LSU LD-INPROG %0d->%0d mem_ack=%0d mem_err=%0d",
+                     $time, trc_ld_inprog_q, load_in_progress, mem_ack_i, mem_err_i);
+        if (store_in_progress != trc_st_inprog_q)
+            $display("[%0t] LSU ST-INPROG %0d->%0d mem_ack=%0d mem_err=%0d",
+                     $time, trc_st_inprog_q, store_in_progress, mem_ack_i, mem_err_i);
+    end
+`endif
+
+`ifdef LSU_STALE_ASSERT
+  // OVERLAP-WITNESS for the LSU stale-completion RED gate: a pipeline flush occurring
+  // while a (non-AMO) load is still in-flight (load_in_progress) is the NECESSARY precondition
+  // for an orphaned load to later complete into a recycled ROB slot. If this stays 0 even with
+  // injected read latency, the mechanism cannot fire in sim (=> a bare GREEN is meaningful).
+  integer lsu_flush_overlap_cnt;
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) lsu_flush_overlap_cnt <= 0;
+    else if (load_in_progress && flush_i) begin
+      lsu_flush_overlap_cnt <= lsu_flush_overlap_cnt + 1;
+      $display("[LSU_OVERLAP] t=%0t FLUSH while load in-flight (overlap #%0d)", $time, lsu_flush_overlap_cnt+1);
+    end
+  end
+  final $display("[LSU_OVERLAP] TOTAL flush-while-load-in-flight = %0d", lsu_flush_overlap_cnt);
+`endif
 
 endmodule

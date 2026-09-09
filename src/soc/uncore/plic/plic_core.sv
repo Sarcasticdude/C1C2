@@ -193,9 +193,17 @@ module plic_core #(
   always_comb begin
       wb_rdata_o = 32'd0;
       if (wb_read_i) begin
-          // Priority[1..N]: word-addr 0..N-1
-          if (wb_addr_i[23:2] < 22'd32) begin
-              wb_rdata_o = {{(32-PRIORITY_WIDTH){1'b0}}, priority_o[wb_addr_i[4:2]]};
+          // AUDIT-FIX PLIC-B5 (cvw plic_apb.sv:150 consistent read/write decode):
+          // tighten the priority READ decode to match the WRITE decode (words 0..7,
+          // wb_addr_i[23:5]=='b0). The old `< 32` guard admitted words 8..31 and
+          // aliased them back via the 3-bit index wb_addr_i[4:2]; word 0 also indexed
+          // the non-existent priority_o[0]. Now only the real priority words decode,
+          // and word 0 (reserved, no source 0) reads 0.
+          if (wb_addr_i[23:5] == 'b0) begin
+              if (wb_addr_i[4:2] == 3'd0)
+                  wb_rdata_o = 32'd0;                  // priority word 0 reserved
+              else
+                  wb_rdata_o = {{(32-PRIORITY_WIDTH){1'b0}}, priority_o[wb_addr_i[4:2]]};
           end
           // Pending bits @ 0x1000 (shared across contexts)
           else if (wb_addr_i[23:2] == 22'h00400) begin

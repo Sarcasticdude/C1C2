@@ -40,6 +40,7 @@ module clint_wb #(
   reg [31:0] mtimecmp_lo;
   reg [31:0] mtimecmp_hi;
   wire mtime_tick;
+  wire mtime_we;      // VCS-parse: declared before use at line ~137 (def below)
   reg [31:0] msip;    // Software interruts reg
 
 `ifdef Y2_DUAL_CLOCK
@@ -81,13 +82,22 @@ module clint_wb #(
     if (rst_i) begin
       mtime_lo    <= 32'd0;
       mtime_hi    <= 32'd0;
-      mtimecmp_lo <= 32'd0;
-      mtimecmp_hi <= 32'd0;
+      // AUDIT-FIX CLINT-B1 (cvw clint_apb.sv:82,118): reset MTIMECMP to all-ones so
+      // (mtime >= mtimecmp) is FALSE out of reset. With a 0 reset, 0 >= 0 asserted
+      // MTIP at t0 (spurious timer interrupt / non-zero mip readback at reset).
+      mtimecmp_lo <= 32'hFFFFFFFF;
+      mtimecmp_hi <= 32'hFFFFFFFF;
       msip        <= 32'd0;
     end else begin
       // Process Wishbone write accesses.
       // When a write is enabled (cyc_i, stb_i, we_i) the corresponding register
       // is updated according to the address and byte select.
+      // AUDIT-FIX CLINT-B2 (cvw clint_apb.sv:103,147): MTIME is free-running; only a
+      // write to MTIME itself suppresses the auto-increment that cycle. The old code
+      // gated the increment on the `else` of "any block write", so a write to MSIP or
+      // MTIMECMP (frequent under IPI traffic) also dropped a mtime tick -> bounded
+      // mtime drift. Decouple: process writes always, and increment unless THIS write
+      // targets a MTIME register.
       if (cyc_i && stb_i && we_i) begin
         case (adr_i)
           MTIMECMP_LOW_ADDR: begin
@@ -121,12 +131,11 @@ module clint_wb #(
             if (sel_i[3]) msip[31:24] <= dat_i[31:24];
           end
         endcase
-      end else begin 
+      end
 
-      // Increment the mtime counter only on a mtime_tick,
-      // and only if there is no simultaneous write to mtime registers.
-      // (You may choose the priority here; in this design, writes override the tick.)
-      if (mtime_tick & ~halt) begin
+      // Increment the mtime counter on a mtime_tick, unless THIS cycle has a write to
+      // a MTIME register (which takes priority over the increment for that cycle).
+      if (mtime_tick & ~halt & ~mtime_we) begin
         if (mtime_lo == 32'hFFFFFFFF) begin
           mtime_lo <= 32'd0;
           mtime_hi <= mtime_hi + 1;
@@ -135,8 +144,11 @@ module clint_wb #(
         end
       end
     end
-    end
   end
+
+  // AUDIT-FIX CLINT-B2: a write specifically targeting a MTIME register this cycle.
+  assign mtime_we = cyc_i && stb_i && we_i &&
+                  ((adr_i == MTIME_LOW_ADDR) || (adr_i == MTIME_HIGH_ADDR));
 
   //-------------------------------------------------------------------------
   // Combinational read logic for the Wishbone interface.

@@ -113,16 +113,29 @@ module axi_behavioral_mem #(
     // refill, or a debug load before DM has stalled the core) are exercised the
     // same way as on silicon.
     // ==========================================================
+    // FAST_DDR (sim-only, 2026-06-23): accelerated-boot variant. The default
+    // BEHAVIORAL_DDR path already runs at 0-cycle per-access read/write latency,
+    // so the only remaining sim-only calibration cost is INIT_CALIB_CYCLES. Under
+    // +define+FAST_DDR we collapse that one-shot calibration window to a single
+    // cycle. This is a TB/sim-model-only timing knob (it does NOT touch any RTL
+    // logic in src/soc/**) and is fully gated: when FAST_DDR is undefined the
+    // calibration window is exactly INIT_CALIB_CYCLES, byte-identical to the
+    // canonical model. The EXPECTED_CLK_PERIOD_PS guard below is unaffected.
+`ifdef FAST_DDR
+    localparam int CALIB_THRESH = 1;
+`else
+    localparam int CALIB_THRESH = INIT_CALIB_CYCLES;
+`endif
     logic [31:0] calib_cnt;
     always_ff @(posedge clk or posedge rst) begin
         if (rst) begin
             calib_cnt <= '0;
             init_calib_complete <= 1'b0;
         end else begin
-            if (calib_cnt < INIT_CALIB_CYCLES) calib_cnt <= calib_cnt + 1;
+            if (calib_cnt < CALIB_THRESH) calib_cnt <= calib_cnt + 1;
             // assert exactly when count reaches the threshold (one shot via the
             // < condition above stops counting at that value).
-            init_calib_complete <= (calib_cnt >= INIT_CALIB_CYCLES);
+            init_calib_complete <= (calib_cnt >= CALIB_THRESH);
         end
     end
 

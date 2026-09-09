@@ -186,10 +186,38 @@ module axi_intercon
     input  wire  [1:0] i_ram_rresp,
     input  wire        i_ram_rlast,
     input  wire        i_ram_rvalid,
-    output wire        o_ram_rready);
+    output wire        o_ram_rready
+`ifdef CT_TRACE_WRITER_XBAR
+    ,
+    // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
+    input  wire  [3:0] i_ctw_awid,
+    input  wire [31:0] i_ctw_awaddr,
+    input  wire  [7:0] i_ctw_awlen,
+    input  wire  [2:0] i_ctw_awsize,
+    input  wire  [1:0] i_ctw_awburst,
+    input  wire        i_ctw_awvalid,
+    output wire        o_ctw_awready,
+    input  wire [63:0] i_ctw_wdata,
+    input  wire  [7:0] i_ctw_wstrb,
+    input  wire        i_ctw_wlast,
+    input  wire        i_ctw_wvalid,
+    output wire        o_ctw_wready,
+    output wire  [1:0] o_ctw_bresp,
+    output wire        o_ctw_bvalid,
+    input  wire        i_ctw_bready
+`endif
+    );
 
 
+`ifdef CT_TRACE_WRITER_XBAR
+  // DEBUG-ONLY: 4th master = commit_trace_writer (ctw), write-only, routed to
+  // the RAM slave (idx 1). AddrMap UNCHANGED. $clog2(4)==$clog2(3)==2 so
+  // AxiIdWidthSlaves is UNCHANGED (no MIG ID-width churn). Gated so the default
+  // build is byte-identical. See TEMPORARY_FPGA_CHANGES.md.
+  localparam int unsigned NoMasters   = 32'd4;    // How many Axi Masters there are
+`else
   localparam int unsigned NoMasters   = 32'd3;    // How many Axi Masters there are
+`endif
   localparam int unsigned NoSlaves    = 32'd2;    // How many Axi Slaves  there are
 
   // axi configuration
@@ -249,8 +277,13 @@ module axi_intercon
   // wishbone decoder which doesn't know about 0x80040000+.
   localparam rule_t [0:0] AddrMap = '{
     '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h88000000}}; // 128 MB DRAM → MIG
+`ifdef CT_TRACE_WRITER_XBAR
+   slv_req_t  [3:0] masters_req;
+   slv_resp_t [3:0] masters_resp;
+`else
    slv_req_t  [2:0] masters_req;
    slv_resp_t [2:0] masters_resp;
+`endif
    mst_req_t  [1:0] slaves_req;
    mst_resp_t [1:0] slaves_resp;
 
@@ -375,6 +408,43 @@ module axi_intercon
    assign o_sb_rvalid = masters_resp[2].r_valid;
    assign masters_req[2].r_ready = i_sb_rready;
 
+`ifdef CT_TRACE_WRITER_XBAR
+   //Master ctw (commit_trace_writer, write-only; AR tied off)
+   assign masters_req[3].aw.id = i_ctw_awid;
+   assign masters_req[3].aw.addr = i_ctw_awaddr;
+   assign masters_req[3].aw.len = i_ctw_awlen;
+   assign masters_req[3].aw.size = i_ctw_awsize;
+   assign masters_req[3].aw.burst = i_ctw_awburst;
+   assign masters_req[3].aw.lock = 1'd0;
+   assign masters_req[3].aw.cache = 4'd0;
+   assign masters_req[3].aw.prot = 3'd0;
+   assign masters_req[3].aw.region = 4'd0;
+   assign masters_req[3].aw.qos = 4'd0;
+   assign masters_req[3].aw.atop = 6'd0;
+   assign masters_req[3].aw_valid = i_ctw_awvalid;
+   assign o_ctw_awready = masters_resp[3].aw_ready;
+   assign masters_req[3].ar.id = 4'd0;
+   assign masters_req[3].ar.addr = 32'd0;
+   assign masters_req[3].ar.len = 8'd0;
+   assign masters_req[3].ar.size = 3'd0;
+   assign masters_req[3].ar.burst = 2'd0;
+   assign masters_req[3].ar.lock = 1'd0;
+   assign masters_req[3].ar.cache = 4'd0;
+   assign masters_req[3].ar.prot = 3'd0;
+   assign masters_req[3].ar.region = 4'd0;
+   assign masters_req[3].ar.qos = 4'd0;
+   assign masters_req[3].ar_valid = 1'd0;
+   assign masters_req[3].w.data = i_ctw_wdata;
+   assign masters_req[3].w.strb = i_ctw_wstrb;
+   assign masters_req[3].w.last = i_ctw_wlast;
+   assign masters_req[3].w_valid = i_ctw_wvalid;
+   assign o_ctw_wready = masters_resp[3].w_ready;
+   assign o_ctw_bresp = masters_resp[3].b.resp;
+   assign o_ctw_bvalid = masters_resp[3].b_valid;
+   assign masters_req[3].b_ready = i_ctw_bready;
+   assign masters_req[3].r_ready = 1'd1;
+`endif
+
    //Slave io
    assign o_io_awid = slaves_req[0].aw.id;
    assign o_io_awaddr = slaves_req[0].aw.addr;
@@ -444,6 +514,28 @@ module axi_intercon
        .dst_resp_i (ram_mig_resp)
    );
 
+`ifdef WBPROBE2
+   // ---------------------------------------------------------------------
+   // WBPROBE2 — axi_cdc AW/W FIFO src(push) vs dst(pop) handshake taps.
+   // Pure-observation mark_debug'd wires (no functional effect). The src side
+   // is slaves_req[1] (xbar RAM-slave, core_clk); the dst side is ram_mig_req
+   // (→ MIG, mig_clk). Lets the ILA see whether the AW/W CDC FIFO is filling
+   // (src push accepted) but never draining (dst pop never valid/accepted) —
+   // i.e. is the AW stuck IN the CDC, or never pushed in the first place.
+   (* mark_debug = "true" *) wire wbdbg_cdc_aw_push_valid = slaves_req[1].aw_valid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_aw_push_ready = slaves_resp[1].aw_ready;
+   (* mark_debug = "true" *) wire wbdbg_cdc_aw_pop_valid  = ram_mig_req.aw_valid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_aw_pop_ready   = i_ram_awready;
+   (* mark_debug = "true" *) wire wbdbg_cdc_w_push_valid  = slaves_req[1].w_valid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_w_push_ready  = slaves_resp[1].w_ready;
+   (* mark_debug = "true" *) wire wbdbg_cdc_w_pop_valid   = ram_mig_req.w_valid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_w_pop_ready   = i_ram_wready;
+   (* mark_debug = "true" *) wire wbdbg_cdc_b_pop_valid   = i_ram_bvalid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_b_pop_ready   = ram_mig_req.b_ready;
+   (* mark_debug = "true" *) wire wbdbg_cdc_ar_push_valid = slaves_req[1].ar_valid;
+   (* mark_debug = "true" *) wire wbdbg_cdc_ar_pop_valid  = ram_mig_req.ar_valid;
+`endif
+
    assign o_ram_awid = ram_mig_req.aw.id;
    assign o_ram_awaddr = ram_mig_req.aw.addr;
    assign o_ram_awlen = ram_mig_req.aw.len;
@@ -483,6 +575,47 @@ module axi_intercon
    assign ram_mig_resp.r.last = i_ram_rlast;
    assign ram_mig_resp.r_valid = i_ram_rvalid;
    assign o_ram_rready = ram_mig_req.r_ready;
+
+`ifdef REFILL_DATA_PROBE
+   // REFILL_DATA_PROBE (2026-07-22): upstream-visible refill-data ILA taps that
+   // DEFINITIVELY split "MIG/DDR returned hi=0" vs "axi_cdc dropped the hiword"
+   // vs "L2-read dropped it". The prior hiwordmig build's bare mig_rvalid and
+   // wildcard *axi_intercon*/ram_rdata taps were opt-FOLDED (impl.log:
+   // "no net for mig_rvalid — skipped", "no net for ram_rdata_hi — skipped"),
+   // so neither upstream stage was captured. These explicit keep/dont_touch/
+   // mark_debug wires survive opt with STABLE hierarchical names
+   // (soc_inst/.../i_axi_intercon/dbg_rd_*). All are pure observation (RHS reads,
+   // no fan-out into functional logic) -> byte-identical when the define is off.
+   //
+   //   Stage 1 (mig_clk, PRE-CDC)   : dbg_rd_mig_*  = the raw MIG R-channel beat.
+   //   Stage 2 (core_clk, POST-CDC) : dbg_rd_cdc_*  = slaves_resp[1] = axi_cdc DST
+   //                                  = the refill beat entering the xbar/L2, in the
+   //                                  SAME clock domain as the dbg_w_ld_cache /
+   //                                  dbg_w_wb_data core taps -> can share ONE ILA
+   //                                  core + ONE trigger, perfectly time-correlated.
+   // Compare hi words: mig hi!=0 & cdc hi==0 -> axi_cdc gray-FIFO drop (8:1);
+   //                   mig hi==0             -> MIG/DDR return itself.
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire [63:0] dbg_rd_mig_rdata  = i_ram_rdata;      // Stage 1 data (mig_clk)
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire        dbg_rd_mig_rvalid = i_ram_rvalid;     // Stage 1 valid qualifier
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire        dbg_rd_mig_rlast  = i_ram_rlast;
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire [63:0] dbg_rd_cdc_rdata  = slaves_resp[1].r.data;   // Stage 2 data (core_clk)
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire        dbg_rd_cdc_rvalid = slaves_resp[1].r_valid;  // Stage 2 valid qualifier
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire        dbg_rd_cdc_rlast  = slaves_resp[1].r.last;
+   // Single-bit hi-word-drop trigger on the POST-CDC beat (core_clk): a valid read
+   // beat whose upper 32 bits are 0 while bit31 of the low word is 1 (= a value that
+   // SHOULD sign-extend to 0xffffffff came back 0x00000000). Arm the ILA on this to
+   // freeze the exact refill beat that poisons the line.
+   (* mark_debug = "true", keep = "true", dont_touch = "true" *)
+   wire        dbg_rd_cdc_hidrop = slaves_resp[1].r_valid
+                                 && (slaves_resp[1].r.data[63:32] == 32'b0)
+                                 && (slaves_resp[1].r.data[31] == 1'b1);
+`endif
 `else
    // Y2 off: direct wiring (byte-identical to pre-Y2 RTL).
    assign o_ram_awid = slaves_req[1].aw.id;
@@ -558,8 +691,14 @@ axi_xbar
     // Required so MMIO accesses (CLINT, PLIC, UART, etc.) from the LSU's
     // uncached AXI master reach the wishbone peripherals instead of falling
     // into axi_err_slv (CA11AB1EBADCAB1E with SLVERR). 3'b111 enables the
-    // default port for all 3 master ports (ifu, lsu, sb).
+    // default port for all 3 master ports (ifu, lsu, sb). The CTW master (idx 3,
+    // debug-only) only ever addresses 0x84000000+ which matches the RAM rule, so
+    // its default-port bit is a don't-care but is set for width consistency.
+`ifdef CT_TRACE_WRITER_XBAR
+    .en_default_mst_port_i (4'b1111),
+`else
     .en_default_mst_port_i (3'b111),
+`endif
     .default_mst_port_i    ('0));
 
 endmodule

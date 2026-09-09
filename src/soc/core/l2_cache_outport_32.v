@@ -198,8 +198,23 @@ assign outport_wlast_o   = (write_beat_q == 2'd3);
 //-----------------------------------------------------------------
 // Read Burst Logic - 4 beats of 64-bit data
 //-----------------------------------------------------------------
+// ILA_AUIPC (2026-07-29, insurance die-PC ILA — TEMPORARY per TEMPORARY_FPGA_CHANGES.md):
+// mark_debug the AXI read-return capture flops (read_active_q / read_beat_q / read_data_q) of the
+// I$ egress so the die-PC ILA can prove whether the fetched auipc word is TORN at the cache
+// read-return boundary (physical root-cause class). Both I$ (u_icache/u_egress) and D$ egress
+// instances get the attribute; insert_ila_auipc.tcl filters to *u_icache*u_egress* (I$ only).
+// Removed by the preprocessor when ILA_AUIPC is undefined => fix-only / production is byte-identical.
+`ifdef ILA_AUIPC
+(* mark_debug = "true" *)
+`endif
 reg        read_active_q;       // Read burst in progress
+`ifdef ILA_AUIPC
+(* mark_debug = "true" *)
+`endif
 reg [1:0]  read_beat_q;         // Current read beat (0-3)
+`ifdef ILA_AUIPC
+(* mark_debug = "true" *)
+`endif
 reg [255:0] read_data_q;        // Collected read data
 reg        read_done_q;         // Read complete, data ready
 reg        read_error_q;        // Read error occurred
@@ -211,9 +226,66 @@ wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == requ
 // ====== SINGLE-BEAT line fill (bug#4: real-MIG 4-beat burst read returns
 // corrupt data on HW; single-beat reads are proven good). Issue 4 separate
 // arlen=0 reads at base+0/8/16/24, assembling the 256-bit line. ======
+`ifdef L2_GIVEUP_FAULT
+// =====================================================================
+// FIX #1c (2026-06-27): icache-outport refill GIVE-UP WATCHDOG.
+// The icache SBEAT read path had NO lost-beat recovery (unlike the dcache
+// l2_cache_outport.sv SBEAT_RDWDOG). A static trace proved the icache core
+// (l2_cache_core_32_vipt STATE_REFILL) exits ONLY on read_done_q and has no
+// timeout; if any of the 4 single-beat R returns is WITHHELD on the
+// L2<->interconnect<->MIG read path, read_active_q sticks high forever,
+// read_done_q never pulses, and inport_ack_o never asserts -> the core's
+// IC_WAIT_ACK fetch wedge hangs permanently (the observed faithful-sim
+// VERDICT-C hang at current_pc=0x80262fd4; the redirect-gated IC watchdog
+// in rv64imac_top can't escape a plain steady-state miss either). This is
+// the SAME lost/withheld-beat family as the dcache give-up, just on the
+// unwatchdogged icache port.
+// Mirrors the dcache SBEAT_RDWDOG exactly: on a no-progress timeout, retry
+// the CURRENT beat's AR (read_beat_q not advanced); after ICACHE_WDOG_RETRIES
+// failed retries, force read_done_q=1 + read_error_q=1 so inport_error_o
+// asserts -> instruction-access-fault (Fix #1b) instead of an infinite hang.
+// Macro-off (L2_GIVEUP_FAULT undefined) is BYTE-IDENTICAL to the original.
+`ifndef ICACHE_WDOG_TIMEOUT
+`define ICACHE_WDOG_TIMEOUT 512
+`endif
+`ifndef ICACHE_WDOG_RETRIES
+`define ICACHE_WDOG_RETRIES 3
+`endif
+reg  [15:0] ic_rd_wdog_q;
+reg  [3:0]  ic_read_retry_cnt_q;
+reg         ic_read_giveup_q;
+// Fires when the in-flight single-beat AR has made no progress for the window.
+// AMO_W_ADDR2_FIX session 2026-06-28: was `16'(`ICACHE_WDOG_TIMEOUT)` / `4'(...)` —
+// SystemVerilog size-cast syntax that Verilator tolerates but Vivado's Verilog-2001
+// parser rejects ([Synth 8-2715]). The macros are plain decimals (512 / 3), so the
+// cast is unnecessary; bare comparison auto-extends the reg. Semantically identical.
+wire ic_rd_wdog_to_w  = read_active_q && (ic_rd_wdog_q == `ICACHE_WDOG_TIMEOUT);
+wire ic_rd_retry_ok_w = (ic_read_retry_cnt_q < `ICACHE_WDOG_RETRIES);
+
+always @ (posedge clk_i)              // no-progress timer (reset on any rvalid)
+if (rst_i)                                  ic_rd_wdog_q <= 16'b0;
+else if (!read_active_q)                    ic_rd_wdog_q <= 16'b0;
+else if (read_active_q && outport_rvalid_i) ic_rd_wdog_q <= 16'b0;
+else if (ic_rd_wdog_to_w)                   ic_rd_wdog_q <= 16'b0;
+else                                        ic_rd_wdog_q <= ic_rd_wdog_q + 16'b1;
+
+always @ (posedge clk_i)              // per-beat retry budget
+if (rst_i)                                    ic_read_retry_cnt_q <= 4'b0;
+else if (read_active_q && outport_rvalid_i)   ic_read_retry_cnt_q <= 4'b0;  // beat landed -> reset
+else if (ic_read_giveup_q)                    ic_read_retry_cnt_q <= 4'b0;
+else if (ic_rd_wdog_to_w && ic_rd_retry_ok_w) ic_read_retry_cnt_q <= ic_read_retry_cnt_q + 4'b1;
+
+always @ (posedge clk_i)              // give-up: 1-cycle pulse, retries exhausted
+if (rst_i) ic_read_giveup_q <= 1'b0;
+else       ic_read_giveup_q <= ic_rd_wdog_to_w && !ic_rd_retry_ok_w;
+`endif // L2_GIVEUP_FAULT
+
 always @ (posedge clk_i)              // AR outstanding: set on accept, clear on its single beat
 if (rst_i)                            read_active_q <= 1'b0;
 else if (outport_arvalid_o && outport_arready_i) read_active_q <= 1'b1;
+`ifdef L2_GIVEUP_FAULT
+else if (read_active_q && ic_rd_wdog_to_w)        read_active_q <= 1'b0;  // wdog: re-issue this beat's AR (or clean give-up)
+`endif
 else if (read_active_q && outport_rvalid_i)       read_active_q <= 1'b0;
 
 always @ (posedge clk_i)              // beat index 0-3, persists across the 4 ARs
@@ -234,10 +306,17 @@ end
 
 always @ (posedge clk_i)              // done: pulse when the 4th beat lands
 if (rst_i) read_done_q <= 1'b0;
+`ifdef L2_GIVEUP_FAULT
+else if (ic_read_giveup_q) read_done_q <= 1'b1;   // give-up: force completion so core unwedges
+`endif
 else       read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
 
 always @ (posedge clk_i)
 if (rst_i) read_error_q <= 1'b0;
+`ifdef L2_GIVEUP_FAULT
+else if (ic_read_giveup_q) read_error_q <= 1'b1; // flag the forced completion as a bus error
+else if (read_done_q)      read_error_q <= 1'b0;
+`endif
 else if (!req_valid_w || !request_rd_w) read_error_q <= 1'b0;
 else if (read_active_q && outport_rvalid_i && (|outport_rresp_i)) read_error_q <= 1'b1;
 
@@ -336,6 +415,7 @@ assign inport_error_o     = read_done_q ? read_error_q : 1'b0;
 assign inport_read_data_o = read_data_q;
 
 // synthesis translate_off
+`ifdef ICACHE_OUTPORT_DBG
 always @(posedge clk_i) begin
     if (!rst_i) begin
         if (read_done_q) begin
@@ -348,6 +428,7 @@ always @(posedge clk_i) begin
         end
     end
 end
+`endif
 // synthesis translate_on
 
 endmodule

@@ -1,7 +1,19 @@
 // =========================================
 // MUL-DIV WRAPPER UNIT
 // =========================================
-
+//
+// AUDIT-FIX MD1 (AUDIT_MULDIV_VS_UPSTREAM.md #1):
+//   ⚠⚠ DEAD CODE — NOT instantiated anywhere. ⚠⚠
+//   data_path.sv wires `mul_unit` (:1884) and `div_unit` (:1912) DIRECTLY; this
+//   wrapper is unused and not present in any filelist (filelist.f / verilator.f).
+//   Its port list is BROKEN and does NOT match the real units:
+//     - drops `is_word_i` entirely  -> a MULW routed through here would compute a
+//       full 64-bit MUL (wrong result).
+//     - uses ports (.start_i/.valid_i/.rd_stage1_o/.rd_stage2_o/.rst...) that do
+//       NOT exist on mul_unit.sv / div_unit.sv.
+//     - reset polarity/name mismatch (passes .rst where units expect reset_n).
+//   DO NOT reuse/instantiate without a full rewrite. Kept for history only.
+//
 module mul_div #(parameter XLEN = 32)(
     input  logic             clk,
     input  logic             rst,

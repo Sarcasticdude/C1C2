@@ -5,6 +5,9 @@ DV_DIR          := $(shell cd ../riscv-dv && pwd)
 SIM_DIR         := $(shell cd ../src && pwd)
 OUT_DIR         := $(DV_DIR)/out_$(DATE)
 
+# Verilator sim filelist (overridable: FILELIST=verilator_ucoff.f for the macro-off DV gate).
+FILELIST        ?= verilator.f
+
 # For normal runs, TEST_LIST drives everything.
 TEST_LIST       := riscv_arithmetic_basic_test riscv_rand_jump_test riscv_jump_stress_test riscv_mmu_stress_test riscv_loop_test riscv_amo_test riscv_ebreak_test
 # TEST_LIST       := riscv_ebreak_test
@@ -233,7 +236,7 @@ spike_gen:
 ifeq ($(VERILATOR),1)
 build_sim:
 	@echo "\n Building Verilator sim..."
-	cd $(SIM_DIR) && $(MAKE) -f verilator.mk build_verilator_sim SIM_DEBUG=$(SIM_DEBUG)
+	cd $(SIM_DIR) && $(MAKE) -f verilator.mk build_verilator_sim FILELIST=$(FILELIST) SIM_DEBUG=$(SIM_DEBUG) EXTRA_VLOG_DEFINES="$(EXTRA_VLOG_DEFINES)" VERILATOR='$(shell which verilator 2>/dev/null || echo $(HOME)/local/bin/verilator)'
 else
 build_sim:
 	@echo "\n Building simv..."

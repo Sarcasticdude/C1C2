@@ -34,6 +34,10 @@ module store_unit #(
 
     input  logic [ROB_BITS-1:0]  st_rob_id_i,
     input  logic [XLEN-1:0]      st_addr_i,
+`ifdef STQ_GEN_TAG
+    input  logic [2:0]           st_gen_i,        // gen of the MEM store (rob_gen_query_val)
+    input  logic [2:0]           commit_gen_i,    // gen of the ROB head (commit side)
+`endif
     input  logic [XLEN-1:0]      st_data_i,      // aligned store data
     input  logic [7:0]           st_bsel_i,      // byte select mask
     input  logic [2:0]           st_funct3_i,    // Added funct3 input
@@ -98,6 +102,18 @@ module store_unit #(
 
     // Committed queue empty (needed for AMO drain)
     output logic                 comm_empty_o
+`ifdef ROBSTALL_WHY
+    ,
+    // Which `do_enq` gate refused the store with this rob_id (see table below).
+    input  logic [ROB_BITS-1:0]  why_query_id_i,
+    output logic [6:0]           st_blk_why_o
+`ifdef STQTRACE
+    ,input  logic                stq_pcm_i        // pipeline MEM PC == armed PC (store present)
+    ,output logic [63:0]         stq_info_o       // {enq_cnt[15:0], mov_cnt[15:0], iss_cnt[15:0], flags}
+    ,output logic [63:0]         stq_enq_addr_o   // last tagged ENQUEUED address
+    ,output logic [63:0]         stq_iss_addr_o   // last tagged ISSUED (comm_q head) address
+`endif
+`endif
 );
 
     // -----------------------------
@@ -110,6 +126,9 @@ module store_unit #(
         logic [7:0]          bsel;       // byte select - which bytes are valid
         logic [2:0]          funct3;     // funct3
         // logic                is_atomic;  // is this an atomic store?
+`ifdef STQ_GEN_TAG
+        logic [2:0]          gen;        // ROB generation at enqueue — kills recycled-id matches
+`endif
         logic                valid;
     } st_entry_t;
 
@@ -201,13 +220,24 @@ module store_unit #(
         already_in_comp_q = 1'b0;
         for (int dk = 0; dk < DEPTH; dk++) begin
             if (comp_q[dk].valid && comp_q[dk].rob_id == st_rob_id_i &&
+`ifdef STQ_GEN_TAG
+                (comp_q[dk].gen == st_gen_i) &&
+`endif
                 ({1'b0, comp_q[dk].rob_id - rob_head_i} < rob_n_i))
                 already_in_comp_q = 1'b1;
         end
     end
 
     // Use full CAM scan for is_duplicate (subsumes last_enq check)
+`ifdef ROBSTALL_INJECT_VIA_DUP
+    // Validate the WHY readout chain end-to-end: force the target store to be refused through a
+    // REAL gate (`is_duplicate`) rather than bypassing the gates. blk_why bit[2] must then be set
+    // and readable at CSR 0x7C1. "Reads zero on silicon" was the failure mode of both dead taps,
+    // so the readout path itself must be proven, not assumed.
+    assign is_duplicate = already_in_comp_q | inj_orphan_kill;
+`else
     assign is_duplicate = already_in_comp_q;
+`endif
 
     // st_ready: comp has space, OR the current MEM store is already in comp_q.
     // When comp_full=1 but the frozen MEM-stage store already enqueued (pipeline
@@ -241,7 +271,17 @@ module store_unit #(
         commit_slot       = '0;
         commit_slot_found = 1'b0;
         for (int ck = 0; ck < DEPTH; ck++) begin
-            if (comp_q[ck].valid && comp_q[ck].rob_id == commit_rob_id_i) begin
+            if (comp_q[ck].valid && comp_q[ck].rob_id == commit_rob_id_i
+`ifdef STQ_GEN_TAG
+                // A STALE entry (enqueued by a FLUSHED traversal, rob_id since recycled) must
+                // NOT satisfy the commit — proven on silicon (OW=0/dup=124: the ROB was
+                // committing straight off the stale entry before the re-execution reached MEM,
+                // whose arrival then looked like a harmless post-commit ghost). With the gen
+                // gate the ROB WAITS; the live re-execution (new gen) enqueues FRESH with the
+                // correct EA; commit matches the fresh entry.
+                && (comp_q[ck].gen == commit_gen_i)
+`endif
+                ) begin
                 commit_slot       = ck[$clog2(DEPTH)-1:0];
                 commit_slot_found = 1'b1;
             end
@@ -278,8 +318,76 @@ module store_unit #(
 
     // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
     // Also gate with ~trap_i, ~bypass_direct, and st_in_rob (no ghost stores).
-    assign do_enq = (st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i && !bypass_direct && st_in_rob) ||
-                    (amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i);
+`ifdef ROBSTALL_INJECT_ORPHAN
+    // RED GATE: deliberately drop the Nth store's comp_q enqueue while its ROB entry stays
+    // live. That is exactly the orphan the `do_enq` gating can produce (ghost-store guard,
+    // false duplicate, trap-cycle collision). The ROB head must then wedge forever and the
+    // classifier must report code 2. If it reports anything else, the classifier is wrong.
+    // Count store ARRIVALS at MEM (rising edge of st_valid_i), not successful enqueues —
+    // counting do_enq would freeze the counter the moment the kill engages, turning a
+    // single-store orphan into a permanent block-everything.
+    logic [31:0] inj_st_cnt_q;
+    logic        inj_st_val_q;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            inj_st_cnt_q <= '0;
+            inj_st_val_q <= 1'b0;
+        end else begin
+            inj_st_val_q <= st_valid_i;
+            if (st_valid_i && !inj_st_val_q) begin
+                inj_st_cnt_q <= inj_st_cnt_q + 32'd1;
+                $display("[INJ] store arrival #%0d rob_id=%0d do_enq=%b", inj_st_cnt_q+1, st_rob_id_i, do_enq);
+            end
+            if (inj_orphan_kill) $display("[INJ] *** KILL *** store rob_id=%0d orphaned", st_rob_id_i);
+        end
+    // MEASURED 2026-08-05: a ONE-CYCLE do_enq suppression is self-healing — the store sits at
+    // MEM with st_valid_i held and simply re-presents next cycle (trace byte-identical to clean).
+    // So a true orphan requires the gate to hold for the store's ENTIRE MEM residence. That also
+    // narrows the real suspects: a 1-cycle `trap_i` collision CANNOT orphan a store; only a
+    // persistent gate can (`is_duplicate` false-positive, or `!st_in_rob`).
+    // Latch the kill on the target store's arrival and hold it until that store leaves MEM.
+    logic inj_kill_arm_q;
+    always_ff @(posedge clk or negedge rst_n)
+        if (!rst_n)                                                      inj_kill_arm_q <= 1'b0;
+        else if ((inj_st_cnt_q == 32'd10) && st_valid_i && !inj_st_val_q) inj_kill_arm_q <= 1'b1;
+        else if (!st_valid_i)                                            inj_kill_arm_q <= 1'b0;
+    wire inj_orphan_kill = inj_kill_arm_q
+                        || ((inj_st_cnt_q == 32'd10) && st_valid_i && !inj_st_val_q);
+`else
+    wire inj_orphan_kill = 1'b0;
+`endif
+    assign do_enq = (!inj_orphan_kill) &&
+                   ((st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i && !bypass_direct && st_in_rob) ||
+                    (amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i));
+
+`ifdef ROBSTALL_WHY
+    // ============ WHY WAS THIS STORE REFUSED comp_q ENTRY? ============
+    // `do_enq` has five independent gates that each DROP a store silently — nothing retries it,
+    // because st_ready_o backpressures only on comp_full. If the store's ROB entry is still live,
+    // it becomes an orphan the ROB can never retire (rob.sv classifier code 2).
+    //
+    // Direct-mapped by rob_id, so at wedge time the stuck ROB head index selects exactly the
+    // record for the offending store. No stickiness needed: while the head is wedged it cannot
+    // move, so nothing overwrites its entry.
+    //   [0] comp_full   [1] comp_empty & do_commit_move   [2] is_duplicate
+    //   [3] flush_no_trap   [4] trap_i   [5] bypass_direct   [6] !st_in_rob (ghost-store guard)
+    logic [6:0] blk_why_q [2**ROB_BITS];
+    wire st_blocked = st_valid_i && !do_enq;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            for (int b = 0; b < (2**ROB_BITS); b++) blk_why_q[b] <= '0;
+        end else if (st_blocked) begin
+            blk_why_q[st_rob_id_i] <= { ~st_in_rob, bypass_direct, trap_i, flush_no_trap,
+                                        is_duplicate, (comp_empty & do_commit_move), comp_full };
+`ifdef ROBSTALL_WHY_TRACE
+            $display("[WHY] rob_id=%0d why=%b (bit6=!st_in_rob 5=bypass 4=trap 3=flush 2=dup 1=cemove 0=full)",
+                     st_rob_id_i, { ~st_in_rob, bypass_direct, trap_i, flush_no_trap,
+                                    is_duplicate, (comp_empty & do_commit_move), comp_full });
+`endif
+        end
+    end
+    assign st_blk_why_o = blk_why_q[why_query_id_i];
+`endif
 
     // Select between normal store and AMO store data for enqueue
     logic [ROB_BITS-1:0] enq_rob_id;
@@ -320,6 +428,9 @@ module store_unit #(
     assign comm_q_in.addr   = commit_slot_found ? comp_q[commit_slot].addr   : enq_addr  ;
     assign comm_q_in.data   = commit_slot_found ? comp_q[commit_slot].data   : enq_data  ;
     assign comm_q_in.bsel   = commit_slot_found ? comp_q[commit_slot].bsel   : enq_bsel  ;
+`ifdef STQ_GEN_TAG
+    assign comm_q_in.gen    = commit_slot_found ? comp_q[commit_slot].gen    : st_gen_i  ;
+`endif
     assign comm_q_in.funct3 = commit_slot_found ? comp_q[commit_slot].funct3 : enq_funct3;
     // assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
     assign comm_q_in.valid  = 1'b1;
@@ -382,6 +493,9 @@ module store_unit #(
                     bsel  : '0,
                     funct3: '0,
                     // is_atomic: '0,
+`ifdef STQ_GEN_TAG
+                    gen   : '0,
+`endif
                     valid : '0
                 
                 };
@@ -392,6 +506,9 @@ module store_unit #(
                     bsel  : '0,
                     funct3: '0,
                     // is_atomic: '0,
+`ifdef STQ_GEN_TAG
+                    gen   : '0,
+`endif
                     valid : '0
 
                 };
@@ -436,6 +553,37 @@ module store_unit #(
             // 1) completed_q: enqueue + pop-on-commit
             //    controlled by (do_commit_move, do_enq)
             // =========================================
+`ifdef STQ_DUP_OVERWRITE
+            // =========================================================================
+            // THE FIX (2026-08-06, traversal theory PROVEN on silicon 82/82/82/82):
+            // a flushed traversal's STALE comp_q entry survives; the corrected
+            // re-execution is REFUSED as `is_duplicate`; the STALE entry commits and
+            // writes the WRONG slot. Remedy: when the MEM-stage store re-arrives and
+            // CAMs as a duplicate, OVERWRITE the existing entry's payload with the
+            // CURRENT (latest, architecturally-correct) EA/data. The last execution
+            // wins — matching in-order semantics. rob_id/valid unchanged (identity
+            // kept, so commit CAM still matches). Skipped on the same cycle the slot
+            // commit-moves (payload already leaving; next boot's judge will show if
+            // that residual window matters).
+            // =========================================================================
+            // v2 (21:58): guards DROPPED to the raw CAM match. Gen-tag run proved the store is
+            // never re-inserted (same gen at commit) — the dup events are REPLAYS of the one
+            // live entry, and the old guards (st_in_rob/flush/trap) were true at replay
+            // presentation cycles, blocking all 124 overwrite opportunities (OW=0). The CAM
+            // already distance-guards, and a post-commit ghost cannot match (entry moved).
+            if (st_valid_i && is_duplicate) begin
+                for (int dw = 0; dw < DEPTH; dw++) begin
+                    if (comp_q[dw].valid && comp_q[dw].rob_id == st_rob_id_i &&
+                        ({1'b0, comp_q[dw].rob_id - rob_head_i} < rob_n_i) &&
+                        !(do_commit_move && commit_slot_found && (commit_slot == $clog2(DEPTH)'(dw)))) begin
+                        comp_q[dw].addr   <= enq_addr;
+                        comp_q[dw].data   <= enq_data;
+                        comp_q[dw].bsel   <= enq_bsel;
+                        comp_q[dw].funct3 <= enq_funct3;
+                    end
+                end
+            end
+`endif
             unique case ({do_commit_move, do_enq})
 
             // 00: nothing
@@ -449,6 +597,9 @@ module store_unit #(
                 data  : enq_data,
                 bsel  : enq_bsel,
                 funct3: enq_funct3,
+`ifdef STQ_GEN_TAG
+                gen   : st_gen_i,
+`endif
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
@@ -473,6 +624,9 @@ module store_unit #(
                 data  : enq_data,
                 bsel  : enq_bsel,
                 funct3: enq_funct3,
+`ifdef STQ_GEN_TAG
+                gen   : st_gen_i,
+`endif
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
@@ -742,6 +896,78 @@ module store_unit #(
         assign comm_q_in_valid   = comm_q_in.valid;
     `endif
         
+
+`ifdef STQTRACE
+    // =================================================================================
+    // STQTRACE (2026-08-06): alias-free store-queue lifecycle tracker for the ARMED PC.
+    // The PC-mode STWATCH readings were CROSS-INSTRUCTION ALIASING (pipeline PC paired
+    // with the QUEUE-issued address, lsu.sv:604+). This tracker tags the armed store AT
+    // ENQUEUE (pipeline-side identity, no aliasing) and follows the tag through
+    // comp_q -> comm_q -> issue, latching the address at each hop.
+    //   enq_cnt==mov_cnt==iss_cnt and iss_addr==enq_addr==fp-136  -> queue delivered
+    //     correctly => the loss is in the CACHE WRITE/ack beyond the LSU.
+    //   mov_cnt < enq_cnt  -> lost at the comp_q->comm_q move.
+    //   iss_cnt < mov_cnt  -> lost in comm_q (never issued).
+    //   iss_addr != enq_addr -> queue CORRUPTED the address between hops.
+    // =================================================================================
+    logic tag_comp [DEPTH-1:0];
+    logic tag_comm [DEPTH-1:0];
+    logic [15:0] stq_enq_cnt_q, stq_mov_cnt_q, stq_iss_cnt_q, stq_dup_cnt_q;
+    logic [15:0] stq_ow_cnt_q;
+    logic [63:0] stq_enq_addr_q, stq_iss_addr_q, stq_mvd_addr_q, stq_ow_addr_q;
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        for (int i = 0; i < DEPTH; i++) begin tag_comp[i] <= 1'b0; tag_comm[i] <= 1'b0; end
+        stq_enq_cnt_q <= '0; stq_mov_cnt_q <= '0; stq_iss_cnt_q <= '0; stq_dup_cnt_q <= '0;
+        stq_ow_cnt_q <= '0;
+        stq_enq_addr_q <= '0; stq_iss_addr_q <= '0; stq_mvd_addr_q <= '0; stq_ow_addr_q <= '0;
+      end else begin
+        if (trap_i) begin
+          for (int i = 0; i < DEPTH; i++) tag_comp[i] <= 1'b0;  // comp_q is trap-flushed
+        end else if (do_enq && stq_pcm_i) begin
+          tag_comp[enq_slot] <= 1'b1;
+          stq_enq_cnt_q      <= stq_enq_cnt_q + 16'd1;
+          stq_enq_addr_q     <= enq_addr;
+        end
+        if (st_valid_i && is_duplicate && stq_pcm_i) begin
+          // v4: single-driver OW witness (v3's counter was MULTI-DRIVEN across two always_ff
+          // blocks — silently tolerated by --Wno-MULTIDRIVEN, synthesis let the reset driver
+          // win, OW read 0 regardless of the fix). Mirrors the fix's outer condition; with the
+          // fix overwriting unconditionally on that condition, ow_addr = the value it wrote.
+          stq_ow_cnt_q  <= stq_ow_cnt_q + 16'd1;
+          stq_ow_addr_q <= enq_addr;
+        end
+        if (st_valid_i && stq_pcm_i && is_duplicate && !do_enq) begin
+          // v2: the armed store's RE-enqueue was REFUSED as duplicate — the traversal-theory
+          // signature (a prior traversal's entry, possibly stale, already owns the rob_id slot).
+          stq_dup_cnt_q <= stq_dup_cnt_q + 16'd1;
+        end
+        if (do_commit_move) begin
+          if (commit_slot_found) begin
+            tag_comm[comm_tail_ptr] <= tag_comp[commit_slot];
+            tag_comp[commit_slot]   <= 1'b0;
+            if (tag_comp[commit_slot]) begin
+              stq_mov_cnt_q  <= stq_mov_cnt_q + 16'd1;
+              stq_mvd_addr_q <= comp_q[commit_slot].addr;  // the entry that ACTUALLY moves at commit
+            end
+          end else begin
+            tag_comm[comm_tail_ptr] <= (bypass_direct && stq_pcm_i);
+            if (bypass_direct && stq_pcm_i) stq_mov_cnt_q <= stq_mov_cnt_q + 16'd1;
+          end
+        end
+        if (do_issue) begin
+          if (tag_comm[comm_head_ptr]) begin
+            stq_iss_cnt_q  <= stq_iss_cnt_q + 16'd1;
+            stq_iss_addr_q <= comm_q[comm_head_ptr].addr;
+          end
+          tag_comm[comm_head_ptr] <= 1'b0;
+        end
+      end
+    end
+    assign stq_info_o     = {stq_enq_cnt_q, stq_mov_cnt_q, stq_ow_cnt_q, stq_dup_cnt_q};  // v3: iss->OW
+    assign stq_enq_addr_o = stq_ow_addr_q;  // v3: 0x7D4 = last OVERWRITE-written addr (0 = never fired)
+    assign stq_iss_addr_o = stq_mvd_addr_q;  // v2: 0x7D5 now = the COMMIT-MOVED entry's address
+`endif
 
 endmodule
 

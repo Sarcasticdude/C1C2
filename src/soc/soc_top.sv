@@ -361,6 +361,916 @@ module soc_top import cvw::*; #(
     wire [63:0] dbg_dw_data;     // store data (or refill data on REFILL)
 `endif
 
+`ifdef AMOCAP
+    // AMOCAP (2026-06-23, TEMPORARY — PROD14 Candidate #1 ILA): AMO RMW datapath taps
+    // bound via .* from rv64imac_core_inst. mark_debug here so they survive opt and the
+    // insert scripts find them by name (top-level dbg_* wires survive synth; deep L2/
+    // lsu internals do NOT — see storewalk NOTE). The L2 store-hit / Read-First WRITE
+    // side of Candidate #1 is already exposed by the STWCAP dbg_dw_* taps above.
+    (* mark_debug = "true" *) wire [63:0] dbg_amo_rdata_latched;  // Read-First read consumed by the RMW
+    (* mark_debug = "true" *) wire [63:0] dbg_amo_rdata_settled;  // AMO_RMW_STALE_FIX settled flop fed to unit
+    (* mark_debug = "true" *) wire        dbg_amo_compute_en;     // live compute-enable
+    (* mark_debug = "true" *) wire        dbg_amo_compute_en_dly; // delayed rise gate (the fix)
+    (* mark_debug = "true" *) wire        dbg_amo_load_issue;     // AMO_LOAD phase (rdata capture edge)
+    (* mark_debug = "true" *) wire        dbg_amo_store_issue;    // AMO_STORE_WRITE phase (RMW result issued)
+    (* mark_debug = "true" *) wire        dbg_amo_unit_done;      // amo_unit EXECUTE complete
+    (* mark_debug = "true" *) wire [63:0] dbg_amo_wdata;          // RMW result written back
+    (* mark_debug = "true" *) wire [63:0] dbg_amo_result;         // original value returned to ROB
+    (* mark_debug = "true" *) wire [63:0] dbg_amo_addr;           // AMO counter-line address
+    (* mark_debug = "true" *) wire [4:0]  dbg_amo_op;             // AMO opcode
+    (* mark_debug = "true" *) wire [2:0]  dbg_amo_funct3;         // AMO width (010=.w, 011=.d)
+    (* mark_debug = "true" *) wire        dbg_amo_is_word;        // width flag
+`endif
+
+`ifdef L2LKDBG
+    // L2LKDBG (2026-06-21): STATE_LOOKUP accept/escape root-cause taps bound via .*
+    // from rv64imac_core_inst, for the SECOND silicon freeze ILA. These feed the ILA
+    // directly (mark_debug in freeze_mark_debug.xdc). Bit map (see l2_cache_core_vipt.sv):
+    //   [0]inport_accept_o [1]inport_rd_i [2]|inport_wr_i [3]inport_rd_m_q
+    //   [4]|inport_wr_m_q [5]tag_hit_any_m_w [6]lookup_escape_w(tripped)
+    //   [7]esc_cnt>=16(armed) [8]b2b_read_haz_w [9]settle1_haz_w [10]settle2_haz_w
+    wire [10:0] dbg_lk;
+    // Split into individually-named nets so freeze_mark_debug.xdc can mark each
+    // discriminator by a stable leaf name (the ILA insert dedups by leaf). Pure
+    // observation; the assigns are bit-slices of dbg_lk (no logic change).
+    wire        dbg_lk_accept     = dbg_lk[0];
+    wire        dbg_lk_rd_i       = dbg_lk[1];
+    wire        dbg_lk_wr_i       = dbg_lk[2];
+    wire        dbg_lk_rd_m       = dbg_lk[3];
+    wire        dbg_lk_wr_m       = dbg_lk[4];
+    wire        dbg_lk_taghit_m   = dbg_lk[5];
+    wire        dbg_lk_esc_trip   = dbg_lk[6];
+    wire        dbg_lk_esc_armed  = dbg_lk[7];
+    wire        dbg_lk_b2b_haz    = dbg_lk[8];
+    wire        dbg_lk_settle1_haz= dbg_lk[9];
+    wire        dbg_lk_settle2_haz= dbg_lk[10];
+`endif
+
+`ifdef UCPROBE
+    // UCPROBE (2026-06-21): uncached-MMIO (UC FSM) AXI-handshake + stall/control +
+    // addr/data taps bound via .* from rv64imac_core_inst. These feed the SILICON
+    // PLIC-read-freeze ILA SET (insert_ila_plic{1,2,3}.tcl), one <=16-bit subset per
+    // bitstream. The freeze the prior ILAs proved: Linux stalls forever on the FIRST
+    // S-mode PLIC read (readl PLIC enable @ ~PA 0x21002080, uncached 0x21xxxxxx),
+    // L2 IDLE -> the access is on the UC FSM path. These bits answer: was the AR
+    // ISSUED + ACCEPTED but R NEVER RETURNED (slave/path drop), or did R RETURN but
+    // the UC FSM fail to capture it (FSM bug)? Bit map in ucprobe_mark_debug.xdc.
+    wire [2:0]  dbg_uc_state;
+    wire        dbg_uc_arvalid;
+    wire        dbg_uc_arready;
+    wire        dbg_uc_rvalid;
+    wire        dbg_uc_rready;
+    wire [1:0]  dbg_uc_rresp;
+    wire        dbg_uc_ack;
+    wire        dbg_uc_stall;
+    wire [5:0]  dbg_uc_araddr;
+    wire        dbg_uc_awvalid;
+    wire        dbg_uc_bvalid;
+    wire        dbg_uc_atomic_stall;
+    wire        dbg_uc_lsu_stall;
+    wire        dbg_uc_icache_stall;
+    wire        dbg_uc_selhptw;
+    wire        dbg_uc_dtlbmiss;
+    wire        dbg_uc_memread;
+    wire        dbg_uc_memwrite;
+    wire        dbg_uc_commit_reg;
+    wire        dbg_uc_wbregen;
+    wire [6:0]  dbg_uc_pcmem;
+    wire [15:0] dbg_uc_memaddr;
+    wire [15:0] dbg_uc_rdata;
+    wire        dbg_uc_dcache_ack;
+
+    // Keep-alive sink: XOR-reduce every UCPROBE net into one dont_touch FF so none
+    // of the dbg_uc_* nets are optimized away before the ILA insert tags them (the
+    // ILA samples the mark_debug nets, not this register). Pure observation.
+    (* dont_touch = "true" *) reg dbg_uc_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_uc_sink_q <= 1'b0;
+        else dbg_uc_sink_q <= ^{dbg_uc_state, dbg_uc_arvalid, dbg_uc_arready,
+                                dbg_uc_rvalid, dbg_uc_rready, dbg_uc_rresp,
+                                dbg_uc_ack, dbg_uc_stall, dbg_uc_araddr,
+                                dbg_uc_awvalid, dbg_uc_bvalid, dbg_uc_atomic_stall,
+                                dbg_uc_lsu_stall, dbg_uc_icache_stall, dbg_uc_selhptw,
+                                dbg_uc_dtlbmiss, dbg_uc_memread, dbg_uc_memwrite,
+                                dbg_uc_commit_reg, dbg_uc_wbregen, dbg_uc_pcmem,
+                                dbg_uc_memaddr, dbg_uc_rdata, dbg_uc_dcache_ack};
+`endif
+
+`ifdef UCPDBG
+    // UCPDBG (2026-06-21): the FULL uncached-MMIO READ handshake as ONE packed 16-bit bus,
+    // bound via .* from rv64imac_core_inst. This is the PROVEN packed-bus pattern (the
+    // freeze2 dbg_lk[10:0] tap) that SURVIVES synth — unlike the loose UCPROBE per-net taps
+    // which opt_design collapsed into an XOR sink (all 8 plic1 probes skipped -> 1 junk
+    // bit). The ILA (insert_ila_ucp.tcl) marks {dbg_ucp[*]} as a SINGLE 16-bit probe.
+    // Bit map (decodes the silicon ILA CSV):
+    // GATE INPUTS FIRST (the freeze suspects). Full map in data_path.sv / ucp_mark_debug.xdc:
+    //   [2:0]=uc_state_q  [3]=uncached_rd_req  [4]=sel_hptw  [5]=DTLBMissM
+    //   [6]=is_dcacheable [7]=uc_done_q  [8]=core_mem_read
+    //   [9]=arvalid_o [10]=arready_i [11]=rvalid_i [12]=rready_o
+    //   [13]=uc_ack_q [14]=hptw_stall [15]=araddr_o[7]
+    // keep+mark_debug BOTH on the bus so opt_design cannot fold it (a prior loose-tap build
+    // matched 0 nets when mark_debug alone was used). The ILA insert marks {dbg_ucp[*]} as a
+    // SINGLE 16-bit probe.
+    (* keep = "true", mark_debug = "true" *) wire [15:0] dbg_ucp;
+    // Keep-alive sink so opt cannot drop the bus before the ILA insert marks it. The ILA
+    // samples the mark_debug'd bus nets, not this register. Pure observation.
+    (* dont_touch = "true" *) reg dbg_ucp_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_ucp_sink_q <= 1'b0;
+        else dbg_ucp_sink_q <= ^dbg_ucp;
+`endif
+
+`ifdef RFLPROBE
+    // RFLPROBE (2026-06-18): L2-outport REFILL/READ-path taps bound via .* from
+    // rv64imac_core_inst. These feed the refill-wedge ILA directly (mark_debug in
+    // refill_mark_debug.xdc). The GOAL at the create_linear hang: read off (a) the
+    // AR address the refill is stuck on (dbg_rf_araddr), (b) whether AR was
+    // accepted (dbg_rf_arready while dbg_rf_arvalid), (c) whether any R beats came
+    // back (dbg_rf_rvalid / dbg_rf_read_beat / dbg_rf_rlast), (d) which read-FSM
+    // state is wedged (dbg_rf_read_active / dbg_rf_read_done / dbg_rf_wdog).
+    wire [31:0] dbg_rf_araddr;      // refill AR address (the read base the L2 is fetching)
+    wire        dbg_rf_arvalid;     // outport AR valid
+    wire        dbg_rf_arready;     // MIG-side AR ready (was AR accepted)
+    wire        dbg_rf_rvalid;      // MIG-side R valid (a beat present)
+    wire        dbg_rf_rready;      // outport R ready (always 1)
+    wire        dbg_rf_rlast;       // MIG-side R last
+    wire [1:0]  dbg_rf_rresp;       // MIG-side R response
+    wire        dbg_rf_read_active; // read burst in progress / STUCK
+    wire [1:0]  dbg_rf_read_beat;   // R beats collected (0-3)
+    wire        dbg_rf_read_done;   // refill ack pulse to the core (pmem_ack)
+    wire        dbg_rf_read_error;  // refill bus error
+    wire        dbg_rf_read_block;  // read held off by in-flight write same addr
+    wire        dbg_rf_req_valid;   // request at FIFO head
+    wire        dbg_rf_req_rd;      // head request is a READ
+    wire        dbg_rf_req_accept;  // head request popped
+    wire        dbg_rf_wr_active;   // write burst in progress
+    wire        dbg_rf_wr_pending;  // waiting for write B
+    wire [13:0] dbg_rf_wdog;        // read watchdog counter (L2_OUTPORT_WDOG)
+    wire        dbg_rf_retry;       // read re-issue pending
+    wire [3:0]  dbg_rf_retry_cnt;   // read retries attempted
+    wire        dbg_rf_giveup;      // forced error completion
+
+    // Keep-alive sink: XOR-reduce every refill probe into one dont_touch FF so
+    // none of the dbg_rf_* nets are optimized away before the ILA insert tags
+    // them (the ILA samples the mark_debug nets, not this register). Pure
+    // observation; the FF output goes nowhere functional.
+    (* dont_touch = "true" *) reg dbg_rf_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_rf_sink_q <= 1'b0;
+        else dbg_rf_sink_q <= ^{dbg_rf_araddr, dbg_rf_arvalid, dbg_rf_arready,
+                                dbg_rf_rvalid, dbg_rf_rready, dbg_rf_rlast,
+                                dbg_rf_rresp, dbg_rf_read_active, dbg_rf_read_beat,
+                                dbg_rf_read_done, dbg_rf_read_error, dbg_rf_read_block,
+                                dbg_rf_req_valid, dbg_rf_req_rd, dbg_rf_req_accept,
+                                dbg_rf_wr_active, dbg_rf_wr_pending, dbg_rf_wdog,
+                                dbg_rf_retry, dbg_rf_retry_cnt, dbg_rf_giveup};
+`endif
+
+`ifdef COREPROBE
+    // COREPROBE (2026-06-18): core-pipeline / fetch / trap taps bound via .* from
+    // rv64imac_core_inst. These feed the core-wedge ILA directly (mark_debug in
+    // core_mark_debug.xdc). At the create_linear hang the L2 D-outport is IDLE, so
+    // the core is wedged with no data-memory transaction — these taps read off
+    // WHERE the fetch PC is stuck (dbg_c_pc_if + dbg_c_iv_*) and WHY (stall reasons
+    // dbg_c_rob_stall/lsu_stall/atomic_stall/flush_div, retire/trap activity
+    // dbg_c_commit_*/cmt_exc*/exc_inflight, ROB pointers dbg_c_rob_head/n).
+    wire [63:0] dbg_c_pc_if;
+    wire        dbg_c_iv_if2;
+    wire        dbg_c_iv_id;
+    wire        dbg_c_iv_exe;
+    wire        dbg_c_iv_mem;
+    wire        dbg_c_iv_wb;
+    wire        dbg_c_rob_stall;
+    wire        dbg_c_rob_stall_id;
+    wire        dbg_c_rob_empty;
+    wire        dbg_c_lsu_stall;
+    wire        dbg_c_atomic_stall;
+    wire        dbg_c_flush_div;
+    wire        dbg_c_commit_reg;
+    wire        dbg_c_commit_store;
+    wire        dbg_c_cmt_exc;
+    wire [5:0]  dbg_c_cmt_exc_code;
+    wire        dbg_c_cmt_pc_sel;
+    wire        dbg_c_cmt_mret;
+    wire        dbg_c_cmt_sret;
+    wire        dbg_c_exc_inflight;
+    wire [3:0]  dbg_c_rob_head;
+    wire [3:0]  dbg_c_next_rob_id;
+    wire [4:0]  dbg_c_rob_n;
+    wire [63:0] dbg_c_cmt_exc_pc;
+    wire [63:0] dbg_c_cmt_next_pc;
+
+    // Keep-alive sink: XOR-reduce every core probe into one dont_touch FF so none
+    // of the dbg_c_* nets are optimized away before the ILA insert tags them.
+    (* dont_touch = "true" *) reg dbg_c_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_c_sink_q <= 1'b0;
+        else dbg_c_sink_q <= ^{dbg_c_pc_if, dbg_c_iv_if2, dbg_c_iv_id, dbg_c_iv_exe,
+                               dbg_c_iv_mem, dbg_c_iv_wb, dbg_c_rob_stall,
+                               dbg_c_rob_stall_id, dbg_c_rob_empty, dbg_c_lsu_stall,
+                               dbg_c_atomic_stall, dbg_c_flush_div, dbg_c_commit_reg,
+                               dbg_c_commit_store, dbg_c_cmt_exc, dbg_c_cmt_exc_code,
+                               dbg_c_cmt_pc_sel, dbg_c_cmt_mret, dbg_c_cmt_sret,
+                               dbg_c_exc_inflight, dbg_c_rob_head, dbg_c_next_rob_id,
+                               dbg_c_rob_n, dbg_c_cmt_exc_pc, dbg_c_cmt_next_pc};
+`endif
+
+`ifdef HIWORDPROBE
+    // HIWORDPROBE (2026-06-19): high-word-drop observation taps bound via .* from
+    // rv64imac_core_inst. The drop event = a value that should sign-extend to
+    // 0xffffffff comes out 0x00000000. dbg_w_*_drop are HARDWARE-computed single
+    // trigger bits (the LUT budget is tight). See HIWORD_ILA_2026_06_19.md.
+    wire [63:0] dbg_w_wb_data;     // regfile writeback value (architectural result)
+    wire [4:0]  dbg_w_wb_rd;       // writeback dest reg
+    wire        dbg_w_wb_valid;    // a reg-write retired
+`ifdef CT_TRIG_NONCANON
+    wire        dbg_ct_trig_noncanon;  // freeze-arm: fault on a NON-CANONICAL address
+`endif
+    wire [63:0] dbg_w_wb_pc;       // PC of the retiring instruction
+    wire        dbg_w_wb_drop;     // TRIGGER: writeback value high-word-dropped
+    wire [63:0] dbg_w_exe_res;     // EXE-stage ALU/result
+    wire        dbg_w_exe_isword;  // is_word_exe (the *w marker)
+    wire [2:0]  dbg_w_exe_fun3;    // EXE funct3
+    wire        dbg_w_exe_drop;    // TRIGGER: ALU result high-word-dropped
+    wire [63:0] dbg_w_ld_cache;    // raw cache/uncached load read data
+    wire [63:0] dbg_w_ld_rob;      // post-aligner load result into ROB
+    wire [2:0]  dbg_w_ld_fun3;     // load funct3 (011=ld,010=lw,110=lwu)
+    wire        dbg_w_ld_drop;     // TRIGGER: load result high-word-dropped
+`ifdef CT_MULTISRC
+    // --- multi-stage flight recorder taps (bound via .* from rv64imac_top) ---
+    wire        dbg_w_ld_valid;    // C/E valid (load completes into ROB)
+    wire [63:0] dbg_w_ld_pc;       // load PC
+    wire [63:0] dbg_w_ld_addr;     // load effective addr / PA (join key for B/C/E)
+    wire [4:0]  dbg_w_ld_rd;       // load dest reg
+`ifdef LDROBID_TAP
+    wire [4:0]  dbg_w_ld_robid;    // rob_id carried WITH the load completion
+    wire [4:0]  dbg_w_rob_head;    // current ROB head index
+`endif
+    wire [255:0] dbg_w_bridge_data;// B: 256b refill line into cache
+    wire [31:0] dbg_w_bridge_addr; // B: line base
+    wire        dbg_w_bridge_valid;// B: read-done pulse
+    wire [63:0] dbg_w_fwd1_data;   // F: forwarding-mux output op1
+    wire [63:0] dbg_w_rf1_data;    // stage1 raw regfile read
+    wire [63:0] dbg_w_x1_data;     // stage3 post-ID/EX-register operand
+    wire [63:0] dbg_w_alu1_data;   // stage4 ALU input
+    wire [63:0] dbg_w_alures;      // stage5 ALU output
+    wire [63:0] dbg_w_exe_pc;      // EXE join key
+    wire        dbg_w_exe_valid_t; // EXE valid
+    wire [63:0] dbg_w_jtgt_mem;    // branch/jump target at MEM
+    wire [63:0] dbg_w_jpc_mem;     // PC of the control-transfer instr
+    wire        dbg_w_jtaken_mem;  // redirect taken
+    wire [31:0] dbg_w_inst_id;     // fetched instruction word at ID
+    wire [63:0] dbg_w_instpc_id;   // PC of that fetch
+    wire [4:0]  dbg_w_robid_id;    // unique instance key (ID stage)
+    wire [4:0]  dbg_w_robid_exe;   // unique instance key (EXE stage)
+    wire [63:0] dbg_w_imm_exe;     // immediate-generator output at EXE
+    wire [63:0] dbg_w_fwd_pc;      // F: current_pc_id
+    wire [4:0]  dbg_w_fwd_rs1;     // F: rs1_id
+    wire        dbg_w_fwd_valid;   // F: op1 forwarded
+    // --- write-path taps (bound via .* from rv64imac_top) ---
+    wire        dbg_w_st_valid;    // W1: store in MEM
+    wire [63:0] dbg_w_st_addr;     // W1: store PA
+`ifdef CT_MISSSRC
+    wire        dbg_w_miss_valid;  // fix12 MISS source (src_id 8)
+    wire [9:0]  dbg_w_miss_kind;
+    wire [63:0] dbg_w_miss_pc;
+    wire [63:0] dbg_w_miss_addr;
+`endif
+    wire [255:0] dbg_w_wbk_data;   // W2: 256b writeback line
+    wire [31:0] dbg_w_wbk_addr;    // W2: writeback line base
+    wire        dbg_w_wbk_valid;   // W2: writeback request
+    wire [63:0] dbg_w_axiw_data;   // W3: AXI W beat
+    wire [31:0] dbg_w_axiw_addr;   // W3: AXI awaddr
+    wire        dbg_w_axiw_valid;  // W3: AXI W beat transfer
+`endif
+    wire [63:0] dbg_w_st_data;     // store data into LSU (fills the stack slot)
+    wire        dbg_w_st_drop;     // TRIGGER: store data high-word-dropped
+    wire        dbg_w_any_drop;    // PRIMARY TRIGGER: OR of all 4 drop bits
+    wire        dbg_w_val_match;   // ALT TRIGGER: any bus == 0x00000000_8278ee73
+    wire        dbg_w_lo_match;    // ALT TRIGGER: any bus low32 == 0x8278ee73
+
+    // Keep-alive sink so the dbg_w_* nets survive opt before the ILA insert.
+    (* dont_touch = "true" *) reg dbg_w_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_w_sink_q <= 1'b0;
+        else dbg_w_sink_q <= ^{dbg_w_wb_data, dbg_w_wb_rd, dbg_w_wb_valid,
+                               dbg_w_wb_pc, dbg_w_wb_drop, dbg_w_exe_res,
+                               dbg_w_exe_isword, dbg_w_exe_fun3, dbg_w_exe_drop,
+                               dbg_w_ld_cache, dbg_w_ld_rob, dbg_w_ld_fun3,
+                               dbg_w_ld_drop, dbg_w_st_data, dbg_w_st_drop,
+                               dbg_w_any_drop, dbg_w_val_match, dbg_w_lo_match};
+
+`ifdef CT_CLEAN_PROBE
+    // CT_CLEAN_PROBE (2026-07-19): COMMIT-TRACE clean single-copy retire taps for the
+    // die()/panic() PC-value ILA trigger. The raw dbg_w_wb_* nets are surfaced at THREE
+    // hierarchy levels (data_path -> rv64imac_top -> soc_top) and -flatten_hierarchy
+    // rebuild + opt SHATTER the 64-bit PC bus into ~13 name-colliding fragments per
+    // copy (39 total) with per-copy-inconsistent bit mapping — HW Manager cannot form a
+    // coherent 64-bit bus, so a PC == die_VA TRIGGER_COMPARE_VALUE is impossible.
+    // Registering a SINGLE dont_touch copy at soc_top gives one clean, contiguous,
+    // value-triggerable 64-bit probe (exactly like cdcp_dst_data). +1 cycle latency,
+    // uniform across all dbg_ct_* signals, so the captured snapshot stays self-consistent.
+    // mark_debug in RTL (no XDC needed). Gated; OFF for production.
+    (* mark_debug = "true", dont_touch = "true" *) reg [63:0] dbg_ct_pc;      // commit_pc (retiring instr VA)
+    (* mark_debug = "true", dont_touch = "true" *) reg [63:0] dbg_ct_data;    // rd write data
+    (* mark_debug = "true", dont_touch = "true" *) reg [63:0] dbg_ct_ldcache; // raw load-return data (mem_rdata)
+    (* mark_debug = "true", dont_touch = "true" *) reg [4:0]  dbg_ct_rd;      // rd index
+    (* mark_debug = "true", dont_touch = "true" *) reg [2:0]  dbg_ct_fun3;    // load funct3
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_ct_valid;   // commit_valid
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_ct_lddrop;  // load hw drop-detect
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_ct_wbdrop;  // retire hw drop-detect
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            dbg_ct_pc <= 64'd0; dbg_ct_data <= 64'd0; dbg_ct_ldcache <= 64'd0;
+            dbg_ct_rd <= 5'd0; dbg_ct_fun3 <= 3'd0; dbg_ct_valid <= 1'b0;
+            dbg_ct_lddrop <= 1'b0; dbg_ct_wbdrop <= 1'b0;
+        end else begin
+            dbg_ct_pc      <= dbg_w_wb_pc;
+            dbg_ct_data    <= dbg_w_wb_data;
+            dbg_ct_ldcache <= dbg_w_ld_cache;
+            dbg_ct_rd      <= dbg_w_wb_rd;
+            dbg_ct_fun3    <= dbg_w_ld_fun3;
+`ifdef CT_EDGE_W1
+            // fix16 (2026-09-08): commit_reg is a core-clock LEVEL sampled here at ui_clk (8x) => up to 8
+            // identical G records per commit flood the writer (80% drops). Record a commit only when the
+            // retiring PC changes (dbg_ct_pc holds last cycle's PC).
+            dbg_ct_valid   <= dbg_w_wb_valid & (dbg_w_wb_pc != dbg_ct_pc);
+`else
+            dbg_ct_valid   <= dbg_w_wb_valid;
+`endif
+            dbg_ct_lddrop  <= dbg_w_ld_drop;
+            dbg_ct_wbdrop  <= dbg_w_wb_drop;
+        end
+
+`ifdef CT_TRACE_WRITER
+    // ================================================================
+    // CT_TRACE_WRITER (2026-07-19) — DRAM flight-recorder. Streams the
+    // dbg_ct_* clean commit trace, UNCACHED (L2-bypass), into the reserved
+    // DRAM ring 0x84000000..0x87E00000 (~62 MB, clear of image end ~0x828xxxxx
+    // and the DTB at 0x87F00000). Off-board: JTAG-dump the ring + PC-anchored
+    // diff vs Spike golden (scripts_commit/) to find the first divergent retire.
+    // DEBUG-ONLY, default OFF, requires CT_CLEAN_PROBE for the taps. See
+    // src/soc/debug/commit_trace_writer.sv + TEMPORARY_FPGA_CHANGES.md.
+    //
+    // Its write-only AXI master (ctw_*) MUST be attached to axi_intercon as a
+    // 4th master routed to the RAM slave (idx 1). Until that gated xbar edit
+    // (NoMasters 3->4 in axi_intercon.sv + masters_req[3] wiring in the .vh) is
+    // applied under CT_TRACE_WRITER_XBAR, a local null-sink keeps the design
+    // elaboratable/simulatable standalone.
+    // ================================================================
+    (* dont_touch="true" *) wire [3:0]  ctw_awid;
+    (* dont_touch="true" *) wire [31:0] ctw_awaddr;
+    (* dont_touch="true" *) wire [7:0]  ctw_awlen;
+    (* dont_touch="true" *) wire [2:0]  ctw_awsize;
+    (* dont_touch="true" *) wire [1:0]  ctw_awburst;
+    (* dont_touch="true" *) wire        ctw_awvalid;
+    (* dont_touch="true" *) wire        ctw_awready;
+    (* dont_touch="true" *) wire [63:0] ctw_wdata;
+    (* dont_touch="true" *) wire [7:0]  ctw_wstrb;
+    (* dont_touch="true" *) wire        ctw_wlast;
+    (* dont_touch="true" *) wire        ctw_wvalid;
+    (* dont_touch="true" *) wire        ctw_wready;
+    (* dont_touch="true" *) wire [1:0]  ctw_bresp;
+    (* dont_touch="true" *) wire        ctw_bvalid;
+    (* dont_touch="true" *) wire        ctw_bready;
+    (* dont_touch="true" *) wire [31:0] ctw_write_ptr;
+    (* dont_touch="true" *) wire [63:0] ctw_records;
+    (* dont_touch="true" *) wire [31:0] ctw_drops;
+    (* dont_touch="true" *) wire        ctw_frozen;
+
+    // 2026-07-20: PC-triggered freeze at die() for the KERNEL crash window.
+    // The hiword-drop lddrop/wbdrop triggers fire on ANY 0x00000000_8xxxxxxx value
+    // (legit __pa()/lwu results as well as torn kernel pointers), so in the kernel
+    // they false-arm on early-boot __pa() long before cgroup_init and freeze the
+    // wrong window. Trigger instead on the die() commit PC (kallsyms VA, no shift,
+    // 07-16 my-soc build System.map) and keep a small post-window; ~1.04M pre-die
+    // records hold the corruption run-up. TRIG_PC_EN with lddrop/wbdrop OFF means a
+    // wrong VA simply never freezes -> free-run fallback for a manual halt.
+    // DEBUG-ONLY parameter override (TEMPORARY_FPGA_CHANGES.md).
+    // 2026-07-20 drops-only free-run: the every-commit recorder's ~37% DRAM
+    // saturation perturbs the timing-sensitive bug (Heisenbug, confirmed by
+    // no-writer control boots). RECORD_DROPS_ONLY pushes a record ONLY on a
+    // hiword-drop -> ~91% less DRAM traffic. Free-run (no fixed-PC freeze) because
+    // the crash location is INTERMITTENT (slab wedge / 0x200000e8 Oops / silent
+    // ASID stop across boots) -> halt manually after any crash and dump the last
+    // ~1M drop-events (the crash run-up). DEBUG-ONLY (TEMPORARY_FPGA_CHANGES.md).
+`ifdef CT_MULTISRC
+    // ================================================================
+    // MULTI-STAGE SOURCE WIRING (2026-08-01): 5 boundary sources into the recorder.
+    //   idx 0=C(cache-out) 1=E(ROB-aligned) 2=B(bridge line word) 3=D(I-fetch) 4=F(fwd)
+    //   src_id in the record = idx+1 (1..5); src_id 0 stays the commit stream (G).
+    //   Load stages (C/E/B) put the EFFECTIVE/LINE ADDRESS in beat0 so the host joins
+    //   the chain by physical address; D/F put the PC.
+    // ================================================================
+`ifdef CT_MISSSRC
+    localparam int unsigned CT_NSRC = 8;   // fix12: + MISS slot 7 (src_id 8)
+`else
+    localparam int unsigned CT_NSRC = 7;
+`endif
+    logic [CT_NSRC-1:0]        ms_en;
+    logic [CT_NSRC-1:0][63:0]  ms_pc;
+    logic [CT_NSRC-1:0][63:0]  ms_val;
+    logic [CT_NSRC-1:0][31:0]  ms_aux;
+`ifdef CT_EDGE_W1
+    reg w1_lvl_q, dw_lvl_q; reg [63:0] w1_addr_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin w1_lvl_q <= 1'b0; dw_lvl_q <= 1'b0; w1_addr_q <= '0; end
+        else begin w1_lvl_q <= dbg_w_st_valid; dw_lvl_q <= dbg_dw_we; w1_addr_q <= dbg_w_st_addr; end
+`endif
+
+    // B (read refill): 4-word emit FSM — one 256b refill line -> 4 tagged 64b records.
+    logic         b_busy_q;
+    logic [1:0]   b_idx_q;
+    logic [255:0] b_line_q;
+    logic [31:0]  b_base_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin b_busy_q<=1'b0; b_idx_q<=2'd0; b_line_q<='0; b_base_q<='0; end
+        else if (!b_busy_q) begin
+            if (dbg_w_bridge_valid) begin
+                b_busy_q <= 1'b1; b_idx_q <= 2'd0;
+                b_line_q <= dbg_w_bridge_data; b_base_q <= dbg_w_bridge_addr;
+            end
+        end else begin
+            if (b_idx_q == 2'd3) b_busy_q <= 1'b0;
+            b_idx_q <= b_idx_q + 2'd1;
+        end
+    end
+    wire [63:0] b_word = b_line_q[ {b_idx_q, 6'b0} +: 64 ];
+
+    // W2 (cache writeback): 4-word emit FSM — one 256b dirty line -> 4 tagged 64b records.
+    logic         wbk_busy_q;
+    logic [1:0]   wbk_idx_q;
+    logic [255:0] wbk_line_q;
+    logic [31:0]  wbk_base_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin wbk_busy_q<=1'b0; wbk_idx_q<=2'd0; wbk_line_q<='0; wbk_base_q<='0; end
+        else if (!wbk_busy_q) begin
+            if (dbg_w_wbk_valid) begin
+                wbk_busy_q <= 1'b1; wbk_idx_q <= 2'd0;
+                wbk_line_q <= dbg_w_wbk_data; wbk_base_q <= dbg_w_wbk_addr;
+            end
+        end else begin
+            if (wbk_idx_q == 2'd3) wbk_busy_q <= 1'b0;
+            wbk_idx_q <= wbk_idx_q + 2'd1;
+        end
+    end
+    wire [63:0] wbk_word = wbk_line_q[ {wbk_idx_q, 6'b0} +: 64 ];
+
+    always_comb begin
+`ifdef CT_MISSSRC
+        // fix12 MISS slot (src_id 8): kind bitmask in aux[7:0], bit 4 = I$ AXI AR handshake (refill = I$ miss)
+        ms_en[7]  = dbg_w_miss_valid;   // fix14: I$ AR tap dropped (dead), kind bit 3 = walk abort
+        ms_pc[7]  = dbg_w_miss_pc;
+        ms_val[7] = dbg_w_miss_addr;
+        ms_aux[7] = {22'b0, dbg_w_miss_kind[9:0]};
+`endif
+        // C (cache->core raw load word), join by effective addr
+        ms_en[0]  = dbg_w_ld_valid;
+        ms_pc[0]  = dbg_w_ld_addr;
+        ms_val[0] = dbg_w_ld_cache;
+        ms_aux[0] = { 24'b0, dbg_w_ld_rd, dbg_w_ld_fun3 };
+        // E (post-aligner load into ROB), same addr
+        ms_en[1]  = dbg_w_ld_valid;
+        ms_pc[1]  = dbg_w_ld_addr;
+        ms_val[1] = dbg_w_ld_rob;
+`ifdef LDROBID_TAP
+        // ⭐ carry the completion's rob_id AND the ROB head so the ring shows directly whether the
+        // completion is aimed at the WRONG entry (the last unknown in the boot-hang hunt).
+        // ⚠ commit_trace_writer forwards ONLY ms_aux[9:0] into the record
+        // (`win_metalow = skid_aux[k][9:0]`, ~line 314). Anything above bit 9 is DISCARDED.
+        // So pack exactly the two fields that matter, 5 bits each, in the low 10 bits.
+        // (rd/fun3 are dropped — rd was already captured in the previous run as rd=2/sp.)
+        ms_aux[1] = { 22'b0, dbg_w_rob_head[4:0], dbg_w_ld_robid[4:0] };
+`else
+        ms_aux[1] = { 24'b0, dbg_w_ld_rd, dbg_w_ld_fun3 };
+`endif
+        // B (bridge READ/refill line word), addr = line base + idx*8
+        ms_en[2]  = b_busy_q;
+        ms_pc[2]  = {32'b0, b_base_q} + {59'b0, b_idx_q, 3'b0};
+        ms_val[2] = b_word;
+        ms_aux[2] = { 30'b0, b_idx_q };
+        // W1 (store commit into cache): store PA + store data
+        ms_en[3]  = dbg_w_st_valid;
+        ms_pc[3]  = dbg_w_st_addr;
+        ms_val[3] = dbg_w_st_data;
+        ms_aux[3] = 32'b0;
+        // W2 (cache WRITEBACK line word to AXI), addr = line base + idx*8
+        ms_en[4]  = wbk_busy_q;
+        ms_pc[4]  = {32'b0, wbk_base_q} + {59'b0, wbk_idx_q, 3'b0};
+        ms_val[4] = wbk_word;
+        ms_aux[4] = { 30'b0, wbk_idx_q };
+        // W3 (AXI W-channel beat), awaddr + wdata
+        ms_en[5]  = dbg_w_axiw_valid;
+        ms_pc[5]  = {32'b0, dbg_w_axiw_addr};
+        ms_val[5] = dbg_w_axiw_data;
+        ms_aux[5] = {27'b0, dbg_w_robid_exe};
+        // W1b (RAM-WRITE-IN "ramtest"): the data actually written INTO the cache data RAM
+        // (STWCAP dbg_dw_*). Answers: is the RAM INPUT correct (canonical) or already garbage?
+`ifdef CT_EDGE_W1
+        // fix16: one W1 record per store ACCEPT (rising edge of store-in-MEM & cache accept, ui_clk domain),
+        // one W1b record per data-RAM write-enable rising edge. Overrides the level-sampled sources above.
+        ms_en[3]  = dbg_w_st_valid & (~w1_lvl_q | (dbg_w_st_addr != w1_addr_q));   // one record per store presentation (valid edge or address change)
+        ms_en[6]  = dbg_dw_we & ~dw_lvl_q;
+`endif
+`ifdef CT_W1RANGE
+        // fix17 (2026-09-08): the writer's AXI bandwidth (~1 record / 14 clk) cannot carry every store; keep
+        // ONLY stores whose PA lies in [CT_W1_LO, CT_W1_HI] (the failing child's signal-struct page) and
+        // mute the RAM write-in source, so the ring is drop-free for the records that decide load-vs-store.
+        ms_en[3]  = dbg_w_st_valid & (~w1_lvl_q | (dbg_w_st_addr != w1_addr_q)) & (dbg_w_st_addr[31:0] >= `CT_W1_LO) & (dbg_w_st_addr[31:0] <= `CT_W1_HI);
+        ms_en[6]  = 1'b0;
+`endif
+`ifdef CT_STPATH2
+        // fix15: keep ONLY W1 (store commit) + W1b (RAM write-in) + PC-ranged G; mute everything else incl. MISS.
+        ms_en[0]=1'b0; ms_en[1]=1'b0; ms_en[2]=1'b0; ms_en[4]=1'b0; ms_en[5]=1'b0;
+`ifdef CT_MISSSRC
+        ms_en[7]=1'b0;
+`endif
+`endif
+`ifdef CT_MISSPATH
+        // fix12 (2026-09-07): G commits (ALL) + W1 store commit + W1b RAM write-in + MISS events; mute
+        // the load/ALU/writeback/AXI sources so the ring stays dense around the fork -> die window.
+        ms_en[0]=1'b0; ms_en[1]=1'b0; ms_en[2]=1'b0; ms_en[4]=1'b0; ms_en[5]=1'b0;
+`endif
+`ifdef CT_STPATH
+        // 2026-08-08 STORE-PATH DIAGNOSTIC (cycle 47). Mirrors CT_LDPATH's reasoning for the
+        // OTHER direction. The hunt has exonerated the whole core: the store is healthy to the
+        // memory port (c42), leaves the committed queue with bsel=0xFF and correct data (c43),
+        // and uses the SAME BASE as the load (c44) -- yet the load returns prior contents. The
+        // question is therefore "where on the store's path to DRAM does the data stop appearing?"
+        // and that answer is read from the ABSENCE of a record at some stage.
+        // The DEFAULT source set drops ~82% of events (AXI write bandwidth < event rate), so an
+        // absence would prove NOTHING. Keep ONLY the base G-commit stream plus the store path:
+        //   W1 (ms 3) store commit into cache -> src_id 4
+        //   W2 (ms 4) cache writeback to AXI  -> src_id 5
+        //   W3 (ms 5) AXI W-channel beat      -> src_id 6
+        // and mute C(0)/E(1)/B(2)/R(6), which are load-side or ALU-side and would only steal
+        // bandwidth here. A dense ring makes a MISSING W1/W2/W3 for the store's PA into EVIDENCE.
+        // CORRECTED 2026-08-08 21:15: do NOT mute ms_en[6]. Under STWCAP that source is
+        // W1b -- the data actually written INTO the cache data RAM (dbg_dw_*) -- which is
+        // ON the store path and answers "is the RAM INPUT correct or already garbage?".
+        // My first version muted it; the mute silently failed anyway (in an always_comb the
+        // LAST assignment wins and ms_en[6] is reassigned further down), which accidentally
+        // preserved the very source worth keeping. Chain: W1 -> W1b -> W2 -> W3.
+        ms_en[0]=1'b0; ms_en[1]=1'b0; ms_en[2]=1'b0;
+`elsif CT_LDPATH
+        // 2026-08-04 LOAD-COMPLETION DIAGNOSTIC: keep ONLY the base G-commit stream plus C/E
+        // (both gated by dbg_w_ld_valid = lsu_rob_complete_mem = "a load completed into the ROB").
+        // Every other source is muted so the ring stays DENSE and the ABSENCE of a C/E record at
+        // the freeze is EVIDENCE rather than a drop artifact (the full default source set drops
+        // ~82%, where absence proves nothing).
+        ms_en[2]=1'b0; ms_en[3]=1'b0; ms_en[4]=1'b0; ms_en[5]=1'b0; ms_en[6]=1'b0;
+`elsif CT_COMMITONLY
+        // ⭐ COMMIT-ONLY (2026-08-03): mute EVERY extra source, leaving ONLY the base G-commit
+        // stream. The recorder was dropping 93% of events because the aggregate event rate far
+        // exceeds its AXI write bandwidth -- which makes ALL sequential/cross-record analysis
+        // invalid (seq contiguity does NOT prove no drops; dropped events never get a seq).
+        // A single-event corruption cannot be found in a 7% sample. Commits alone are ~1/6 of
+        // the load, so this is the only configuration that can give a contiguous instruction
+        // trace for control-flow-continuity analysis.
+        ms_en[0]=1'b0; ms_en[1]=1'b0; ms_en[2]=1'b0;
+        ms_en[3]=1'b0; ms_en[4]=1'b0; ms_en[5]=1'b0; ms_en[6]=1'b0;
+`elsif CT_VALUEPATH
+        // Mute C/E: they consumed 443k of ~915k records and STARVED the chain taps via the
+        // arbiter's index priority (IMM got only 4314). The load path is already cleared.
+        ms_en[0]  = 1'b0;   // C cache read-out
+        ms_en[1]  = 1'b0;   // E rob
+        // CT_VALUEPATH (2026-08-02, DEBUG-ONLY): the recorder drops ~82% of events because the
+        // event rate exceeds its AXI write bandwidth, which makes every cross-stage join
+        // unreliable (see SESSION_STATE: six join artifacts in one day). When hunting the
+        // VALUE-DELIVERY path, keep ONLY C(cache read-out) + E(ROB) + the base G-commit source
+        // and mute the memory-side taps, so the ring stays DENSE and adjacency is a valid key.
+        // ⭐ F-SOURCE (2026-08-02): reuse the freed B slot for the REGISTER-READ / FORWARDING
+        // value actually delivered to EXE. Writeback is PROVEN correct (golden compare 0/79793),
+        // so the remaining suspect is a correctly-STORED register being MIS-READ by its consumer.
+        // src_id 3 therefore carries F (pc=current_pc_id, val=reg_rdata1_id, meta[4:0]=rs1).
+        ms_en[2]  = dbg_w_fwd_valid;
+        ms_pc[2]  = dbg_w_fwd_pc;
+        ms_val[2] = dbg_w_fwd1_data;
+        ms_aux[2] = {22'b0, dbg_w_robid_id, dbg_w_fwd_rs1};
+        // ⭐ DATAPATH-CHAIN SOURCES (2026-08-02): trace ONE value through every stage,
+        // each record keyed by the instruction PC so cross-stage joins are EXACT.
+        //   src3=F  forwarding-mux out (ID)   src4=RF raw regfile read (ID)
+        //   src5=X1 post-ID/EX-register (EXE) src6=A1 ALU input (EXE)
+        // ALU OUTPUT rides in ms_aux? no -- it needs 64b, so stage5 (ALU out) is compared
+        // against the G-commit wdata, which is already recorded. Chain is therefore:
+        //   RF -> F -> X1 -> A1 -> (ALU) -> commit(G)
+        // ⭐ IFETCH source (2026-08-03): the fetched INSTRUCTION WORD, checkable against vmlinux
+        // with zero state -- the only method that has produced trustworthy results.
+        // (Replaces RF-read: RF vs forwarding-mux legitimately differ, so that pair was unusable.)
+        ms_en[3]  = dbg_w_exe_valid_t;
+        ms_pc[3]  = dbg_w_instpc_id;
+        ms_val[3] = {32'b0, dbg_w_inst_id};
+        ms_aux[3] = {22'b0, dbg_w_robid_id, 5'b0};
+        // ⭐ JTGT (2026-08-03): the branch/jump REDIRECT TARGET. Replaces X1, whose comparison
+        // was meaningless (this core forwards at TWO points, so those signals differ by design).
+        ms_en[4]  = dbg_w_jtaken_mem;
+        ms_pc[4]  = dbg_w_jpc_mem;
+        ms_val[4] = dbg_w_jtgt_mem;
+        ms_aux[4] = {27'b0, dbg_w_robid_exe};
+        ms_en[5]  = dbg_w_exe_valid_t;    // IMM: immediate-generator output at EXE.
+        ms_pc[5]  = dbg_w_exe_pc;         // (ALU input op1 is already covered by X1/src4, which
+        ms_val[5] = dbg_w_imm_exe;        //  equals alu_op1_exe for every non-forwarded case)
+        ms_aux[5] = 32'b0;
+`endif
+`ifdef STWCAP
+ `ifdef CT_VALUEPATH
+        ms_en[6]  = dbg_w_exe_valid_t;    // R: ALU OUTPUT (final EXE result)
+        ms_pc[6]  = dbg_w_exe_pc;
+        ms_val[6] = dbg_w_alures;
+        ms_aux[6] = {27'b0, dbg_w_robid_exe};
+ `else
+        ms_en[6]  = dbg_dw_we;
+ `endif
+        ms_pc[6]  = {44'b0, dbg_dw_lane, dbg_dw_addr, 2'b0};  // RAM write index + 64b lane
+        ms_val[6] = dbg_dw_data;
+        ms_aux[6] = { 16'b0, dbg_dw_strb[13:0] };
+`else
+        ms_en[6]  = 1'b0;
+        ms_pc[6]  = 64'b0;
+        ms_val[6] = 64'b0;
+        ms_aux[6] = 32'b0;
+`endif
+        // fix18 (2026-09-08): LAST statements of this always_comb — the W1b source (ms_en[6]) is assigned
+        // above under STWCAP, so any mute/edge-gate placed earlier is overridden (last assignment wins).
+`ifdef CT_W1PCWIN
+        // fix19 (2026-09-08): record EVERY store presented while the MEM-stage PC is inside the code window
+        // [CT_W1PC_LO, CT_W1PC_HI] (the pid-store sequence of copy_process), any address, and put the issuing
+        // PC[11:2] in aux => a skipped store (no record) vs a misdirected store (record with a foreign address).
+        ms_en[3]  = dbg_w_st_valid & (~w1_lvl_q | (dbg_w_st_addr != w1_addr_q)) & (dbg_w_ld_pc >= `CT_W1PC_LO) & (dbg_w_ld_pc <= `CT_W1PC_HI);
+        ms_aux[3] = {22'b0, dbg_w_ld_pc[11:2]};
+        ms_en[6]  = 1'b0;
+`elsif CT_W1RANGE
+        ms_en[6] = 1'b0;
+`elsif CT_EDGE_W1
+        ms_en[6] = dbg_dw_we & ~dw_lvl_q;
+`endif
+    end
+`endif
+
+    commit_trace_writer #(
+`ifdef CT_MULTISRC
+        .NSRC              (CT_NSRC),
+`endif
+        .TRIG_ON_LDDROP    (1'b0),
+        .TRIG_ON_WBDROP    (1'b0),
+        // 2026-07-20 DIE-TRIGGER on __stack_chk_fail (0xffffffff80ae4300): freeze the ring
+        // the moment the stack-canary corruption is DETECTED. POST_TRIG tiny so the ~1M-record
+        // ring is almost entirely the PRE-trigger run-up (through __kmem_cache_alloc_node and
+        // the corrupting store) -> golden-diff finds the FIRST divergence = the root instruction.
+        // ⭐ 2026-08-04 FIX: TRIG_PC_EN was left at 1 with a STALE die-trigger PC from a
+        // 2026-07-20 __stack_chk_fail experiment, directly contradicting the "FREE-RUN: record
+        // ALL commits, no trigger" comment below. It froze the ring 256 records after an
+        // EARLY-boot PC, so the ring only ever held the first moments of boot -- and because
+        // early boot is deterministic, two consecutive runs produced BYTE-IDENTICAL rings,
+        // which is what made a stale capture look like a fresh one. Nothing from the actual
+        // stall could ever reach the ring. Set to 0 for a true free-run (ring = the LAST ~1M
+        // commits before the halt = the stall context).
+        .TRIG_PC_EN        (1'b0),
+        .TRIG_PC           (64'hffffffff80004ce0),
+        .POST_TRIG_RECORDS (256),
+        .RECORD_DROPS_ONLY (1'b0),
+`ifdef CT_STPATH
+        // 2026-08-08 (cycle 48): cycle 47 dropped 84% of events (83.5M dropped vs 16.4M
+        // written), which made BOTH absence of a record AND absence of an intervening store
+        // unusable as evidence -- the store->writeback join had ZERO pairs tight enough to
+        // trust (min gap 509 records, median 8210). The G commit stream alone contributed
+        // 334k records. RECORD_NONCANON restricts G to commits whose VALUE is non-canonical,
+        // i.e. exactly the corruption signature, freeing bandwidth for W1/W1b/W2/W3.
+        .RECORD_NONCANON   (1'b1),
+`else
+        .RECORD_NONCANON   (1'b0),
+`endif
+`ifdef CT_PCRANGE
+        // fix15 (2026-09-08): record G commits ONLY inside [CT_PC_LO1, CT_PC_HI1] (copy_process) so the
+        // ring stays dense enough that the ABSENCE of a W1/W1b record for the lost slot is evidence.
+        .RECORD_PC_RANGE   (1'b1), .PC_LO1(`CT_PC_LO1), .PC_HI1(`CT_PC_HI1)
+`else
+        .RECORD_PC_RANGE   (1'b0)   // FREE-RUN: record ALL commits, no trigger (halt-at-crash + dump)
+`endif
+    ) u_commit_trace_writer (
+        .clk        (clk),
+        .reset_n    (reset_n),
+        .ct_valid   (dbg_ct_valid),
+        .ct_pc      (dbg_ct_pc),
+        .ct_data    (dbg_ct_data),
+        .ct_ldcache (dbg_ct_ldcache),
+        .ct_rd      (dbg_ct_rd),
+        .ct_fun3    (dbg_ct_fun3),
+        .ct_lddrop  (dbg_ct_lddrop),
+        .ct_wbdrop  (dbg_ct_wbdrop),
+        .arm        (1'b1),
+        .halted_i   (core_halted),   // fix12b: hold the wedge-freeze counter while the DM has the core halted
+`ifdef CT_TRIG_NONCANON
+        .trig_ext   (dbg_ct_trig_noncanon),
+`else
+        .trig_ext   (1'b0),
+`endif
+        .m_awid     (ctw_awid),
+        .m_awaddr   (ctw_awaddr),
+        .m_awlen    (ctw_awlen),
+        .m_awsize   (ctw_awsize),
+        .m_awburst  (ctw_awburst),
+        .m_awvalid  (ctw_awvalid),
+        .m_awready  (ctw_awready),
+        .m_wdata    (ctw_wdata),
+        .m_wstrb    (ctw_wstrb),
+        .m_wlast    (ctw_wlast),
+        .m_wvalid   (ctw_wvalid),
+        .m_wready   (ctw_wready),
+        .m_bresp    (ctw_bresp),
+        .m_bvalid   (ctw_bvalid),
+        .m_bready   (ctw_bready),
+        .o_write_ptr       (ctw_write_ptr),
+        .o_records_written (ctw_records),
+        .o_drop_count      (ctw_drops),
+        .o_frozen          (ctw_frozen)
+`ifdef CT_MULTISRC
+        ,.s_en  (ms_en)
+        ,.s_pc  (ms_pc)
+        ,.s_val (ms_val)
+        ,.s_aux (ms_aux)
+`endif
+    );
+`ifndef CT_TRACE_WRITER_XBAR
+    // Standalone null-sink (no DRAM writes actually happen). Replace with the
+    // axi_intercon master[3] hookup for real silicon capture.
+    assign ctw_awready = 1'b1;
+    assign ctw_wready  = 1'b1;
+    assign ctw_bvalid  = 1'b1;
+    assign ctw_bresp   = 2'b00;
+`endif
+`endif // CT_TRACE_WRITER
+`endif
+`endif
+
+`ifdef DIAG_HIWORD
+    // DIAG_HIWORD (2026-06-19): RIGOROUS source-side high-word-drop taps bound via
+    // .* from rv64imac_top. dbg_d_*_drop fire ONLY when the op MUST produce an
+    // all-ones high word (signed lw/lh/lb or *w ALU op with source sign bit 1) but
+    // the captured high word is NOT all-ones — UNAMBIGUOUS hardware proof of a drop
+    // at that exact site. dbg_d_rig_any (RIGOROUS-ONLY OR) is the ILA primary trigger.
+    wire [2:0]  dbg_d_lda_fun3;     // funct3 of the load
+    wire        dbg_d_lda_signbit;  // selected sign bit (word[31]/half[15]/byte[7])
+    wire [3:0]  dbg_d_lda_hi;       // aligner out hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_lda_drop;     // TRIGGER (Site A): signed load sign-ext dropped
+    wire [39:0] dbg_d_lda_pc;       // load PC low 40 bits
+    wire        dbg_d_lda_pc_hi;    // 1 if PC[63:32]==0xffffffff (kernel VA)
+    wire        dbg_d_aluw_signbit; // result_exe[31]
+    wire [3:0]  dbg_d_aluw_hi;      // result_exe hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_aluw_drop;    // TRIGGER (Site C): *w ALU sign-ext dropped
+    wire [39:0] dbg_d_aluw_pc;      // *w op PC low 40 bits
+    // DIAG #2 (2026-06-19): heuristic Site-B store probes DROPPED for BRAM; the two
+    // new RIGOROUS bundles (Site D imm sign-ext + Site E rigorous sd store) replace
+    // them. dbg_d_rig_any (RIGOROUS-ONLY) is the new primary trigger.
+    wire [2:0]  dbg_d_imm_fmt;      // {b_type,s_type,i_signext} format marker
+    wire        dbg_d_imm_signbit;  // inst_id[31]
+    wire [3:0]  dbg_d_imm_hi;       // imm_id hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_imm_drop;     // TRIGGER (Site D): I/S/B imm sign-ext dropped
+    wire [39:0] dbg_d_imm_pc;       // decode PC low 40 bits
+    wire [3:0]  dbg_d_strig_srchi;  // rs2 source hi bits {[63],[48],[40],[32]}
+    wire [3:0]  dbg_d_strig_dsthi;  // store-to-mem hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_st_rig_drop;  // TRIGGER (Site E): sd store-to-mem hi != rs2 source hi
+    wire [39:0] dbg_d_strig_pc;     // store PC low 40 bits
+    // DIAG #3 (2026-06-19): two MORE rigorous SOURCE flags for the U-type 1->N sign-bit
+    // replications (lui, auipc) that DIAG #2 EXCLUDED — and dbg_d_src_any, a SOURCE-ONLY
+    // OR that DELIBERATELY EXCLUDES the store flag (which DIAG #2 proved fires on
+    // PROPAGATION/spills and masks the true source). dbg_d_src_any = new primary trigger.
+    wire        dbg_d_lui_signbit;  // inst_id[31] (replicated to lui[63:32])
+    wire [3:0]  dbg_d_lui_hi;       // lui result hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_lui_drop;     // TRIGGER (Site F): lui sign-ext high-word dropped
+    wire [39:0] dbg_d_lui_pc;       // lui PC low 40 bits
+    wire [3:0]  dbg_d_auipc_hi;     // auipc result hi bits {[63],[48],[40],[32]}
+    wire        dbg_d_auipc_drop;   // TRIGGER (Site G): auipc high word != recomputed expected
+    wire [39:0] dbg_d_auipc_pc;     // auipc PC low 40 bits
+    wire        dbg_d_rig_any;      // DATA ref: OR of the 4 (incl store) RIGOROUS drop bits
+    wire        dbg_d_src_any;      // PRIMARY TRIGGER: lda|aluw|imm|lui|auipc (NO store flag)
+
+    // Keep-alive sink so the dbg_d_* nets survive opt before the ILA insert.
+    (* dont_touch = "true" *) reg dbg_d_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_d_sink_q <= 1'b0;
+        else dbg_d_sink_q <= ^{dbg_d_lda_fun3, dbg_d_lda_signbit, dbg_d_lda_hi,
+                               dbg_d_lda_drop, dbg_d_lda_pc, dbg_d_lda_pc_hi,
+                               dbg_d_aluw_signbit, dbg_d_aluw_hi, dbg_d_aluw_drop,
+                               dbg_d_aluw_pc,
+                               dbg_d_imm_fmt, dbg_d_imm_signbit, dbg_d_imm_hi,
+                               dbg_d_imm_drop, dbg_d_imm_pc,
+                               dbg_d_strig_srchi, dbg_d_strig_dsthi,
+                               dbg_d_st_rig_drop, dbg_d_strig_pc, dbg_d_rig_any,
+                               dbg_d_lui_signbit, dbg_d_lui_hi, dbg_d_lui_drop,
+                               dbg_d_lui_pc, dbg_d_auipc_hi, dbg_d_auipc_drop,
+                               dbg_d_auipc_pc, dbg_d_src_any};
+`endif
+
+`ifdef DIAG_MEM
+    // DIAG_MEM (2026-06-19): L2 data-RAM STORAGE + READ-OUT taps bound via .* from
+    // rv64imac_core_inst. These localise the silicon high-word drop INSIDE the L2
+    // memory: dbg_m_rdata = combinational read doubleword (data_r); its 4 16-bit
+    // slices are the per-RAMB36-tile lanes -> shows WHICH tile drops. dbg_m_data_rd =
+    // the registered value the core actually consumes (inport_data_rd_o). dbg_m_wdata
+    // + dbg_m_waddr + dbg_m_wbe = the LAST value written to a row, to compare against
+    // what is read back at the SAME row. dbg_m_rd_drop (PRIMARY trigger) = the
+    // consumed value has a zeroed high word with bit31 set. Correlate read vs write
+    // BY ADDRESS to split (M storage) from (R read-out) from (W write). mark_debug'd
+    // via diagmem_mark_debug.xdc. See DIAGMEM_ILA_2026_06_19.md.
+    // RAW taps from the core hierarchy (data_path->rv64imac_top->soc_top). These are
+    // surfaced at 3 hierarchy levels and -flatten_hierarchy + opt SHATTER the 64-bit
+    // buses into name-colliding permuted 1-bit fragments (dbg_m_rdata, dbg_m_rdata_1..
+    // _58, bit-permuted) — the HW Manager then cannot form a coherent 64-bit bus, the
+    // value trigger compares against permuted bits, and the CSV columns are scrambled.
+    // (Confirmed 2026-07-27 capture c3.) So DO NOT mark_debug these raw wires; instead
+    // register ONE clean dont_touch copy (dbg_mc_*) below and probe THAT — exactly the
+    // CT_CLEAN_PROBE fix for dbg_ct_*. +1 cycle latency, uniform across all dbg_mc_*.
+    wire [63:0] dbg_m_rdata;            // combinational read doubleword (data_r)
+    wire [63:0] dbg_m_data_rd;          // registered return the core consumes (inport_data_rd_o)
+    wire [63:0] dbg_m_wdata;            // value written into the data RAM (refill/store lane)
+    wire [13:0] dbg_m_raddr;            // BRAM read index (data_addr_x_r)
+    wire [13:0] dbg_m_waddr;            // BRAM write index (data_addr_m_r)
+    wire [ 7:0] dbg_m_wbe;              // per-byte write enable of the active lane
+    wire        dbg_m_re;               // read active this cycle
+    wire        dbg_m_we;               // write active this cycle
+    wire        dbg_m_ack;              // external inport_ack_o (consume-edge handshake)
+    wire        dbg_m_rd_rowtrans;      // read row != prev read row (tile-skew trigger)
+    wire [ 3:0] dbg_m_data_rd_hi;       // registered-return hi nibble {[63],[48],[40],[32]}
+    wire        dbg_m_rd_drop;          // hi-word-zero (does NOT fire on whole-wrong-DW)
+    wire        dbg_m_rd_rowtrans_drop; // rd_drop coincident with a read-row transition
+    wire [ 3:0] dbg_m_wayhit;           // one-hot way-select {tag3,tag2,tag1,tag0}_hit_m_w
+
+    // CLEAN single-copy registers — contiguous, value-triggerable, unshattered. Probe these.
+    (* mark_debug = "true", dont_touch = "true" *) reg [63:0] dbg_mc_rdata;
+    (* mark_debug = "true", dont_touch = "true" *) reg [63:0] dbg_mc_wdata;
+    (* mark_debug = "true", dont_touch = "true" *) reg [13:0] dbg_mc_raddr;
+    (* mark_debug = "true", dont_touch = "true" *) reg [13:0] dbg_mc_waddr;
+    (* mark_debug = "true", dont_touch = "true" *) reg [ 7:0] dbg_mc_wbe;
+    (* mark_debug = "true", dont_touch = "true" *) reg [ 3:0] dbg_mc_wayhit;
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_mc_re;
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_mc_we;
+    (* mark_debug = "true", dont_touch = "true" *) reg        dbg_mc_rowtrans;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            dbg_mc_rdata <= 64'd0; dbg_mc_wdata <= 64'd0; dbg_mc_raddr <= 14'd0;
+            dbg_mc_waddr <= 14'd0; dbg_mc_wbe <= 8'd0; dbg_mc_wayhit <= 4'd0;
+            dbg_mc_re <= 1'b0; dbg_mc_we <= 1'b0; dbg_mc_rowtrans <= 1'b0;
+        end else begin
+            dbg_mc_rdata <= dbg_m_rdata; dbg_mc_wdata <= dbg_m_wdata;
+            dbg_mc_raddr <= dbg_m_raddr; dbg_mc_waddr <= dbg_m_waddr;
+            dbg_mc_wbe <= dbg_m_wbe; dbg_mc_wayhit <= dbg_m_wayhit;
+            dbg_mc_re <= dbg_m_re; dbg_mc_we <= dbg_m_we; dbg_mc_rowtrans <= dbg_m_rd_rowtrans;
+        end
+    // Keep-alive sink so the raw dbg_m_* nets survive opt into the clean registers.
+    (* dont_touch = "true" *) reg dbg_m_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_m_sink_q <= 1'b0;
+        else dbg_m_sink_q <= ^{dbg_m_rdata, dbg_m_data_rd, dbg_m_wdata,
+                               dbg_m_raddr, dbg_m_waddr, dbg_m_wbe,
+                               dbg_m_re, dbg_m_we, dbg_m_ack, dbg_m_rd_rowtrans,
+                               dbg_m_data_rd_hi, dbg_m_rd_drop,
+                               dbg_m_rd_rowtrans_drop, dbg_m_wayhit};
+`endif
+
+`ifdef DIAG_CONSUME
+    // DIAG_CONSUME (2026-06-19): CYCLE-ALIGNED 4-stage consume-path high-word-drop
+    // localiser, bound via .* from rv64imac_core_inst. The DET hunt eliminated the L2
+    // BRAM read-row/tile-skew region; the drop (0xffffffff_xxxxxxxx -> 0x00000000_
+    // xxxxxxxx) is AFTER the BRAM array read, in select/consume/forwarding logic. These
+    // taps capture the 64-bit load value at all 4 consume stages CYCLE-ALIGNED to the
+    // same load (data_path.sv inserts the alignment delays), plus per-boundary
+    // transition-drop flags that fire ONLY where bits[63:32] go non-zero -> zero:
+    //   STAGE 1 dbg_c_s1_data_r = data_r (L2 way+word mux out)
+    //   STAGE 2 dbg_c_s2_inport = inport_data_rd_o (LDRET_ACKLATCH return)
+    //   STAGE 3 dbg_c_s3_lsu    = lsu_rob_data_o (LSU into ROB)
+    //   STAGE 4 dbg_c_s4_rob    = rob.rd_data (faithful ROB-capture model)
+    //   dbg_c_drop_ldret/lsu/rob = the 3 boundary drops; dbg_c_any_drop = PRIMARY TRIGGER.
+    // A 1 on any flag is UNAMBIGUOUS silicon proof of the dropping boundary (always 0 in
+    // zero-delay sim). mark_debug'd INLINE here (not via IDBG/XDC). See
+    // DIAG_CONSUME_ILA_2026_06_19.md.
+    (* mark_debug = "true" *) wire [63:0] dbg_c_s1_data_r;    // STAGE 1 aligned: data_r (L2 way+word mux out)
+    (* mark_debug = "true" *) wire [63:0] dbg_c_s2_inport;    // STAGE 2 aligned: inport_data_rd_o (LDRET return)
+    (* mark_debug = "true" *) wire [63:0] dbg_c_s3_lsu;       // STAGE 3 aligned: lsu_rob_data_o
+    (* mark_debug = "true" *) wire [63:0] dbg_c_s4_rob;       // STAGE 4 aligned: rob.rd_data (model)
+    (* mark_debug = "true" *) wire        dbg_c_drop_ldret;   // BOUNDARY 1->2 drop
+    (* mark_debug = "true" *) wire        dbg_c_drop_lsu;     // BOUNDARY 2->3 drop
+    (* mark_debug = "true" *) wire        dbg_c_drop_rob;     // BOUNDARY 3->4 drop
+    (* mark_debug = "true" *) wire        dbg_c_any_drop;     // PRIMARY TRIGGER: OR of the three
+    (* mark_debug = "true" *) wire [3:0]  dbg_c_s1_hi;        // stage1 hi nibble {[63],[48],[40],[32]}
+    (* mark_debug = "true" *) wire [3:0]  dbg_c_s2_hi;        // stage2 hi nibble
+    (* mark_debug = "true" *) wire [3:0]  dbg_c_s3_hi;        // stage3 hi nibble
+    (* mark_debug = "true" *) wire [3:0]  dbg_c_s4_hi;        // stage4 hi nibble
+    (* mark_debug = "true" *) wire [4:0]  dbg_c_lsu_rob_id;   // completing load's ROB id
+    (* mark_debug = "true" *) wire        dbg_c_lsu_complete; // load/AMO completion strobe
+    (* mark_debug = "true" *) wire [15:0] dbg_c_s4_lo;        // low 16 bits of stage4 (value sanity)
+
+    // Keep-alive sink so the dbg_c_* nets survive opt before the ILA insert.
+    (* dont_touch = "true" *) reg dbg_c_sink_q;
+    always @(posedge clk or negedge reset_n)
+        if (!reset_n) dbg_c_sink_q <= 1'b0;
+        else dbg_c_sink_q <= ^{dbg_c_s1_data_r, dbg_c_s2_inport, dbg_c_s3_lsu,
+                               dbg_c_s4_rob, dbg_c_drop_ldret, dbg_c_drop_lsu,
+                               dbg_c_drop_rob, dbg_c_any_drop, dbg_c_s1_hi,
+                               dbg_c_s2_hi, dbg_c_s3_hi, dbg_c_s4_hi,
+                               dbg_c_lsu_rob_id, dbg_c_lsu_complete, dbg_c_s4_lo};
+`endif
+
     // ============================================
     //  Uncached AXI Signals (peripheral bypass)
     // ============================================
@@ -379,6 +1289,9 @@ module soc_top import cvw::*; #(
     wire   [3:0] uncached_axi_awid_o;
     wire   [7:0] uncached_axi_awlen_o;
     wire   [1:0] uncached_axi_awburst_o;
+`ifdef UC_AXSIZE_REAL
+    wire   [2:0] uncached_axi_awsize_o; // AUDIT-FIX MP4 (bound via .* to rv64imac_top)
+`endif
     // Write Data Channel
     `UDBG wire         uncached_axi_wvalid_o;
     `UDBG wire         uncached_axi_wready_i;
@@ -397,6 +1310,9 @@ module soc_top import cvw::*; #(
     wire   [3:0] uncached_axi_arid_o;
     wire   [7:0] uncached_axi_arlen_o;
     wire   [1:0] uncached_axi_arburst_o;
+`ifdef UC_AXSIZE_REAL
+    wire   [2:0] uncached_axi_arsize_o; // AUDIT-FIX MP4 (bound via .* to rv64imac_top)
+`endif
     // Read Data Channel
     `UDBG wire         uncached_axi_rvalid_i;
     `UDBG wire         uncached_axi_rready_o;
@@ -772,7 +1688,25 @@ module soc_top import cvw::*; #(
     axi_behavioral_mem #(
         .EXPECTED_CLK_PERIOD_PS   (10000),
         .CLK_PERIOD_TOLERANCE_PCT (5),
-`ifdef BEHAVIORAL_DDR_MIG_LITE
+`ifdef BEHAVIORAL_DDR_SLOWDDR
+        // SLOW-DDR sweep (2026-06-22, PLIC slow-DDR repro). Sim-only, gated.
+        // Models real-MIG read-data latency (hundreds of cycles) which the fast
+        // behavioural path collapses. Latencies are supplied by +define macros so
+        // a single binary can be re-parameterised per-run is NOT possible (params
+        // are elaboration-time); instead build one binary per latency point with
+        // -DSLOWDDR_RLAT=<n>. Defaults below if the macro is absent.
+  `ifndef SLOWDDR_RLAT
+    `define SLOWDDR_RLAT 200
+  `endif
+  `ifndef SLOWDDR_WLAT
+    `define SLOWDDR_WLAT 100
+  `endif
+        .INIT_CALIB_CYCLES        (8192),
+        .READ_LATENCY_CYC         (`SLOWDDR_RLAT),
+        .WRITE_RESP_LATENCY_CYC   (`SLOWDDR_WLAT),
+        .REFRESH_PERIOD_CYC       (640),
+        .REFRESH_STALL_CYC        (12)
+`elsif BEHAVIORAL_DDR_MIG_LITE
         // Realistic MIG-like timing (Phase 12-MIG-LITE).
         // Real MIG cal ~32k @ 81 MHz ui_clk; use 8k here to keep Verilator wall-
         // clock manageable while still being 100× longer than fast default.
@@ -1094,7 +2028,13 @@ module soc_top import cvw::*; #(
     // DMEM
     wire [31:0] wb_m2s_dmem_adr;
     wire [63:0] wb_m2s_dmem_dat;
+`ifdef WB_SEL_WIDTH_FIX
+    // WB_SEL_WIDTH_FIX (audit B1): match wb_intercon's narrowed 4-bit
+    // wb_dmem_sel_o (dmem is a 32-bit WB slave; the window is dead here).
+    wire  [3:0] wb_m2s_dmem_sel;
+`else
     wire  [7:0] wb_m2s_dmem_sel;
+`endif
     wire        wb_m2s_dmem_we;
     wire        wb_m2s_dmem_cyc;
     wire        wb_m2s_dmem_stb;

@@ -13,17 +13,88 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         csr_en,
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
+`ifdef DBG_CSR_READ
+    input  logic [11:0]  dbg_csr_addr_i,     // DM abstract-access CSR number (2026-09-07)
+    output logic [63:0]  dbg_csr_rdata_o,    // instrument CSRs readable over JTAG (the abstract path was undriven)
+`endif
+`ifdef FAULTWITNESS
+    input  logic [31:0]  fault_witness_i,    // {sfence_count[15:0], store_page_fault_count[15:0]}
+`endif
+`ifdef ROBSTALL_CLASS
+`ifdef PCWITNESS
+    // PC-triggered commit witness (the watchpoint dm.sv does not implement — no trigger module).
+    // 0x7C8 is WRITABLE so the watched PC is set over JTAG with no rebuild per target.
+    output logic [63:0]  pcwit_trig_o,       // CSR 0x7C8 (RW) — PC to watch
+    input  logic [63:0]  pcwit_v0_i,         // CSR 0x7C9 (RO) — 1st result value committed at it
+    input  logic [63:0]  pcwit_v1_i,         // CSR 0x7CA (RO) — 2nd
+    input  logic [63:0]  pcwit_v2_i,         // CSR 0x7CB (RO) — 3rd
+    input  logic [63:0]  pcwit_cnt_i,
+    input  logic [63:0]  pcwit_bad_i,        // CSR 0x7CD (RO) - FIRST out-of-range value seen
+    input  logic [63:0]  pcwit_badi_i,       // CSR 0x7CE (RO) - {valid, hit index}
+    output logic [63:0]  stw_addr_o,         // CSR 0x7D0 (RW) - store-watch ADDRESS
+    input  logic [63:0]  stw_pc_i,           // CSR 0x7D1 (RO) - PC of the first matching store
+    input  logic [63:0]  stw_data_i,         // CSR 0x7D2 (RO) - the data it wrote
+    input  logic [63:0]  stw_cnt_i,
+`ifdef FWDSEL_WITNESS
+    input  logic [63:0]  fwdsel_i,      // 0x7CF: {sel[2:0], rst_valid, 0000, value[55:0]} at commit
+`endif
+`ifdef STWATCH_CADDR
+    input  logic [63:0]  stw_caddr_i,   // 0x7C7: addr of the LAST COMMITTED execution of the armed PC
+`endif          // CSR 0x7D3 (RO) - {stores_total, matches}
+    input  logic [63:0]  bp_pc_i,            // CSR 0x7D4 (RO) - PC of first bad-pointer store
+    input  logic [63:0]  bp_data_i,          // CSR 0x7D5 (RO) - the misaligned pointer it wrote
+    input  logic [63:0]  bp_info_i,          // CSR 0x7D6 (RO) - {addr[31:0], count[15:0], .., valid}
+    output logic [63:0]  bp_val_o,           // CSR 0x7D7 (RW) - EXACT store data to watch for        // CSR 0x7CC (RO) — {commits_total[63:32], hits[31:0]}
+`endif
+    input  logic [7:0]   rob_stall_code_i,   // sticky ROB-head stall diagnosis (rob.sv)
+    input  logic [63:0]  rob_stall_pc_i,     // PC of the never-completing instruction
+    input  logic [31:0]  rob_stall_info_i,   // head rd / rob_id / occupancy / flags
+    input  logic [31:0]  rob_stall_lsu_i,    // LSU snapshot at arm (waiting-on-mem vs idle)
+    input  logic [31:0]  rob_disc_i,         // discarded-completion witness
+`endif
+`ifdef ROBSTALL_WHY
+    input  logic [6:0]   st_blk_why_i,       // which do_enq gate refused the head store
+`endif
     input  logic [63:0]  csr_wdata,
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
 
     input  logic [63:0]  cinst_pc,
+`ifdef DFAULT_DEFER_EPC
+    // A D-side page fault detected by the MEM-stage pre-check belongs to the STORE, which has
+    // already retired (stores commit before they are translated). The exception is delivered
+    // on the next, still-live ROB entry, so epc/mtval must be overridden with the store's.
+    input  logic         dfault_epc_valid,
+    input  logic [63:0]  dfault_epc,
+`endif
+`ifdef EPC_INT_NEXT
+    // ⭐ v3 (2026-08-03). epc on an INTERRUPT = the retiring instruction's TRUE next PC:
+    //   * redirecting instr (taken branch/jump/fence/trap-ret) -> commit_next_pc_i
+    //   * ordinary sequential instr                            -> cinst_pc + 4
+    // v2 used commit_next_pc unconditionally and CRASHED: rob.sv:293 writes
+    // `rob_entries[].next_pc` ONLY when (pc_sel_mem|sfencevmaM|fenceiM|exception_mem|
+    // trap_mret_mem|trap_sret_mem). For a plain `add` it is NEVER written and holds a STALE
+    // value from whatever previously used that ROB slot -> garbage epc (observed: jump to
+    // 0x200000e4). v1 used +4 unconditionally: ZERO crashes but hung on taken branches.
+    input  logic [63:0]  commit_next_pc_i,
+    input  logic         commit_pc_select_i,   // 1 => the retiring instr redirected the PC
+`endif
     input  logic         exception_i,
     input  logic [5:0]   e_code,
+`ifdef INT_BOUNDARY_GATE
+    // AUDIT-FIX INT1/INT2 (cvw trap.sv:70 InterruptM = ...&InstrValidM&~Committed):
+    // 1 only when the core is at an instruction-commit boundary AND no committed bus
+    // op is in flight. Gates the interrupt half of `trap` so async interrupts latch
+    // mepc/sepc = committing PC (cinst_pc) instead of the stale/zero PC.
+    input  logic         int_boundary_ok,
+`endif
 
   
     input  wire          irq_timer,
     input  wire  [63:0]  mtime_i,        // CLINT mtime — backs the time CSR (0xC01 / rdtime)
+`ifdef GIVEUP_DETECT
+    input  logic [7:0]   giveup_ever_i,  // RO CSR 0xFC0: [7:4]=D max-retry,[2]=D wdog-fired,[1]=I giveup,[0]=D giveup
+`endif
     input  logic         m_external_irq, // PLIC M-context (drives MEIP)
     input  logic         s_external_irq, // PLIC S-context (drives SEIP)
     input  wire          msip_out,
@@ -32,6 +103,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic [63:0]  tvec,
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
+`ifdef INT_BOUNDARY_GATE
+    // AUDIT-FIX INT4 (cvw trap.sv / cva6 csr_regfile): true "this trap is an
+    // interrupt" flag for vectored-mode (4*cause) offset selection, replacing the
+    // data_path `~commit_exception` proxy.
+    output logic         is_interrupt_o,
+`endif
     input  logic         trap_mret,
     input  logic         trap_sret,
 
@@ -57,6 +134,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic [63 : 0] SATP_REGW, // supervisor address translation register
     output logic STATUS_MXR, // Status CSR: make executable page readable
     output logic STATUS_SUM, // Status CSR: Supervisor access to user memory
+`ifdef SYS_TW_TVM_TRAP
+    // AUDIT-FIX CORE-B5 (cvw privdec.sv:79,82-84): expose mstatus.TW(21)/TVM(20) so
+    // the decode path can trap WFI (under TW) and SFENCE.VMA (under TVM).
+    output logic STATUS_TW,
+    output logic STATUS_TVM,
+`endif
     output logic STATUS_MPRV,   // Status CSR: modify machine privilege
     output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
@@ -103,6 +186,16 @@ end
     // CSR Registers
     logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg, misa_reg;
     logic [63:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
+`ifdef PCWITNESS
+    logic [63:0] pcwit_trig_reg;
+    assign pcwit_trig_o = pcwit_trig_reg;
+`endif
+`ifdef STWATCH
+    logic [63:0] stw_addr_reg;
+    assign stw_addr_o = stw_addr_reg;
+    logic [63:0] bp_val_reg;
+    assign bp_val_o = bp_val_reg;
+`endif
     logic [63:0] menvcfg_reg;
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
@@ -111,10 +204,14 @@ end
     assign SATP_REGW = satp_reg;
     assign STATUS_MXR = mstatus_reg[19];
     assign STATUS_SUM = mstatus_reg[18];
+`ifdef SYS_TW_TVM_TRAP
+    assign STATUS_TW  = mstatus_reg[21]; // AUDIT-FIX CORE-B5: timeout-wait
+    assign STATUS_TVM = mstatus_reg[20]; // AUDIT-FIX CORE-B5: trap virtual memory
+`endif
     assign STATUS_MPRV = mstatus_reg[17];
     assign STATUS_MPP = mstatus_reg[12 : 11];
     assign ENVCFG_PBMTE = menvcfg_reg[62];
-    assign ENVCFG_ADUE = menvcfg_reg[61];
+    assign ENVCFG_ADUE = 1'b0; // FIX 2026-06-22: HW A/D-update (Svadu) write-back broken -> store-page-fault loop in new_slab (DM: scause=15, sepc=new_slab, pc=_save_context). rv64imac has NO Svadu; the menvcfg-addr fix let OpenSBI set ADUE=1 & expose it. Force OFF -> software A/D (ucp5-proven). // was: menvcfg_reg[61]
 
 
     // PMP Registers (16-entry build for 100T fit; flow legal counts: 0, 16, 64)
@@ -129,8 +226,15 @@ end
     logic [5:0] pmpaddr_n;         // 6-bit; gate-checked via `< 16` so high values bypass writes
 
     logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
-    logic pmpaddr_locked;
-    logic pmpncfg_locked;
+    // AUDIT-FIX PMP-P3 (cvw csrm.sv:118,122-126 CFGLocked[i]/ADDRLocked[i]): per-entry
+    // lock vectors replace the former shared `logic pmpncfg_locked`/`pmpaddr_locked`
+    // scalars that were assigned-then-consumed within an unrolled 16-iteration loop.
+    // Functionally identical today (each iteration set+used its own value), but the
+    // shared scalar was a loop-carried hazard — any reader outside the loop, or a
+    // different unroll schedule, would see only entry 15's value. Vectorizing removes
+    // the hazard and matches upstream.
+    logic ADDRLocked [0:15];
+    logic CFGLocked  [0:15];
 
     generate
         genvar i;
@@ -172,7 +276,37 @@ end
     localparam ADDR_MARCHID   = 12'hf12;
     localparam ADDR_MIMPID    = 12'hf13;
     localparam ADDR_MHARTID   = 12'hf14;
+    // Custom read-only debug CSR: sticky ROB-head stall classification (see rob.sv).
+    localparam ADDR_ROBSTALL  = 12'h7c0;
+    localparam ADDR_STBLKWHY  = 12'h7c1;
+    localparam ADDR_RSPC      = 12'h7c2;
+    localparam ADDR_RSINFO    = 12'h7c3;
+    localparam ADDR_RSLSU     = 12'h7c4;
+    localparam ADDR_RSDISC    = 12'h7c5;
+    localparam ADDR_FAULTW    = 12'h7c6;
+`ifdef PCWITNESS
+    localparam ADDR_PCWTRIG   = 12'h7c8;   // RW  — watched PC
+    localparam ADDR_PCWV0     = 12'h7c9;   // RO  — 1st value
+    localparam ADDR_PCWV1     = 12'h7ca;   // RO  — 2nd
+    localparam ADDR_PCWV2     = 12'h7cb;   // RO  — 3rd
+    localparam ADDR_PCWCNT    = 12'h7cc;
+    localparam ADDR_PCWBAD    = 12'h7cd;   // RO - first out-of-range value (THE catch)
+    localparam ADDR_PCWBADI   = 12'h7ce;   // RO - {valid, hit index}
+    localparam ADDR_STWCADDR  = 12'h7c7;
+    localparam ADDR_FWDSEL    = 12'h7cf;   // RO - FWDSEL witness   // RO - STWATCH_CADDR: last COMMITTED occurrence's address
+    localparam ADDR_STWADDR   = 12'h7d0;   // RW - store-watch address
+    localparam ADDR_STWPC     = 12'h7d1;   // RO
+    localparam ADDR_STWDATA   = 12'h7d2;   // RO
+    localparam ADDR_STWCNT    = 12'h7d3;   // RO {stores_total, matches} POSITIVE CONTROL
+    localparam ADDR_BPPC      = 12'h7d4;   // RO - bad-pointer store PC
+    localparam ADDR_BPDATA    = 12'h7d5;   // RO - the misaligned pointer value
+    localparam ADDR_BPINFO    = 12'h7d6;   // RO - {addr[31:0], count[15:0], valid}
+    localparam ADDR_BPVAL     = 12'h7d7;   // RW - exact store DATA to watch for   // RO  — {commits_total, hits}  (POSITIVE CONTROL)
+`endif
     localparam ADDR_MCONFIGPTR= 12'hf15;
+`ifdef GIVEUP_DETECT
+    localparam ADDR_GIVEUP_STAT = 12'hFC0;  // custom M-mode READ-ONLY give-up detector (0xFC0 free)
+`endif
 
     // S mode CSR 
     localparam ADDR_SSTATUS   = 12'h100;
@@ -209,7 +343,17 @@ end
 
     // S-Mode CSR addresses and masks
 
-    localparam SSTATUS_WR_MASK  = 64'h0000_0000_0000_0122; // 32'h00000122;
+    // AUDIT-FIX CSR#2 (cvw csrsr.sv:205-211): sstatus WRITE mask must include
+    // MXR(19), SUM(18), FS(14:13) — not just SPP(8)/SPIE(5)/SIE(1). Without SUM,
+    // S-mode __uaccess_begin()'s `csrs sstatus,SR_SUM` never sets SUM -> every
+    // kernel access to a user page faults (boot blocker once userspace is touched).
+    localparam SSTATUS_WR_MASK  = 64'h0000_0000_000C_0122; // MXR|SUM|FS|SPP|SPIE|SIE
+    // AUDIT-FIX CSR#1 (cvw csrsr.sv:64-68 SSTATUS_REGW read view): the sstatus READ
+    // view must expose SD(63), UXL(34:33), MXR(19), SUM(18), FS(14:13), XS(16:15),
+    // SPP(8), SPIE(5), SIE(1). The old 0x122 read dropped MXR/SUM/UXL/SD -> kernel
+    // reads SUM=0 and S-XLEN(UXL)=0 (illegal). UXL=2 is OR-in'd on read below
+    // (mirrors the mstatus SXL/UXL OR-in at ADDR_MSTATUS).
+    localparam SSTATUS_RD_MASK  = 64'h8000_0006_000C_0122; // SD|UXL|MXR|SUM|FS|XS|SPP|SPIE|SIE
     localparam SIE_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222; 
     localparam STVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
     localparam SSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
@@ -218,7 +362,10 @@ end
     localparam STVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam SIP_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222;
     localparam SATP_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFF; // Mode[63:60], ASID[59:44], PPN[43:0]
-    localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_F7FF; // 32'h0000F7FF; // 16 and 11 should be zero mandatory
+    // AUDIT-FIX CSR#5 (cvw csrm.sv:105 MEDELEG_MASK=16'hB3FF): clear reserved
+    // bits 10 and 14 (and keep ECALL-from-M bit 11 clear, already so). Allowing SW
+    // to set reserved medeleg bits is a WARL violation; Linux never sets them.
+    localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_B3FF; // match Wally (clear reserved 10/14 + ECALL-M 11)
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
     localparam MENVCFG_WR_MASK  = 64'h6000_0000_0000_0000; // only 62(PMBTE) and 61(ADUE) but writeable
 
@@ -265,39 +412,44 @@ end
             byte_idx = n % 8;      // Which byte within that register (0-7)
             PMPnCFG[n] = pmpcfg_reg[cfg_reg_idx][(byte_idx*8) +: 8];
 
+            // AUDIT-FIX PMP-P3: per-entry CFGLocked[n] (was shared scalar pmpncfg_locked).
             // Check if this entry is locked
             if (PMPnCFG[n][7]) begin
-                pmpncfg_locked = 1'b1;
+                CFGLocked[n] = 1'b1;
             end
             // Check if next entry locks this one (TOR mode)
             else if (n < 15) begin
-                if (PMPnCFG[n + 1][7] && PMPnCFG[n + 1][4:3] == 2'b01) pmpncfg_locked = 1'b1;
-                else pmpncfg_locked = 1'b0;
-            end else pmpncfg_locked = 1'b0;
+                if (PMPnCFG[n + 1][7] && PMPnCFG[n + 1][4:3] == 2'b01) CFGLocked[n] = 1'b1;
+                else CFGLocked[n] = 1'b0;
+            end else CFGLocked[n] = 1'b0;
 
-            // Set write mask: if pmpncfg_locked, mask = 0x00 (no writes allowed)
-            if (!pmpncfg_locked) begin
+            // Set write mask: if CFGLocked[n], mask = 0x00 (no writes allowed)
+            if (!CFGLocked[n]) begin
                 pmpcfg_wr_mask[cfg_reg_idx][(byte_idx*8) +: 8] = PMPNCFG_BYTE_MASK;
             end else pmpcfg_wr_mask[cfg_reg_idx][(byte_idx*8) +: 8] = 8'h00;
         end
     end
 
-    // Check if pmpaddr register is locked
-    // A pmpaddr is locked if:
+    // AUDIT-FIX PMP-P3: per-entry ADDRLocked[i] vector (was the shared scalar
+    // pmpaddr_locked computed only for the currently-addressed pmpaddr_n). Mirrors CVW
+    // csrm.sv ADDRLocked[i]. A pmpaddr is locked if:
     // 1. Its own L bit (bit 7) is set, OR
     // 2. The next entry's L bit is set AND next entry's A field is TOR (01)
+    // (Note: ADDRLocked is currently informational — the address write path gates on
+    //  ~PMPnCFG[..][7] directly; the vector removes the loop-carried-scalar smell and
+    //  is available for a future write-gate that needs the TOR-lock-of-previous case.)
     always_comb begin
-        pmpaddr_locked = 1'b0;
-        if (pmpaddr_n < 16) begin
+        for (int a = 0; a < 16; a++) begin
             // Check own lock bit
-            if (PMPnCFG[pmpaddr_n[3:0]][7]) begin
-                pmpaddr_locked = 1'b1;
+            if (PMPnCFG[a][7]) begin
+                ADDRLocked[a] = 1'b1;
             end
             // Check if next entry locks this one (TOR mode)
-            else if (pmpaddr_n < 15) begin
-                if (PMPnCFG[pmpaddr_n[3:0] + 4'd1][7] && PMPnCFG[pmpaddr_n[3:0] + 4'd1][4:3] == 2'b01) begin
-                    pmpaddr_locked = 1'b1;
-                end
+            else if (a < 15 && PMPnCFG[a + 1][7] && PMPnCFG[a + 1][4:3] == 2'b01) begin
+                ADDRLocked[a] = 1'b1;
+            end
+            else begin
+                ADDRLocked[a] = 1'b0;
             end
         end
     end
@@ -403,9 +555,22 @@ end
                     2'b10: mie_reg <= mie_reg | (csr_wdata & SIE_WR_MASK & mideleg_reg);
                     2'b11: mie_reg <= mie_reg & ~(csr_wdata & SIE_WR_MASK & mideleg_reg);
                 endcase
-            end 
+            end
         end
     end
+
+`ifdef MRET_PRIV_DBG
+    // mret-priv-vs-fetch race probe (2026-06-20): observe the cycle on which the
+    // COMMIT-stage mret updates priv_lvl, alongside the MEM-stage mret (which
+    // drives the PC redirect one or more cycles earlier). This pins the lag
+    // between fetch-redirect (trap_mret_mem) and priv-update (trap_mret/commit).
+    always @(posedge clk) begin
+        if (trap_mret_mem || (trap_mret && priv_lvl == PRIV_M)) begin
+            $display("CSR_RACE @t=%0t trap_mret_mem=%b trap_mret_commit=%b priv_lvl(pre)=%b mepc=%h MPP=%b",
+                     $time, trap_mret_mem, (trap_mret && priv_lvl == PRIV_M), priv_lvl, mepc_reg, mstatus_reg[12:11]);
+        end
+    end
+`endif
 
      // MIP SIP Write logic
     logic mip_SEIP;
@@ -499,7 +664,72 @@ end
         if (!reset_n) begin 
             mscratch_reg <= 64'h0;
             sscratch_reg <= 64'h0;
+`ifdef STWATCH
+`ifdef BAKED_TRIGGERS
+            stw_addr_reg <= 64'hffffffff80016828;    // 2026-09-07: PCMODE arm = the LOST store `sd a3,376(a5)` in copy_process (p->signal->pids[SID])
+`else
+            stw_addr_reg <= 64'h0;
+`endif
+`ifdef BADPTR_SIMVAL
+            // SIM-ONLY: preset the watched value to one the ebreak test is known to store, so the
+            // exact-match latch can be exercised. NEVER for silicon (there 0x7D7 is set over JTAG).
+            bp_val_reg   <= 64'hfffffffffffffff2;
+`else
+`ifdef BAKED_TRIGGERS
+            bp_val_reg   <= 64'hffffffff8260fee8;    // 2026-09-07: the value that vanished = &init_struct_pid
+`else
+            bp_val_reg   <= 64'h0;
+`endif
+`endif
+`endif
+`ifdef PCWITNESS
+`ifdef PCWITNESS_SIMTRIG
+            // SIM-ONLY POSITIVE CONTROL: preset the watched PC to the riscv-dv reset vector, which
+            // every test executes. Proves compare+latch+counter all work end to end. MUST NEVER be
+            // set for silicon (there the PC is written over JTAG into CSR 0x7C8).
+            pcwit_trig_reg <= 64'h0000000080000000;
+`elsif BAKED_TRIGGERS
+            // BAKED_TRIGGERS (2026-08-08): the trimmed cycle-36 bitstream stopped accepting JTAG
+            // CSR writes (A/B-proven against the previous bitstream: same board, same OpenOCD,
+            // triaddr accepts all three, trimmed rejects all three). Rather than binary-search
+            // 24 dropped defines at ~45 min per build, remove the dependency: preset the three
+            // watched PCs at RESET so no JTAG CSR write is needed to arm.
+            pcwit_trig_reg <= 64'hffffffff80016820;   // 2026-09-07: the PRODUCER load `ld a3,376(a5)` (current->signal->pids[SID])
+`else
+            pcwit_trig_reg <= 64'h0;
+`endif
+`endif
         end
+`ifdef STWATCH
+        else if (csr_en && csr_addr == ADDR_BPVAL) begin
+            case (csr_cmd)
+                2'b01: bp_val_reg <= csr_wdata;
+                2'b10: bp_val_reg <= bp_val_reg | csr_wdata;
+                2'b11: bp_val_reg <= bp_val_reg & ~csr_wdata;
+                default: ;
+            endcase
+        end
+        else if (csr_en && csr_addr == ADDR_STWADDR) begin
+            case (csr_cmd)
+                2'b01: stw_addr_reg <= csr_wdata;
+                2'b10: stw_addr_reg <= stw_addr_reg | csr_wdata;
+                2'b11: stw_addr_reg <= stw_addr_reg & ~csr_wdata;
+                default: ;
+            endcase
+        end
+`endif
+`ifdef PCWITNESS
+        else if (csr_en && csr_addr == ADDR_PCWTRIG) begin
+            // No privilege gate: this is a debug instrument and is written over JTAG (which drives
+            // csr writes at whatever priv the core happens to be in). 0 disables the witness.
+            case (csr_cmd)
+                2'b01: pcwit_trig_reg <= csr_wdata;
+                2'b10: pcwit_trig_reg <= pcwit_trig_reg | csr_wdata;
+                2'b11: pcwit_trig_reg <= pcwit_trig_reg & ~csr_wdata;
+                default: ;
+            endcase
+        end
+`endif
         else if (csr_en && csr_addr == ADDR_MSCRATCH) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -637,7 +867,14 @@ end
             // Simply assign the pre-calculated 'next_pmp_val' to the correct register
             case (csr_addr)
                 ADDR_PMPCFG0:  pmpcfg_reg[0] <= next_pmp_val;
-                ADDR_PMPCFG2:  pmpcfg_reg[1] <= next_pmp_val;
+                // AUDIT-FIX PMP-P2: PMP_ENTRIES=8 (config.vh:141) and only PMPnCFG[0:7]
+                // are exported to pmpchecker (the i<8 map loop). Entries 8..15 live in
+                // pmpcfg2 (= pmpcfg_reg[1]); they are UNIMPLEMENTED. Per priv spec an
+                // unimplemented pmpcfg must ignore writes and read 0. Drop the write to
+                // pmpcfg_reg[1] (and don't write [2..7], already dead) so OpenSBI's
+                // PMP-count probe (write 1s, read back) sees a consistent 8-entry count
+                // instead of 16 "writable but never enforced" entries.
+                // ADDR_PMPCFG2:  pmpcfg_reg[1] <= next_pmp_val;  // PMP-P2: unimplemented (entries 8-15) — WARL ignore
                 ADDR_PMPCFG4:  pmpcfg_reg[2] <= next_pmp_val;
                 ADDR_PMPCFG6:  pmpcfg_reg[3] <= next_pmp_val;
                 ADDR_PMPCFG8:  pmpcfg_reg[4] <= next_pmp_val;
@@ -656,11 +893,14 @@ end
             end
         end
         else if (csr_en && priv_lvl == PRIV_M) begin
-            // Address must be in pmpaddr0-15 range (0x3B0 - 0x3BF) AND lock bit clear.
-            // Higher pmpaddr16-63 CSRs are present in the spec map but unused here;
-            // the < 16 gate prevents pmpaddr_n truncation from aliasing into our array.
-            if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 16))
-                && (pmpaddr_n < 16) && ~PMPnCFG[pmpaddr_n[3:0]][7]) begin
+            // Address must be in pmpaddr0-7 range AND lock bit clear.
+            // AUDIT-FIX PMP-P2: only entries 0..7 are implemented (PMP_ENTRIES=8); the
+            // pmpchecker map loop exports PMPnCFG[0:7] only. pmpaddr8..15 (and higher) are
+            // unimplemented: ignore writes (and read 0, see read path). Gate changed from
+            // < 16 to < PMP_ENTRIES(8) so writes to pmpaddr8-15 are dropped (WARL), keeping
+            // the implemented-register count consistent for the OpenSBI probe.
+            if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 8))
+                && (pmpaddr_n < 8) && ~PMPnCFG[pmpaddr_n[3:0]][7]) begin
                 case (csr_cmd)
                     2'b01: pmpaddr_reg[pmpaddr_n[3:0]] <= csr_wdata & PMPADDR_WR_MASK;
                     2'b10: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] | (csr_wdata & PMPADDR_WR_MASK);
@@ -734,6 +974,10 @@ end
     // MCAUSE // Machine Cause Register
     // This register indicates the cause of the last trap.
     // SCAUSE
+    // VCS-parse: take_interrupt used at the mcause/scause write below but its
+    // `logic` declaration lives near the trap assigns ~140 lines down. Hoist a
+    // single declaration; the per-branch declarations are demoted to `assign`.
+    logic take_interrupt;
      always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mcause_reg <= 64'h0;
@@ -745,8 +989,17 @@ end
                 // keeps the LHS width (1-bit) per IEEE-1800 §11.6.1 → result 0 → mcause/scause
                 // bit 63 (interrupt vs exception) was permanently 0, breaking Linux's interrupt
                 // dispatch. Use explicit concatenation: 1 (irq bit) + 57'd0 + 6 (trap_cause) = 64.
+                // AUDIT-FIX INT1/INT2: the interrupt bit follows take_interrupt (the
+                // winning trap), not ~exception_i — so a take_interrupt + exception_i
+                // collision (interrupt wins the cause) sets bit 63 correctly.
+                // Define-gated to keep the macro-off path byte-identical.
+`ifdef INT_BOUNDARY_GATE
+                PRIV_M: mcause_reg <= {take_interrupt, 57'd0, trap_cause};
+                PRIV_S: scause_reg <= {take_interrupt, 57'd0, trap_cause};
+`else
                 PRIV_M: mcause_reg <= {~exception_i, 57'd0, trap_cause};
                 PRIV_S: scause_reg <= {~exception_i, 57'd0, trap_cause};
+`endif
             endcase
         end
         else if (csr_en && csr_addr == ADDR_MCAUSE) begin
@@ -768,6 +1021,51 @@ end
         end
     end
 
+    // ==================================================================================
+    // ⭐ ROOT-CAUSE FIX (2026-08-03): EPC ON AN *INTERRUPT* MUST BE THE NEXT INSTRUCTION.
+    //
+    // RISC-V: sepc/mepc holds the address of the instruction that was INTERRUPTED or that
+    // encountered the exception.
+    //   * EXCEPTION  -> the faulting instruction must RE-EXECUTE after the handler fixes
+    //                   the cause, so epc = cinst_pc (the faulting PC).  CORRECT already.
+    //   * INTERRUPT  -> INT_BOUNDARY_GATE deliberately defers interrupts to a COMMIT
+    //                   BOUNDARY, i.e. the instruction at cinst_pc has ALREADY RETIRED.
+    //                   epc must therefore be the NEXT instruction (cinst_pc+4). Using
+    //                   cinst_pc makes `sret` RE-EXECUTE an already-committed instruction.
+    //
+    // PROVEN ON SILICON (dump ctw_dump_cmtonly_0803_0640, idr_get_free):
+    //     seq 63281922  add a5,s1,a5  -> a5 = 0xffffffd803402218   (COMMITS correctly)
+    //     seq 63281923  handle_exception, scause=0x8000000000000005 (S-TIMER INTERRUPT)
+    //     seq 63281991  csrr s2,sepc  -> 0xffffffff80bff594        (the ADD's own PC)
+    //     seq 63285745  add a5,s1,a5  -> a5 = 0xffffffb006804218   (RE-EXECUTED on its
+    //                   own result: s1 + (s1+0x218) -> non-canonical -> instant fault)
+    // `add a5,s1,a5` is NON-IDEMPOTENT (rd is also a source), so double execution
+    // corrupts the register. Idempotent instrs (auipc/lui/li/jal/jalr) are unaffected,
+    // which is why 79793 golden-compare commits showed 0 mismatches while the machine
+    // still died: the bug is invisible to any check that does not compare an instruction
+    // against its OWN previous execution.
+    // ==================================================================================
+`ifdef EPC_INT_NEXT
+  // v4 (2026-08-03): the interrupt rule must apply ONLY when the trap is ACTUALLY taken as an
+  // interrupt. `take_interrupt` is merely "an interrupt is pending AND we are at a commit
+  // boundary" -- it can be 1 in the SAME cycle a synchronous exception commits, in which case
+  // trap_cause correctly reports the EXCEPTION but v3 still used the interrupt epc.
+  // OBSERVED ON SILICON: scause=0x0f (store page fault) on `sd zero,0(a0)` @0x80c0f85c in
+  // __clear_user, but sepc=0x80c0f860 (fault+4) -> the store is SKIPPED instead of retried.
+  // An exception's epc MUST be the faulting instruction.
+`ifdef DFAULT_DEFER_EPC
+  `define EPC_ON_TRAP (dfault_epc_valid ? dfault_epc : ((take_interrupt & ~exception_i) ? (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4)) : cinst_pc))
+`else
+  `define EPC_ON_TRAP ((take_interrupt & ~exception_i) ? (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4)) : cinst_pc)
+`endif
+`else
+`ifdef DFAULT_DEFER_EPC
+  `define EPC_ON_TRAP (dfault_epc_valid ? dfault_epc : cinst_pc)
+`else
+  `define EPC_ON_TRAP cinst_pc
+`endif
+`endif
+
     // MEPC
     // SEPC // S-Mode Exception Program Counter
     // This register holds the address of the instruction that caused the last exception in S-mode.
@@ -779,13 +1077,13 @@ end
         else if (trap) begin
             case(trap_priv)
                 PRIV_M: begin
-                    mepc_reg <= cinst_pc;
+                    mepc_reg <= `EPC_ON_TRAP;
                     // hw_013 diag (2026-06-06): print mtval_i + satp_reg to surface
                     // sv39 translation bugs (kernel fetch fault right after MMU enable).
                     $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mtval=%h satp=%h mie=%h mip=%h mstatus=%h",
                              cinst_pc, exception_i, trap_priv, e_code, trap_cause, mtval_i, satp_reg, mie_reg, mip_reg, mstatus_reg);
                 end
-                PRIV_S: sepc_reg <= cinst_pc;
+                PRIV_S: sepc_reg <= `EPC_ON_TRAP;
             endcase
         end
         else if (csr_en && csr_addr == ADDR_MEPC) begin
@@ -856,28 +1154,73 @@ logic delegated_exception;
 // Exception is delegated only if from U/S mode AND bit set in medeleg
 assign delegated_exception = exception_i && (priv_lvl < PRIV_M) && medeleg_reg[e_code[4:0]];
 
+// AUDIT-FIX INT1/INT2 (cvw trap.sv:69-70): the raw OR of all interrupt sources is
+// "interrupt pending"; an interrupt may only be TAKEN at an instruction-commit
+// boundary with no committed bus op in flight (int_boundary_ok). Exceptions are
+// already commit-gated upstream (commit_exception/_pc from the ROB head) so they
+// stay ungated here.
+logic interrupt_pending;
+assign interrupt_pending = valid_s_soft_S | valid_s_timer_S | valid_s_ext_S |
+                           valid_m_soft_M | valid_m_timer_M | valid_m_ext_M |
+                           valid_s_ext_M  | valid_s_soft_M  | valid_s_timer_M;
+`ifdef INT_BOUNDARY_GATE
+assign take_interrupt = interrupt_pending & int_boundary_ok;
+// Trap fired when a (boundary-qualified) interrupt or a committed exception occurs
+assign trap = (take_interrupt | exception_i) & ~dont_trap;
+assign is_interrupt_o = take_interrupt; // AUDIT-FIX INT4: real interrupt flag
+`else
+assign take_interrupt = interrupt_pending;
 // Trap fired when any interrupt or exception occurs
-assign trap = (valid_s_soft_S | valid_s_timer_S | valid_s_ext_S |
-               valid_m_soft_M | valid_m_timer_M | valid_m_ext_M |
-               valid_s_ext_M  | valid_s_soft_M  | valid_s_timer_M| 
-               exception_i) & ~dont_trap;
+assign trap = (interrupt_pending | exception_i) & ~dont_trap;
+`endif
 
 // Trap privilege target
-assign trap_to_s_mode = delegated_exception |
-                        valid_s_soft_S | valid_s_timer_S | valid_s_ext_S;
+// AUDIT-FIX CSR#4 (cvw trap.sv): keep routing consistent with the reordered
+// trap_cause priority. An interrupt outranks the exception for the slot; M-level
+// interrupts (incl. undelegated-S taken in M) trap to M and must NOT route to S
+// even if a delegated exception is also pending. Route to S only when the WINNING
+// cause is a delegated-S-mode interrupt, or (no M/S-interrupt winning) a delegated
+// exception.
+// AUDIT-FIX INT1/INT2: gate the interrupt-winner terms with take_interrupt so a
+// pending-but-not-yet-takeable interrupt cannot hijack the cause/routing of a
+// synchronous exception that IS committing this cycle. (take_interrupt == the raw
+// pending OR when INT_BOUNDARY_GATE is off, so behavior is byte-identical there.)
+logic g_m_ext_M, g_m_soft_M, g_m_timer_M;
+logic g_s_ext_M, g_s_soft_M, g_s_timer_M;
+logic g_s_ext_S, g_s_soft_S, g_s_timer_S;
+assign g_m_ext_M   = valid_m_ext_M   & take_interrupt;
+assign g_m_soft_M  = valid_m_soft_M  & take_interrupt;
+assign g_m_timer_M = valid_m_timer_M & take_interrupt;
+assign g_s_ext_M   = valid_s_ext_M   & take_interrupt;
+assign g_s_soft_M  = valid_s_soft_M  & take_interrupt;
+assign g_s_timer_M = valid_s_timer_M & take_interrupt;
+assign g_s_ext_S   = valid_s_ext_S   & take_interrupt;
+assign g_s_soft_S  = valid_s_soft_S  & take_interrupt;
+assign g_s_timer_S = valid_s_timer_S & take_interrupt;
+
+logic any_m_target_int;
+assign any_m_target_int = g_m_ext_M | g_m_soft_M | g_m_timer_M |
+                          g_s_ext_M | g_s_soft_M | g_s_timer_M;
+assign trap_to_s_mode = g_s_soft_S | g_s_timer_S | g_s_ext_S |
+                        (delegated_exception & ~any_m_target_int);
 
 
 
-assign trap_cause = exception_i         ? e_code :
-                    valid_s_ext_S       ? 6'd9   :
-                    valid_s_timer_S     ? 6'd5   :
-                    valid_s_soft_S      ? 6'd1   :
-                    valid_s_ext_M       ? 6'd9   :
-                    valid_s_timer_M     ? 6'd5   :
-                    valid_s_soft_M      ? 6'd1   :
-                    valid_m_ext_M       ? 6'd11  :
-                    valid_m_timer_M     ? 6'd7   :
-                    valid_m_soft_M      ? 6'd3   :
+// AUDIT-FIX CSR#4 (cvw trap.sv:99-108): spec interrupt priority is
+// MEI>MSI>MTI > [undelegated] SEI>SSI>STI > [delegated] SEI>SSI>STI, and
+// interrupts OUTRANK synchronous exceptions in the same slot. The old order
+// ranked exceptions first and S-to-S interrupts above M interrupts, which can
+// starve an M-level IPI/timer behind S work and mis-report cause on collision.
+assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
+                    g_m_soft_M      ? 6'd3   :   // M software (IPI)
+                    g_m_timer_M     ? 6'd7   :   // M timer
+                    g_s_ext_M       ? 6'd9   :   // undelegated S-ext taken in M
+                    g_s_soft_M      ? 6'd1   :
+                    g_s_timer_M     ? 6'd5   :
+                    g_s_ext_S       ? 6'd9   :   // delegated S-ext taken in S
+                    g_s_soft_S      ? 6'd1   :
+                    g_s_timer_S     ? 6'd5   :
+                    exception_i     ? e_code :   // exceptions LAST
                     6'd0; // fallback
 
 
@@ -916,6 +1259,44 @@ assign trap_cause = exception_i         ? e_code :
                             |(csr_addr == ADDR_MIMPID)
                             |(csr_addr == ADDR_MHARTID)
                             |(csr_addr == ADDR_MCONFIGPTR)
+`ifdef ROBSTALL_CLASS
+                            |(csr_addr == ADDR_ROBSTALL)
+                            |(csr_addr == ADDR_RSPC)
+                            |(csr_addr == ADDR_RSINFO)
+                            |(csr_addr == ADDR_RSLSU)
+                            |(csr_addr == ADDR_RSDISC)
+`ifdef FAULTWITNESS
+                            |(csr_addr == ADDR_FAULTW)
+`endif
+`ifdef PCWITNESS
+                            |(csr_addr == ADDR_PCWTRIG)
+                            |(csr_addr == ADDR_PCWV0)
+                            |(csr_addr == ADDR_PCWV1)
+                            |(csr_addr == ADDR_PCWV2)
+                            |(csr_addr == ADDR_PCWCNT)
+                            |(csr_addr == ADDR_PCWBAD)
+                            |(csr_addr == ADDR_PCWBADI)
+`endif
+`ifdef STWATCH
+                            |(csr_addr == ADDR_STWADDR)
+                            |(csr_addr == ADDR_STWPC)
+                            |(csr_addr == ADDR_STWDATA)
+                            |(csr_addr == ADDR_STWCNT)
+                            |(csr_addr == ADDR_BPPC)
+                            |(csr_addr == ADDR_BPDATA)
+                            |(csr_addr == ADDR_BPINFO)
+                            |(csr_addr == ADDR_BPVAL)
+`endif
+`endif
+`ifdef ROBSTALL_WHY
+                            |(csr_addr == ADDR_STBLKWHY)
+`ifdef STWATCH_CADDR
+                            |(csr_addr == ADDR_STWCADDR)
+`endif
+`ifdef FWDSEL_WITNESS
+                            |(csr_addr == ADDR_FWDSEL)
+`endif
+`endif
 
                             |(csr_addr == ADDR_PMPCFG0)
                             |(csr_addr == ADDR_PMPCFG2)
@@ -950,6 +1331,9 @@ assign trap_cause = exception_i         ? e_code :
                             |(csr_addr == ADDR_CYCLE)
                             |(csr_addr == ADDR_TIME)
                             |(csr_addr == ADDR_INSTRET)
+`ifdef GIVEUP_DETECT
+                            |(csr_addr == ADDR_GIVEUP_STAT)   // legal in-band read (no illegal-inst trap)
+`endif
     );
 
     always_comb begin
@@ -1022,7 +1406,46 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_MTVAL:    csrdata = mtval_reg;
             ADDR_MIP:      csrdata = mip_reg;
             ADDR_MISA:     csrdata = misa_reg;
-            ADDR_SSTATUS:  csrdata = mstatus_reg & SSTATUS_WR_MASK;
+`ifdef ROBSTALL_CLASS
+            ADDR_ROBSTALL: csrdata = {56'b0, rob_stall_code_i};
+            ADDR_RSPC:     csrdata = rob_stall_pc_i;
+            ADDR_RSINFO:   csrdata = {32'b0, rob_stall_info_i};
+            ADDR_RSLSU:    csrdata = {32'b0, rob_stall_lsu_i};
+            ADDR_RSDISC:   csrdata = {32'b0, rob_disc_i};
+`ifdef FAULTWITNESS
+            ADDR_FAULTW:   csrdata = {32'b0, fault_witness_i};
+`endif
+`ifdef PCWITNESS
+            ADDR_PCWTRIG:  csrdata = pcwit_trig_reg;
+            ADDR_PCWV0:    csrdata = pcwit_v0_i;
+            ADDR_PCWV1:    csrdata = pcwit_v1_i;
+            ADDR_PCWV2:    csrdata = pcwit_v2_i;
+            ADDR_PCWCNT:   csrdata = pcwit_cnt_i;
+            ADDR_PCWBAD:   csrdata = pcwit_bad_i;
+            ADDR_PCWBADI:  csrdata = pcwit_badi_i;
+`endif
+`ifdef STWATCH
+            ADDR_STWADDR:  csrdata = stw_addr_reg;
+            ADDR_STWPC:    csrdata = stw_pc_i;
+            ADDR_STWDATA:  csrdata = stw_data_i;
+            ADDR_STWCNT:   csrdata = stw_cnt_i;
+            ADDR_BPPC:     csrdata = bp_pc_i;
+            ADDR_BPDATA:   csrdata = bp_data_i;
+            ADDR_BPINFO:   csrdata = bp_info_i;
+            ADDR_BPVAL:    csrdata = bp_val_reg;
+`endif
+`endif
+`ifdef ROBSTALL_WHY
+            ADDR_STBLKWHY: csrdata = {57'b0, st_blk_why_i};
+`ifdef STWATCH_CADDR
+            ADDR_STWCADDR: csrdata = stw_caddr_i;
+`endif
+`ifdef FWDSEL_WITNESS
+            ADDR_FWDSEL: csrdata = fwdsel_i;
+`endif
+`endif
+            // AUDIT-FIX CSR#1 (cvw csrsr.sv:64-68): widen sstatus read view + UXL=2.
+            ADDR_SSTATUS:  csrdata = (mstatus_reg & SSTATUS_RD_MASK) | 64'h0000_0002_0000_0000;
             ADDR_SIE:      csrdata = mie_reg & SIE_WR_MASK & mideleg_reg;
             ADDR_STVEC:    csrdata = stvec_reg;
             ADDR_SSCRATCH: csrdata = sscratch_reg;
@@ -1041,9 +1464,14 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_TIME:     csrdata = mtime_i;
             ADDR_CYCLE:    csrdata = mtime_i;
             ADDR_INSTRET:  csrdata = mtime_i;
+`ifdef GIVEUP_DETECT
+            ADDR_GIVEUP_STAT: csrdata = {56'd0, giveup_ever_i};  // 0xFC0: [2]=D wdog-fired(#1 armed?), [7:4]=D max-retry, [1]=I giveup, [0]=D giveup
+`endif
 
             ADDR_PMPCFG0:  csrdata = pmpcfg_reg[0];
-            ADDR_PMPCFG2:  csrdata = pmpcfg_reg[1];
+            // AUDIT-FIX PMP-P2: pmpcfg2 holds the unimplemented entries 8..15; read 0
+            // (writes are also dropped above) so it never reports enforced config.
+            ADDR_PMPCFG2:  csrdata = 64'h0;
             ADDR_PMPCFG4:  csrdata = pmpcfg_reg[2];
             ADDR_PMPCFG6:  csrdata = pmpcfg_reg[3];
             ADDR_PMPCFG8:  csrdata = pmpcfg_reg[4];
@@ -1052,10 +1480,12 @@ assign trap_cause = exception_i         ? e_code :
             ADDR_PMPCFG14: csrdata = pmpcfg_reg[7];
             
             default: begin
-                // PMP Address range — only pmpaddr0..15 are implemented in this build.
-                // Higher addresses (pmpaddr16..63) read as zero.
-                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 16)) begin
-                    csrdata = pmpaddr_read_view[pmpaddr_n[3:0]];
+                // PMP Address range — AUDIT-FIX PMP-P2: only pmpaddr0..7 are implemented
+                // (PMP_ENTRIES=8). pmpaddr8..15 (and higher pmpaddr16..63) are
+                // unimplemented and read as zero (writes ignored above), so the probed
+                // register count is consistent with the 8 entries the checker enforces.
+                if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 8)) begin
+                    csrdata = pmpaddr_read_view[pmpaddr_n[2:0]];
                 end else begin
                     csrdata = 64'h0;
                 end
@@ -1097,6 +1527,33 @@ assign trap_cause = exception_i         ? e_code :
     `endif
     
    
+
+`ifdef DBG_CSR_READ
+    // Debug-side read mux for the instrument CSRs (2026-09-07). The DM's abstract CSR access
+    // returned an UNDRIVEN value for every CSR except dcsr/dpc, so nothing in 0x7C0-0x7DF could
+    // be read over JTAG. Same RHS expressions as the architectural mux above; RO, no side effects.
+    always_comb begin
+        dbg_csr_rdata_o = 64'd0;
+        case (dbg_csr_addr_i)
+            ADDR_STWADDR:  dbg_csr_rdata_o = stw_addr_reg;
+            ADDR_STWPC:    dbg_csr_rdata_o = stw_pc_i;
+            ADDR_STWDATA:  dbg_csr_rdata_o = stw_data_i;
+            ADDR_STWCNT:   dbg_csr_rdata_o = stw_cnt_i;
+            ADDR_STWCADDR: dbg_csr_rdata_o = stw_caddr_i;
+            ADDR_BPPC:     dbg_csr_rdata_o = bp_pc_i;
+            ADDR_BPDATA:   dbg_csr_rdata_o = bp_data_i;
+            ADDR_BPINFO:   dbg_csr_rdata_o = bp_info_i;
+            ADDR_BPVAL:    dbg_csr_rdata_o = bp_val_reg;
+            ADDR_PCWTRIG:  dbg_csr_rdata_o = pcwit_trig_reg;
+            ADDR_PCWV0:    dbg_csr_rdata_o = pcwit_v0_i;
+            ADDR_PCWV1:    dbg_csr_rdata_o = pcwit_v1_i;
+            ADDR_PCWV2:    dbg_csr_rdata_o = pcwit_v2_i;
+            ADDR_PCWCNT:   dbg_csr_rdata_o = pcwit_cnt_i;
+            default: dbg_csr_rdata_o = 64'd0;
+        endcase
+    end
+`endif
+
 endmodule
 
 // -------------------------------------------------------------------
@@ -1160,5 +1617,6 @@ module pmp_legalizer #(
             final_val[i*8 +: 8] = result_byte;
         end
     end
+
 
 endmodule

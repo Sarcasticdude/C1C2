@@ -59,6 +59,9 @@ localparam L2_CACHE_LINE_ADDR_W        = 7;
 
 // Line size (e.g. 32-bytes)
 localparam L2_CACHE_LINE_SIZE_W        = 5;
+// VCS-parse: hoisted from ~line 772/775 (used by DCACHE_B2B_STALL b2b block ~256/342).
+localparam CACHE_DATA_ADDR_W = L2_CACHE_LINE_ADDR_W+L2_CACHE_LINE_SIZE_W-2;
+reg [CACHE_DATA_ADDR_W-1:0] data_addr_x_r;
 // check
 localparam L2_CACHE_LINE_SIZE          = 32;
 localparam L2_CACHE_LINE_WORDS         = 8;
@@ -82,6 +85,7 @@ localparam L2_CACHE_TAG_CMP_ADDR_H     = 32-1;
 localparam L2_CACHE_TAG_CMP_ADDR_W     = L2_CACHE_TAG_CMP_ADDR_H - L2_CACHE_TAG_CMP_ADDR_L + 1;
 `define   L2_CACHE_TAG_CMP_ADDR_RNG   31:12
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] flush_addr_q;
+reg            flush_pend_q;   // VCS-parse: hoisted (used at next_state_r block ~303 before its old decl at ~374)
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_x_r;
 reg [L2_CACHE_TAG_REQ_LINE_W-1:0] tag_addr_m_r;
 
@@ -371,7 +375,7 @@ wire           tag_dirty_any_m_w;
 wire           tag_hit_and_dirty_m_w;
 
 reg            flushing_q;
-reg            flush_pend_q;   // 4-dim audit fix A: declared early (used in next_state_r block below; VCS/Vivado reject use-before-decl)
+// flush_pend_q hoisted to ~line 85 (VCS use-before-decl); see note there.
 
 //-----------------------------------------------------------------
 // TAG RAMS
@@ -491,11 +495,11 @@ u_tag0
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(tag_addr_x_r),
+  .addr0_i({4'b0, tag_addr_x_r}),
   .data0_o(tag0_data_out_m_w),
 
   // Write
-  .addr1_i(tag_addr_m_r),
+  .addr1_i({4'b0, tag_addr_m_r}),
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag0_write_m_r)
 );
@@ -555,11 +559,11 @@ u_tag1
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(tag_addr_x_r),
+  .addr0_i({4'b0, tag_addr_x_r}),
   .data0_o(tag1_data_out_m_w),
 
   // Write
-  .addr1_i(tag_addr_m_r),
+  .addr1_i({4'b0, tag_addr_m_r}),
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag1_write_m_r)
 );
@@ -620,11 +624,11 @@ u_tag2
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(tag_addr_x_r),
+  .addr0_i({4'b0, tag_addr_x_r}),
   .data0_o(tag2_data_out_m_w),
 
   // Write
-  .addr1_i(tag_addr_m_r),
+  .addr1_i({4'b0, tag_addr_m_r}),
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag2_write_m_r)
 );
@@ -674,11 +678,11 @@ u_tag3
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(tag_addr_x_r),
+  .addr0_i({4'b0, tag_addr_x_r}),
   .data0_o(tag3_data_out_m_w),
 
   // Write
-  .addr1_i(tag_addr_m_r),
+  .addr1_i({4'b0, tag_addr_m_r}),
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag3_write_m_r)
 );
@@ -768,10 +772,7 @@ wire [255:0]            evict_data_w = evict_data_r;
 // DATA RAMS
 //-----------------------------------------------------------------
 // Data addressing
-localparam CACHE_DATA_ADDR_W = L2_CACHE_LINE_ADDR_W+L2_CACHE_LINE_SIZE_W-2;
-
-
-reg [CACHE_DATA_ADDR_W-1:0] data_addr_x_r;
+// CACHE_DATA_ADDR_W + data_addr_x_r hoisted to ~line 62 (VCS use-before-decl).
 reg [CACHE_DATA_ADDR_W-1:0] data_addr_m_r;
 reg [CACHE_DATA_ADDR_W-1:0] data_write_addr_q;
 
@@ -862,13 +863,13 @@ u_data0_0
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data0_data_out_m_w[31:0]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data0_data_in_m_w[31:0]),
     .wr1_i(data0_write_m_r[3:0]),
   .data1_o()
@@ -882,13 +883,13 @@ u_data0_1
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data0_data_out_m_w[63:32]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data0_data_in_m_w[63:32]),
     .wr1_i(data0_write_m_r[7:4]),
   .data1_o()
@@ -902,13 +903,13 @@ u_data0_2
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data0_data_out_m_w[95:64]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data0_data_in_m_w[95:64]),
     .wr1_i(data0_write_m_r[11:8]),
   .data1_o()
@@ -922,13 +923,13 @@ u_data0_3
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data0_data_out_m_w[127:96]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data0_data_in_m_w[127:96]),
     .wr1_i(data0_write_m_r[15:12]),
   .data1_o()
@@ -942,13 +943,13 @@ u_data0_4
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data0_data_out_m_w[159:128]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data0_data_in_m_w[159:128]),
   .wr1_i(data0_write_m_r[19:16]),
   .data1_o()
@@ -962,13 +963,13 @@ u_data0_5
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data0_data_out_m_w[191:160]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data0_data_in_m_w[191:160]),
   .wr1_i(data0_write_m_r[23:20]),
   .data1_o()
@@ -982,13 +983,13 @@ u_data0_6
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data0_data_out_m_w[223:192]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data0_data_in_m_w[223:192]),
   .wr1_i(data0_write_m_r[27:24]),
   .data1_o()
@@ -1002,13 +1003,13 @@ u_data0_7
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data0_data_out_m_w[255:224]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data0_data_in_m_w[255:224]),
   .wr1_i(data0_write_m_r[31:28]),
   .data1_o()
@@ -1072,13 +1073,13 @@ u_data1_0
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data1_data_out_m_w[31:0]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data1_data_in_m_w[31:0]),
     .wr1_i(data1_write_m_r[3:0]),
   .data1_o()
@@ -1092,13 +1093,13 @@ u_data1_1
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data1_data_out_m_w[63:32]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data1_data_in_m_w[63:32]),
     .wr1_i(data1_write_m_r[7:4]),
   .data1_o()
@@ -1112,13 +1113,13 @@ u_data1_2
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data1_data_out_m_w[95:64]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data1_data_in_m_w[95:64]),
     .wr1_i(data1_write_m_r[11:8]),
   .data1_o()
@@ -1132,13 +1133,13 @@ u_data1_3
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data1_data_out_m_w[127:96]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data1_data_in_m_w[127:96]),
     .wr1_i(data1_write_m_r[15:12]),
   .data1_o()
@@ -1152,13 +1153,13 @@ u_data1_4
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data1_data_out_m_w[159:128]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data1_data_in_m_w[159:128]),
   .wr1_i(data1_write_m_r[19:16]),
   .data1_o()
@@ -1172,13 +1173,13 @@ u_data1_5
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data1_data_out_m_w[191:160]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data1_data_in_m_w[191:160]),
   .wr1_i(data1_write_m_r[23:20]),
   .data1_o()
@@ -1192,13 +1193,13 @@ u_data1_6
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data1_data_out_m_w[223:192]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data1_data_in_m_w[223:192]),
   .wr1_i(data1_write_m_r[27:24]),
   .data1_o()
@@ -1212,13 +1213,13 @@ u_data1_7
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data1_data_out_m_w[255:224]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data1_data_in_m_w[255:224]),
   .wr1_i(data1_write_m_r[31:28]),
   .data1_o()
@@ -1280,13 +1281,13 @@ u_data2_0
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data2_data_out_m_w[31:0]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data2_data_in_m_w[31:0]),
     .wr1_i(data2_write_m_r[3:0]),
   .data1_o()
@@ -1300,13 +1301,13 @@ u_data2_1
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data2_data_out_m_w[63:32]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data2_data_in_m_w[63:32]),
     .wr1_i(data2_write_m_r[7:4]),
   .data1_o()
@@ -1320,13 +1321,13 @@ u_data2_2
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data2_data_out_m_w[95:64]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data2_data_in_m_w[95:64]),
     .wr1_i(data2_write_m_r[11:8]),
   .data1_o()
@@ -1340,13 +1341,13 @@ u_data2_3
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data2_data_out_m_w[127:96]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data2_data_in_m_w[127:96]),
     .wr1_i(data2_write_m_r[15:12]),
   .data1_o()
@@ -1360,13 +1361,13 @@ u_data2_4
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data2_data_out_m_w[159:128]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data2_data_in_m_w[159:128]),
   .wr1_i(data2_write_m_r[19:16]),
   .data1_o()
@@ -1380,13 +1381,13 @@ u_data2_5
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data2_data_out_m_w[191:160]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data2_data_in_m_w[191:160]),
   .wr1_i(data2_write_m_r[23:20]),
   .data1_o()
@@ -1400,13 +1401,13 @@ u_data2_6
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data2_data_out_m_w[223:192]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data2_data_in_m_w[223:192]),
   .wr1_i(data2_write_m_r[27:24]),
   .data1_o()
@@ -1420,13 +1421,13 @@ u_data2_7
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data2_data_out_m_w[255:224]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data2_data_in_m_w[255:224]),
   .wr1_i(data2_write_m_r[31:28]),
   .data1_o()
@@ -1470,13 +1471,13 @@ u_data3_0
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data3_data_out_m_w[31:0]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data3_data_in_m_w[31:0]),
     .wr1_i(data3_write_m_r[3:0]),
   .data1_o()
@@ -1490,13 +1491,13 @@ u_data3_1
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data3_data_out_m_w[63:32]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data3_data_in_m_w[63:32]),
     .wr1_i(data3_write_m_r[7:4]),
   .data1_o()
@@ -1510,13 +1511,13 @@ u_data3_2
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data3_data_out_m_w[95:64]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data3_data_in_m_w[95:64]),
     .wr1_i(data3_write_m_r[11:8]),
   .data1_o()
@@ -1530,13 +1531,13 @@ u_data3_3
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
     .data0_i(32'b0),
     .wr0_i(4'b0),
     .data0_o(data3_data_out_m_w[127:96]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
     .data1_i(data3_data_in_m_w[127:96]),
     .wr1_i(data3_write_m_r[15:12]),
   .data1_o()
@@ -1550,13 +1551,13 @@ u_data3_4
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data3_data_out_m_w[159:128]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data3_data_in_m_w[159:128]),
   .wr1_i(data3_write_m_r[19:16]),
   .data1_o()
@@ -1570,13 +1571,13 @@ u_data3_5
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data3_data_out_m_w[191:160]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data3_data_in_m_w[191:160]),
   .wr1_i(data3_write_m_r[23:20]),
   .data1_o()
@@ -1590,13 +1591,13 @@ u_data3_6
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data3_data_out_m_w[223:192]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data3_data_in_m_w[223:192]),
   .wr1_i(data3_write_m_r[27:24]),
   .data1_o()
@@ -1610,13 +1611,13 @@ u_data3_7
   .rst1_i(rst_i),
 
   // Read
-  .addr0_i(data_addr_x_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr0_i({4'b0, data_addr_x_r[CACHE_DATA_ADDR_W-1:3]}),
   .data0_i(32'b0),
   .wr0_i(4'b0),
   .data0_o(data3_data_out_m_w[255:224]),
 
   // Write
-  .addr1_i(data_addr_m_r[CACHE_DATA_ADDR_W-1:3]),
+  .addr1_i({4'b0, data_addr_m_r[CACHE_DATA_ADDR_W-1:3]}),
   .data1_i(data3_data_in_m_w[255:224]),
   .wr1_i(data3_write_m_r[31:28]),
   .data1_o()
@@ -1711,7 +1712,34 @@ begin
     endcase
 end
 
+// VCS single-pass fwd-decl (moved up from below; combinationally assigned later —
+// semantics unchanged, VCS-compile-only reorder for ICLDRET_ACKLATCH use above).
+reg inport_ack_r;
+
+`ifdef ICLDRET_ACKLATCH
+// ICLDRET_ACKLATCH (2026-07-20): the icache read-return is a combinational 4:1 way x
+// 8:1 word mux (data_r above) with NO ack-cycle latch — the icache analog of the
+// dcache LDRET_ACKLATCH / Common Issue #6. On silicon the deep mux cone is still
+// settling at the fetch-unit capture edge -> the high parcel of the fetched doubleword
+// tears -> a valid-but-WRONG instruction executes -> SILENT wrong control-flow / hang
+// (no fault, layout-dependent, worse with a larger code working set). Latch the
+// fully-selected word on the internal armed-hit ack and delay the EXTERNAL ack +1;
+// internal inport_ack_r is unchanged so request-buffer clear / lookup_armed_q disarm /
+// 1-per-cycle throughput are intact (same shape as the dcache fix).
+reg [31:0] ic_data_rd_q;
+reg        ic_ack_dly_q;
+always @(posedge clk_i)
+begin
+    if (rst_i) begin ic_data_rd_q <= 32'b0; ic_ack_dly_q <= 1'b0; end
+    else begin
+        if (inport_ack_r) ic_data_rd_q <= data_r;
+        ic_ack_dly_q <= inport_ack_r;
+    end
+end
+assign inport_data_rd_o  = ic_data_rd_q;
+`else
 assign inport_data_rd_o  = data_r;
+`endif
 
 //-----------------------------------------------------------------
 // Next State Logic
@@ -1909,7 +1937,7 @@ else if (!inport_rd_m_q)
     lookup_armed_q <= 1'b0;
 `endif
 
-reg inport_ack_r;
+// reg inport_ack_r; moved up (VCS single-pass fwd-decl)
 
 always @ *
 begin
@@ -1932,7 +1960,11 @@ begin
     end
 end
 
+`ifdef ICLDRET_ACKLATCH
+assign inport_ack_o = ic_ack_dly_q;
+`else
 assign inport_ack_o = inport_ack_r;
+`endif
 
 //-----------------------------------------------------------------
 // Bus Request

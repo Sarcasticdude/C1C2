@@ -363,4 +363,126 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   assign HPTWRWProbe      = HPTWRW;
 `endif
 
+`ifdef HPTW_TRACE
+  //-----------------------------------------------------------------
+  // HPTW_TRACE (2026-06-27, debug-only $display, macro-off byte-identical;
+  // dedicated macro so it does NOT pull in the broad TRACE_RTL L2/LSU/AXI
+  // flood). Hardware Page-Table Walker FSM trace.
+  // Tag = HPTW. Prints the walk FSM state transitions, the per-level PTE read
+  // ADDRESS the walker issues (HPTWReadAdr / HPTWAdr), the PTE DATA returned
+  // (ReadDataM -> NextPTE -> PTE), the SelHPTW / HPTWRW handshake, and the
+  // critical "walk requested but ACK never came" wedge condition: an L*_RD
+  // read state held >threshold cycles with DCacheBusStallM stuck high (the
+  // PTE read it issued never got its data-cache ack back). All with $time.
+  // Macro-off folds away -> byte-identical.
+  //-----------------------------------------------------------------
+  // ASCII state names for readable trace.
+  function automatic [8*11-1:0] hptw_sname;
+    input statetype s;
+    case (s)
+      L0_ADR:     hptw_sname = "L0_ADR     ";
+      L0_RD:      hptw_sname = "L0_RD      ";
+      L1_ADR:     hptw_sname = "L1_ADR     ";
+      L1_RD:      hptw_sname = "L1_RD      ";
+      L2_ADR:     hptw_sname = "L2_ADR     ";
+      L2_RD:      hptw_sname = "L2_RD      ";
+      L3_ADR:     hptw_sname = "L3_ADR     ";
+      L3_RD:      hptw_sname = "L3_RD      ";
+      LEAF:       hptw_sname = "LEAF       ";
+      IDLE:       hptw_sname = "IDLE       ";
+      UPDATE_PTE: hptw_sname = "UPDATE_PTE ";
+      FAULT:      hptw_sname = "FAULT      ";
+      default:    hptw_sname = "UNKNOWN    ";
+    endcase
+  endfunction
+
+  statetype             trc_ws_q;
+  logic                 trc_sel_q;
+  logic [31:0]          trc_rd_cyc_q;     // cycles spent in the current L*_RD state
+  logic [P.XLEN-1:0]    trc_pte_q;        // shadow of PTE to catch capture events
+  logic                 trc_wedge_warned_q;
+
+  // Is the walker currently in a PTE-read (memory-issuing) state?
+  wire trc_in_rd = (WalkerState == L0_RD) | (WalkerState == L1_RD) |
+                   (WalkerState == L2_RD) | (WalkerState == L3_RD) |
+                   (WalkerState == UPDATE_PTE);
+
+  always_ff @(posedge clk)
+  if (reset)
+  begin
+      trc_ws_q           <= IDLE;
+      trc_sel_q          <= 1'b0;
+      trc_rd_cyc_q       <= 32'd0;
+      trc_pte_q          <= '0;
+      trc_wedge_warned_q <= 1'b0;
+  end
+  else
+  begin
+      trc_ws_q  <= WalkerState;
+      trc_sel_q <= SelHPTW;
+      trc_pte_q <= PTE;
+
+      // Walk start (IDLE -> InitialWalkerState on a TLB miss / DA update).
+      if (StartWalk)
+          $display("[%0t] HPTW START walk DTLBmiss=%0d ITLBmiss=%0d DTLBwalk(prev)=%0d MemRWM=%b vaddr=%016h satp=%016h init=%s",
+                   $time, DTLBMissOrUpdateDAM, ITLBMissOrUpdateAF, DTLBWalk,
+                   MemRWM, TranslationVAdr, SATP_REGW, hptw_sname(InitialWalkerState));
+
+      // FSM state edges.
+      if (WalkerState != trc_ws_q)
+          $display("[%0t] HPTW STATE %s -> %s  PTEreadAdr=%09h HPTWAdr=%09h DCacheBusStallM=%0d HPTWFaultM=%0d",
+                   $time, hptw_sname(trc_ws_q), hptw_sname(WalkerState),
+                   HPTWReadAdr, HPTWAdr, DCacheBusStallM, HPTWFaultM);
+
+      // SelHPTW edges (walker taking over the LSU memory port).
+      if (SelHPTW != trc_sel_q)
+          $display("[%0t] HPTW SELHPTW %0d->%0d  HPTWRW=%b HPTWStall=%0d IHAdrM=%016h",
+                   $time, trc_sel_q, SelHPTW, HPTWRW, HPTWStall, IHAdrM);
+
+      // The PTE read request the walker issues each level: it asserts a read
+      // (HPTWRW[1]) at address HPTWAdr and waits on DCacheBusStallM to drop.
+      if (HPTWRW[1] & trc_in_rd)
+          $display("[%0t] HPTW PTE-RD-REQ state=%s addr=%09h HPTWRW=%b DCacheBusStallM=%0d (waiting for cache ack)",
+                   $time, hptw_sname(WalkerState), HPTWAdr, HPTWRW, DCacheBusStallM);
+
+      // PTE data captured into PTEReg (PRegEn) -> this is the ack landing.
+      if (PRegEn & (WalkerState != IDLE))
+          $display("[%0t] HPTW PTE-CAPTURE state=%s ReadDataM=%016h -> NextPTE=%016h V=%0d R=%0d W=%0d X=%0d U=%0d Leaf=%0d",
+                   $time, hptw_sname(WalkerState), ReadDataM, NextPTE2,
+                   ReadDataM[0], ReadDataM[1], ReadDataM[2], ReadDataM[3], ReadDataM[4],
+                   (ReadDataM[3]|ReadDataM[2]|ReadDataM[1]));
+
+      // Leaf reached -> TLB write.
+      if (WalkerState == LEAF)
+          $display("[%0t] HPTW LEAF PTE=%016h PageType=%b DTLBWriteM=%0d ITLBWriteF=%0d HPTWUpdateDA=%0d",
+                   $time, PTE, PageType, DTLBWriteM, ITLBWriteF, HPTWUpdateDA);
+
+      if (WalkerState == FAULT)
+          $display("[%0t] HPTW FAULT LSUAccessFaultM=%0d PBMTOrDAUFaultM=%0d DTLBWalk=%0d MemRWM=%b",
+                   $time, LSUAccessFaultM, PBMTOrDAUFaultM, DTLBWalk, MemRWM);
+
+      //-----------------------------------------------------------------
+      // WEDGE DETECTOR: the silicon symptom. The walker issued a PTE read in
+      // an L*_RD state, but DCacheBusStallM stays asserted forever (the
+      // memory access never returns its ack), so NextWalkerState loops back to
+      // the same L*_RD state indefinitely. Count consecutive cycles stuck in a
+      // read state with the stall high; warn (once) past a threshold.
+      //-----------------------------------------------------------------
+      if (trc_in_rd & DCacheBusStallM & (WalkerState == trc_ws_q))
+          trc_rd_cyc_q <= trc_rd_cyc_q + 32'd1;
+      else
+      begin
+          trc_rd_cyc_q       <= 32'd0;
+          trc_wedge_warned_q <= 1'b0;
+      end
+
+      if ((trc_rd_cyc_q == 32'd2000) & ~trc_wedge_warned_q)
+      begin
+          trc_wedge_warned_q <= 1'b1;
+          $display("[%0t] HPTW *** WEDGE *** state=%s held %0d cycles with DCacheBusStallM=1 -- PTE read addr=%09h NEVER ACKED (HPTW page-table walk memory access never returned). SelHPTW=%0d HPTWRW=%b",
+                   $time, hptw_sname(WalkerState), trc_rd_cyc_q, HPTWAdr, SelHPTW, HPTWRW);
+      end
+  end
+`endif
+
 endmodule

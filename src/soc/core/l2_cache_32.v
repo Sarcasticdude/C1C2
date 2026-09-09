@@ -14,6 +14,15 @@ module l2_cache_32
      input           clk_i
     ,input           rst_i
     ,input           dbg_mode_i
+`ifdef FENCEI_ICACHE_INVAL
+    // AUDIT-FIX FLUSH F-1 (cvw ifu.sv:266 InvalidateCache; cva6 controller.sv:148
+    // flush_icache_o): a 1-cycle pulse that invalidates the whole I-cache on fence.i.
+    // Wally/CVA6 INVALIDATE the I-cache on fence.i (not just refetch); the old design
+    // only flushed on a debug-RESUME edge, so a stale I-cache line survived fence.i
+    // (kernel flush_icache_range / module load / late initramfs exec -> fetch of
+    // stale instructions). ORed into flush_w below.
+    ,input           icache_inval_i
+`endif
     ,input           SelHPTW
     
     // --- CORE INPORT (now exposed so CPU/Wishbone drives core directly)
@@ -83,7 +92,11 @@ if (rst_i)
 else
     dbg_mode_q <= dbg_mode_i;
 
+`ifdef FENCEI_ICACHE_INVAL
+wire flush_w = (!dbg_mode_i & dbg_mode_q) | icache_inval_i; // AUDIT-FIX FLUSH F-1: fence.i invalidate
+`else
 wire flush_w = !dbg_mode_i & dbg_mode_q;
+`endif
 
 // NOTE: l2_cache_inport removed. The top now exposes the core inport
 //       signals directly (inport_* ports above) so your CPU/Wishbone

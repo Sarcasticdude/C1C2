@@ -60,6 +60,12 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   input  logic                 AtomicAccessM, ExecuteAccessF, WriteAccessM, ReadAccessM,  // access type
   input var logic [7:0]        PMPCFG_ARRAY_REGW[P.PMP_ENTRIES-1:0],                      // PMP configuration
   input var logic [P.PA_BITS-3:0] PMPADDR_ARRAY_REGW[P.PMP_ENTRIES-1:0]                   // PMP addresses
+`ifdef UCPDBG
+  // UCPDBG (2026-06-21, UCP4): pass-through of the DTLB CAM-internal match state for the
+  // silicon DTLB-multimatch ILA. Pure observation; macro-off byte-identical.
+  ,output logic [TLB_ENTRIES-1:0] dbg_Matches      // raw per-entry CAM match vector
+  ,output logic [1:0]            dbg_HitPageType  // page-type of the (OR-merged) hit
+`endif
 );
 
   logic [P.PA_BITS-1:0]        TLBPAdr;                  // physical address for TLB
@@ -95,7 +101,11 @@ module mmu import cvw::*;  #(parameter cvw_t P,
           .EffectivePrivilegeModeW, .ReadAccess, .WriteAccess, .CMOpM,
           .DisableTranslation, .PTE, .PageTypeWriteVal,
           .TLBWrite, .TLBFlush, .TLBPAdr, .TLBMiss,
-          .Translate, .TLBPageFault, .UpdateDA, .PBMemoryType);
+          .Translate, .TLBPageFault, .UpdateDA, .PBMemoryType
+`ifdef UCPDBG
+          , .dbg_Matches, .dbg_HitPageType
+`endif
+          );
   end else begin:tlb // just pass address through as physical
     assign Translate    = 1'b0;
     assign TLBMiss      = 1'b0;
@@ -103,6 +113,10 @@ module mmu import cvw::*;  #(parameter cvw_t P,
     assign PBMemoryType = 2'b00;
     assign UpdateDA     = 1'b0;
     assign TLBPAdr      = '0;
+`ifdef UCPDBG
+    assign dbg_Matches     = '0;
+    assign dbg_HitPageType = 2'b00;
+`endif
   end
 
   // If translation is occurring, select translated physical address from TLB
@@ -141,6 +155,61 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   logic [3:0]             CMOpM_q;
   logic [1:0]             EffectivePrivilegeModeW_q;
 
+  // AUDIT-FIX PMP-P1 (cvw mmu.sv:124,159-160 — pmpchecker is COMBINATIONAL on the
+  // un-registered PhysicalAddress and PMP is ORed into LoadAccessFaultM/
+  // StoreAmoAccessFaultM the SAME cycle as the access): the D-2 cut above
+  // registered ALL pmpchecker inputs (PmpInputReg) and the data-side trap path was
+  // declared to use only the PMA fault, so a PMP-ONLY data violation (PMA permits,
+  // PMP denies a locked region) on a normal load/store was taken 1 cycle late and
+  // tagged the wrong instruction, under-enforcing M-mode locked regions.
+  // Under PMP_DATA_FAULT_ENFORCE, the DATA-side MMU (IMMU==0) runs pmpchecker
+  // COMBINATIONALLY on the live MEM-stage PA/access-type, so PMPLoadAccessFaultM/
+  // PMPStoreAmoAccessFaultM are coherent with the access and the existing OR into
+  // LoadAccessFaultM/StoreAmoAccessFaultM (:241-242) is taken same-effective-cycle
+  // at MEM — exactly like the PMA fault, no extra stall needed (no double-count vs
+  // PMA: distinct PMP* / PMA* terms ORed into the same access-fault cause, which is
+  // spec-legal). The I-side MMU keeps the registered cut (its fetch-fault timing is
+  // out of P1 scope). Macro-off path is byte-identical to the registered design.
+`ifdef PMP_DATA_FAULT_ENFORCE
+  if (IMMU == 0) begin : pmp_comb
+    if (P.PMP_ENTRIES > 0) begin : pmp
+      pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress), .EffectivePrivilegeModeW(EffectivePrivilegeModeW),
+        .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
+        .ExecuteAccessF(ExecuteAccessF), .WriteAccessM(WriteAccessM), .ReadAccessM(ReadAccessM), .Size(Size), .CMOpM(CMOpM),
+        .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);
+    end else begin
+      assign PMPInstrAccessFaultF     = 1'b0;
+      assign PMPStoreAmoAccessFaultM  = 1'b0;
+      assign PMPLoadAccessFaultM      = 1'b0;
+    end
+    // Drive the *_q nets so they are not dangling; unused on this path.
+    assign PhysicalAddress_q         = PhysicalAddress;
+    assign ReadAccessM_q             = ReadAccessM;
+    assign WriteAccessM_q            = WriteAccessM;
+    assign ExecuteAccessF_q          = ExecuteAccessF;
+    assign Size_q                    = Size;
+    assign CMOpM_q                   = CMOpM;
+    assign EffectivePrivilegeModeW_q = EffectivePrivilegeModeW;
+  end else begin : pmp_reg
+    flopr #(P.PA_BITS + 3 + 2 + 4 + 2) PmpInputReg(
+      .clk, .reset,
+      .d({PhysicalAddress, ReadAccessM, WriteAccessM, ExecuteAccessF,
+          Size, CMOpM, EffectivePrivilegeModeW}),
+      .q({PhysicalAddress_q, ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q,
+          Size_q, CMOpM_q, EffectivePrivilegeModeW_q}));
+
+    if (P.PMP_ENTRIES > 0) begin : pmp
+      pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress_q), .EffectivePrivilegeModeW(EffectivePrivilegeModeW_q),
+        .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
+        .ExecuteAccessF(ExecuteAccessF_q), .WriteAccessM(WriteAccessM_q), .ReadAccessM(ReadAccessM_q), .Size(Size_q), .CMOpM(CMOpM_q),
+        .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);
+    end else begin
+      assign PMPInstrAccessFaultF     = 1'b0;
+      assign PMPStoreAmoAccessFaultM  = 1'b0;
+      assign PMPLoadAccessFaultM      = 1'b0;
+    end
+  end
+`else
   flopr #(P.PA_BITS + 3 + 2 + 4 + 2) PmpInputReg(
     .clk, .reset,
     .d({PhysicalAddress, ReadAccessM, WriteAccessM, ExecuteAccessF,
@@ -158,6 +227,7 @@ module mmu import cvw::*;  #(parameter cvw_t P,
     assign PMPStoreAmoAccessFaultM  = 1'b0;
     assign PMPLoadAccessFaultM      = 1'b0;
   end
+`endif
 
   assign ReadNoAmoAccessM  = ReadAccessM & ~WriteAccessM;// AMO causes StoreAmo rather than Load fault
 
@@ -188,6 +258,53 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // from being delegated to S-mode (OpenSBI medeleg has the page-fault bits but
   // not the access-fault bits). Reproduced by hptw_invalid_pte_fault.S.
   assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss & ~TLBPageFault;
+
+`ifdef MRET_PRIV_DBG
+  // mret-priv-vs-fetch race probe (2026-06-20): every cycle the I-MMU sees a
+  // fetch VA in the faulting kernel page (0x...9100-0x...91ff) OR raises an
+  // access fault, dump the translate gate inputs so the cycle relationship of
+  // PrivilegeModeW / Translate vs the redirected fetch can be read off the log.
+  if (IMMU) begin : mret_priv_probe
+    // Catch the exact faulting kernel-VA window (0xffffffff80009xxx) AND any
+    // I-side access fault. Dump the FULL satp word + every translate-gate input
+    // so we can read off whether Translate=0 is due to priv (EffPriv==M) or satp
+    // (SATP_MODE==0/Bare) at the redirected post-mret fetch cycle.
+    always @(posedge clk) begin
+      if ( (VAdr[31:12] == 20'hff809) || (VAdr[15:0] == 16'h9158) || InstrAccessFaultF ) begin
+        $display("IMMU_RACE @t=%0t VAdr=%h PA=%h Translate=%b satp=%h SATPmode=%h EffPriv=%b CurPriv=%b MPRV=%b MPP=%b IAF=%b PMAIAF=%b PMPIAF=%b TLBMiss=%b TLBPF=%b",
+                 $time, VAdr, PhysicalAddress, Translate, SATP_REGW,
+                 SATP_REGW[P.XLEN-1:P.XLEN-P.SVMODE_BITS], EffectivePrivilegeModeW,
+                 PrivilegeModeW, STATUS_MPRV, STATUS_MPP, InstrAccessFaultF,
+                 PMAInstrAccessFaultF, PMPInstrAccessFaultF, TLBMiss, TLBPageFault);
+      end
+    end
+  end
+`endif
+
+`ifdef MRET_PRIV_DATA_DBG
+  // OBSERVATIONAL PROBE (2026-06-26): D-MMU post-mret priv-settle race hunt.
+  // For the DATA MMU (IMMU==0): every cycle a data access targets a high
+  // canonical kernel VA (VAdr[63:39] all 1s), dump the translate-gate inputs.
+  // Smoking gun = a high kernel VA with Translate=0 / EffPriv=M while paging is
+  // on (SATP_MODE!=0) -> the VA is being sent to PMA un-translated (Bare). Pure
+  // observation; macro-off byte-identical.
+  if (IMMU == 0) begin : dmmu_priv_probe
+    always @(posedge clk) begin
+      // Fire on a high-canonical kernel VA (bits 63:39 all 1) OR the directed
+      // silent-variant test data page (VA 0x80400xxx — a LOW canonical VA whose
+      // Bare-mode truncation lands in-DRAM at PA 0x80400xxx, NOT the mapped PA
+      // 0x80600xxx, so the unfixed race reads a WRONG value with NO fault).
+      if ( ( (&VAdr[P.XLEN-1:39]) || (VAdr[31:12] == 20'h80400) )
+           && (ReadAccessM | WriteAccessM) && ~DisableTranslation ) begin
+        $display("DMMU_RACE @t=%0t VA=%h PA=%h Translate=%b satp=%h SATPmode=%h EffPriv=%b CurPriv=%b MPRV=%b MPP=%b Rd=%b Wr=%b TLBMiss=%b LAF=%b SAF=%b",
+                 $time, VAdr, PhysicalAddress, Translate, SATP_REGW,
+                 SATP_REGW[P.XLEN-1:P.XLEN-P.SVMODE_BITS], EffectivePrivilegeModeW,
+                 PrivilegeModeW, STATUS_MPRV, STATUS_MPP, ReadAccessM, WriteAccessM,
+                 TLBMiss, LoadAccessFaultM, StoreAmoAccessFaultM);
+      end
+    end
+  end
+`endif
 
   // hw_013/hw_014 diag (2026-06-06): show I-side, D-side load, and D-side store fault paths
   always @(posedge clk) if (InstrAccessFaultF) begin

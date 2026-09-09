@@ -118,6 +118,9 @@ module rv64imac_top import cvw::*; #(
     output logic [3:0]   uncached_axi_awid_o,
     output logic [7:0]   uncached_axi_awlen_o,
     output logic [1:0]   uncached_axi_awburst_o,
+`ifdef UC_AXSIZE_REAL
+    output logic [2:0]   uncached_axi_awsize_o, // AUDIT-FIX MP4
+`endif
     // AXI Write Data Channel
     output logic         uncached_axi_wvalid_o,
     input  logic         uncached_axi_wready_i,
@@ -136,6 +139,9 @@ module rv64imac_top import cvw::*; #(
     output logic [3:0]   uncached_axi_arid_o,
     output logic [7:0]   uncached_axi_arlen_o,
     output logic [1:0]   uncached_axi_arburst_o,
+`ifdef UC_AXSIZE_REAL
+    output logic [2:0]   uncached_axi_arsize_o, // AUDIT-FIX MP4
+`endif
     // AXI Read Data Channel
     input  logic         uncached_axi_rvalid_i,
     output logic         uncached_axi_rready_o,
@@ -195,6 +201,106 @@ module rv64imac_top import cvw::*; #(
     ,output logic [63:0] dbg_dw_data
 `endif
 
+`ifdef AMOCAP
+    // AMOCAP (2026-06-23, TEMPORARY — PROD14 Candidate #1): AMO RMW datapath taps,
+    // bound via .* from data_path_inst, passed up to soc_top for the AMO-RMW ILA.
+    ,output logic [63:0] dbg_amo_rdata_latched
+    ,output logic [63:0] dbg_amo_rdata_settled
+    ,output logic        dbg_amo_compute_en
+    ,output logic        dbg_amo_compute_en_dly
+    ,output logic        dbg_amo_load_issue
+    ,output logic        dbg_amo_store_issue
+    ,output logic        dbg_amo_unit_done
+    ,output logic [63:0] dbg_amo_wdata
+    ,output logic [63:0] dbg_amo_result
+    ,output logic [63:0] dbg_amo_addr
+    ,output logic [ 4:0] dbg_amo_op
+    ,output logic [ 2:0] dbg_amo_funct3
+    ,output logic        dbg_amo_is_word
+`endif
+
+`ifdef L2LKDBG
+    // L2LKDBG (2026-06-21): STATE_LOOKUP accept/escape taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the second silicon freeze ILA.
+    ,output logic [10:0] dbg_lk
+`endif
+
+`ifdef UCPROBE
+    // UCPROBE (2026-06-21): uncached-MMIO (UC FSM) taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the silicon PLIC-read-freeze ILA set.
+    ,output logic [2:0]  dbg_uc_state
+    ,output logic        dbg_uc_arvalid
+    ,output logic        dbg_uc_arready
+    ,output logic        dbg_uc_rvalid
+    ,output logic        dbg_uc_rready
+    ,output logic [1:0]  dbg_uc_rresp
+    ,output logic        dbg_uc_ack
+    ,output logic        dbg_uc_stall
+    ,output logic [5:0]  dbg_uc_araddr
+    ,output logic        dbg_uc_awvalid
+    ,output logic        dbg_uc_bvalid
+    ,output logic        dbg_uc_atomic_stall
+    ,output logic        dbg_uc_lsu_stall
+    ,output logic        dbg_uc_selhptw
+    ,output logic        dbg_uc_dtlbmiss
+    ,output logic        dbg_uc_memread
+    ,output logic        dbg_uc_memwrite
+    ,output logic        dbg_uc_commit_reg
+    ,output logic        dbg_uc_wbregen
+    ,output logic [6:0]  dbg_uc_pcmem
+    ,output logic [15:0] dbg_uc_memaddr
+    ,output logic [15:0] dbg_uc_rdata
+    ,output logic        dbg_uc_dcache_ack
+    // icache_stall is in THIS module (not data_path); drive it directly below.
+    ,output logic        dbg_uc_icache_stall
+`endif
+
+`ifdef UCPDBG
+    // UCPDBG (2026-06-21): the FULL uncached-MMIO READ handshake as ONE packed 16-bit
+    // bus, bound via .* from data_path_inst, passed up to soc_top for the silicon
+    // PLIC-read-freeze ILA. Replaces the loose UCPROBE per-net taps that synth folded
+    // away. Bit map documented in data_path.sv / soc_top.sv / ucp_mark_debug.xdc.
+    ,output logic [15:0] dbg_ucp
+`endif
+
+`ifdef DIAG_MEM
+    // DIAG_MEM (2026-06-19): L2 data-RAM STORAGE + READ-OUT taps, bound via .* from
+    // data_path_inst, passed up to soc_top for the high-word-drop localisation ILA.
+    ,output logic [63:0] dbg_m_rdata
+    ,output logic [63:0] dbg_m_data_rd
+    ,output logic [63:0] dbg_m_wdata
+    ,output logic [13:0] dbg_m_raddr
+    ,output logic [13:0] dbg_m_waddr
+    ,output logic [ 7:0] dbg_m_wbe
+    ,output logic        dbg_m_re
+    ,output logic        dbg_m_we
+    ,output logic        dbg_m_ack
+    ,output logic        dbg_m_rd_rowtrans
+    ,output logic [ 3:0] dbg_m_data_rd_hi
+    ,output logic        dbg_m_rd_drop
+    ,output logic        dbg_m_rd_rowtrans_drop
+`endif
+
+`ifdef DIAG_CONSUME
+    // DIAG_CONSUME (2026-06-19): cycle-aligned 4-stage consume-path taps, bound via .*
+    // from data_path_inst, passed up to soc_top for the high-word-drop localisation ILA.
+    ,output logic [63:0] dbg_c_s1_data_r
+    ,output logic [63:0] dbg_c_s2_inport
+    ,output logic [63:0] dbg_c_s3_lsu
+    ,output logic [63:0] dbg_c_s4_rob
+    ,output logic        dbg_c_drop_ldret
+    ,output logic        dbg_c_drop_lsu
+    ,output logic        dbg_c_drop_rob
+    ,output logic        dbg_c_any_drop
+    ,output logic [3:0]  dbg_c_s1_hi
+    ,output logic [3:0]  dbg_c_s2_hi
+    ,output logic [3:0]  dbg_c_s3_hi
+    ,output logic [3:0]  dbg_c_s4_hi
+    ,output logic [4:0]  dbg_c_lsu_rob_id
+    ,output logic        dbg_c_lsu_complete
+    ,output logic [15:0] dbg_c_s4_lo
+`endif
+
 `ifdef RFLPROBE
     // RFLPROBE (2026-06-18): L2-outport REFILL/READ-path taps, bound via .* from
     // data_path_inst, passed up to soc_top for the refill-wedge ILA.
@@ -249,6 +355,110 @@ module rv64imac_top import cvw::*; #(
     ,output logic [63:0] dbg_c_cmt_exc_pc
     ,output logic [63:0] dbg_c_cmt_next_pc
 `endif
+`ifdef HIWORDPROBE
+    // HIWORDPROBE pass-through (2026-06-19): high-word-drop observation taps,
+    // bound via .* from data_path_inst, passed up to soc_top for the ILA.
+    ,output logic [63:0] dbg_w_wb_data
+    ,output logic [4:0]  dbg_w_wb_rd
+    ,output logic        dbg_w_wb_valid
+`ifdef CT_TRIG_NONCANON
+    ,output logic        dbg_ct_trig_noncanon
+`endif
+    ,output logic [63:0] dbg_w_wb_pc
+    ,output logic        dbg_w_wb_drop
+    ,output logic [63:0] dbg_w_exe_res
+    ,output logic        dbg_w_exe_isword
+    ,output logic [2:0]  dbg_w_exe_fun3
+    ,output logic        dbg_w_exe_drop
+    ,output logic [63:0] dbg_w_ld_cache
+    ,output logic [63:0] dbg_w_ld_rob
+    ,output logic [2:0]  dbg_w_ld_fun3
+    ,output logic        dbg_w_ld_drop
+`ifdef CT_MULTISRC
+    // --- multi-stage flight recorder taps (pass-through from data_path via .*) ---
+    ,output logic        dbg_w_ld_valid
+    ,output logic [63:0] dbg_w_ld_pc
+    ,output logic [63:0] dbg_w_ld_addr
+    ,output logic [4:0]  dbg_w_ld_rd
+`ifdef LDROBID_TAP
+    ,output logic [4:0]  dbg_w_ld_robid    // rob_id carried WITH the load completion
+    ,output logic [4:0]  dbg_w_rob_head    // current ROB head index
+`endif
+    ,output logic [255:0] dbg_w_bridge_data
+    ,output logic [31:0] dbg_w_bridge_addr
+    ,output logic        dbg_w_bridge_valid
+    ,output logic [63:0] dbg_w_fwd1_data
+    ,output logic [63:0] dbg_w_rf1_data
+    ,output logic [63:0] dbg_w_x1_data
+    ,output logic [63:0] dbg_w_alu1_data
+    ,output logic [63:0] dbg_w_alures
+    ,output logic [63:0] dbg_w_exe_pc
+    ,output logic        dbg_w_exe_valid_t
+    ,output logic [63:0] dbg_w_jtgt_mem
+    ,output logic [63:0] dbg_w_jpc_mem
+    ,output logic        dbg_w_jtaken_mem
+    ,output logic [31:0] dbg_w_inst_id
+    ,output logic [63:0] dbg_w_instpc_id
+    ,output logic [4:0]  dbg_w_robid_id
+    ,output logic [4:0]  dbg_w_robid_exe
+    ,output logic [63:0] dbg_w_imm_exe
+    ,output logic [63:0] dbg_w_fwd_pc
+    ,output logic [4:0]  dbg_w_fwd_rs1
+    ,output logic        dbg_w_fwd_valid
+    // --- write-path taps (pass-through from data_path via .*) ---
+    ,output logic        dbg_w_st_valid
+    ,output logic [63:0] dbg_w_st_addr
+`ifdef CT_MISSSRC
+    ,output logic        dbg_w_miss_valid
+    ,output logic [9:0]  dbg_w_miss_kind
+    ,output logic [63:0] dbg_w_miss_pc
+    ,output logic [63:0] dbg_w_miss_addr
+`endif
+    ,output logic [255:0] dbg_w_wbk_data
+    ,output logic [31:0] dbg_w_wbk_addr
+    ,output logic        dbg_w_wbk_valid
+    ,output logic [63:0] dbg_w_axiw_data
+    ,output logic [31:0] dbg_w_axiw_addr
+    ,output logic        dbg_w_axiw_valid
+`endif
+    ,output logic [63:0] dbg_w_st_data
+    ,output logic        dbg_w_st_drop
+    ,output logic        dbg_w_any_drop
+    ,output logic        dbg_w_val_match
+    ,output logic        dbg_w_lo_match
+`endif
+`ifdef DIAG_HIWORD
+    // DIAG_HIWORD pass-through (2026-06-19): RIGOROUS source-side high-word-drop
+    // taps, bound via .* from data_path_inst, passed up to soc_top for the ILA.
+    ,output logic [2:0]  dbg_d_lda_fun3
+    ,output logic        dbg_d_lda_signbit
+    ,output logic [3:0]  dbg_d_lda_hi
+    ,output logic        dbg_d_lda_drop
+    ,output logic [39:0] dbg_d_lda_pc
+    ,output logic        dbg_d_lda_pc_hi
+    ,output logic        dbg_d_aluw_signbit
+    ,output logic [3:0]  dbg_d_aluw_hi
+    ,output logic        dbg_d_aluw_drop
+    ,output logic [39:0] dbg_d_aluw_pc
+    ,output logic [2:0]  dbg_d_imm_fmt
+    ,output logic        dbg_d_imm_signbit
+    ,output logic [3:0]  dbg_d_imm_hi
+    ,output logic        dbg_d_imm_drop
+    ,output logic [39:0] dbg_d_imm_pc
+    ,output logic [3:0]  dbg_d_strig_srchi
+    ,output logic [3:0]  dbg_d_strig_dsthi
+    ,output logic        dbg_d_st_rig_drop
+    ,output logic [39:0] dbg_d_strig_pc
+    ,output logic        dbg_d_lui_signbit
+    ,output logic [3:0]  dbg_d_lui_hi
+    ,output logic        dbg_d_lui_drop
+    ,output logic [39:0] dbg_d_lui_pc
+    ,output logic [3:0]  dbg_d_auipc_hi
+    ,output logic        dbg_d_auipc_drop
+    ,output logic [39:0] dbg_d_auipc_pc
+    ,output logic        dbg_d_rig_any
+    ,output logic        dbg_d_src_any
+`endif
 );
 
     // if_id_reg_en is implicitly declared via output port
@@ -274,6 +484,9 @@ module rv64imac_top import cvw::*; #(
     logic trap_ret;
     logic trap_ret_mem;
     logic sfencevmaM;
+`ifdef SATP_WRITE_REFETCH
+    logic satp_wr_mem;              // from data_path (.*): CSR op on satp in MEM = fetch barrier
+`endif
     logic fenceiM;
     logic lsu_stall;
     logic atomic_unit_stall;
@@ -412,11 +625,21 @@ module rv64imac_top import cvw::*; #(
 `endif
 
 
+`ifdef VERILATOR
+    // Sim-only net so the wildcard port connection can bind data_path's dbg_m_wayhit
+    // output. Vivado auto-declares it implicitly, so the bitstream stays byte-identical
+    // (VERILATOR is never defined for synthesis).
+    wire [3:0] dbg_m_wayhit;
+`endif
     data_path #(
         .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) data_path_inst (
+`ifdef DBG_CSR_READ
+        .dbg_csr_addr_i     (dbg_ar_ad[11:0]),
+        .dbg_csr_rdata_o    (dbg_csr_result),
+`endif
         `ifdef tracer
             .m_external_irq(m_external_irq | tracer_aggregate),
             .s_external_irq(s_external_irq),
@@ -428,9 +651,26 @@ module rv64imac_top import cvw::*; #(
         .*
     );
 
+`ifdef NOPROG_WDOG
+    // NOPROG_WDOG: the no-progress watchdog (in data_path) exports noprog_release_o.
+    // Mask the icache_stall fed to the pipeline controller so a fetch/icache freeze
+    // is released the cycle the watchdog trips, letting the pipeline advance and the
+    // injected instruction/load/store access-fault commit. The raw icache_stall (and
+    // icache_stall_pc derived from it) is left intact for the icache FSM / PC-gen.
+    // noprog_release_o is constant-0 until the watchdog fires (byte-identical when
+    // off — this whole block is `ifdef-gated).
+    logic noprog_release_o;
+    logic icache_stall_to_pipe;
+    assign icache_stall_to_pipe = icache_stall & ~noprog_release_o;
+    control_unit controller_inst(
+        .*,
+        .icache_stall(icache_stall_to_pipe)
+    );
+`else
     control_unit controller_inst(
         .*
     );
+`endif
 
     assign mem_read_mem = mem_to_reg_mem;
 
@@ -470,6 +710,7 @@ module rv64imac_top import cvw::*; #(
     logic [31:0] icache_inst;    // The final 32-bit instruction
     logic        icache_req;     // Read request to cache
     logic        icache_stall;   // Stall signal to pipeline
+    logic        icache_fetch_err_i; // I$ fetch/bus error -> instr access fault (data_path.sv:1121, .* connected). Restored with CVW I$ swap (2026-07-29).
     logic        imem_addr2_ff; //for selecting the 32 bits out of 64 bits instruction
     logic        icache_stall_pc;   //Stall signal for the PC
     logic branch_hazard;
@@ -517,7 +758,11 @@ module rv64imac_top import cvw::*; #(
     // Combinational redirect signal: catches same-cycle branch+ACK
     // that the registered redirect_pending_q would miss by one cycle.
     logic redirect_now;
+`ifdef SATP_WRITE_REFETCH
+    assign redirect_now = branch_hazard || trap || trap_ret || dbg_ret || sfencevmaM || fenceiM || satp_wr_mem;
+`else
     assign redirect_now = branch_hazard || trap || trap_ret || dbg_ret || sfencevmaM || fenceiM;
+`endif
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
@@ -554,7 +799,18 @@ module rv64imac_top import cvw::*; #(
     //   Cycle N+2: trap_ret_delay_q2=1, priv_lvl registers new value at clock edge
     //   Cycle N+3: both delay regs clear, priv_lvl now stable → safe to fetch
     logic trap_ret_delay;
+`ifdef SATP_WRITE_REFETCH
+    // Same 2-cycle hold after a satp write: the CSR is written when MEM->WB advances, so the
+    // pc+4 refetch must not translate until the new satp is live (mirrors trap_ret_delay).
+    logic satp_wr_delay_q1, satp_wr_delay_q2;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin satp_wr_delay_q1 <= 1'b0; satp_wr_delay_q2 <= 1'b0; end
+        else begin satp_wr_delay_q1 <= satp_wr_mem; satp_wr_delay_q2 <= satp_wr_delay_q1; end
+    end
+    assign trap_ret_delay = trap_ret_delay_q1 | trap_ret_delay_q2 | satp_wr_delay_q1 | satp_wr_delay_q2;
+`else
     assign trap_ret_delay = trap_ret_delay_q1 | trap_ret_delay_q2;
+`endif
 
     // Combined stale-ACK check (registered flag OR same-cycle redirect)
     logic redirect_active;
@@ -709,6 +965,86 @@ module rv64imac_top import cvw::*; #(
         endcase
     end
 
+`ifdef TRACE_RTL
+    //-----------------------------------------------------------------
+    // TRACE_RTL (instrumentation, gated): IADU / I-cache fetch FSM trace.
+    // Tag = IADU. Prints IC FSM transitions (IDLE/WAIT_ACCEPT/WAIT_ACK), the
+    // fetch PC, icache req/accept/ack, icache_stall, and any stale/redirect
+    // condition. The icache_ack-never-arriving wedge is one of the freeze
+    // signatures this hunt targets. Macro-off folds away -> byte-identical.
+    //-----------------------------------------------------------------
+    function [95:0] iadu_sname;
+        input ic_state_t s;
+        begin
+            case (s)
+                IC_IDLE:        iadu_sname = "IDLE";
+                IC_WAIT_ACCEPT: iadu_sname = "WAIT_ACCEPT";
+                IC_WAIT_ACK:    iadu_sname = "WAIT_ACK";
+                default:        iadu_sname = "?";
+            endcase
+        end
+    endfunction
+
+    ic_state_t trc_ic_state_q;
+    always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n)
+        trc_ic_state_q <= IC_IDLE;
+    else
+    begin
+        trc_ic_state_q <= ic_state_q;
+        // IC FSM transition
+        if (ic_state_q != trc_ic_state_q)
+            $display("[%0t] IADU FSM %0s->%0s  pc=%016h req=%0d accept=%0d ack=%0d stall=%0d redirect=%0d outstanding=%08h",
+                     $time, iadu_sname(trc_ic_state_q), iadu_sname(ic_state_q),
+                     current_pc, icache_req, icache_accept, icache_ack, icache_stall,
+                     redirect_active, outstanding_addr_q);
+        // Fetch request accepted by the I-cache
+        if (icache_req && icache_accept)
+            $display("[%0t] IADU FETCH-ACCEPT pc=%016h state=%0s",
+                     $time, current_pc, iadu_sname(ic_state_q));
+        // Fetch ack (instruction word returned)
+        if (icache_ack)
+            $display("[%0t] IADU FETCH-ACK   pc=%016h outstanding=%08h stale=%0d redirect=%0d stall=%0d",
+                     $time, current_pc, outstanding_addr_q,
+                     (outstanding_addr_q[31:2] != current_pc[31:2]), redirect_active, icache_stall);
+        // Persistent WAIT_ACK with no ack while a redirect is pending = the
+        // create_linear fetch wedge signature.
+        if (ic_state_q == IC_WAIT_ACK && !icache_ack && redirect_active)
+            $display("[%0t] IADU WAIT-ACK-NOACK (potential fetch wedge) pc=%016h outstanding=%08h",
+                     $time, current_pc, outstanding_addr_q);
+    end
+
+    //-----------------------------------------------------------------
+    // TRACE_RTL: top-level pipeline-freeze term trace (Tag = PIPE). All three
+    // freeze terms converge here. Prints mem_wb_reg_en edges with the full
+    // breakdown (lsu_stall, atomic_unit_stall, icache_stall) and commit_reg
+    // retires. Complements the data_path PIPE trace (which owns lsu/atomic).
+    //-----------------------------------------------------------------
+    logic trc_top_mwre_q;
+    logic trc_frozen_q;
+    wire  trc_frozen_w = !mem_wb_reg_en && (lsu_stall || atomic_unit_stall || icache_stall);
+    always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n)
+    begin
+        trc_top_mwre_q <= 1'b0;
+        trc_frozen_q   <= 1'b0;
+    end
+    else
+    begin
+        trc_top_mwre_q <= mem_wb_reg_en;
+        trc_frozen_q   <= trc_frozen_w;
+        if (mem_wb_reg_en != trc_top_mwre_q)
+            $display("[%0t] PIPE(top) mem_wb_reg_en %0d->%0d  lsu_stall=%0d atomic_unit_stall=%0d icache_stall=%0d",
+                     $time, trc_top_mwre_q, mem_wb_reg_en, lsu_stall, atomic_unit_stall, icache_stall);
+        // Stuck-frozen detector (edge): the pipeline just entered a memory-side
+        // freeze (not retiring AND a freeze term held). Edge-only to avoid
+        // flooding the log on every stall cycle; a permanent hang prints once.
+        if (trc_frozen_w && !trc_frozen_q)
+            $display("[%0t] PIPE(top) FROZEN-ENTER mem_wb_reg_en=0 lsu_stall=%0d atomic_unit_stall=%0d icache_stall=%0d pc=%016h",
+                     $time, lsu_stall, atomic_unit_stall, icache_stall, current_pc);
+    end
+`endif
+
     //Stall for PC gen
     always_comb begin
            
@@ -717,9 +1053,19 @@ module rv64imac_top import cvw::*; #(
             // if (trap || trap_ret || branch_hazard) begin
             //     icache_stall_pc = 1'b0;
             // end
+`ifdef SATP_WRITE_REFETCH
+            // The satp-write refetch follows the MRET pattern exactly: FORCE the pc+4 load
+            // through on the redirect cycle, then hold for the 2-cycle satp settle. Without
+            // the forced load, a busy I-cache left the PC un-loaded, the hold froze it, and
+            // the front-end resumed from garbage (OpenSBI init: M-mode fetch fault at 0x44).
+            if (trap || trap_ret || branch_hazard || satp_wr_mem) begin
+                icache_stall_pc = 1'b0;
+            end
+`else
             if (trap || trap_ret || branch_hazard) begin
                 icache_stall_pc = 1'b0;
             end
+`endif
             else if (trap_ret_delay) begin
                 // Stall the PC for two cycles after MRET/SRET to prevent it
                 // from advancing before the privilege mode has been updated.
@@ -735,7 +1081,26 @@ module rv64imac_top import cvw::*; #(
 
     end
 
-    l2_cache_32 #(
+`ifdef FENCEI_ICACHE_INVAL
+    // AUDIT-FIX FLUSH F-1 (cvw ifu.sv:266 / cva6 controller.sv:148): fence.i must
+    // INVALIDATE the I-cache, not merely re-fetch (a re-fetch still hits the stale
+    // cached line). fenceiM is a level held while fence.i is in MEM; edge-detect it
+    // into a self-clearing one-shot (mirrors the TLBFlush one-shot in data_path.sv
+    // :903-908) so the I-cache flushes exactly once and the re-fetch then lands.
+    logic fenceiM_seen_q;
+    logic fenceiM_pulse;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)         fenceiM_seen_q <= 1'b0;
+        else if (~fenceiM)    fenceiM_seen_q <= 1'b0;  // re-arm when fence.i leaves MEM
+        else if (fenceiM)     fenceiM_seen_q <= 1'b1;  // latch: pulse consumed
+    assign fenceiM_pulse = fenceiM & ~fenceiM_seen_q;
+`endif
+
+`ifdef CVW_ICACHE
+    cvw_icache_wrap #(       // CVW I$ (registered read-out) — selected when +define+CVW_ICACHE
+`else
+    l2_cache_32 #(           // OLD pre-CVW I$ — l2_cache_32 REMOVED from filelist so this ERRORS (fail-loud) if CVW_ICACHE is not defined
+`endif
         .AXI_ID(0)           // Different ID from D-Cache
     ) u_icache (
         .clk_i(clk),
@@ -749,6 +1114,9 @@ module rv64imac_top import cvw::*; #(
 `else
         .dbg_mode_i(1'b0),
 `endif
+`ifdef FENCEI_ICACHE_INVAL
+        .icache_inval_i(fenceiM_pulse),
+`endif
         .SelHPTW(icache_mode_pipt),
 
         // CPU <-> cache core (read-only)
@@ -759,7 +1127,7 @@ module rv64imac_top import cvw::*; #(
         .inport_data_rd_o(icache_rdata),    // Goes to Instruction Mux
         .inport_accept_o(icache_accept),    // Goes to FSM
         .inport_ack_o(icache_ack),          // Goes to FSM
-        .inport_error_o(),
+        .inport_error_o(icache_fetch_err_i),   // CVW I$ fetch-error -> instr access fault (restored 2026-07-29)
 
         // AXI master out — Read Address Channel
         .outport_arvalid_o(icache_axi_arvalid_o),
@@ -941,8 +1309,15 @@ module rv64imac_top import cvw::*; #(
                                icache_ack, icache_accept};
 `endif
 
+`ifdef UCPROBE
+    // icache_stall lives in this module (rv64imac_top), not data_path. Drive the
+    // UCPROBE tap directly. The rest of the dbg_uc_* outputs are auto-connected
+    // by the data_path `.*` instance. Pure observation, macro-off byte-identical.
+    assign dbg_uc_icache_stall = icache_stall;
+`endif
 
-    
+
+
     logic [63:0] dcsr, dpc;                  // changed to 64
     core_dbg_fsm u_core_dbg_fsm (
         .clk_i             (clk),
@@ -985,5 +1360,36 @@ module rv64imac_top import cvw::*; #(
     assign dbg_ar_done = dbg_ar_en;
 
     assign trap_ret = trap_ret_mem;
+
+
+`ifdef ICACHE_STUCK_PROBE
+    // Additive, ifdef-gated, default-OFF. Counts fetch-loop events and redirect
+    // sources to find what pins the PC.
+    integer p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei, p_rep;
+    logic [63:0] p_lastpc;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            p_cyc<=0; p_pcchg<=0; p_ack<=0; p_bh<=0; p_trap<=0; p_tret<=0;
+            p_sfence<=0; p_fencei<=0; p_rep<=0; p_lastpc<=64'hFFFF_FFFF;
+        end else begin
+            p_cyc <= p_cyc + 1;
+            if (current_pc_if != p_lastpc) begin p_pcchg <= p_pcchg + 1; p_lastpc <= current_pc_if; end
+            if (icache_ack)  p_ack     <= p_ack + 1;
+            if (branch_hazard) p_bh    <= p_bh + 1;
+            if (trap)        p_trap    <= p_trap + 1;
+            if (trap_ret)    p_tret    <= p_tret + 1;
+            if (sfencevmaM)  p_sfence  <= p_sfence + 1;
+            if (fenceiM)     p_fencei  <= p_fencei + 1;
+            if ((p_cyc % 250000) == 249999 && p_rep < 6) begin
+                p_rep <= p_rep + 1;
+                $display("[FETCHLOOP] cyc=%0d pc_changes=%0d icache_ack=%0d | REDIRECTS: branch=%0d trap=%0d trap_ret=%0d sfence=%0d fencei=%0d | pc_if=%h ic_state=%0d",
+                         p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei,
+                         current_pc_if, ic_state_q);
+            end
+        end
+    end
+    final $display("[FETCHLOOP-FINAL] cyc=%0d pc_changes=%0d ack=%0d branch=%0d trap=%0d trap_ret=%0d sfence=%0d fencei=%0d",
+                   p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei);
+`endif
 
 endmodule   

@@ -123,15 +123,92 @@ module soc_top_synth_wrapper
     // to the marginal ROB-PC-CE critical path (production +1.127ns, 97% of /4 period)
     // suspected of causing the silicon-only uncached-store PC corruption. DEBUG-FIRST:
     // trade speed for working silicon until the banner prints.
+    // hw048: preserve core_clk net name through synthesis for ILA discovery
+    (* keep = "true", dont_touch = "true", mark_debug = "true" *) wire core_clk;
+`ifdef CORE_CLK_MMCM
+    // 2026-06-19: CLEAN core_clk via a dedicated MMCM, replacing the fabric /8
+    // counter + BUFG. ui_clk_w (81.25 MHz) * 8 / 64 = 10.156 MHz — IDENTICAL
+    // frequency to the /8 divider (DTB timebase + UART divisor unchanged) but
+    // with guaranteed 50% duty, deterministic phase, and MMCM jitter filtering.
+    // Rationale: an exhaustive functional + STA audit (setup/hold/CDC/timing-
+    // exceptions all clean) left the fabric-divided clock's duty/phase/jitter as
+    // the only non-ideal clock element; the silicon-only stale cached store is
+    // the suspected consequence. core reset is additionally gated on this lock.
+    wire core_mmcm_clkout0, core_mmcm_fb, core_mmcm_locked;
+    // 2026-07-26 FIX C1: MATCHED-FEEDBACK BUFG (zero-delay-buffer deskew).
+    // The bare feedback loop (.CLKFBOUT/.CLKFBIN tied to the same net) left the
+    // CLKOUT0->core_clk BUFG (u_core_clk_bufg) insertion delay UNCOMPENSATED, so
+    // core_clk arrived ~1.719 ns LATER than ui_clk_w. That inter-BUFG skew was the
+    // measured limiter of the axi_cdc mig->core isochronous read-data hold (R
+    // crossing hold WHS +0.071 ns; DATAPATH 2.186 - SKEW 1.719 - unc = +0.07).
+    // Routing CLKFBOUT through a BUFG that matches u_core_clk_bufg makes the MMCM
+    // phase-align core_clk to its input ui_clk_w (=clk_pll_i) -> skew collapses to
+    // ~jitter -> the isochronous read-data hold gains ~+1.72 ns of margin.
+    // Frequency is UNCHANGED (CLKFBOUT_MULT/DIVCLK/CLKOUT0 divides identical;
+    // core_clk still ui_clk/8 = 10.156 MHz) -> NO DTB/timebase/UART/CLINT retune.
+    // See CDC_FIX_C1_MMCM_DESKEW_2026_07_26.md. Default ON; define
+    // CORE_CLK_MMCM_FBBUF_OFF for the byte-identical bare-loop baseline.
+    wire core_mmcm_fbout;
+`ifdef CORE_CLK_MMCM_FBBUF_OFF
+    assign core_mmcm_fb = core_mmcm_fbout;                                // baseline: bare feedback loop (uncompensated)
+`else
+    (* keep = "true" *) BUFG u_core_mmcm_fb_bufg (.I(core_mmcm_fbout), .O(core_mmcm_fb)); // C1: matched-feedback deskew
+`endif
+    MMCME2_BASE #(
+        .BANDWIDTH          ("OPTIMIZED"),
+`ifdef MIGMARGIN_250MHZ
+        // DDR2 read-margin build (2026-07-24): mem clock 325->250 MHz => ui_clk
+        // 81.25->62.5 MHz (period 16 ns). Retune the core MMCM so VCO stays in
+        // the [600,1200] MHz MMCME2 lock window: 62.5*10 = 625 MHz. core_clk
+        // ratio kept at ui_clk/8 (10/80 = 1/8) so the create_generated_clock
+        // (-multiply_by 8 -divide_by 64 = 1/8) still describes it exactly.
+        .CLKIN1_PERIOD      (16.000),     // 62.5 MHz ui_clk (mem-250MHz margin build)
+        .DIVCLK_DIVIDE      (1),
+        .CLKFBOUT_MULT_F    (10.000),     // VCO = 62.5*10 = 625 MHz (in [600,1200])
+`else
+        .CLKIN1_PERIOD      (12.308),     // 81.25 MHz ui_clk
+        .DIVCLK_DIVIDE      (1),
+        .CLKFBOUT_MULT_F    (8.000),      // VCO = 81.25*8 = 650 MHz (in [600,1200], -1 grade)
+`endif
+        .CLKFBOUT_PHASE     (0.000),
+`ifdef CORE_CLK_MMCM_DIV16
+        // 2026-06-26 Track B slow-clock physical discriminator: ui_clk/16 = 5.078 MHz.
+        // VCO unchanged (650 MHz); only CLKOUT0 divider doubled 64->128 (MMCME2 max).
+        // ifdef-gated => byte-identical to the /8 production build when undefined.
+        .CLKOUT0_DIVIDE_F   (128.000),    // 650/128 = 5.078 MHz (Track B /16)
+`elsif MIGMARGIN_250MHZ
+        .CLKOUT0_DIVIDE_F   (80.000),     // 625/80 = 7.8125 MHz (= ui_clk/8, mem-250MHz margin)
+`else
+        .CLKOUT0_DIVIDE_F   (64.000),     // 650/64 = 10.156 MHz
+`endif
+        .CLKOUT0_DUTY_CYCLE (0.500),
+        .CLKOUT0_PHASE      (0.000),
+        .STARTUP_WAIT       ("FALSE")
+    ) u_core_clk_mmcm (
+        .CLKIN1   (ui_clk_w),
+        .CLKFBIN  (core_mmcm_fb),
+        .CLKFBOUT (core_mmcm_fbout),
+        .CLKFBOUTB(),
+        .CLKOUT0  (core_mmcm_clkout0),
+        .CLKOUT0B (), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(), .CLKOUT2B(),
+        .CLKOUT3  (), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+        .LOCKED   (core_mmcm_locked),
+        .PWRDWN   (1'b0),
+        .RST      (ui_clk_sync_rst_w)
+    );
+    BUFG u_core_clk_bufg (.I(core_mmcm_clkout0), .O(core_clk));
+    wire core_clk_extra_lock = core_mmcm_locked;
+`else
+    // Fabric /8 divider (legacy): 3-bit free-running counter, bit2 = /8, 50% duty.
     reg [2:0] y2_div4_q;
     always @(posedge ui_clk_w or posedge ui_clk_sync_rst_w) begin
         if (ui_clk_sync_rst_w) y2_div4_q <= 3'b000;
         else                   y2_div4_q <= y2_div4_q + 3'b001;
     end
     wire y2_core_clk_pre = y2_div4_q[2];   // bit2 toggles every 4 ui_clk cycles -> /8, 50% duty
-    // hw048: preserve core_clk net name through synthesis for ILA discovery
-    (* keep = "true", dont_touch = "true", mark_debug = "true" *) wire core_clk;
     BUFG u_core_clk_bufg (.I(y2_core_clk_pre), .O(core_clk));
+    wire core_clk_extra_lock = 1'b1;
+`endif
 
     // 2026-06-08 Fix B: removed CPU_RESETN from sync-chain async reset.
     // Silicon ILA across hw019 + hw021 (silicon_FINAL_ROOT_CAUSE_2026_06_08_1125.md)
@@ -141,7 +218,7 @@ module soc_top_synth_wrapper
     // after re-plug. Decoupling here releases the sync chain. CPU_RESETN
     // still routes to wrapper's sys_rst_w upstream → user can still reset
     // the board via the button (resets MIG + everything else).
-    wire y2_mig_rst_n = mmcm_locked_w & ~ui_clk_sync_rst_w;
+    wire y2_mig_rst_n = mmcm_locked_w & ~ui_clk_sync_rst_w & core_clk_extra_lock;
     // 2026-06-08 silicon-root-cause fix: extend CDC sync chain 4->6 stages,
     // explicit initial value 0, DONT_TOUCH so Vivado cannot collapse it.
     // Silicon evidence (DEEP-C ILA): with the 4-stage chain and missing

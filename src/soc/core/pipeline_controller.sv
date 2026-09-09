@@ -47,7 +47,18 @@ module pipeline_controller (
 
     wire load_hazard_ = load_hazard | load_hazard_id;
     assign if_id_reg_clr   = dbg_ret       | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                  trap | trap_ret;
+`ifdef DPRECHECK_FIX
+    // DPRECHECK_FIX part 2 (2026-09-06): when EXE advances to MEM while ID is stalled by the
+    // LSU load-queue hazard (`load_hazard`, a queued un-completed load's rd vs ID's rs1/rs2),
+    // EXE must be bubbled exactly as for `load_hazard_id` — otherwise the EXE instruction is
+    // DUPLICATED (exe==mem, both valid). The base never reaches that state (measured: 0
+    // would-dup cycles); the MEM-stage pre-check's one-cycle hold release does, and the
+    // duplicate load then re-enters the pre-check forever (silicon fix6 attempts 3+4: kernel
+    // frozen in fdt_next_tag's epilogue; sim: silicon_tests/hiva -DCALLS, 0 calls).
+    assign id_exe_reg_clr  =                 core_halted | branch_hazard | sfencevmaM | fenceiM | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_id | load_hazard | rob_stall_id))   | trap | trap_ret;
+`else
     assign id_exe_reg_clr  =                 core_halted | branch_hazard | sfencevmaM | fenceiM | (exe_mem_reg_en & (div_hazard | mul_hazard | load_hazard_id | rob_stall_id))   | trap | trap_ret;
+`endif
     assign exe_mem_reg_clr = div_conflict  | core_halted | branch_hazard | sfencevmaM | fenceiM |                                                                  trap | trap_ret;
     assign mem_wb_reg_clr  =                 core_halted |                                                                                  trap;
 

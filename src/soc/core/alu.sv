@@ -21,6 +21,11 @@ module alu (
     logic [64:0] add_o, sub_o;
     logic [31:0] add_ow, sub_ow;
     logic [31:0] alu_result_w;
+    // FEED-FORWARD HIWORD FIX (2026-07-30): non-word full result, produced by the
+    // always_comb; the final alu_result is assembled downstream by a continuous
+    // assign so the always_comb never reads alu_hiword_buf (which would form a
+    // combinational settling loop / UNOPTFLAT — silicon-fatal per SNUG/Sutherland).
+    logic [63:0] alu_result_nonword;
     
     //word operands
     logic [31:0] op1_w, op2_w;
@@ -71,6 +76,7 @@ module alu (
 
     always_comb begin
         alu_result_w = 32'd0; // default to avoid latch inference (Synth 8-327 fix)
+        alu_result_nonword = 64'd0; // default to avoid latch inference (feed-forward hiword fix)
         if(is_word)
         begin
         case(alu_ctrl)
@@ -81,56 +87,68 @@ module alu (
             SRA_: alu_result_w   = $signed(op1_w) >>> op2_w[4:0]; // if is_word that max shamt will be 32 not 64, therefore 5 bits
             default: alu_result_w = 32'd0;
         endcase
-`ifdef STFWD_HIWORD_FIX
-            alu_result = {alu_hiword_buf, alu_result_w};
-`else
-            alu_result = {{32{alu_result_w[31]}}, alu_result_w};
-`endif
+            // FEED-FORWARD FIX: high word NOT assembled here (reading alu_hiword_buf
+            // into this always_comb formed the UNOPTFLAT settling loop). alu_result is
+            // built by the continuous assign after this block.
         end
         
         else 
         begin
         case(alu_ctrl)
-			ADD: alu_result    = add_o[63:0];
-            ROL_: alu_result   = (op1 << op2[5:0]) | (op1 >> (64 - op2[5:0])); 
-            ROR_: alu_result   = (op1 >> op2[5:0]) | (op1 << (64 - op2[5:0])); 
-            SUB: alu_result    = sub_o[63:0];
-      		SLT: alu_result    = $signed(op1) < $signed(op2) ? 1'b1 : 1'b0;         
-	        SLL_: alu_result   = op1 << op2[5:0];                                   // now 6 bits = 2^6 = 64
-            ANDN: alu_result   = op1 & ~op2;
-            ORN: alu_result    = op1 | ~op2;
-            XNORN: alu_result  = ~op1 ^ op2;
+			ADD: alu_result_nonword    = add_o[63:0];
+            ROL_: alu_result_nonword   = (op1 << op2[5:0]) | (op1 >> (64 - op2[5:0])); 
+            ROR_: alu_result_nonword   = (op1 >> op2[5:0]) | (op1 << (64 - op2[5:0])); 
+            SUB: alu_result_nonword    = sub_o[63:0];
+      		SLT: alu_result_nonword    = $signed(op1) < $signed(op2) ? 1'b1 : 1'b0;         
+	        SLL_: alu_result_nonword   = op1 << op2[5:0];                                   // now 6 bits = 2^6 = 64
+            ANDN: alu_result_nonword   = op1 & ~op2;
+            ORN: alu_result_nonword    = op1 | ~op2;
+            XNORN: alu_result_nonword  = ~op1 ^ op2;
 
 
             // what to do?
-            PACK: alu_result   = {op2[15:0], op1[15:0]};                            
-            PACKH: alu_result  = {16'b0, op2[7:0], op1[7:0]};                       
+            PACK: alu_result_nonword   = {op2[15:0], op1[15:0]};                            
+            PACKH: alu_result_nonword  = {16'b0, op2[7:0], op1[7:0]};                       
 
-            SRL_: alu_result   = op1 >> op2[5:0];                                   // now 6 bits ...
-            SRA_: alu_result   = $signed(op1) >>> op2[5:0];                         // now 6 bits ...
-            XOR: alu_result    = op1 ^ op2;
-            AND_: alu_result   = op1 & op2;
-            OR: alu_result     = op1 | op2;
-            SLTU: alu_result   = op1 < op2;                                         // is this ok? (didnt ZE it!)
+            SRL_: alu_result_nonword   = op1 >> op2[5:0];                                   // now 6 bits ...
+            SRA_: alu_result_nonword   = $signed(op1) >>> op2[5:0];                         // now 6 bits ...
+            XOR: alu_result_nonword    = op1 ^ op2;
+            AND_: alu_result_nonword   = op1 & op2;
+            OR: alu_result_nonword     = op1 | op2;
+            SLTU: alu_result_nonword   = op1 < op2;                                         // is this ok? (didnt ZE it!)
 
             // what to do?
-            CLMUL: alu_result  = clmul_o[31:0];                                     
-            CLMULH: alu_result = clmul_o[63:32];                                    
-            XPERM4: alu_result = xperm4_o;                                          
-            XPERM8: alu_result = xperm8_o;
-            ZIP   : alu_result = zip_o;
-            UNZIP : alu_result = unzip_o;
-            REV   : alu_result = rev8_o;
-            BREV  : alu_result = brev8_o;
+            CLMUL: alu_result_nonword  = clmul_o[31:0];                                     
+            CLMULH: alu_result_nonword = clmul_o[63:32];                                    
+            XPERM4: alu_result_nonword = xperm4_o;                                          
+            XPERM8: alu_result_nonword = xperm8_o;
+            ZIP   : alu_result_nonword = zip_o;
+            UNZIP : alu_result_nonword = unzip_o;
+            REV   : alu_result_nonword = rev8_o;
+            BREV  : alu_result_nonword = brev8_o;
 
 
             
           
-            default: alu_result = 64'd0;
+            default: alu_result_nonword = 64'd0;
         endcase
         end
-    end 
-    
+    end
+
+    // ====================================================================
+    // FEED-FORWARD RESULT ASSEMBLY (2026-07-30 fix). The final 64-bit alu_result
+    // is built HERE by a continuous assign, NOT inside the always_comb, so the
+    // always_comb never reads alu_hiword_buf -> the combinational settling loop
+    // (Verilator UNOPTFLAT at the old alu_result = {alu_hiword_buf,...}) is gone.
+    // For *w ops the high word uses the buffered, fanout-controlled sign nets
+    // (STFWD_HIWORD_FIX) as a PURE feed-forward path (STA times it, no self-ref);
+    // else a plain explicit sign-extension. Value-identical to the old code.
+`ifdef STFWD_HIWORD_FIX
+    assign alu_result = is_word ? {alu_hiword_buf, alu_result_w} : alu_result_nonword;
+`else
+    assign alu_result = is_word ? {{32{alu_result_w[31]}}, alu_result_w} : alu_result_nonword;
+`endif
+    // ====================================================================
 
     // Instantiations R
     clmul   u_clmul  (.rs1(op1[31:0]), .rs2(op2[31:0]), .rd(clmul_o));

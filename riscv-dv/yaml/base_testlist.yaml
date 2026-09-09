@@ -153,6 +153,7 @@
   gen_opts: >
     +instr_cnt=2000
     +no_ebreak=0
+    +enable_unaligned_load_store=0
   rtl_test: core_base_test
 
 - test: riscv_ebreak_debug_mode_test

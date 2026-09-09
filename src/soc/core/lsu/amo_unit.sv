@@ -66,16 +66,31 @@ module amo_unit #(
 
     logic [2:0]             amo_funct3_ff;
 
-    assign read_val_w = rdata_i[31:0];
+    // AMO_W_ADDR2_FIX (2026-06-28): the 32-bit (.w) AMO operand must be selected
+    // by addr[2], exactly like load_aligner's word mux (alignment_units.sv:225,
+    // selected_word = addr[2] ? rdata[63:32] : rdata[31:0]). `rdata_i` here is the
+    // RAW, un-aligned cache doubleword (lsu.sv amo_rdata_latched <= mem_rdata_mem_cache
+    // = dcache_rdata_raw); the AMO never passes through load_aligner. Previously
+    // `read_val_w`/`result_comb` took rdata_i[31:0] UNCONDITIONALLY, so every .w AMO to
+    // an address with addr[2]==1 (a 4-byte atomic_t/refcount_t at struct offset +4)
+    // read & returned the WRONG word, then wrote (wrong_word+rs2) into the correct
+    // upper slot — the deterministic cgroup_init refcount corruption. The store-back
+    // is already correct: lsu.sv re-aligns computed_val via store_aligner(ld_addr_o[2:0]),
+    // so ONLY the read-operand selection needs the addr[2] mux. addr_i == ld_addr_o,
+    // stable through the AMO. Reproduced + closed by plan_e/amow_hiword_addr2.S.
+    logic [31:0] amo_word_in;
+    assign amo_word_in = addr_i[2] ? rdata_i[63:32] : rdata_i[31:0];
+
+    assign read_val_w = amo_word_in;
     assign rs2_val_w  = rs2_data_i[31:0];
 
     assign addr_o = stored_addr;
 
     // Combinational result (valid during AMO_COMPUTE when enable_i is high)
-    // For .w (funct3=010), sign-extend the 32-bit old memory value to 64 bits
+    // For .w (funct3=010), sign-extend the addr[2]-selected 32-bit old memory value.
     logic [DATA_WIDTH-1:0] result_comb;
     assign result_comb = (amo_op_i == AMO_SC) ? (reservation_valid && (reservation_addr == addr_i) ? 64'd0 : 64'd1)
-                                              : (amo_funct3_i == 3'b010) ? {{32{rdata_i[31]}}, rdata_i[31:0]}
+                                              : (amo_funct3_i == 3'b010) ? {{32{amo_word_in[31]}}, amo_word_in}
                                                                          : rdata_i;
 
     // Registered result — stable for AMO_COMPLETE cycle

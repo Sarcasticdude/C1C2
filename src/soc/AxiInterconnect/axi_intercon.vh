@@ -184,8 +184,22 @@ wire        ram_rready;
 // Connect SB (System Bus) master port to uncached AXI
 // ============================================
 // Common (size fixed at 8 bytes / 64-bit data width)
+`ifdef UC_AXSIZE_REAL
+// AUDIT-FIX MP4 (was hard-tied 3'b011): present the real architectural access size
+// from the uncached master so aximrd2wbsp.v:260,301 derives a precise read SEL
+// instead of a blanket 0xFF over-read. DM-driven accesses (DBG_AXI_MEM, core_halted)
+// stay at 8B since the abstract-mem engine issues full 64-bit beats.
+`ifdef DBG_AXI_MEM
+assign sb_awsize    = core_halted ? 3'b011 : uncached_axi_awsize_o;
+assign sb_arsize    = core_halted ? 3'b011 : uncached_axi_arsize_o;
+`else
+assign sb_awsize    = uncached_axi_awsize_o;
+assign sb_arsize    = uncached_axi_arsize_o;
+`endif
+`else
 assign sb_awsize    = 3'b011;
 assign sb_arsize    = 3'b011;
+`endif
 assign sb_awlock    = 1'b0;
 assign sb_awcache   = 4'd0;
 assign sb_awprot    = 3'd0;
@@ -456,5 +470,26 @@ axi_intercon axi_intercon
     .i_ram_rresp    (ram_rresp),
     .i_ram_rlast    (ram_rlast),
     .i_ram_rvalid   (ram_rvalid),
-    .o_ram_rready   (ram_rready));
+    .o_ram_rready   (ram_rready)
+`ifdef CT_TRACE_WRITER_XBAR
+    ,
+    // DEBUG-ONLY: commit_trace_writer 4th master (ctw_* declared in soc_top.sv
+    // under `ifdef CT_TRACE_WRITER, in scope where this .vh is included).
+    .i_ctw_awid     (ctw_awid),
+    .i_ctw_awaddr   (ctw_awaddr),
+    .i_ctw_awlen    (ctw_awlen),
+    .i_ctw_awsize   (ctw_awsize),
+    .i_ctw_awburst  (ctw_awburst),
+    .i_ctw_awvalid  (ctw_awvalid),
+    .o_ctw_awready  (ctw_awready),
+    .i_ctw_wdata    (ctw_wdata),
+    .i_ctw_wstrb    (ctw_wstrb),
+    .i_ctw_wlast    (ctw_wlast),
+    .i_ctw_wvalid   (ctw_wvalid),
+    .o_ctw_wready   (ctw_wready),
+    .o_ctw_bresp    (ctw_bresp),
+    .o_ctw_bvalid   (ctw_bvalid),
+    .i_ctw_bready   (ctw_bready)
+`endif
+    );
 

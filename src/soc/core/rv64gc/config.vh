@@ -40,7 +40,7 @@ localparam logic E_SUPPORTED = 0;
 // Integer instruction set extensions
 localparam logic ZIFENCEI_SUPPORTED = 1; // Instruction-Fetch fence
 localparam logic ZICSR_SUPPORTED    = 1; // CSR Instructions
-localparam logic ZICCLSM_SUPPORTED  = 1; // Misaligned loads/stores
+localparam logic ZICCLSM_SUPPORTED  = 0; // Misaligned loads/stores: HW has NO misaligned-assembly in the LSU (a misaligned cacheable access silently returns/writes the aligned-down word — proven by misalign_zicclsm_data/store.S). Setting 1 suppressed the misalign trap for cacheable addrs => SILENT DATA CORRUPTION. Set 0 so ALL misaligned accesses trap (mcause 4/6, mtval=exact EA) into OpenSBI's byte-by-byte emulator (sbi_misaligned_ldst.c). 2026-07-28.
 localparam logic ZICOND_SUPPORTED   = 1; // Integer conditional operations
 
 // Multiplication & division extensions
@@ -102,8 +102,13 @@ localparam logic ZICBOZ_SUPPORTED = 1;
 localparam logic ZICBOP_SUPPORTED = 1;
 
 // Virtual memory extensions
-localparam logic SVPBMT_SUPPORTED  = 1;
-localparam logic SVNAPOT_SUPPORTED = 1;
+// AUDIT-FIX TLB-HYG (AUDIT_TLB_INTERNALS_VS_UPSTREAM.md #2): ISA is rv64imac_zicsr_zifencei
+// (DTS riscv,isa) — the kernel never sets PTE.N (Svnapot) or PTE.PBMT (Svpbmt). Disabling
+// these matches the advertised ISA and removes the ONLY latent DTLB multi-match surface
+// (tlbcamline MatchNAPOT softening Match0). With N=0/PBMT=0 these were already inert, so
+// disabling them is functionally a no-op for this OS but eliminates the latent hazard.
+localparam logic SVPBMT_SUPPORTED  = 1; // REVERTED 2026-06-22: TLB-hyg=0 suspected trace_event_init regressor (ucp5 passed with =1); redo hygiene later
+localparam logic SVNAPOT_SUPPORTED = 1; // REVERTED 2026-06-22: same
 localparam logic SVINVAL_SUPPORTED = 1;
 localparam logic SVADU_SUPPORTED   = 1;
 

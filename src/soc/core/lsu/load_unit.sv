@@ -24,6 +24,10 @@ module load_unit #(
         output logic                 ld_ready_o,   // load_unit can accept it (not full)
     
         input  logic [ROB_BITS-1:0]  ld_rob_id_i,  // ROB id for this load
+`ifdef ROB_GEN_TAG
+        input  logic [2:0]           ld_gen_i,     // ROB generation tag of that rob_id (at enqueue)
+        output logic [2:0]           ld_gen_o,     // tag of the queue head, returned on completion
+`endif
         input  logic [XLEN-1:0]      ld_addr_i,    // effective address
         input  logic [2:0]           ld_funct3_i,  // size / sign info (funct3)
         input  logic [4:0]           ld_rd_i,      // destination register  
@@ -73,6 +77,9 @@ module load_unit #(
         // -----------------------------
         typedef struct packed {
             logic [ROB_BITS-1:0] rob_id;
+`ifdef ROB_GEN_TAG
+            logic [2:0]          gen;      // ROB generation tag captured at enqueue
+`endif
             logic [4:0]          rd;
             logic [XLEN-1:0]     addr;
             logic [2:0]          funct3;
@@ -104,7 +111,9 @@ module load_unit #(
         // -----------------------------
         assign empty_o        = (count == 0);
         assign full_o         = (count == DEPTH);
+`ifndef STFWD_LD_SETTLE
         assign ld_ready_o     = !full_o;
+`endif
         assign ld_has_entry_o = !empty_o;
     
         // TODO: need to check why vivado behave stupidly with assign and work with always_comb
@@ -113,6 +122,9 @@ module load_unit #(
         // assign ld_funct3_o    = ld_q[head_ptr].funct3;
         always_comb begin
             ld_rob_id_o  = ld_q[head_ptr].rob_id;
+`ifdef ROB_GEN_TAG
+            ld_gen_o     = ld_q[head_ptr].gen;
+`endif
             ld_addr_o    = ld_q[head_ptr].addr;
             ld_funct3_o  = ld_q[head_ptr].funct3;
             ld_bsel_o    = ld_q[head_ptr].bsel;
@@ -151,6 +163,49 @@ module load_unit #(
             // Gate enqueue with ~flush_i: don't admit a load from the flushed
             // path. Mirrors store_unit.sv's `!flush_no_trap` gate at do_enq.
             assign do_enq = ld_valid_i && ld_ready_o && !is_duplicate && !flush_i;
+
+`ifdef STFWD_LD_SETTLE
+            // ---------------------------------------------------------------
+            // STFWD_LD_SETTLE (2026-06-20) — silicon store-to-LOAD-forward
+            // high-word drop fix (the Linux ___slab_alloc boot blocker).
+            //
+            // PINNED BUG: a back-to-back `sd rX,off(s0); ld rY,off(s0)` (same
+            // address) forwards the store's 64-bit value to the load. The
+            // forwarded data st_fwd_data_i (= store_unit fwd_data_o, a wide
+            // per-byte combinational cone scanning comp_q/comm_q ~store_unit.sv
+            // 613-664) does NOT settle within the single cycle the load is
+            // presented in MEM; capturing it into ld_q[*].data at the enqueue
+            // edge (lines ~222/248) drops the high word on silicon
+            // (0xffffffff_xxxxxxxx -> 0x00000000_xxxxxxxx), corrupting the
+            // loaded pointer -> load-page-fault storm. The committed-cache read
+            // (gapped store->reload) is correct; only the FORWARD cone is the
+            // bug. Same physics as STFWD_STALL (*w->sd store-data forward), on
+            // the uncovered store->load FORWARD path.
+            //
+            // FIX (1-cycle settle stall, mirrors STFWD_STALL): when a load that
+            // takes forwarded bytes (st_fwd_bsel_i != 0) is presented and ready
+            // to enqueue, deassert ld_ready_o for ONE cycle. lsu_controller.sv
+            // (lsu_stall_o = mem_read_i && !ld_ready_i) then HOLDS the load in
+            // MEM, keeping mem_addr_mem_i -> the forward cone stable a full
+            // extra cycle so it SETTLES; the next cycle ld_ready_o re-asserts and
+            // the load enqueues from the now-settled st_fwd_data_i. Strict
+            // one-shot (stfwd_settle_stall_q): exactly one bubble per forwarding
+            // load -> cannot deadlock; non-forwarding loads (bsel==0) and the
+            // full/AMO/duplicate cases are untouched. INERT in zero-delay sim
+            // (the cone settles instantly so the registered value is identical
+            // one cycle later) -> Verilator 70/70 unaffected; the +1 cycle only
+            // matters for silicon timing. Macro-off: byte-identical.
+            // ---------------------------------------------------------------
+            reg  stfwd_settle_stall_q;
+            wire stfwd_is_fwd_w    = ld_valid_i && (st_fwd_bsel_i != 8'b0)
+                                   && !full_o && !is_duplicate && !flush_i;
+            wire stfwd_need_settle = stfwd_is_fwd_w && !stfwd_settle_stall_q;
+            assign ld_ready_o      = !full_o && !stfwd_need_settle;
+            always_ff @(posedge clk or negedge rst_n)
+                if (!rst_n)                          stfwd_settle_stall_q <= 1'b0;
+                else if (stfwd_need_settle)          stfwd_settle_stall_q <= 1'b1; // bubble this cycle
+                else if (do_enq || !ld_valid_i)      stfwd_settle_stall_q <= 1'b0; // admitted or gone
+`endif
 
             // ---------------------------------------------------------------
             // Selective flush mask: identify ld_q entries strictly younger than
@@ -215,6 +270,9 @@ module load_unit #(
                         // Enqueue only
                         ld_q[tail_ptr] <= '{
                             rob_id : ld_rob_id_i,
+`ifdef ROB_GEN_TAG
+                            gen    : ld_gen_i,
+`endif
                             rd     : ld_rd_i,
                             addr   : ld_addr_i,
                             funct3 : ld_funct3_i,
@@ -241,6 +299,9 @@ module load_unit #(
                         // (queue depth unchanged)
                         ld_q[tail_ptr] <= '{
                             rob_id : ld_rob_id_i,
+`ifdef ROB_GEN_TAG
+                            gen    : ld_gen_i,
+`endif
                             rd     : ld_rd_i,
                             addr   : ld_addr_i,
                             funct3 : ld_funct3_i,

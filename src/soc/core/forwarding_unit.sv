@@ -14,6 +14,15 @@ module forwarding_unit #(
     input wire reg_write_exe,
     input wire reg_write_mem,
     input wire reg_write_wb,
+`ifdef EXEFWD_VALID_FIX
+    // 2026-08-06: stage-validity qualifiers. FWDSEL proved (silicon, promote-at-commit) that the
+    // ID stage reads the CORRECT base register while the committed MEM address is computed from a
+    // STALE one -- the EXE-stage bypass below matched a RETAINED (stall-held / bubble) MEM/WB
+    // pipeline register on rd alone and overrode the correct ID operand. Qualify every match
+    // with "an instruction is actually THERE".
+    input logic inst_valid_mem,
+    input logic inst_valid_wb,
+`endif
     input wire mem_to_reg_exe,      // NEW: blocks EXE forwarding for loads (address not data)
     input wire mem_to_reg_pipl_mem, // Pipelined mem_to_reg from exe_mem register (blocks MEM forwarding for loads)
     input wire mem_to_reg_wb, // Added input
@@ -98,12 +107,23 @@ module forwarding_unit #(
         end
     end
 //  Forwarding to exe stage
+`ifdef EXEFWD_VALID_FIX
+    assign forward_rd1_exe[0] = reg_write_mem & inst_valid_mem & (rs1_exe == rd_mem) & (rd_mem!=0);
+    assign forward_rd1_exe[1] = reg_write_wb  & inst_valid_wb  & (rs1_exe == rd_wb ) & (rd_wb!=0 ) & ~forward_rd1_exe[0];
+    assign forward_rd2_exe[0] = reg_write_mem & inst_valid_mem & (rs2_exe == rd_mem) & (rd_mem!=0);
+    assign forward_rd2_exe[1] = reg_write_wb  & inst_valid_wb  & (rs2_exe == rd_wb ) & (rd_wb!=0 ) & ~forward_rd2_exe[0];
+`else
     assign forward_rd1_exe[0] = reg_write_mem & (rs1_exe == rd_mem) & (rd_mem!=0);
     assign forward_rd1_exe[1] = reg_write_wb  & (rs1_exe == rd_wb ) & (rd_wb!=0 ) & ~forward_rd1_exe[0];
     assign forward_rd2_exe[0] = reg_write_mem & (rs2_exe == rd_mem) & (rd_mem!=0);
     assign forward_rd2_exe[1] = reg_write_wb  & (rs2_exe == rd_wb ) & (rd_wb!=0 ) & ~forward_rd2_exe[0];
+`endif
 //  Forwarding to mem stage
+`ifdef EXEFWD_VALID_FIX
+    assign forward_rd2_mem    = reg_write_wb  & inst_valid_wb  & (rs2_mem == rd_wb ) & (rd_wb!=0 );
+`else
     assign forward_rd2_mem    = reg_write_wb  & (rs2_mem == rd_wb ) & (rd_wb!=0 );
+`endif
 
 
 endmodule

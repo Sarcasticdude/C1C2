@@ -1,57 +1,141 @@
-# Ignore build files
-/build/
-/riscv-dv/out_*/
+# =============================================================================
+# .gitignore — Concordia-2 Y2 RV64IMAC SoC
+# =============================================================================
+# Everything listed here is REGENERATED on the local machine and must not be
+# pushed: simulator and synthesis outputs, instruction traces, tool caches and
+# session data, and editing backups. What IS tracked: the RTL (src/soc), the
+# single testbench (src/tb), the single filelist (src/filelist.f), the FPGA top
+# wrapper, the constraints, and the verification sources under riscv-dv.
+#
+# Regenerating anything ignored here is described in
+# HANDOVER_2026_09_08/10_MANUAL_VERIFICATION_COMMANDS.md.
+# =============================================================================
 
-# Ignore object files
-**/*.o
-**/*.obj
-
-# Ignore logs
-**/*.log
-
-# Ignore temporary/editor files
-**/*.tmp
-**/*.swp
+# ---- editor / OS ----
 .DS_Store
-**/*.bak
-
-# Ignore Python bytecode (if using Python)
-__pycache__/
- **/*.pyc
-
-# Ignore IDE project files
+*~
+*.swp
+*.swo
 .vscode/
 .idea/
-**/*.key
-**/*.hex
-**/*.vcd
-**/simv*
-**/csrc*
-**/vivado_proj
 
-# Ignore Verilator build output
-src/obj_dir/
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.flake8
+
+# ---- editing backups of RTL (kept locally, never pushed) ----
+*.pre_*
+*.bak
+*.bak_*
+*_bak
+*.ila_bak*
+*.premigdebug
+*.pre[a-z]*
+*.orig
+*.rej
+
+# ---- Verilator ----
 obj_dir/
+obj_*/
+Vtb_*
+*.verilator.log
 
-# Ignore Python virtual environments
-riscv-dv/.venv/
+# ---- VCS / Synopsys (a stale csrc silently reuses old +defines: never push one) ----
+csrc/
+csrc_*/
+simv
+simv_*
+*.daidir/
+ucli.key
+vc_hdrs.h
+vcst_rtdb/
+work.lib++/
+synopsys_sim.setup
+.vc_env_*.txt
+.cxl.*
+.fsm.sch.verilog.xml
+AN.DB/
+DVEfiles/
+verdiLog/
+novas.conf
+novas.rc
+novas*.log
+nWaveLog/
+*.vpd
+*.fsdb
+*.vdb
+urgReport/
 
-# rvgen is cloned by rvgen-patches/setup.sh — not tracked. Local edits live as
-# patches under rvgen-patches/.
-/rvgen/
+# ---- Vivado / Xilinx ----
+.Xil/
+.cache/
+.hw/
+.ip_user_files/
+.runs/
+.sim/
+.srcs/
+xsim.dir/
+xsim_*/
+*.jou
+*.rpt
+*.dcp
+*.bit
+*.ltx
+*.mmi
+*.wdb
+*.pb
+*.str
+*.wcfg
+usage_statistics_webtalk.*
+webtalk*.jou
+vivado*.log
+vivado*.backup.*
 
-# Ignore Claude Code local data
+# ---- simulation / build outputs ----
+*.log
+*.out
+*.o
+*.obj
+*.d
+*.tmp
+*.vcd
+*.wlf
+*.gtkw
+trace_core_*.log
+out_*/
+gatesim*/
+gls_*/
+*_learn_dir/
+results/
+work/
+ROWHOLD_GATE_EVIDENCE_*/
+restore_dryrun/
+
+# ---- generated program images (rebuild from the .S/.elf with elf_to_hex.py) ----
+*.hex
+*.mem
+*.elf
+*.bin
+
+# ---- riscv-dv generated data: test ELFs, Spike golden traces, run outputs.
+#      LARGE (out_2026-06-20 alone is ~212 MB) — keep it locally, do not push.
+#      It is what the golden comparison diffs against; losing it means
+#      regenerating the goldens with Spike before you can verify again. ----
+riscv-dv/out_*/
+riscv-dv/**/asm_test/
+riscv-dv/**/*.csv
+
+# ---- archives and packages ----
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.rpm
+
+# ---- AI/tool session data (never push) ----
 .claude/
-
-# Ignore Vivado IDE / build state
-**/.Xil/
-**/.fsm.sch.verilog.xml
-**/vivado.jou
-**/vivado_*.jou
-**/vivado_*.backup.jou
-**/vivado_*.stdout
-**/vivado_synth_output_*/
-
-# OS deploy artifacts (large — fw_jump.bin, Image, rootfs, dtb pulled
-# from the Yocto build for FPGA bring-up). Not tracked.
-/my-soc-image/
+.cursor/

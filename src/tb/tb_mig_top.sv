@@ -16,6 +16,7 @@
 
 `define DUT_PATH DUT
 `define DATA_PATH `DUT_PATH.rv64imac_core_inst.data_path_inst
+`define SU `DATA_PATH.lsu_inst.store_unit_inst
 `define CTRL_UNIT `DUT_PATH.rv64imac_core_inst.controller_inst
 
 import cvw::*;
@@ -136,13 +137,18 @@ module tb_mig_top;
     // (= mig_clk_for_xbar = the CDC dst). Build with +define+Y2_DUAL_CLOCK.
     // Goal: reproduce the on-HW "hart won't halt / DRAM fetch wedges" symptom
     // (or prove the CDC is fine and the HW issue is elsewhere).
-    // Slow-clock N=4 retarget (2026-06-07): 2-bit free-running counter; MSB
-    // is /4 with exact 50% duty. Mirrors soc_top_synth_wrapper.sv §1.1 edit.
-    reg [1:0] y2_div4_q_tb;
+    // Slow-clock retarget: 3-bit free-running counter; bit2 is /8 with exact 50%
+    // duty. Mirrors soc_top_synth_wrapper.sv:170-176 (`y2_div4_q[2]`).
+    // 2026-07-15 FIX: was a 2-bit counter (/4). The wrapper moved /4 -> /8 but this
+    // TB copy was never updated, so the sim crossed the axi_cdc at a 4:1 mig:core
+    // ratio while silicon crosses at 8:1 -- the one ratio that actually governs the
+    // gray-code FIFO. It also contradicted my-soc.dts clock-frequency=<10156250>
+    // (= 81.25 MHz / 8). Keep this divider identical to the wrapper's.
+    reg [2:0] y2_div4_q_tb;
     always @(posedge ui_clk or posedge ui_clk_sync_rst)
-        if (ui_clk_sync_rst) y2_div4_q_tb <= 2'd0;
-        else                 y2_div4_q_tb <= y2_div4_q_tb + 2'd1;
-    wire core_clk_tb = y2_div4_q_tb[1];   // /4 with 50% duty (no BUFG in sim)
+        if (ui_clk_sync_rst) y2_div4_q_tb <= 3'd0;
+        else                 y2_div4_q_tb <= y2_div4_q_tb + 3'd1;
+    wire core_clk_tb = y2_div4_q_tb[2];   // /8 with 50% duty (no BUFG in sim)
 
     // core_reset_n = 4-stage ASYNC_REG sync of init_calib_complete, clocked by
     // core_clk, async-asserted by ~(power-on & ~ui_clk_sync_rst). mmcm_locked=1
@@ -313,6 +319,9 @@ module tb_mig_top;
     // Trigger on dbg_ret (the 1-cycle resume pulse) and log the PC progression
     // per CORE cycle so we can see dpc -> dpc+4 -> dpc+8 vs a skip.
     // ---- I-cache resume-flush monitor (root-cause the staleness wedge) ----
+    // NOTE: references u_icache.u_core.flush_pending_q which only exists in the
+    // ICACHE_MON debug icache variant; guarded so PERIF_TEST builds elsewhere.
+`ifdef ICACHE_MON
     reg [3:0] icst_p; reg icdbg_p;
     always @(posedge ui_clk) begin
         if (DUT.rv64imac_core_inst.u_icache.flush_w
@@ -329,6 +338,7 @@ module tb_mig_top;
         icst_p  <= DUT.rv64imac_core_inst.u_icache.u_core.state_q;
         icdbg_p <= DUT.rv64imac_core_inst.u_icache.dbg_mode_i;
     end
+`endif
 
 `ifdef ICACHE_MON
     // ICACHE CONSISTENCY MONITOR (2026-06-15): flag any icache read whose 32-bit output
@@ -375,6 +385,28 @@ module tb_mig_top;
         $dumpvars(0, DUT.rv64imac_core_inst.dbg_ret);
         $dumpvars(0, DUT.rv64imac_core_inst.redirect_active);
         $dumpvars(0, DUT.rv64imac_core_inst.core_running);
+    end
+`endif
+
+`ifdef WEDGE_DUMP
+    // Track-1 (2026-06-29): windowed VCD of the whole core around the sv39
+    // paging-enable wedge (csrrw satp @ ~2.42 ms). Dumping the full boot is
+    // huge, so arm the dump just before the satp write and $finish shortly
+    // after the wedge sets in. Times in ps (timescale 1ps). Override with
+    // +wdump_start=<ps> +wdump_window=<ps>.
+    time wdump_start, wdump_window;
+    initial begin
+        wdump_start  = 2400000000; // 2.40 ms
+        wdump_window =   60000000; // 60 us  -> finish ~2.46 ms
+        void'($value$plusargs("wdump_start=%d",  wdump_start));
+        void'($value$plusargs("wdump_window=%d", wdump_window));
+        #(wdump_start);
+        $dumpfile("wedge.vcd");
+        $dumpvars(0, DUT.rv64imac_core_inst);
+        $display("[WEDGE_DUMP] arming core VCD at t=%0t (window=%0d ps)", $time, wdump_window);
+        #(wdump_window);
+        $display("[WEDGE_DUMP] window end t=%0t -- finishing", $time);
+        $finish;
     end
 `endif
 
@@ -939,6 +971,138 @@ module tb_mig_top;
     bit     repro_mode;
     initial repro_mode = $value$plusargs("repro_dir=%s", repro_dir);
 
+`ifdef STATE_RESTORE
+    // ====================================================================
+    // SILICON STATE RESTORE — inject a captured silicon architectural state
+    // (GPRs + CSRs + DDR memory overlay + PC) into the cold-microarch RTL sim
+    // and run forward to reproduce a corruption that is invisible in a fresh
+    // boot.  ADDITIVE, sim-only, gated entirely behind +define+STATE_RESTORE so
+    // the macro-off build is byte-identical.  Does NOT touch src/soc/**.
+    //
+    // Plusargs (all optional; restore activates if ANY of them is present):
+    //   +restore_mem=<file>   memory overlay  ("@<byteaddr-hex> <byte-hex>"
+    //                         lines, OR "<addr>:<val>" pairs — byte addresses
+    //                         are DDR-relative / masked 0x07FFFFFF, same space
+    //                         as ckpt_dump_ddr emits). Overlaid ON TOP of the
+    //                         baseline boot-image preload.
+    //   +restore_regs=<file>  GPR file: lines "x<N>=<64-bit-hex>" (N=1..31).
+    //   +restore_csrs=<file>  CSR file: lines "<name>=<hex>" (satp, mstatus,
+    //                         mepc, sepc, stvec, sscratch, mie, mip, medeleg,
+    //                         mideleg, mtvec, mscratch, scause, stval, mcause,
+    //                         mtval, priv, pmpcfgK, pmpaddrK).
+    //   +restore_pc=<hex>     PC to begin fetching from (the captured halt PC).
+    //   +restore_trace=<file> per-committed-instruction trace log (default
+    //                         restore_trace.log).
+    //   +restore_window=N     stop after N committed instructions (default
+    //                         100000) — keeps the run bounded.
+    //   +restore_vcd          arm $dumpvars over the whole restore window so the
+    //                         corrupting access is captured cycle-by-cycle.
+    //   +restore_vcd_file=<f> VCD path (default restore.vcd).
+    // ====================================================================
+    string  restore_mem_path, restore_regs_path, restore_csrs_path;
+    string  restore_trace_path, restore_vcd_file;
+    longint unsigned restore_pc;
+    int unsigned     restore_window;
+    // Parsed GPR checkpoint, re-poked every bubble cycle to defeat the core-domain
+    // reset-clear (reg_file async-reset can deassert a few cycles after soc_reset_n).
+    longint unsigned restore_reg_val [32];
+    bit              restore_reg_set [32];
+    bit     restore_mode;
+    bit     have_restore_mem, have_restore_regs, have_restore_csrs, have_restore_pc;
+    bit     restore_vcd_en;
+    integer restore_trace_fd;
+
+    // The set of byte addresses known to hold valid (overlaid-or-baseline) data,
+    // used by the "uncovered read" detector. A read to an address NOT in this
+    // set means the silicon capture was incomplete and that page must be added
+    // to the next capture.  We track at 4 KB page granularity to bound size.
+    bit     restore_page_present [longint];
+
+    initial begin : restore_plusarg_parse
+        have_restore_mem  = $value$plusargs("restore_mem=%s",       restore_mem_path);
+        have_restore_regs = $value$plusargs("restore_regs=%s",      restore_regs_path);
+        have_restore_csrs = $value$plusargs("restore_csrs=%s",      restore_csrs_path);
+        have_restore_pc   = $value$plusargs("restore_pc=%h",        restore_pc);
+        if (!$value$plusargs("restore_trace=%s", restore_trace_path))
+            restore_trace_path = "restore_trace.log";
+        if (!$value$plusargs("restore_window=%d", restore_window))
+            restore_window = 100000;
+        if (!$value$plusargs("restore_vcd_file=%s", restore_vcd_file))
+            restore_vcd_file = "restore.vcd";
+        restore_vcd_en = $test$plusargs("restore_vcd");
+        restore_mode   = have_restore_mem | have_restore_regs |
+                         have_restore_csrs | have_restore_pc;
+        if (restore_mode) begin
+            $display("[RESTORE] ENABLED  mem=%0b(%s) regs=%0b(%s) csrs=%0b(%s) pc=%0b(0x%h) window=%0d vcd=%0b",
+                     have_restore_mem, restore_mem_path,
+                     have_restore_regs, restore_regs_path,
+                     have_restore_csrs, restore_csrs_path,
+                     have_restore_pc, restore_pc, restore_window, restore_vcd_en);
+        end
+    end
+
+    // ----- memory overlay: read "@addr byte" / "addr:val" into behavioral mem
+    task automatic restore_overlay_mem(input string path);
+        int fd, rc;
+        string tok, addrtok, valtok;
+        longint unsigned cur;
+        int unsigned val;
+        int unsigned nbytes;
+        int colon;
+        begin
+            fd = $fopen(path, "r");
+            if (fd == 0) begin
+                $display("[RESTORE] ERROR: cannot open mem overlay %s", path);
+                return;
+            end
+            cur    = 0;
+            nbytes = 0;
+            while (!$feof(fd)) begin
+                rc = $fscanf(fd, "%s", tok);
+                if (rc != 1) break;
+                if (tok.len() == 0) continue;
+                if (tok[0] == "@") begin
+                    // "@<hex>"  — set the running byte address
+                    cur = tok.substr(1, tok.len()-1).atohex();
+                end else begin
+                    // detect "addr:val" form
+                    colon = -1;
+                    for (int i = 0; i < tok.len(); i++)
+                        if (tok[i] == ":") colon = i;
+                    if (colon >= 0) begin
+                        addrtok = tok.substr(0, colon-1);
+                        valtok  = tok.substr(colon+1, tok.len()-1);
+                        cur = addrtok.atohex();
+                        val = valtok.atohex();
+                        DUT.u_behavioral_mem.mem[cur] = val[7:0];
+                        restore_page_present[cur >> 12] = 1'b1;
+                        nbytes = nbytes + 1;
+                    end else begin
+                        // bare byte token following an "@" marker
+                        val = tok.atohex();
+                        DUT.u_behavioral_mem.mem[cur] = val[7:0];
+                        restore_page_present[cur >> 12] = 1'b1;
+                        cur    = cur + 1;
+                        nbytes = nbytes + 1;
+                    end
+                end
+            end
+            $fclose(fd);
+            $display("[RESTORE] mem overlay %s: %0d bytes written", path, nbytes);
+        end
+    endtask
+
+    // ----- helper: map a GPR name token like "x10" / "a0" not supported; we use
+    // x<N>. Returns 0 on bad parse.
+    function automatic int restore_gpr_index(input string s);
+        begin
+            if (s.len() < 2) return 0;
+            if (s[0] != "x" && s[0] != "X") return 0;
+            return s.substr(1, s.len()-1).atoi();
+        end
+    endfunction
+`endif // STATE_RESTORE
+
     // ====================================================================
     // HPTW livelock instrumentation (active in any mode; only prints when the
     // HPTW actually walks). Prints WalkerState transitions, the PTE captured,
@@ -952,11 +1116,17 @@ module tb_mig_top;
     int unsigned hr_walk_starts;
     int unsigned hr_leaf_count;
     bit         hr_enabled;
+    int unsigned hr_walk_cap;   // livelock-guard cap; default 200, raise via +hptw_walk_cap=N
     initial begin
         hr_wstate_prev = 4'd9; // IDLE
         hr_walk_starts = 0;
         hr_leaf_count  = 0;
         hr_enabled     = repro_mode;
+        // OS-faithful multi-context tests legitimately do hundreds of HPTW walks
+        // (every sfence.vma re-walk). Allow raising the livelock cap so those
+        // tests are not killed at 200. Default 200 = unchanged behavior.
+        hr_walk_cap    = 200;
+        void'($value$plusargs("hptw_walk_cap=%d", hr_walk_cap));
     end
     function automatic string hr_sname(input [3:0] s);
         case (s)
@@ -981,7 +1151,7 @@ module tb_mig_top;
             // count walk starts (IDLE -> L2_ADR) and leaf visits
             if (hr_wstate_prev == 4'd9 && ws == 4'd4) hr_walk_starts = hr_walk_starts + 1;
             if (ws == 4'd8) hr_leaf_count = hr_leaf_count + 1;
-            if (hr_walk_starts == 200) begin
+            if (hr_walk_starts == hr_walk_cap) begin
                 $display("[HPTW] *** LIVELOCK REPRODUCED: %0d walk-starts, %0d leaf visits, load never retired ***",
                          hr_walk_starts, hr_leaf_count);
                 $finish;
@@ -990,6 +1160,10 @@ module tb_mig_top;
         end
     end
     // Retired-PC monitor: print when the wedge load (or any insn near it) retires.
+    // NOTE: rvfi_* ports on data_path only exist under +define+tracer; guard this
+    // monitor so a disk-safe NO-tracer boot build compiles. (Boot does not set
+    // hr_enabled, so this monitor is runtime-dead anyway.)
+    `ifdef tracer
     always @(posedge ui_clk) if (hr_enabled && `DATA_PATH.rvfi_valid) begin
         automatic logic [63:0] cpc = `DATA_PATH.rvfi_pc_rdata;
         if (cpc >= 64'hffffffff80008280 && cpc <= 64'hffffffff800082c0) begin
@@ -999,6 +1173,7 @@ module tb_mig_top;
             end
         end
     end
+    `endif
     // Front-end (I-side) probe: trace the instruction-fetch translation around
     // the wedge so we can tell whether a non-retiring ld is the HPTW/DTLB (the
     // fix) or the front-end I-fetch refetch after the in-program sfence.vma.
@@ -1067,6 +1242,9 @@ module tb_mig_top;
           default: return "?";
         endcase
     endfunction
+    // Guarded under `tracer: rvfi_* ports only exist with +define+tracer. The
+    // boot build runs WITHOUT tracer (disk safety) and never sets rf_enabled.
+    `ifdef tracer
     always @(posedge ui_clk) if (rf_enabled) begin
         // ---- retired-PC stream ----
         if (`DATA_PATH.rvfi_valid) begin
@@ -1113,6 +1291,440 @@ module tb_mig_top;
                      $time, `DATA_PATH.next_pc_if1, `DATA_PATH.current_priv_mode_o);
         rf_tret_prev = `DATA_PATH.trap_ret_mem;
     end
+    `endif
+`endif
+
+    // ====================================================================
+    // +repro_plic : directed PLIC VA->PA translation probe.
+    // Gated, additive, no-op when the plusarg is absent. Use together with
+    // +repro_dir=<plic_xlate_repro> (which preloads fw_jump.bin + pagetables.hex).
+    //
+    // Watches the DTLB lookup at the MEM stage and, on every D-side translated
+    // access (and especially the PLIC ioremap VA 0xffffffc801002000), prints:
+    //   - VA (mem_addr_mem_virt) and resolved PA (mem_addr_mem = dmmu.PhysicalAddress)
+    //   - DTLBMissM, is_dcacheable, Translate, TLBHit, Matches (which way hit), PPN
+    //   - PASS/FAIL verdict for the PLIC load: PA[31:24]==0x21 PASS, ==0x80..0x87 = SILICON BUG.
+    // Also prints every HPTW PTE read (level addr + PTE data) and every DTLB fill.
+    // ====================================================================
+`ifndef JTAG_TEST
+    bit          rp_enabled;
+    logic        rp_dtlbwrite_prev;
+    logic [63:0] rp_last_va;
+    logic        rp_last_miss;
+    int          rp_seen_plic;
+    initial begin
+        rp_enabled = $test$plusargs("repro_plic");
+        rp_dtlbwrite_prev = 1'b0;
+        rp_last_va = 64'hx;
+        rp_last_miss = 1'b1;
+        rp_seen_plic = 0;
+        if (rp_enabled) $display("[RP] +repro_plic PLIC-translation probe ENABLED");
+    end
+    always @(posedge ui_clk) if (rp_enabled) begin
+        // --- DTLB fill (DTLBWriteM) : a new TLB entry is being installed ---
+        if (`DATA_PATH.DTLBWriteM && !rp_dtlbwrite_prev) begin
+            $display("[RP-FILL] @t=%0t DTLB write  PTE=%h  fillVA=%h  PA(at fill)=%h",
+                     $time, `DATA_PATH.PTE, `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.mem_addr_mem);
+        end
+        rp_dtlbwrite_prev = `DATA_PATH.DTLBWriteM;
+
+        // --- every D-side translated lookup (read or write present) ---
+        // mem_addr_mem = dmmu.PhysicalAddress (resolved PA); mem_addr_mem_virt = VA.
+        if ((`DATA_PATH.core_mem_read | `DATA_PATH.mem_write_mem) &&
+            !`DATA_PATH.sel_hptw &&                            // exclude HPTW's own PTE reads
+            (`DATA_PATH.mem_addr_mem_virt[63:32] == 32'hffffffff ||
+             `DATA_PATH.mem_addr_mem_virt[63:39] != 25'b0) &&  // a high kernel VA
+            ((`DATA_PATH.mem_addr_mem_virt !== rp_last_va) ||
+             (rp_last_miss && !`DATA_PATH.DTLBMissM))) begin   // also fire on miss->hit edge
+            rp_last_va   = `DATA_PATH.mem_addr_mem_virt;
+            rp_last_miss = `DATA_PATH.DTLBMissM;
+            $display("[RP-LK] @t=%0t VA=%h PA=%h DTLBMiss=%b dcache=%b selHPTW=%b rd=%b wr=%b",
+                     $time,
+                     `DATA_PATH.mem_addr_mem_virt,
+                     `DATA_PATH.mem_addr_mem,
+                     `DATA_PATH.DTLBMissM,
+                     `DATA_PATH.is_dcacheable,
+                     `DATA_PATH.sel_hptw,
+                     `DATA_PATH.core_mem_read,
+                     `DATA_PATH.mem_write_mem);
+            // --- the PLIC load under test ---
+            // Judge ONLY a real translated load: DTLB HIT (DTLBMiss=0) AND the
+            // access is the program's load, NOT the HPTW's own PTE read
+            // (sel_hptw=1 means mem_addr_mem is the walker address, not a
+            // translation — DisableTranslation=sel_hptw at the dmmu).
+            if (`DATA_PATH.mem_addr_mem_virt == 64'hffffffc801002000 &&
+                !`DATA_PATH.DTLBMissM && !`DATA_PATH.sel_hptw) begin
+                rp_seen_plic = rp_seen_plic + 1;
+                if (`DATA_PATH.mem_addr_mem[31:24] == 8'h21)
+                    $display("[RP-VERDICT] *** PLIC VA 0xffffffc801002000 -> PA=%h  PASS (PLIC 0x21) ***",
+                             `DATA_PATH.mem_addr_mem);
+                else if (`DATA_PATH.mem_addr_mem[31:28] == 4'h8)
+                    $display("[RP-VERDICT] *** PLIC VA 0xffffffc801002000 -> PA=%h  SILICON BUG (DDR 0x8x) reproduced ! ***",
+                             `DATA_PATH.mem_addr_mem);
+                else
+                    $display("[RP-VERDICT] *** PLIC VA 0xffffffc801002000 -> PA=%h  (other region) ***",
+                             `DATA_PATH.mem_addr_mem);
+                $display("[RP-VERDICT]    DTLBMiss=%b dcache=%b selHPTW=%b  (silicon bug = TLB HIT + dcache=1 + PA in 0x8x DDR)",
+                         `DATA_PATH.DTLBMissM, `DATA_PATH.is_dcacheable, `DATA_PATH.sel_hptw);
+                if (rp_seen_plic >= 8) begin
+                    $display("[RP] *** PLIC load observed %0d times — done ***", rp_seen_plic);
+                    $finish;
+                end
+            end
+        end
+    end
+
+    // ====================================================================
+    // +repro_os : OS-FAITHFUL PLIC-read wedge probe (2026-06-22).
+    // Gated, additive, no-op without the plusarg. Use with the OS scenario
+    // (bootstrap_plic_os.S: sv39 ON, S-mode, LIVE delegated S-timer IRQ -> sret
+    // flush firing around the uncached PLIC AR/R handshake).
+    //
+    // Detects the UC_FLUSH_AXI_SAFE hypothesis events directly:
+    //  [OS-FLUSH-MIDHS]  flush_rst fires while a UC AXI VALID is asserted but its
+    //                    READY has NOT been seen this cycle  == the AXI4 §A3.2.1
+    //                    violation that orphans the beat (the suspected wedge seed).
+    //  [OS-UCWDOG]       the UC-FSM watchdog tripped (uncached transaction never
+    //                    acked) == the silicon wedge symptom.
+    //  [OS-STRAP]        an S-trap was taken (interrupt vs exception by scause[63]).
+    //  [OS-VERDICT]      final pass/fail read from the GPR markers:
+    //                    t6(x31)=0x600d600d PASS, 0x5bad5bad S-exc, 0xdeadbeef M-exc.
+    // ====================================================================
+    bit          os_enabled;
+    logic        os_flush_prev;
+    int          os_flush_midhs_cnt;
+    int          os_strap_cnt;
+    logic        os_ucwdog_prev;
+    int          os_done_cnt;
+    initial begin
+        os_enabled         = $test$plusargs("repro_os");
+        os_flush_prev      = 1'b0;
+        os_flush_midhs_cnt = 0;
+        os_strap_cnt       = 0;
+        os_ucwdog_prev     = 1'b0;
+        os_done_cnt        = 0;
+        if (os_enabled) $display("[OS] +repro_os OS-faithful PLIC-wedge probe ENABLED");
+    end
+    always @(posedge ui_clk) if (os_enabled) begin
+        // --- flush_rst while a UC VALID is mid-handshake (READY not yet seen) ---
+        // uc_state_q: 0=IDLE 1=AR_WAIT 2=R_WAIT 3=AW_WAIT 4=W_WAIT 5=B_WAIT
+        if (`DATA_PATH.flush_rst) begin
+            if ((`DATA_PATH.uncached_axi_arvalid_o & ~`DATA_PATH.uncached_axi_arready_i) |
+                (`DATA_PATH.uncached_axi_awvalid_o & ~`DATA_PATH.uncached_axi_awready_i) |
+                (`DATA_PATH.uncached_axi_wvalid_o  & ~`DATA_PATH.uncached_axi_wready_i)  |
+                (`DATA_PATH.uc_state_q == 3'd2) | (`DATA_PATH.uc_state_q == 3'd5)) begin
+                os_flush_midhs_cnt = os_flush_midhs_cnt + 1;
+                $display("[OS-FLUSH-MIDHS] @t=%0t flush_rst during UC beat: state=%0d arV=%b arR=%b awV=%b awR=%b wV=%b wR=%b addr=%h (#%0d)",
+                         $time, `DATA_PATH.uc_state_q,
+                         `DATA_PATH.uncached_axi_arvalid_o, `DATA_PATH.uncached_axi_arready_i,
+                         `DATA_PATH.uncached_axi_awvalid_o, `DATA_PATH.uncached_axi_awready_i,
+                         `DATA_PATH.uncached_axi_wvalid_o,  `DATA_PATH.uncached_axi_wready_i,
+                         `DATA_PATH.uc_addr_q, os_flush_midhs_cnt);
+            end
+        end
+        os_flush_prev = `DATA_PATH.flush_rst;
+
+        // --- UC watchdog trip (the silicon wedge symptom) ---
+`ifdef MMIO_HPTW_WDOG
+        if (`DATA_PATH.uc_wdog_to_w && !os_ucwdog_prev)
+            $display("[OS-UCWDOG] @t=%0t *** UC-FSM WATCHDOG TRIPPED — uncached MMIO never acked (WEDGE) *** addr=%h state=%0d",
+                     $time, `DATA_PATH.uc_addr_q, `DATA_PATH.uc_state_q);
+        os_ucwdog_prev = `DATA_PATH.uc_wdog_to_w;
+`endif
+
+        // --- S-trap taken (the timer IRQ -> handler -> sret) ---
+        if (`DATA_PATH.trap_sret_mem) begin
+            os_strap_cnt = os_strap_cnt + 1;
+            if (os_strap_cnt <= 12)
+                $display("[OS-SRET] @t=%0t sret (flush source) #%0d  uc_state=%0d",
+                         $time, os_strap_cnt, `DATA_PATH.uc_state_q);
+        end
+
+        // --- final verdict from GPR markers (x31 = t6) ---
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_600d_600d) begin
+            os_done_cnt = os_done_cnt + 1;
+            if (os_done_cnt == 1) begin
+                $display("[OS-VERDICT] *** PASS — PLIC RMW loop completed under live S-timer interrupts, NO wedge (t6=0x600d600d) ***");
+                $display("[OS-VERDICT]    mid-handshake flushes observed = %0d", os_flush_midhs_cnt);
+            end
+            if (os_done_cnt >= 200) begin
+                $display("[OS] *** done ***"); $finish;
+            end
+        end
+        // UC-orphan isolation test: t6=0xbad0bad0 == readback mismatch (orphan/mis-pair)
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_bad0_bad0) begin
+            os_done_cnt = os_done_cnt + 1;
+            if (os_done_cnt == 1)
+                $display("[OS-VERDICT] *** UC-ORPHAN readback MISMATCH (t6=0xbad0bad0) observed=%h expected=%h  *** (bridge mis-pair reproduced)",
+                         `DATA_PATH.reg_file_inst.reg_file[30] /* t5 */, `DATA_PATH.reg_file_inst.reg_file[29] /* t4 */);
+            if (os_done_cnt >= 50) begin $display("[OS] *** done(orphan) ***"); $finish; end
+        end
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_5bad_5bad) begin
+            os_done_cnt = os_done_cnt + 1;
+            if (os_done_cnt == 1)
+                $display("[OS-VERDICT] *** S-EXCEPTION (t6=0x5bad5bad) scause=%h stval=%h sepc=%h ***",
+                         `DATA_PATH.reg_file_inst.reg_file[28], `DATA_PATH.reg_file_inst.reg_file[29],
+                         `DATA_PATH.reg_file_inst.reg_file[30]);
+            if (os_done_cnt >= 50) begin $display("[OS] *** done(exc) ***"); $finish; end
+        end
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_dead_beef) begin
+            os_done_cnt = os_done_cnt + 1;
+            if (os_done_cnt == 1)
+                $display("[OS-VERDICT] *** M-EXCEPTION (t6=0xdeadbeef) mcause=%h mtval=%h mepc=%h ***",
+                         `DATA_PATH.reg_file_inst.reg_file[28], `DATA_PATH.reg_file_inst.reg_file[29],
+                         `DATA_PATH.reg_file_inst.reg_file[30]);
+            if (os_done_cnt >= 50) begin $display("[OS] *** done(mexc) ***"); $finish; end
+        end
+    end
+`endif
+
+    // ====================================================================
+    // +repro_int : DIRECTED TIMER-INTERRUPT sepc=0 probe (2026-06-22).
+    // Gated, additive, no-op without the plusarg. Use with bootstrap_plic_int.S
+    // (sv39 ON, S-mode, a delegated S-timer interrupt that RE-ARMS and sweeps
+    // across an uncached PLIC RMW loop). Directly observes the prod13 NEW
+    // blocker: an interrupt TAKEN while the uncached-MMIO FSM is mid-stall
+    // latches sepc = cinst_pc = 0 (data_path.sv:5048-5053 -> current_pc_if1,
+    // rob.sv:416 default), so the handler returns to PC 0 and wanders.
+    //
+    //  [INT-TAKE]  every cycle the core TAKES an interrupt (trap & take_interrupt):
+    //              report uc_state_q + the cinst_pc that is being latched into
+    //              {m,s}epc this cycle, and whether the UC FSM is busy.
+    //  [INT-SEP0]  *** the bug ***  an interrupt is taken with cinst_pc==0 while
+    //              the UC FSM is in a WAIT state (1..5) — i.e. sepc<=0 mid-stall.
+    //  [INT-VERDICT] final pass/fail from the GPR markers (x31=t6):
+    //              0x600d600d PASS, 0x5e900000 SEP0(bug, sw-detected),
+    //              0xdeadbeef M-exc (return-to-0 wander), 0x5bad5bad S-exc.
+    // ====================================================================
+    bit          int_enabled;
+    int          int_take_cnt;
+    int          int_sep0_cnt;
+    int          int_done_cnt;
+    int          ucstall_diag_cnt = 0;
+    logic        int_trap_prev;
+    initial begin
+        int_enabled   = $test$plusargs("repro_int");
+        int_take_cnt  = 0;
+        int_sep0_cnt  = 0;
+        int_done_cnt  = 0;
+        int_trap_prev = 1'b0;
+        if (int_enabled) $display("[INT] +repro_int directed timer-interrupt sepc=0 probe ENABLED");
+    end
+    always @(posedge ui_clk) if (int_enabled) begin
+        // Detect the cycle an interrupt is actually taken: trap asserted AND the
+        // winning cause is an interrupt (take_interrupt). cinst_pc is what feeds
+        // {m,s}epc_reg this edge (csr_file_inst .cinst_pc <- commit_exception_pc).
+        if (`DATA_PATH.trap && `DATA_PATH.csr_file_inst.take_interrupt && !int_trap_prev) begin
+            int_take_cnt = int_take_cnt + 1;
+            if (int_take_cnt <= 40)
+                $display("[INT-TAKE] @t=%0t #%0d uc_state=%0d cinst_pc=%h uncached_stall=%b sel_hptw=%b trap_cause=%0d",
+                         $time, int_take_cnt, `DATA_PATH.uc_state_q, `DATA_PATH.cinst_pc,
+                         `DATA_PATH.uncached_stall, `DATA_PATH.sel_hptw, `DATA_PATH.trap_cause);
+            // THE BUG: interrupt taken with the latched PC == 0 while a UC beat is
+            // in flight (uc_state_q in a WAIT state OR uncached_stall asserted).
+            if ((`DATA_PATH.cinst_pc == 64'd0) &&
+                ((`DATA_PATH.uc_state_q != 3'd0) || `DATA_PATH.uncached_stall)) begin
+                int_sep0_cnt = int_sep0_cnt + 1;
+                $display("[INT-SEP0] @t=%0t *** sepc<=0 LATCHED MID-UNCACHED-STALL (the bug) *** uc_state=%0d uncached_stall=%b (#%0d)",
+                         $time, `DATA_PATH.uc_state_q, `DATA_PATH.uncached_stall, int_sep0_cnt);
+            end
+        end
+        // DIAG: whenever the UC FSM is in a held WAIT state, report the
+        // inst_valid_* fan + cinst_pc + interrupt_pending. Surfaces whether a
+        // sepc=0 BUBBLE (all inst_valid_* low) is reachable mid-stall and
+        // whether an interrupt is pending then.
+        if (int_enabled && (`DATA_PATH.uc_state_q != 3'd0) && (ucstall_diag_cnt < 60)) begin
+            ucstall_diag_cnt = ucstall_diag_cnt + 1;
+            $display("[INT-UCWAIT] @t=%0t uc_state=%0d iv_mem=%b iv_exe=%b iv_id=%b iv_if2=%b cinst_pc=%h intpend=%b trap=%b",
+                     $time, `DATA_PATH.uc_state_q,
+                     `DATA_PATH.inst_valid_mem, `DATA_PATH.inst_valid_exe,
+                     `DATA_PATH.inst_valid_id,  `DATA_PATH.inst_valid_if2,
+                     `DATA_PATH.cinst_pc,
+                     `DATA_PATH.csr_file_inst.interrupt_pending, `DATA_PATH.trap);
+        end
+        int_trap_prev = `DATA_PATH.trap && `DATA_PATH.csr_file_inst.take_interrupt;
+
+        // final verdict from GPR markers (x31 = t6)
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_600d_600d) begin
+            int_done_cnt = int_done_cnt + 1;
+            if (int_done_cnt == 1) begin
+                $display("[INT-VERDICT] *** PASS — PLIC loop completed under live re-arming S-timer interrupts (t6=0x600d600d) ***");
+                $display("[INT-VERDICT]    interrupts taken = %0d, sw-SEP0 events = (see s6), tb-SEP0 events = %0d",
+                         int_take_cnt, int_sep0_cnt);
+            end
+            if (int_done_cnt >= 100) begin $display("[INT] *** done ***"); $finish; end
+        end
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_5e90_0000) begin
+            int_done_cnt = int_done_cnt + 1;
+            if (int_done_cnt == 1)
+                $display("[INT-VERDICT] *** SEP0 (sw-detected, t6=0x5e900000) — sepc=0 latched on a timer IRQ; s6=SEP0count obs_sepc(s8)=%h tb-SEP0=%0d ***",
+                         `DATA_PATH.reg_file_inst.reg_file[24] /* s8 */, int_sep0_cnt);
+            if (int_done_cnt >= 50) begin $display("[INT] *** done(sep0) ***"); $finish; end
+        end
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_dead_beef) begin
+            int_done_cnt = int_done_cnt + 1;
+            if (int_done_cnt == 1)
+                $display("[INT-VERDICT] *** M-EXCEPTION (return-to-0 wander, t6=0xdeadbeef) mcause=%h mtval=%h mepc=%h tb-SEP0=%0d ***",
+                         `DATA_PATH.reg_file_inst.reg_file[28], `DATA_PATH.reg_file_inst.reg_file[29],
+                         `DATA_PATH.reg_file_inst.reg_file[30], int_sep0_cnt);
+            if (int_done_cnt >= 50) begin $display("[INT] *** done(mexc) ***"); $finish; end
+        end
+        if (`DATA_PATH.reg_file_inst.reg_file[31] == 64'h0000_0000_5bad_5bad) begin
+            int_done_cnt = int_done_cnt + 1;
+            if (int_done_cnt == 1)
+                $display("[INT-VERDICT] *** S-EXCEPTION (t6=0x5bad5bad) scause=%h stval=%h sepc=%h tb-SEP0=%0d ***",
+                         `DATA_PATH.reg_file_inst.reg_file[28], `DATA_PATH.reg_file_inst.reg_file[29],
+                         `DATA_PATH.reg_file_inst.reg_file[30], int_sep0_cnt);
+            if (int_done_cnt >= 50) begin $display("[INT] *** done(sexc) ***"); $finish; end
+        end
+    end
+
+`ifdef VERILATOR
+    // --------------------------------------------------------------------
+    // +repro_int_force : DETERMINISTIC sepc=0 / boundary-gate demonstrator
+    // (2026-06-22). Zero-delay Verilator cannot naturally land a timer IRQ on
+    // the silicon-specific cycle where ALL pipeline stages are momentarily
+    // invalid during an uncached-MMIO stall (so cinst_pc falls through to
+    // current_pc_if1=0 and {m,s}epc latches 0). This injector CONSTRUCTS that
+    // exact cycle: while the uncached-MMIO FSM is held in a WAIT state on a
+    // PLIC access, it forces a one-cycle pipeline BUBBLE (all inst_valid_* = 0,
+    // and current_pc_if1 = 0) AND forces the S-timer interrupt PENDING, then
+    // observes the trap decision:
+    //   * NOFIX (no INT_BOUNDARY_GATE): take_interrupt = interrupt_pending, so
+    //     `trap` ASSERTS this cycle and cinst_pc == 0 -> {s,m}epc would latch 0
+    //     (the silicon return-to-0).  Reported as [INT-FORCE] trap=1 cinst_pc=0.
+    //   * FIX (INT_BOUNDARY_GATE): take_interrupt =
+    //     interrupt_pending & rob_head_commit & ~atomic_unit_stall; in the
+    //     forced bubble rob_head_commit=0 and atomic_unit_stall=1, so
+    //     int_boundary_ok=0 -> `trap` STAYS 0 this cycle (the IRQ is correctly
+    //     DEFERRED to a real commit boundary).  Reported as [INT-FORCE] trap=0.
+    // The decisive line is the trap value while cinst_pc==0 during the forced
+    // bubble. Gated, additive, no-op without the plusarg.
+    bit          intf_enabled;
+    int          intf_phase;          // 0=idle 1=stalling 2=forcing-bubble 3=done
+    int          intf_cnt;
+    int          intf_reports;
+    initial begin
+        intf_enabled = $test$plusargs("repro_int_force");
+        intf_phase   = 0; intf_cnt = 0; intf_reports = 0;
+        if (intf_enabled) $display("[INT-FORCE] deterministic boundary-gate demonstrator ENABLED");
+    end
+    // Force the timer constantly pending for the whole run (mtimecmp=0 in the
+    // ASM does this functionally, but force the CSR mip STIP flop too so the
+    // pending condition is rock-solid regardless of SIE timing).
+    always @(posedge ui_clk) if (intf_enabled) begin
+        if (intf_phase == 0) begin
+            // Trigger once the core has reached S-mode (priv==01). The boundary
+            // gate's load-bearing term is rob_head_commit (no instruction
+            // retiring this cycle => head not committing), which a forced
+            // pipeline BUBBLE produces directly — no live UC stall required for
+            // the gate proof (the bubble alone is what zeros cinst_pc on
+            // silicon). We still hold a UC beat below so atomic_unit_stall is
+            // also asserted, exercising BOTH gate terms.
+            if (`DATA_PATH.current_priv_mode == 2'd1) begin
+                intf_phase = 1; intf_cnt = 0;
+            end
+        end else if (intf_phase == 1) begin
+            intf_cnt = intf_cnt + 1;
+            if (intf_cnt >= 3) begin
+                // ---- the FORCED vulnerable cycle ----
+                intf_phase = 2;
+                // 1) pipeline BUBBLE: all stage-valids low + IF1 PC = 0
+                force `DATA_PATH.inst_valid_mem        = 1'b0;
+                force `DATA_PATH.inst_valid_exe        = 1'b0;
+                force `DATA_PATH.inst_valid_id         = 1'b0;
+                force `DATA_PATH.inst_valid_if2        = 1'b0;
+                force `DATA_PATH.current_pc_if1        = 64'd0;
+                // 2) interrupt PENDING (force the csr_file pending OR directly,
+                //    so the gate's input is unambiguously asserted regardless of
+                //    SIE/STIE/mtimecmp timing — the GATE, not the pending logic,
+                //    is under test here).
+                force `DATA_PATH.csr_file_inst.interrupt_pending = 1'b1;
+            end
+        end else if (intf_phase == 2) begin
+            // observe the trap decision in the forced bubble
+            if (intf_reports < 4) begin
+                intf_reports = intf_reports + 1;
+                $display("[INT-FORCE] @t=%0t FORCED-BUBBLE cinst_pc=%h intpend=%b take_interrupt=%b trap=%b atomic_stall=%b uc_state=%0d  ==> %s",
+                         $time, `DATA_PATH.cinst_pc,
+                         `DATA_PATH.csr_file_inst.interrupt_pending,
+                         `DATA_PATH.csr_file_inst.take_interrupt,
+                         `DATA_PATH.trap, `DATA_PATH.atomic_unit_stall,
+                         `DATA_PATH.uc_state_q,
+                         (`DATA_PATH.trap && (`DATA_PATH.cinst_pc == 64'd0)) ?
+                             "BUG: trap taken, sepc<=0" :
+                         (`DATA_PATH.trap ? "trap taken (sepc nonzero)" :
+                                            "GATE: trap DEFERRED (sepc protected)"));
+            end
+            if (intf_reports >= 2) begin
+                // release everything; let the access complete and core proceed
+                release `DATA_PATH.inst_valid_mem;
+                release `DATA_PATH.inst_valid_exe;
+                release `DATA_PATH.inst_valid_id;
+                release `DATA_PATH.inst_valid_if2;
+                release `DATA_PATH.current_pc_if1;
+                release `DATA_PATH.csr_file_inst.interrupt_pending;
+                intf_phase = 3;
+                $display("[INT-FORCE] *** demonstration complete ***");
+                $finish;
+            end
+        end
+    end
+
+    // --------------------------------------------------------------------
+    // +repro_int_ucstall=N : uncached-MMIO STALL injector (2026-06-22).
+    // Zero-delay Verilator completes an uncached MMIO beat in ~1 cycle, so a
+    // timer interrupt never naturally overlaps the UC stall (the documented
+    // sim-invisible caveat). This injector reproduces SLOW-MMIO silicon: when
+    // the uncached-MMIO FSM enters a WAIT state, it forces the uncached R/AR
+    // ready+valid LOW for N cycles, holding the FSM in UC_*_WAIT (so the
+    // pipeline retires nothing and cinst_pc falls through to current_pc_if1=0),
+    // then releases so the access completes and the loop makes progress. The
+    // re-arming timer IRQ then reliably fires DURING the held UC stall — the
+    // exact "interrupt taken mid-uncached-beat" condition.
+    // Gated, additive, no-op without the plusarg.
+    int          ucstall_n;
+    int          ucstall_cnt;
+    bit          ucstall_active;
+    bit          ucstall_armed;
+    initial begin
+        ucstall_n      = 0;
+        ucstall_cnt    = 0;
+        ucstall_active = 1'b0;
+        ucstall_armed  = 1'b0;
+        if ($value$plusargs("repro_int_ucstall=%d", ucstall_n) && ucstall_n > 0)
+            $display("[INT-UCSTALL] uncached-MMIO stall injector ENABLED, N=%0d cyc", ucstall_n);
+    end
+    always @(posedge ui_clk) if (ucstall_n > 0) begin
+        if (!ucstall_active) begin
+            // Arm on the cycle the UC FSM first leaves IDLE (a fresh uncached
+            // access has started). uc_state_q: 0=IDLE 1=AR_WAIT 2=R_WAIT
+            // 3=AW_WAIT 4=W_WAIT 5=B_WAIT. ONLY stall PLIC-region accesses
+            // (PA 0x21xxxxxx, uc_addr_q[24]=1) — never the CLINT mtimecmp
+            // setup stores (0x20xxxxxx) that would wedge before S-mode setup.
+            if (`DATA_PATH.uc_state_q != 3'd0 && !ucstall_armed &&
+                `DATA_PATH.uc_addr_q[24] == 1'b1) begin
+                ucstall_active = 1'b1;
+                ucstall_cnt    = ucstall_n;
+                ucstall_armed  = 1'b1;          // one stall per UC access
+                force `DATA_PATH.uncached_axi_arready_i = 1'b0;
+                force `DATA_PATH.uncached_axi_rvalid_i  = 1'b0;
+                force `DATA_PATH.uncached_axi_wready_i  = 1'b0;
+                force `DATA_PATH.uncached_axi_bvalid_i  = 1'b0;
+            end else if (`DATA_PATH.uc_state_q == 3'd0) begin
+                ucstall_armed = 1'b0;           // re-arm for the next access
+            end
+        end else begin
+            ucstall_cnt = ucstall_cnt - 1;
+            if (ucstall_cnt <= 0) begin
+                ucstall_active = 1'b0;
+                release `DATA_PATH.uncached_axi_arready_i;
+                release `DATA_PATH.uncached_axi_rvalid_i;
+                release `DATA_PATH.uncached_axi_wready_i;
+                release `DATA_PATH.uncached_axi_bvalid_i;
+            end
+        end
+    end
 `endif
 
     // OpenSBI's fw_jump expects: a0 = hartid (0), a1 = DTB physical address.
@@ -1128,7 +1740,14 @@ module tb_mig_top;
         if ($value$plusargs("boot_image_dir=%s", boot_image_dir))
             $display("[TB_MIG] WARN: boot_image_dir set under Verilator — a0/a1 force is no-op (use VCS for boot smoke).");
 `else
-        if ($value$plusargs("boot_image_dir=%s", boot_image_dir)) begin
+        if ($value$plusargs("boot_image_dir=%s", boot_image_dir)
+`ifdef STATE_RESTORE
+            && !($test$plusargs("restore_pc") || $test$plusargs("restore_regs") ||
+                 $test$plusargs("restore_csrs") || $test$plusargs("restore_mem"))
+            // In STATE_RESTORE mode the restore engine owns the whole arch state
+            // (incl a0/a1); do NOT inject the cold-boot a0/a1 here.
+`endif
+           ) begin
             wait(soc_reset_n === 1'b1);
             @(posedge ui_clk);
             force `DATA_PATH.reg_file_inst.reg_file[10] = 64'h0000_0000_0000_0000; // a0 = hartid
@@ -1210,17 +1829,839 @@ module tb_mig_top;
     // Active in any mode (boot or test) — no extra plusarg needed; Plan E
     // tests don't touch UART so they get no spurious output.
     // ====================================================================
+    // 2026-07-15: line-buffered + tagged so kernel console (earlycon=sbi/hvc0 ->
+    // OpenSBI -> uart1 THR) is greppable as "[UART] <line>" even amid a trace flood.
+    // 2026-07-15 FIX: sample on a RISING EDGE of the completed-transfer condition,
+    // not on its level. Under Y2 the wishbone runs in core_clk (= ui_clk/8) while
+    // this monitor is clocked by ui_clk, so a single UART write holds the ack
+    // condition for several ui_clk cycles and a level test emitted each character
+    // 4x ("OOOOppppeeeennnn..."). Edge-detect makes it one event per transfer,
+    // independent of the clock ratio.
+    string uart_line = "";
+    wire uart_wr_xfer = DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
+                        DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
+                        (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
+                        DUT.wb_m2s_uart1_sel[0];
+    reg uart_wr_xfer_q = 1'b0;
+    always @(posedge ui_clk) uart_wr_xfer_q <= uart_wr_xfer;
     always @(posedge ui_clk) begin
-        if (DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
-            DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
-            (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
-            DUT.wb_m2s_uart1_sel[0]) begin
-            $write("%c", DUT.wb_m2s_uart1_dat[7:0]);
-            $fflush();
-            // Also tag in the simlog with a known prefix for `grep -E '^\[UART\]'`
-            // recovery; keep the raw write so terminal-style emission works.
+        if (uart_wr_xfer && !uart_wr_xfer_q) begin
+            if (DUT.wb_m2s_uart1_dat[7:0] == 8'h0A || uart_line.len() >= 200) begin
+                $display("[UART] %s", uart_line); $fflush(); uart_line = "";
+            end else if (DUT.wb_m2s_uart1_dat[7:0] != 8'h0D) begin
+                uart_line = {uart_line, $sformatf("%c", DUT.wb_m2s_uart1_dat[7:0])};
+            end
         end
     end
+
+    // ====================================================================
+    // SBICALL decode (2026-07-15): kernel console is `earlycon=sbi console=hvc0`,
+    // so ALL kernel output leaves via ecall -> OpenSBI. If OpenSBI's handler never
+    // writes uart1 THR, the boot is invisible. Decode the ecall itself so we see
+    // what the kernel INTENDS to print, independent of OpenSBI's console path.
+    //   a7(x17)=ext id, a6(x16)=fid, a0(x10)=arg0.
+    //   ext 0x01            = legacy console_putchar (char in a0)
+    //   ext 0x4442434E DBCN = debug console (fid 2 = write_byte, byte in a0)
+    //   ext 0x54494D45 TIME = set_timer (NOT console)
+    // ====================================================================
+    // 2026-07-15: clocked by soc_clk (= core_clk, ui_clk/8 under Y2) rather than
+    // ui_clk. The core's trap/ecall_mem live in the core_clk domain; sampling them
+    // from ui_clk oversampled every ecall ~8x. soc_clk == ui_clk on the
+    // single-clock build, so this is correct in both configurations.
+`ifdef ROBVALID_PROBE
+    // H3 probe (2026-09-05, TB-side, no RTL change): a MEM-stage flush trigger whose ROB entry
+    // is VALID but whose recorded allocation PC differs from the MEM-stage PC => the rob_id was
+    // recycled and the MEM signal belongs to a DEAD older instruction. ROBSTALE_COUNT only
+    // counts valid==0, so this case was unmeasured. Expect 0 on healthy tests.
+    int rv_n = 0, rv_pcsel = 0, rv_exc = 0, rv_other = 0;
+    always @(posedge soc_clk) begin
+        if ((`DATA_PATH.rob_inst.pc_sel_mem | `DATA_PATH.rob_inst.sfencevmaM | `DATA_PATH.rob_inst.fenceiM |
+             `DATA_PATH.rob_inst.exception_mem | `DATA_PATH.rob_inst.trap_mret_mem | `DATA_PATH.rob_inst.trap_sret_mem)
+            && !`DATA_PATH.rob_inst.trap_flush_prev
+            && `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.rob_id_mem].valid
+            && `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.rob_id_mem].pc != `DATA_PATH.current_pc_mem) begin
+            rv_n++;
+            if (`DATA_PATH.rob_inst.pc_sel_mem) rv_pcsel++;
+            else if (`DATA_PATH.rob_inst.exception_mem) rv_exc++;
+            else rv_other++;
+            if (rv_n <= 20)
+                $display("[ROBVALID] #%0d t=%0t rob_id=%0d entry.pc=%h pc_mem=%h pcsel=%b exc=%b sfence=%b fencei=%b mret=%b sret=%b head=%0d tail=%0d",
+                         rv_n, $time, `DATA_PATH.rob_inst.rob_id_mem,
+                         `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.rob_id_mem].pc, `DATA_PATH.current_pc_mem,
+                         `DATA_PATH.rob_inst.pc_sel_mem, `DATA_PATH.rob_inst.exception_mem, `DATA_PATH.rob_inst.sfencevmaM,
+                         `DATA_PATH.rob_inst.fenceiM, `DATA_PATH.rob_inst.trap_mret_mem, `DATA_PATH.rob_inst.trap_sret_mem,
+                         `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail);
+        end
+    end
+    final $display("[ROBVALID_SUMMARY] total=%0d pcsel=%0d exc=%0d other=%0d", rv_n, rv_pcsel, rv_exc, rv_other);
+`endif
+`ifdef PCHIST_PROBE
+    // Sim-boot triage (2026-09-05): histogram committed PCs after +pchist_from commits, and
+    // sample sp/ra/a0 every 50k commits, to see what the OpenSBI FDT loop is doing.
+    longint ph_cnt = 0, ph_from = 1500000; int ph_hist[longint]; longint ph_pc;
+    initial void'($value$plusargs("pchist_from=%d", ph_from));
+    always @(posedge soc_clk) if (`DATA_PATH.commit_reg) begin
+        ph_cnt++;
+        if (ph_cnt >= ph_from) begin ph_pc = `DATA_PATH.current_pc_mem; ph_hist[ph_pc]++; end
+        if ((ph_cnt % 50000) == 0) begin
+            $display("[PCHIST] commit=%0d pc=%h sp=%h ra=%h a0=%h a1=%h priv=%0d", ph_cnt, `DATA_PATH.current_pc_mem,
+                     `DATA_PATH.reg_file_inst.reg_file[2], `DATA_PATH.reg_file_inst.reg_file[1],
+                     `DATA_PATH.reg_file_inst.reg_file[10], `DATA_PATH.reg_file_inst.reg_file[11], `DATA_PATH.current_priv_mode);
+            $fflush();
+        end
+    end
+    final begin
+        longint k; int n = 0;
+        $display("[PCHIST_SUMMARY] commits=%0d distinct_pcs_after_%0d=%0d", ph_cnt, ph_from, ph_hist.size());
+        // print every PC with >= 1% of the counted commits
+        if (ph_hist.first(k)) do begin
+            if (ph_hist[k] * 100 >= (ph_cnt - ph_from)) begin $display("[PCHIST] pc=%h n=%0d", k, ph_hist[k]); n++; end
+        end while (ph_hist.next(k));
+        $display("[PCHIST_SUMMARY] hot_pcs=%0d", n);
+    end
+`endif
+`ifdef IFID_PROBE
+    // u_fetch triage (2026-09-05): print what the DECODER receives for PCs in the 4K-leaf
+    // code window, so a wrong cache line shows up as wrong instruction words.
+    int ifid_n = 0; logic [63:0] ifid_last_pc = 0; longint ifid_lo = 64'h40000000, ifid_hi = 64'h40000100;
+    initial begin void'($value$plusargs("ifid_lo=%h", ifid_lo)); void'($value$plusargs("ifid_hi=%h", ifid_hi)); end
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.current_pc_id >= ifid_lo && `DATA_PATH.current_pc_id < ifid_hi
+            && `DATA_PATH.current_pc_id != ifid_last_pc && ifid_n < 80) begin
+            ifid_last_pc = `DATA_PATH.current_pc_id; ifid_n++;
+            $display("[IFID] t=%0t pc_id=%h inst_id=%h priv=%0d pc_reg_en=%b commit=%b pc_mem=%h exc_mem=%b pf_id=%b", $time,
+                     `DATA_PATH.current_pc_id, `DATA_PATH.inst_id, `DATA_PATH.current_priv_mode,
+                     `DATA_PATH.pc_reg_en, `DATA_PATH.commit_reg, `DATA_PATH.current_pc_mem, `DATA_PATH.exception_mem, `DATA_PATH.instr_pf_id);
+        end
+    end
+`endif
+`ifdef FENCEI_DRAIN_PROBE
+    logic fdp_busy_d = 0; int fdp_n = 0;
+    always @(posedge soc_clk) begin
+        if (fdp_busy_d && !`DATA_PATH.fencei_drain_busy_q) begin
+            fdp_n++;
+            $display("[FENCEI_DRAIN] #%0d t=%0t cycles=%0d ended_by=%s settled=%b lsu_drained=%b", fdp_n, $time,
+                     `DATA_PATH.fencei_drain_wdog_q, (`DATA_PATH.fencei_drain_wdog ? "WATCHDOG" : "DONE"),
+                     `DATA_PATH.l2_store_settled, `DATA_PATH.lsu_store_drained);
+        end
+        fdp_busy_d <= `DATA_PATH.fencei_drain_busy_q;
+    end
+`endif
+`ifdef FENCEI_FSM_PROBE
+    // Watch the D$ FSM for 4200 cycles after each fence.i pulse (print on any change).
+    int ffp_win = 0; logic [3:0] ffp_st_d = 0; logic ffp_pend_d = 0; logic ffp_set_d = 1;
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.fencei_dc_flush_pulse) begin ffp_win = 4200;
+            $display("[FFSM] PULSE t=%0t state=%0d pend=%b settled=%b wr_m=%h rd_m=%b", $time, `DATA_PATH.dcache_inst.u_core.state_q,
+                     `DATA_PATH.dcache_inst.u_core.flush_pend_q, `DATA_PATH.l2_store_settled, `DATA_PATH.dcache_inst.u_core.inport_wr_m_q, `DATA_PATH.dcache_inst.u_core.inport_rd_m_q); end
+        if (ffp_win > 0) begin ffp_win--;
+            if (`DATA_PATH.dcache_inst.u_core.state_q != ffp_st_d || `DATA_PATH.dcache_inst.u_core.flush_pend_q != ffp_pend_d || `DATA_PATH.l2_store_settled != ffp_set_d)
+                $display("[FFSM] t=%0t state=%0d pend=%b settled=%b flush_i=%b flush_last=%b busy=%b started=%b wdog=%0d", $time,
+                         `DATA_PATH.dcache_inst.u_core.state_q, `DATA_PATH.dcache_inst.u_core.flush_pend_q, `DATA_PATH.l2_store_settled,
+                         `DATA_PATH.dcache_inst.u_core.flush_i, `DATA_PATH.dcache_inst.u_core.flush_last_q, `DATA_PATH.fencei_drain_busy_q,
+                         `DATA_PATH.fencei_drain_started_q, `DATA_PATH.fencei_drain_wdog_q);
+        end
+        ffp_st_d <= `DATA_PATH.dcache_inst.u_core.state_q; ffp_pend_d <= `DATA_PATH.dcache_inst.u_core.flush_pend_q; ffp_set_d <= `DATA_PATH.l2_store_settled;
+    end
+`endif
+`ifdef IFAULT_PROBE
+    int ifp_n = 0;
+    always @(posedge soc_clk) begin
+        if ((`DATA_PATH.pf_if1_raw || `DATA_PATH.pf_if1_hold_q || `DATA_PATH.fault_if2_q[0]) && ifp_n < 40) begin
+            ifp_n++;
+            $display("[IFAULT] t=%0t pc_if1=%h pc_if2=%h raw=%b hold=%b pf_if2=%b | tlbpf=%b hptwpf=%b match=%b walkva=%h settle=%b | priv=%0d itlbmiss=%b sel_hptw=%b en=%b clr=%b trap=%b tret=%b",
+                     $time, `DATA_PATH.corrected_pc_if1, `DATA_PATH.corrected_pc_if2, `DATA_PATH.pf_if1_raw, `DATA_PATH.pf_if1_hold_q, `DATA_PATH.fault_if2_q[0],
+                     `DATA_PATH.instr_page_fault_if, `DATA_PATH.hptw_instr_page_fault, `DATA_PATH.iwalk_pc_match, `DATA_PATH.iptw_vaddr_stable, `DATA_PATH.ifault_settle,
+                     `DATA_PATH.current_priv_mode, `DATA_PATH.ITLBMissF, `DATA_PATH.sel_hptw, `DATA_PATH.if_id_reg_en, `DATA_PATH.if_id_reg_clr, `DATA_PATH.trap, `DATA_PATH.trap_ret_mem);
+        end
+    end
+`endif
+`ifdef STPF_PROBE
+    // store-page-fault attribution triage (2026-09-05): per-cycle MEM view in a PC window
+    longint stpf_lo = 64'h80000160, stpf_hi = 64'h80000190; int stpf_n = 0;
+    initial begin void'($value$plusargs("stpf_lo=%h", stpf_lo)); void'($value$plusargs("stpf_hi=%h", stpf_hi)); end
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.current_pc_mem >= stpf_lo && `DATA_PATH.current_pc_mem < stpf_hi && stpf_n < 400) begin
+            stpf_n++;
+            $display("[STPF] t=%0t pc_mem=%h wr=%b rd=%b spf=%b lpf=%b exc=%b wb_en=%b | mem_addr=%h lsu_va=%h serve=%b done=%b hold=%b miss=%b sel_hptw=%b busy=%b | mtval=%h",
+                     $time, `DATA_PATH.current_pc_mem, `DATA_PATH.mem_write_req_mem, `DATA_PATH.mem_to_reg_req_mem, `DATA_PATH.LSUStoreAmoPageFaultM, `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.exception_mem,
+                     `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_addr, `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_done_q, `DATA_PATH.dprecheck_hold,
+                     `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw, `DATA_PATH.lsu_txn_busy, `DATA_PATH.mtval);
+            $display("[STPFW] itlbmiss=%b dtlbwr=%b itlbwr=%b DTLBMissOrUpd=%b ITLBMissOrUpd=%b if_fault_pending=%b pc_if1=%h sfenceM=%b tlbflush=%b",
+                     `DATA_PATH.ITLBMissF, `DATA_PATH.DTLBWriteM, `DATA_PATH.ITLBWriteF, `DATA_PATH.DTLBMissOrUpdateDAM, `DATA_PATH.ITLBMissOrUpdateAF,
+                     `DATA_PATH.if_fault_pending_q, `DATA_PATH.corrected_pc_if1, `DATA_PATH.sfencevmaM, `DATA_PATH.TLBFlush);
+        end
+    end
+`endif
+`ifdef DFP_PROBE
+    longint dfp_lo = 64'h80000160, dfp_hi = 64'h80000190; int dfp_n = 0;
+    initial begin void'($value$plusargs("dfp_lo=%h", dfp_lo)); void'($value$plusargs("dfp_hi=%h", dfp_hi)); end
+    always @(posedge soc_clk) begin
+        if ((`DATA_PATH.current_pc_mem >= dfp_lo && `DATA_PATH.current_pc_mem < dfp_hi || `DATA_PATH.lsu_pf) && dfp_n < 80) begin
+            dfp_n++;
+            $display("[DFP] t=%0t pc_mem=%h rob_id_mem=%0d | serve=%b ldpf=%b stpf=%b rd=%b wr=%b va=%h | st_id=%0d fault_q=%0d | head=%0d head.pc=%h head.exc=%b head.valid=%b commit=%b lsu_stall=%b sel_hptw=%b",
+                     $time, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem, `DATA_PATH.dmmu_serve_mem, `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.LSUStoreAmoPageFaultM,
+                     `DATA_PATH.core_mem_read, `DATA_PATH.core_mem_write, `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.lsu_st_rob_id_mem, {4{`DATA_PATH.precheck_fault_q}},
+                     `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                     `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid, `DATA_PATH.rob_inst.commit, `DATA_PATH.lsu_rob_stall, `DATA_PATH.sel_hptw);
+        end
+    end
+`endif
+`ifdef DPQ_PROBE
+    longint dpq_lo = 64'h80000170, dpq_hi = 64'h80000184; int dpq_n = 0;
+    initial begin void'($value$plusargs("dpq_lo=%h", dpq_lo)); void'($value$plusargs("dpq_hi=%h", dpq_hi)); end
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.current_pc_mem >= dpq_lo && `DATA_PATH.current_pc_mem < dpq_hi && dpq_n < 20000) begin
+            dpq_n++;
+            $display("[DPQ] t=%0t pc_mem=%h id=%0d valid=%b | exc_mem=%b spf_eff=%b spf_q=%b serve=%b hold=%b wb_en=%b wb_clr=%b | head=%0d head.pc=%h head.exc=%b head.valid=%b head.complete=%b commit=%b trap=%b lsu_stall=%b num=%0d",
+                     $time, `DATA_PATH.current_pc_mem, `DATA_PATH.rob_id_mem, `DATA_PATH.inst_valid_mem, `DATA_PATH.exception_mem, `DATA_PATH.spf_mem_eff, `DATA_PATH.precheck_spf_q,
+                     `DATA_PATH.dmmu_serve_mem, `DATA_PATH.dprecheck_hold, `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr,
+                     `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                     `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                     `DATA_PATH.rob_inst.commit, `DATA_PATH.trap, `DATA_PATH.lsu_rob_stall, `DATA_PATH.rob_inst.num_entries);
+            $display("[DPQS] stalls: atomic=%b hptw=%b hptw_pipe=%b uncached=%b sfence_drain=%b fencei_drain=%b lsu_stall=%b req_active=%b dc_rd=%b dc_wr=%b hptw_state=%0d memop=%b mmu_act=%b epriv=%0d",
+                     `DATA_PATH.atomic_unit_stall, `DATA_PATH.hptw_stall, `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.uncached_stall, `DATA_PATH.sfence_drain_stall,
+                     `DATA_PATH.fencei_drain_stall, `DATA_PATH.lsu_stall, `DATA_PATH.hptw_req_active, `DATA_PATH.dcache_rd_gated, |`DATA_PATH.dcache_wr_gated,
+                     `DATA_PATH.state_q, `DATA_PATH.memop_in_mem, `DATA_PATH.mmu_active_w, `DATA_PATH.effective_priv);
+            $display("[DPQB] block=%b done=%b serve=%b dsettle=%b memop=%b wr=%b head=%0d id=%0d",
+                     `DATA_PATH.dfault_commit_block, `DATA_PATH.precheck_done_q, `DATA_PATH.dmmu_serve_mem, `DATA_PATH.dsettle,
+                     `DATA_PATH.memop_in_mem, `DATA_PATH.mem_write_req_mem, `DATA_PATH.rob_head, `DATA_PATH.rob_id_mem);
+            $display("[DPQI] ifetch: icache_stall=%b redirect_override=%b core_running=%b ic_state=%0d itlbmiss=%b ifault_pending=%b pc_if1=%h mem_wb_en=%b mem_wb_clr=%b",
+                     DUT.rv64imac_core_inst.icache_stall, 1'b0, DUT.rv64imac_core_inst.core_running,
+                     DUT.rv64imac_core_inst.ic_state_q, `DATA_PATH.ITLBMissF, `DATA_PATH.if_fault_pending_q, `DATA_PATH.corrected_pc_if1, `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr);
+        end
+    end
+`endif
+`ifdef EXEPC_PROBE
+    int ep_n = 0;
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.memop_in_exe && ep_n < 60) begin
+            ep_n++;
+            $display("[EXEPC] t=%0t pc_exe=%h addr=%h | serve=%b hold=%b done=%b cleanq=%b fault=%b | miss=%b sel_hptw=%b busy=%b | pf_l=%b pf_s=%b | exe_en=%b exe_clr=%b atomic=%b hptw_pipe=%b lsu_stall=%b",
+                     $time, `DATA_PATH.current_pc_exe, `DATA_PATH.exe_precheck_addr,
+                     `DATA_PATH.dmmu_serve_exe, `DATA_PATH.dprecheck_hold, `DATA_PATH.precheck_done_q,
+                     `DATA_PATH.precheck_clean_q, `DATA_PATH.precheck_fault_q,
+                     `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw, `DATA_PATH.lsu_txn_busy,
+                     `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.LSUStoreAmoPageFaultM,
+                     `DATA_PATH.exe_mem_reg_en, `DATA_PATH.exe_mem_reg_clr,
+                     `DATA_PATH.atomic_unit_stall, `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.lsu_stall);
+        end
+    end
+`endif
+`ifdef DTLBW_PROBE
+    int dtw_n = 0;
+    always @(posedge soc_clk) begin
+        if ((`DATA_PATH.dmmu.tlb.TLBWrite || (`DATA_PATH.current_pc_mem == 64'h8000024c && `DATA_PATH.DTLBMissM)) && dtw_n < 40) begin
+            dtw_n++;
+            $display("[DTLBW] t=%0t wr=%b VAdr=%h VPN=%h ptype_wr=%0d pte_lo=%h | CAMHit=%b Matches=%b WEn=%b HitPT=%0d Translate=%b miss=%b sel_hptw=%b",
+                     $time, `DATA_PATH.dmmu.tlb.TLBWrite, `DATA_PATH.dmmu.tlb.VAdr, `DATA_PATH.dmmu.tlb.VPN, `DATA_PATH.dmmu.tlb.PageTypeWriteVal,
+                     `DATA_PATH.dmmu.tlb.PTE[15:0], `DATA_PATH.dmmu.tlb.CAMHit, `DATA_PATH.dmmu.tlb.Matches, `DATA_PATH.dmmu.tlb.WriteEnables,
+                     `DATA_PATH.dmmu.tlb.HitPageType, `DATA_PATH.dmmu.tlb.Translate, `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw);
+        end
+    end
+`endif
+`ifdef TL_PROBE
+    // per-cycle timeline of one slow instruction: arm on first sight of +tl_pc in MEM, print 400 cycles
+    longint tl_pc = 64'h80000214; int tl_n = -1;
+    initial begin void'($value$plusargs("tl_pc=%h", tl_pc)); end
+    always @(posedge soc_clk) begin
+        if (tl_n < 0 && `DATA_PATH.current_pc_mem == tl_pc) tl_n = 0;
+        if (tl_n >= 0 && tl_n < 400) begin
+            tl_n++;
+            $display("[TL] %0d pc_mem=%h pc_if1=%h | en: mem_wb=%b exe_mem=%b if_id=%b pc=%b | rob_stall_id=%b lsu_stall=%b atomic=%b hptw_pipe=%b hold=%b serve=%b done=%b | ic_stall=%b ic_state=%0d ic_req=%b ic_acc=%b ic_ack=%b | commit=%b head=%0d n=%0d head.cmp=%b head.st=%b",
+                     tl_n, `DATA_PATH.current_pc_mem, `DATA_PATH.corrected_pc_if1,
+                     `DATA_PATH.mem_wb_reg_en, `DATA_PATH.exe_mem_reg_en, `DATA_PATH.if_id_reg_en, `DATA_PATH.pc_reg_en,
+                     `DATA_PATH.rob_stall_id, `DATA_PATH.lsu_stall, `DATA_PATH.atomic_unit_stall, `DATA_PATH.hptw_pipeline_stall,
+                     `DATA_PATH.dprecheck_hold, `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_done_q,
+                     DUT.rv64imac_core_inst.icache_stall, DUT.rv64imac_core_inst.ic_state_q, DUT.rv64imac_core_inst.icache_req,
+                     DUT.rv64imac_core_inst.icache_accept, DUT.rv64imac_core_inst.icache_ack,
+                     `DATA_PATH.rob_inst.commit, `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.num_entries,
+                     `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].is_store);
+            $display("[TLS] %0d st_comp_valid=%b st_rob_id=%0d lsu_rob_stall=%b cblock=%b | mem_write_req=%b busy=%b core_wr=%b lsu_va=%h dc_wr=%h dc_rd=%b | st_in_prog=%b comm_has=%b",
+                     tl_n, `DATA_PATH.lsu_st_comp_valid, `DATA_PATH.lsu_st_rob_id_mem, `DATA_PATH.lsu_rob_stall, `DATA_PATH.dfault_commit_block,
+                     `DATA_PATH.mem_write_req_mem, `DATA_PATH.lsu_txn_busy, `DATA_PATH.core_mem_write, `DATA_PATH.mem_addr_mem_virt,
+                     `DATA_PATH.dcache_wr_gated, `DATA_PATH.dcache_rd_gated,
+                     `DATA_PATH.lsu_inst.lsu_controller_inst.store_in_progress, `DATA_PATH.lsu_inst.st_has_entry);
+            $display("[TLQ] %0d head.pc=%h mem_write_i=%b | do_enq=%b comp_full=%b is_dup=%b st_in_rob=%b st_ready=%b comp_count=%0d bypass=%b flush_no_trap=%b",
+                     tl_n, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc, `DATA_PATH.lsu_inst.mem_write_i,
+                     `DATA_PATH.lsu_inst.store_unit_inst.do_enq, `DATA_PATH.lsu_inst.store_unit_inst.comp_full, `DATA_PATH.lsu_inst.store_unit_inst.is_duplicate,
+                     `DATA_PATH.lsu_inst.store_unit_inst.st_in_rob, `DATA_PATH.lsu_inst.store_unit_inst.st_ready_o, `DATA_PATH.lsu_inst.store_unit_inst.comp_count,
+                     `DATA_PATH.lsu_inst.store_unit_inst.bypass_direct, `DATA_PATH.lsu_inst.store_unit_inst.flush_no_trap);
+        end
+    end
+`endif
+    string sbi_line = "";
+    always @(posedge soc_clk) begin
+        if (`DATA_PATH.trap && `DATA_PATH.ecall_mem) begin
+            if (`DATA_PATH.reg_file_inst.reg_file[17] == 64'h1 ||
+                (`DATA_PATH.reg_file_inst.reg_file[17] == 64'h4442434E &&
+                 `DATA_PATH.reg_file_inst.reg_file[16] == 64'h2)) begin
+                // console byte: accumulate into a readable line
+                if (`DATA_PATH.reg_file_inst.reg_file[10][7:0] == 8'h0A || sbi_line.len() >= 200) begin
+                    $display("[SBICON] %s", sbi_line); $fflush(); sbi_line = "";
+                end else if (`DATA_PATH.reg_file_inst.reg_file[10][7:0] != 8'h0D) begin
+                    sbi_line = {sbi_line, $sformatf("%c", `DATA_PATH.reg_file_inst.reg_file[10][7:0])};
+                end
+            end else begin
+                // non-console SBI call — log ext/fid so we can tell timer vs probe vs other
+                $display("[SBICALL] ext=%0h fid=%0h a0=%0h", `DATA_PATH.reg_file_inst.reg_file[17],
+                         `DATA_PATH.reg_file_inst.reg_file[16], `DATA_PATH.reg_file_inst.reg_file[10]);
+            end
+        end
+    end
+
+    // ====================================================================
+    // WEDGE_WD (2026-06-26): no-retire watchdog. TB-only observation (no DUT
+    // change). When the core stops retiring (commit_reg low) for WD_THRESH
+    // consecutive ui_clk cycles after reset, dump WHERE the PC is stuck and
+    // WHY (pipeline occupancy, ROB head, stall sources, trap/mret/UC-FSM
+    // state). Throttled to once per WD_THRESH; $finish after WD_MAXDUMP dumps.
+    // Pinpoints the OpenSBI/early-kernel deadlock both DDR models hit.
+    // ====================================================================
+    // ====================================================================
+    // TRAP_TRACE (2026-07-15): livelock exposer. WEDGE_WD only fires when the core
+    // stops retiring ENTIRELY, so it is blind to a LIVELOCK (fault -> trap -> handler
+    // -> mret -> same fault), which retires instructions every lap and keeps resetting
+    // the watchdog. That is exactly the shape of the documented mret-priv re-trap
+    // (data_path.sv:1013). Print the first N traps, then every Nth, with cause+epc+tval
+    // so a repeating (cause,epc) pair is self-evident. Clocked on soc_clk (core domain).
+    // ====================================================================
+`ifdef TRAP_TRACE
+    integer tt_count;
+    initial tt_count = 0;
+    always @(posedge soc_clk) begin
+        if (soc_reset_n === 1'b1 && `DATA_PATH.trap) begin
+            if (tt_count < 40 || (tt_count % 2000) == 0)
+                begin
+                $display("[TRAP] #%0d t=%0t priv=%0d cause=%0d epc=%h tval=%h pc_mem=%h pc_if=%h",
+                         tt_count, $time, `DATA_PATH.current_priv_mode, `DATA_PATH.e_code_mem,
+                         `DATA_PATH.current_pc_mem, `DATA_PATH.mtval,
+                         `DATA_PATH.current_pc_mem, `DATA_PATH.current_pc_if);
+                $fflush();
+                end
+            tt_count <= tt_count + 1;
+        end
+    end
+`endif
+
+// 2026-07-15: MON_EVERY overridable. 100000 is ~2 HOURS per print once the boot enters the
+// slow OpenSBI uart8250_putc phase (~2000 instr/sim-sec), which makes progress unmeasurable.
+`ifndef CW_LO
+  `define CW_LO 15300000
+`endif
+`ifndef CW_HI
+  `define CW_HI 15360000
+`endif
+`ifndef MON_EVERY
+  `define MON_EVERY 100000
+`endif
+
+`ifdef DPRECHECK_FIX
+`ifdef WEDGE_WD
+    // per-core-cycle trace of the pre-check resolve chain once the core has stopped retiring
+    integer dpt_n; initial dpt_n = 0;
+    always @(posedge soc_clk) begin
+        if (soc_reset_n === 1'b1 && wd_nocommit > 200000 && dpt_n < 24) begin
+            dpt_n <= dpt_n + 1;
+            $display("[DPT] t=%0t serve=%b clean=%b clean_q=%b done_q=%b resolved=%b hold=%b busy=%b memop=%b DTLBmiss=%b selhptw=%b fault_now=%b wb_en=%b lsu_hold=%b ld_ip=%b sel_ld=%b rd_g=%b ack=%b pc_mem=%h",
+                     $time, `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_clean, `DATA_PATH.precheck_clean_q, `DATA_PATH.precheck_done_q,
+                     `DATA_PATH.precheck_resolved, `DATA_PATH.dprecheck_hold, `DATA_PATH.lsu_txn_busy, `DATA_PATH.memop_in_mem,
+                     `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw, `DATA_PATH.precheck_fault_now, `DATA_PATH.mem_wb_reg_en,
+                     `DATA_PATH.lsu_inst.mem_hold_i, `DATA_PATH.lsu_inst.load_in_progress, `DATA_PATH.lsu_inst.sel_ld_o,
+                     `DATA_PATH.dcache_rd_gated, `DATA_PATH.dcache_ack_o, `DATA_PATH.current_pc_mem);
+            $display("[DPT2] exe_mem_en=%b exe_mem_clr=%b lsu_stall=%b rob_stall=%b atomic=%b hptw_pipe=%b pc_exe=%h iv_exe=%b iv_wb=%b rob_n=%0d rob_head=%0d",
+                     `DATA_PATH.exe_mem_reg_en, `DATA_PATH.exe_mem_reg_clr, `DATA_PATH.lsu_stall, `DATA_PATH.rob_stall,
+                     `DATA_PATH.atomic_unit_stall, `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.current_pc_exe,
+                     `DATA_PATH.inst_valid_exe, `DATA_PATH.inst_valid_wb, `DATA_PATH.rob_inst.num_entries, `DATA_PATH.rob_inst.head);
+        end
+    end
+`endif
+`endif
+`ifdef DPRECHECK_FIX
+`ifdef WEDGE_WD
+    // 48-cycle ring of pipeline state, dumped at the first wedge dump: shows how the duplicate formed
+    string dpr_ring [0:47]; integer dpr_wp; integer dpr_i; integer dpr_dumped; integer dpr_seen; initial begin dpr_wp = 0; dpr_dumped = 0; dpr_seen = 0; end
+    always @(posedge soc_clk) begin
+        if (soc_reset_n === 1'b1 && !dpr_dumped) begin
+            dpr_ring[dpr_wp] = $sformatf("[DPR] t=%0t pc if=%h id=%h exe=%h mem=%h | iv id=%b exe=%b mem=%b | en ifid=%b idexe=%b exemem=%b memwb=%b clr idexe=%b exemem=%b | ldhz=%b ldhz_id=%b robst_id=%b lsu_st=%b atomic=%b ic_st=%b | serve=%b clean_q=%b done_q=%b hold=%b busy=%b ld_ip=%b sel_ld=%b ack=%b | rob_n=%0d commit=%b",
+                $time, `DATA_PATH.current_pc_if, `DATA_PATH.current_pc_id, `DATA_PATH.current_pc_exe, `DATA_PATH.current_pc_mem,
+                `DATA_PATH.inst_valid_id, `DATA_PATH.inst_valid_exe, `DATA_PATH.inst_valid_mem,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.if_id_reg_en, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.mem_wb_reg_en,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_clr, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_clr,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard_id,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.rob_stall_id, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.lsu_stall,
+                `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.atomic_unit_stall, `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.icache_stall,
+                `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_clean_q, `DATA_PATH.precheck_done_q, `DATA_PATH.dprecheck_hold, `DATA_PATH.lsu_txn_busy,
+                `DATA_PATH.lsu_inst.load_in_progress, `DATA_PATH.lsu_inst.sel_ld_o, `DATA_PATH.dcache_ack_o, `DATA_PATH.rob_inst.num_entries, `DATA_PATH.commit_reg);
+            if (wd_nocommit < 40) dpr_wp = (dpr_wp + 1) % 48;   // freeze the ring 40 cycles after the last commit
+            if (`DATA_PATH.commit_reg) dpr_seen = 1;
+            if (wd_nocommit == 100000 && dpr_seen) begin
+                dpr_dumped = 1;
+                for (dpr_i = 0; dpr_i < 48; dpr_i = dpr_i + 1) $display("%s", dpr_ring[(dpr_wp + dpr_i) % 48]);
+            end
+        end
+    end
+`endif
+`endif
+`ifdef DUPCHECK
+    // base-compatible: count cycles where EXE and MEM hold the same valid PC (a duplicated instruction)
+    integer dup_n; integer dup_shown; initial begin dup_n = 0; dup_shown = 0; end
+    always @(posedge soc_clk) begin
+        if (soc_reset_n === 1'b1 && `DATA_PATH.inst_valid_exe && `DATA_PATH.inst_valid_mem && (`DATA_PATH.current_pc_exe == `DATA_PATH.current_pc_mem)) begin
+            dup_n <= dup_n + 1;
+            if (dup_shown < 6) begin dup_shown <= dup_shown + 1;
+                $display("[DUP] t=%0t pc=%h exe==mem (count so far %0d)", $time, `DATA_PATH.current_pc_exe, dup_n); end
+        end
+    end
+    integer wd_n; integer wd_shown; initial begin wd_n = 0; wd_shown = 0; end
+    always @(posedge soc_clk) begin
+        if (soc_reset_n === 1'b1 && `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.load_hazard
+            && `DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.exe_mem_reg_en
+            && !`DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_en
+            && !`DUT_PATH.rv64imac_core_inst.controller_inst.pipeline_controller_inst.id_exe_reg_clr
+            && `DATA_PATH.inst_valid_exe) begin
+            wd_n <= wd_n + 1;
+            if (wd_shown < 4) begin wd_shown <= wd_shown + 1;
+                $display("[WOULDDUP] t=%0t pc_exe=%h pc_id=%h", $time, `DATA_PATH.current_pc_exe, `DATA_PATH.current_pc_id); end
+        end
+    end
+    final $display("[DUP] total duplicate-cycles=%0d  would-dup-cycles=%0d", dup_n, wd_n);
+`endif
+`ifdef PRECOND
+`ifdef DPRECHECK_FIX
+    wire pc_serve = `DATA_PATH.dmmu_serve_mem;  wire pc_busy = `DATA_PATH.lsu_txn_busy;
+    wire pc_ucr   = `DATA_PATH.uncached_rd_req; wire pc_ucw  = `DATA_PATH.uncached_wr_req;
+    wire pc_pf    = `DATA_PATH.precheck_fault_now;
+`else
+    wire pc_serve = 1'b0; wire pc_busy = 1'b0; wire pc_ucr = 1'b0; wire pc_ucw = 1'b0; wire pc_pf = 1'b0;
+`endif
+    // Precondition counters: is each hazard my DPRECHECK change could create even REACHABLE?
+    integer c_serve, c_uclend, c_ucrd, c_ucwr, c_servebusy, c_dfault, c_pcfault, c_shadow, c_shadow1;
+    logic [3:0] txn_shadow; logic [31:0] txn_shadow32; integer c_shadow32, c_shadow8, c_shadow16, c_arrive, c_enq, c_drop; logic [31:0] sd_commits; logic sd_valid_q, sd_pending, sd_hold; logic [7:0] sd_rob_q; logic [63:0] sd_pc;
+    initial begin c_serve=0; c_uclend=0; c_ucrd=0; c_ucwr=0; c_servebusy=0; c_dfault=0; c_pcfault=0; c_shadow=0; c_shadow1=0; txn_shadow=0; txn_shadow32=0; c_shadow32=0; c_shadow8=0; c_shadow16=0; c_arrive=0; c_enq=0; c_drop=0; sd_commits=0; sd_valid_q=0; sd_pending=0; sd_hold=0; sd_rob_q=0; sd_pc=0; end
+    always @(posedge soc_clk) if (soc_reset_n === 1'b1) begin
+        if (pc_serve) c_serve <= c_serve + 1;
+        if (pc_serve & (pc_ucr | pc_ucw)) c_uclend <= c_uclend + 1;
+        if (pc_serve & pc_ucr) c_ucrd <= c_ucrd + 1;
+        if (pc_serve & pc_ucw) c_ucwr <= c_ucwr + 1;
+        if (pc_serve & pc_busy)    c_servebusy <= c_servebusy + 1;
+        // NEW: does a lend start in the SHADOW of a just-finished LSU transaction? `lsu_txn_busy`
+        // is registered and drops the cycle after mem_ack, so a posted D$ write may still be
+        // sampling address/strobes when the lend re-points the DMMU and zeroes dcache_wstb.
+        txn_shadow <= {txn_shadow[2:0], pc_busy};
+        if (pc_serve & (|txn_shadow) & ~pc_busy) c_shadow <= c_shadow + 1;
+        if (pc_serve & txn_shadow[0] & ~pc_busy)  c_shadow1 <= c_shadow1 + 1;
+        // STORE-DROP WATCH (per STORE, not per cycle): a store "arrives" when a new
+        // (st_valid_i, st_rob_id_i) appears at MEM; it must be enqueued (do_enq) or already be
+        // in the queue (is_duplicate) before it leaves MEM. A store that leaves un-enqueued is
+        // SILENTLY DROPPED — nothing retries it. Record PC + whether the pre-check hold covered it.
+        sd_valid_q <= `SU.st_valid_i; sd_rob_q <= `SU.st_rob_id_i;
+        if (`SU.st_valid_i & (~sd_valid_q | (sd_rob_q != `SU.st_rob_id_i))) begin
+            // a new store arrived: close out the previous one first
+            if (sd_pending) begin c_drop <= c_drop + 1; if (c_drop < 6) $display("[STDROP] pc=%h rob=%0d hold_seen=%b t=%0t", sd_pc, sd_rob_q, sd_hold, $time); end
+            c_arrive <= c_arrive + 1; sd_pending <= 1'b1; sd_pc <= `DATA_PATH.current_pc_mem;
+`ifdef DPRECHECK_FIX
+            sd_hold <= `DATA_PATH.dprecheck_hold;
+`else
+            sd_hold <= 1'b0;
+`endif
+        end else if (~`SU.st_valid_i & sd_valid_q & sd_pending) begin
+            c_drop <= c_drop + 1; sd_pending <= 1'b0;
+            if (c_drop < 6) $display("[STDROP] pc=%h rob=%0d hold_seen=%b t=%0t (left MEM)", sd_pc, sd_rob_q, sd_hold, $time);
+        end
+        if (`SU.st_valid_i & (`SU.do_enq | `SU.is_duplicate | `SU.bypass_direct)) sd_pending <= 1'b0;
+        if (`SU.st_valid_i & `SU.do_enq) c_enq <= c_enq + 1;
+`ifdef DPRECHECK_FIX
+        if (`SU.st_valid_i & `DATA_PATH.dprecheck_hold) sd_hold <= 1'b1;
+`endif
+        if (`SU.flush_i | `SU.trap_i) sd_pending <= 1'b0;   // flushed stores are legitimately not enqueued
+        // periodic report so a wall-clock-killed run still yields the accounting (final only runs on $finish)
+        if (`DATA_PATH.commit_reg) sd_commits <= sd_commits + 1;
+        if (sd_commits[20:0] == 21'd0 && `DATA_PATH.commit_reg)
+            $display("[PRECOND-PERIODIC] commits~%0d serve=%0d uc_lend=%0d shadow32=%0d STORES arrived=%0d enqueued=%0d DROPPED=%0d | pc_mem=%h priv=%0d",
+                     sd_commits, c_serve, c_uclend, c_shadow32, c_arrive, c_enq, c_drop, `DATA_PATH.current_pc_mem, `DATA_PATH.current_priv_mode);
+        // wider windows: the D$ may still be finishing a write internally long after it acked
+        txn_shadow32 <= {txn_shadow32[30:0], pc_busy};
+        if (pc_serve & (|txn_shadow32[7:0])  & ~pc_busy) c_shadow8  <= c_shadow8  + 1;
+        if (pc_serve & (|txn_shadow32[15:0]) & ~pc_busy) c_shadow16 <= c_shadow16 + 1;
+        if (pc_serve & (|txn_shadow32)       & ~pc_busy) c_shadow32 <= c_shadow32 + 1;
+`ifdef DFAULT_DEFER_EPC
+        if (`DATA_PATH.dfault_fire) c_dfault <= c_dfault + 1;
+`endif
+        if (pc_pf) c_pcfault <= c_pcfault + 1;
+    end
+    final $display("[PRECOND] serve=%0d uc_lend=%0d (rd=%0d wr=%0d) serve_while_busy=%0d dfault_fire=%0d precheck_fault=%0d lend_in_txn_shadow=%0d (1cyc=%0d) w8=%0d w16=%0d w32=%0d | STORES arrived=%0d enqueued=%0d DROPPED=%0d",
+                   c_serve, c_uclend, c_ucrd, c_ucwr, c_servebusy, c_dfault, c_pcfault, c_shadow, c_shadow1, c_shadow8, c_shadow16, c_shadow32, c_arrive, c_enq, c_drop);
+`endif
+`ifdef WEDGE_WD
+    integer wd_nocommit;
+    integer wd_dumps;
+    initial begin wd_nocommit = 0; wd_dumps = 0; end
+    // 2026-07-15: WD_THRESH overridable. The default 2,000,000 ui_clk only fires on a HARD
+    // wedge (zero retires). The observed OpenSBI uart8250_putc stall retires *occasionally*
+    // (<1 instr/sec), which resets this counter and hides the stall. A small threshold
+    // (e.g. +define+WD_THRESH_CYC=50000) fires BETWEEN retires and dumps the stall source.
+`ifdef WD_THRESH_CYC
+    localparam integer WD_THRESH  = `WD_THRESH_CYC;
+`else
+    localparam integer WD_THRESH  = 2000000;
+`endif
+`ifdef WD_MAXDUMP_N
+    localparam integer WD_MAXDUMP = `WD_MAXDUMP_N;
+`else
+    localparam integer WD_MAXDUMP = 6;
+`endif
+    always @(posedge ui_clk) begin
+      if (soc_reset_n === 1'b1) begin
+        if (`DATA_PATH.commit_reg) wd_nocommit <= 0;
+        else                       wd_nocommit <= wd_nocommit + 1;
+        if (wd_nocommit == WD_THRESH) begin
+          wd_dumps <= wd_dumps + 1;
+          $display("[WEDGE_WD] ===== NO RETIRE for %0d cyc @t=%0t (dump #%0d) =====", WD_THRESH, $time, wd_dumps+1);
+          $display("[WEDGE_WD] PC: if=%h mem=%h | priv=%0d",
+                   `DATA_PATH.current_pc_if, `DATA_PATH.current_pc_mem, `DATA_PATH.current_priv_mode);
+          $display("[WEDGE_WD] iv: if2=%b id=%b exe=%b mem=%b wb=%b",
+                   `DATA_PATH.inst_valid_if2, `DATA_PATH.inst_valid_id, `DATA_PATH.inst_valid_exe,
+                   `DATA_PATH.inst_valid_mem, `DATA_PATH.inst_valid_wb);
+          $display("[WEDGE_WD] stall: rob_stall=%b rob_empty=%b lsu_stall=%b atomic=%b flush_div=%b",
+                   `DATA_PATH.rob_stall, `DATA_PATH.rob_empty, `DATA_PATH.lsu_stall,
+                   `DATA_PATH.atomic_unit_stall, `DATA_PATH.flush_div);
+          $display("[WEDGE_WD] rob: head=%0d tail=%0d n=%0d | head{v=%b c=%b e=%b pc=%h}",
+                   `DATA_PATH.rob_inst.head, `DATA_PATH.rob_inst.tail, `DATA_PATH.rob_inst.num_entries,
+                   `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].valid,
+                   `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].complete,
+                   `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].exception,
+                   `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc);
+          $display("[WEDGE_WD] mmu: ITLBmiss=%b DTLBmiss=%b selHPTW=%b hptwStall=%b | trap=%b exc_mem=%b ecode=%0d uc_state=%0d",
+                   `DATA_PATH.ITLBMissF, `DATA_PATH.DTLBMissM, `DATA_PATH.sel_hptw, `DATA_PATH.hptw_stall,
+                   `DATA_PATH.trap, `DATA_PATH.exception_mem, `DATA_PATH.e_code_mem, `DATA_PATH.uc_state_q);
+          // 2026-07-16: stuck-LSU-load address — the wedge discriminator. If memPA is
+          // bit-corrupted / outside DDR [0x80000000,0x88000000), the behavioral mem never
+          // acks -> LSU deadlock = the upper-bit-corruption class reproduced.
+          $display("[WEDGE_WD] lsu: memVA=%h memPA=%h store=%b mem_ack=%b dummy_ack=%b",
+                   `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.mem_addr_mem,
+                   `DATA_PATH.mem_write_req_mem, `DATA_PATH.mem_ack_mem, `DATA_PATH.dummy_ack);
+`ifdef DPRECHECK_FIX
+          $display("[WEDGE_WD] dp: serve=%b done_q=%b clean_q=%b fault_q=%b hold=%b busy=%b memop=%b dsettle=%b ucstall=%b | rd_g=%b wr_g=%h DTLBmiss=%b cacheable=%b accept=%b ack=%b | memVA_mem=%h dmmu_va=%h | lsu: ld_ip=%b st_ip=%b sel_ld=%b sel_st=%b",
+                   `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_done_q, `DATA_PATH.precheck_clean_q, `DATA_PATH.precheck_fault_q,
+                   `DATA_PATH.dprecheck_hold, `DATA_PATH.lsu_txn_busy, `DATA_PATH.memop_in_mem, `DATA_PATH.dsettle, `DATA_PATH.uncached_stall,
+                   `DATA_PATH.dcache_rd_gated, `DATA_PATH.dcache_wr_gated, `DATA_PATH.DTLBMissM, `DATA_PATH.is_dcacheable,
+                   `DATA_PATH.dcache_cpu_accept_o, `DATA_PATH.dcache_ack_o,
+                   `DATA_PATH.mem_addr, `DATA_PATH.dmmu_vaddr,
+                   `DATA_PATH.lsu_inst.load_in_progress, `DATA_PATH.lsu_inst.store_in_progress, `DATA_PATH.lsu_inst.sel_ld_o, `DATA_PATH.lsu_inst.sel_st_o);
+`endif
+`ifdef DPRECHECK_FIX
+          $display("[WEDGE_WD] dp2: clean=%b resolved=%b fault_now=%b | lpf=%b spf=%b laf=%b saf=%b | wb_en=%b wb_clr=%b core_running=%b exe_mem_en=%b | hptw_pipe_stall=%b hptw_stall=%b effpriv=%0d mmu_active=%b",
+                   `DATA_PATH.precheck_clean, `DATA_PATH.precheck_resolved, `DATA_PATH.precheck_fault_now,
+                   `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.LSUStoreAmoPageFaultM, `DATA_PATH.LSULoadAccessFaultM, `DATA_PATH.LSUStoreAmoAccessFaultM,
+                   `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr, `DATA_PATH.core_running, `DATA_PATH.exe_mem_reg_en,
+                   `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.hptw_stall, `DATA_PATH.effective_priv, `DATA_PATH.mmu_active_w);
+`endif
+`ifdef MRET_PRIV_FETCH_FIX
+          $display("[WEDGE_WD] mret: to_translate=%b settle=%b commit_mret=%b commit_sret=%b",
+                   `DATA_PATH.mret_to_translate, `DATA_PATH.mret_priv_settle_q,
+                   `DATA_PATH.commit_trap_mret, `DATA_PATH.commit_trap_sret);
+`endif
+          wd_nocommit <= 0;
+          if (wd_dumps + 1 >= WD_MAXDUMP) begin
+            $display("[WEDGE_WD] max dumps reached — finishing.");
+            $finish;
+          end
+        end
+      end
+    end
+`endif
+
+    // ====================================================================
+    // RETIRE_RINGBUF (2026-06-26): TB-only backward-trace catch for the
+    // dentry/hiword corruption. Records every retire (commit PC, rd,
+    // commit_data, cycle) into a wrapping ring buffer. Fires on the exact
+    // silicon Oops signature: a committed S/M load/store ACCESS or PAGE
+    // fault whose faulting PC is a kernel VA and whose faulting address
+    // (commit_mtval) has a ZERO high word (covers the __memset badaddr=0
+    // whole-pointer-zero StorePageFault) -> dump the last RB_N retires so
+    // the producing instruction can be found. Also tallies live hi-word
+    // drops (high32==0 && low32[31]==1). Pure observation, no DUT change.
+    // ====================================================================
+`ifdef RETIRE_RINGBUF
+    localparam int RB_N = 16384;
+    logic [63:0] rb_pc   [0:RB_N-1];
+    logic [63:0] rb_data [0:RB_N-1];
+    logic [4:0]  rb_rd   [0:RB_N-1];
+    longint unsigned rb_cyc [0:RB_N-1];
+    int unsigned     rb_wr;
+    longint unsigned rb_cycle;
+    int unsigned     rb_dropcnt;
+    bit              rb_dumped;
+    longint unsigned rb_nocommit;   // consecutive cycles with no retire (wedge detector)
+
+    function automatic bit rb_hidrop(input logic [63:0] v);
+        rb_hidrop = (v[63:32] == 32'h0) && (v[31] == 1'b1);
+    endfunction
+
+    task automatic rb_dump(input string why);
+        int unsigned i, idx;
+        $display("[RINGBUF] ===== DUMP (%s) @cyc=%0d last %0d retires (oldest first) =====", why, rb_cycle, RB_N);
+        for (i = 0; i < RB_N; i++) begin
+            idx = (rb_wr + i) % RB_N;
+            if (rb_cyc[idx] != 0)
+                $display("[RB] cyc=%0d pc=%h rd=x%0d data=%h%s",
+                         rb_cyc[idx], rb_pc[idx], rb_rd[idx], rb_data[idx],
+                         rb_hidrop(rb_data[idx]) ? "  <== HIWORD-DROP" : "");
+        end
+        $display("[RINGBUF] ===== END DUMP (live hi-word drops so far=%0d) =====", rb_dropcnt);
+    endtask
+
+    initial begin rb_wr = 0; rb_cycle = 0; rb_dropcnt = 0; rb_dumped = 0; rb_nocommit = 0; end
+
+    always @(posedge ui_clk) begin
+        rb_cycle <= rb_cycle + 1;
+        if (`DATA_PATH.commit_reg) begin
+            rb_pc[rb_wr]   <= `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc;
+            rb_data[rb_wr] <= `DATA_PATH.commit_data;
+            rb_rd[rb_wr]   <= `DATA_PATH.commit_rd;
+            rb_cyc[rb_wr]  <= rb_cycle + 1;
+            if ((`DATA_PATH.commit_rd != 5'd0) && rb_hidrop(`DATA_PATH.commit_data)) begin
+                rb_dropcnt <= rb_dropcnt + 1;
+                if (rb_dropcnt < 100)
+                    $display("[RB-DROP] @cyc=%0d pc=%h rd=x%0d data=%h",
+                             rb_cycle, `DATA_PATH.rob_inst.rob_entries[`DATA_PATH.rob_inst.head].pc,
+                             `DATA_PATH.commit_rd, `DATA_PATH.commit_data);
+            end
+            rb_wr <= (rb_wr + 1) % RB_N;
+        end
+        if (`DATA_PATH.commit_exception && !rb_dumped) begin
+            // codes: 5=LAF 7=SAF 13=LPF 15=SPF
+            if ((`DATA_PATH.commit_exception_code == 6'd5 ||
+                 `DATA_PATH.commit_exception_code == 6'd7 ||
+                 `DATA_PATH.commit_exception_code == 6'd13 ||
+                 `DATA_PATH.commit_exception_code == 6'd15) &&
+                (`DATA_PATH.commit_exception_pc[63:32] == 32'hffffffff) &&
+                (`DATA_PATH.commit_mtval[63:32] == 32'h0)) begin
+                $display("[RINGBUF] *** DENTRY-SIG FAULT: code=%0d faultPC=%h mtval=%h (hi word ZERO) ***",
+                         `DATA_PATH.commit_exception_code, `DATA_PATH.commit_exception_pc, `DATA_PATH.commit_mtval);
+                rb_dump("dentry-signature-fault");
+                rb_dumped <= 1'b1;
+            end
+        end
+        // --- NULL-PAGE-ACCESS trigger: the whole-pointer-zero corruption
+        //     manifestation. Under Sv39 (kernel running), a translated data
+        //     load/store to the NULL page [0,0x1000) is the dereference of a
+        //     zeroed pointer (== the silicon dentry Oops "NULL deref at VA 0").
+        //     Dump the backtrace so the PRODUCER of the zeroed pointer is caught.
+        if (!rb_dumped &&
+            (`DATA_PATH.SATP_REGW[63:60] == 4'h8) &&            // Sv39 active
+            (`DATA_PATH.core_mem_read | `DATA_PATH.mem_write_mem) &&
+            !`DATA_PATH.sel_hptw &&
+            (`DATA_PATH.mem_addr_mem_virt < 64'h0000_0000_0000_1000)) begin
+            $display("[RINGBUF] *** NULL-PAGE ACCESS: VA=%h rd=%b wr=%b satp=%h (zeroed-pointer deref) ***",
+                     `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.core_mem_read,
+                     `DATA_PATH.mem_write_mem, `DATA_PATH.SATP_REGW);
+            rb_dump("null-page-access");
+            rb_dumped <= 1'b1;
+        end
+        // --- NO-RETIRE WATCHDOG: guaranteed dump at the boot wedge. When the
+        //     core stops retiring for a long window (the HPTW/L2 deadlock on
+        //     the NULL/corrupted-pointer walk), dump the backtrace so the
+        //     producer of whatever stalled the pipe is captured, then finish.
+        if (soc_reset_n === 1'b1) begin
+            if (`DATA_PATH.commit_reg) rb_nocommit <= 0;
+            else                       rb_nocommit <= rb_nocommit + 1;
+            if ((rb_nocommit == 64'd1500000) && !rb_dumped) begin
+                $display("[RINGBUF] *** NO-RETIRE WEDGE: %0d cycles no commit @cyc=%0d, PCif=%h PCmem=%h satp=%h ***",
+                         rb_nocommit, rb_cycle, `DATA_PATH.current_pc_if,
+                         `DATA_PATH.current_pc_mem, `DATA_PATH.SATP_REGW);
+                // 2026-06-27 wedge-mechanism snapshot (display-only): which subsystem is stuck?
+                $display("[RINGBUF] WEDGE-DCACHE: sel_hptw=%b busStall=%b cpu_accept=%b dcache_ack=%b int_ack=%b core_req_pend=%b atomic_stall=%b L2state=%0d hptw_rw=%b hptw_addr=%h",
+                         `DATA_PATH.sel_hptw, `DATA_PATH.hptw_bus_stall_input,
+                         `DATA_PATH.dcache_cpu_accept_o, `DATA_PATH.dcache_ack_o, `DATA_PATH.dcache_int_ack_o,
+                         `DATA_PATH.core_req_pending, `DATA_PATH.atomic_unit_stall,
+                         `DATA_PATH.dcache_inst.u_core.state_q, `DATA_PATH.hptw_muxed_rw, `DATA_PATH.hptw_muxed_addr);
+                $display("[RINGBUF] WEDGE-ICACHE: ic_state=%0d icache_req=%b icache_accept=%b icache_ack=%b current_pc=%h",
+                         `DUT_PATH.rv64imac_core_inst.ic_state_q, `DUT_PATH.rv64imac_core_inst.icache_req,
+                         `DUT_PATH.rv64imac_core_inst.icache_accept, `DUT_PATH.rv64imac_core_inst.icache_ack,
+                         `DUT_PATH.rv64imac_core_inst.current_pc);
+                rb_dump("no-retire-wedge");
+                rb_dumped <= 1'b1;
+                $finish;
+            end
+        end
+    end
+`endif
+
+`ifdef MMU_WEDGE_MON
+    // 2026-06-27 (mmu_stress wedge hunt, display-only): monitor for the screenshot
+    // signatures captured in riscv-dv mmu_stress — HPTW accept-no-ack, dcache
+    // accept-no-ack, icache IC_WAIT_ACK. Counts CONSECUTIVE stall cycles and reports
+    // first trip (>=WM_THRESH), then whether it CLEARS (recovered: normal ack or a
+    // watchdog give-up) or never clears (raw HANG, watchdog-off config). Pure
+    // observation off DUT nets — no functional effect. Tag = MMUWEDGE.
+    localparam int WM_THRESH = 400;   // > legit refill maxstall(~129); < WDOG(4096)
+    longint unsigned wm_cycle;
+    int unsigned wm_hptw_cnt, wm_dc_cnt, wm_ic_cnt, wm_hptw_max, wm_dc_max, wm_ic_max;
+    bit wm_hptw_rep, wm_dc_rep, wm_ic_rep;
+    initial begin
+        wm_cycle=0; wm_hptw_cnt=0; wm_dc_cnt=0; wm_ic_cnt=0;
+        wm_hptw_max=0; wm_dc_max=0; wm_ic_max=0;
+        wm_hptw_rep=0; wm_dc_rep=0; wm_ic_rep=0;
+    end
+    always @(posedge ui_clk) if (soc_reset_n === 1'b1) begin
+        wm_cycle <= wm_cycle + 1;
+        // --- HPTW accept-no-ack (the exact screenshot signature) ---
+        if (`DATA_PATH.dcache_cpu_accept_o && !`DATA_PATH.dcache_ack_o && `DATA_PATH.sel_hptw) begin
+            wm_hptw_cnt <= wm_hptw_cnt + 1;
+            if (wm_hptw_cnt > wm_hptw_max) wm_hptw_max <= wm_hptw_cnt;
+            if (wm_hptw_cnt == WM_THRESH) begin
+                wm_hptw_rep <= 1'b1;
+                $display("[MMUWEDGE] *** HPTW-ACCEPT-NOACK trip @cyc=%0d held>=%0d hptw_addr=%h L2state=%0d pcMEM=%h pcIF=%h",
+                         wm_cycle, WM_THRESH, `DATA_PATH.hptw_muxed_addr,
+                         `DATA_PATH.dcache_inst.u_core.state_q,
+                         `DATA_PATH.current_pc_mem, `DATA_PATH.current_pc_if);
+            end
+        end else begin
+            if (wm_hptw_rep)
+                $display("[MMUWEDGE] HPTW-ACCEPT-NOACK CLEARED @cyc=%0d after held=%0d (recovered)", wm_cycle, wm_hptw_cnt);
+            wm_hptw_cnt <= 0; wm_hptw_rep <= 1'b0;
+        end
+        // --- dcache accept-no-ack (any access, includes non-HPTW) ---
+        if (`DATA_PATH.dcache_cpu_accept_o && !`DATA_PATH.dcache_ack_o) begin
+            wm_dc_cnt <= wm_dc_cnt + 1;
+            if (wm_dc_cnt > wm_dc_max) wm_dc_max <= wm_dc_cnt;
+            if (wm_dc_cnt == WM_THRESH) begin
+                wm_dc_rep <= 1'b1;
+                $display("[MMUWEDGE] *** DCACHE-ACCEPT-NOACK trip @cyc=%0d held>=%0d selhptw=%b L2state=%0d pcMEM=%h",
+                         wm_cycle, WM_THRESH, `DATA_PATH.sel_hptw,
+                         `DATA_PATH.dcache_inst.u_core.state_q, `DATA_PATH.current_pc_mem);
+            end
+        end else begin
+            if (wm_dc_rep)
+                $display("[MMUWEDGE] DCACHE-ACCEPT-NOACK CLEARED @cyc=%0d after held=%0d (recovered)", wm_cycle, wm_dc_cnt);
+            wm_dc_cnt <= 0; wm_dc_rep <= 1'b0;
+        end
+        // --- icache IC_WAIT_ACK (state==2) no-ack ---
+        if ((`DUT_PATH.rv64imac_core_inst.ic_state_q == 2) && !`DUT_PATH.rv64imac_core_inst.icache_ack) begin
+            wm_ic_cnt <= wm_ic_cnt + 1;
+            if (wm_ic_cnt > wm_ic_max) wm_ic_max <= wm_ic_cnt;
+            if (wm_ic_cnt == WM_THRESH) begin
+                wm_ic_rep <= 1'b1;
+                $display("[MMUWEDGE] *** ICACHE-WAITACK trip @cyc=%0d held>=%0d current_pc=%h",
+                         wm_cycle, WM_THRESH, `DUT_PATH.rv64imac_core_inst.current_pc);
+            end
+        end else begin
+            if (wm_ic_rep)
+                $display("[MMUWEDGE] ICACHE-WAITACK CLEARED @cyc=%0d after held=%0d (recovered)", wm_cycle, wm_ic_cnt);
+            wm_ic_cnt <= 0; wm_ic_rep <= 1'b0;
+        end
+    end
+    final $display("[MMUWEDGE] SUMMARY max-held: hptw=%0d dcache=%0d icache=%0d (WM_THRESH=%0d)",
+                   wm_hptw_max, wm_dc_max, wm_ic_max, WM_THRESH);
+`endif
+
+`ifdef L2FSM_MON
+    // TRACK 1 (2026-06-27, display-only): profile the L2 dcache-core FSM across
+    // each dcache accept-no-ack stall to distinguish a LIVELOCK/THRASH (many
+    // refill/evict RE-ISSUES in ONE stall) from one long legitimate refill.
+    // Counts cycles-per-state + refill(outport_rd)/evict(outport_wr) rising edges.
+    // Pure observation off DUT nets, no functional effect. Tag = L2FSM.
+    localparam int FM_THRESH = 400;
+    longint unsigned fm_cycle;
+    int unsigned fm_cnt;
+    int unsigned fm_st_cyc [0:15];
+    int unsigned fm_refill_iss, fm_evict_iss;
+    int unsigned fm_req_cyc, fm_hit_cyc, fm_accept_cyc, fm_coreaccept_cyc;
+    int unsigned fm_cmrd_cyc, fm_uncache_cyc, fm_dtlbm_cyc, fm_ucreq_cyc, fm_ucarv_cyc;
+    logic        fm_prev_rd, fm_prev_wr;
+    bit          fm_rep;
+    logic [31:0] fm_trip_paddr;
+    int unsigned fm_worst_held;
+    // REALOP detector: a GENUINE memory op (inport_rd_i or inport_wr_i) held
+    // without inport_ack_o for >RO_THRESH cycles = a real memory-transaction
+    // wedge (the screenshot signature: store wstb=FF @0x...43EC0 ack=0). Idle/
+    // compute windows do NOT trip this (they have rd_i=wr_i=0).
+    localparam int RO_THRESH = 300;
+    int unsigned ro_cnt, ro_max;
+    bit          ro_rep;
+    logic [31:0] ro_trip_paddr; logic [7:0] ro_trip_wstb; logic ro_trip_rd; logic [3:0] ro_trip_state;
+    initial begin
+        fm_cycle=0; fm_cnt=0; fm_refill_iss=0; fm_evict_iss=0;
+        fm_req_cyc=0; fm_hit_cyc=0; fm_accept_cyc=0; fm_coreaccept_cyc=0;
+        fm_cmrd_cyc=0; fm_uncache_cyc=0; fm_dtlbm_cyc=0; fm_ucreq_cyc=0; fm_ucarv_cyc=0;
+        fm_prev_rd=0; fm_prev_wr=0; fm_rep=0; fm_trip_paddr=0; fm_worst_held=0;
+        ro_cnt=0; ro_max=0; ro_rep=0; ro_trip_paddr=0; ro_trip_wstb=0; ro_trip_rd=0; ro_trip_state=0;
+        foreach (fm_st_cyc[i]) fm_st_cyc[i]=0;
+    end
+    always @(posedge ui_clk) if (soc_reset_n === 1'b1) begin
+        fm_cycle <= fm_cycle + 1;
+        // --- REALOP: a real rd/wr request held without ack ---
+        if ((`DATA_PATH.dcache_inst.u_core.inport_rd_i || (|`DATA_PATH.dcache_inst.u_core.inport_wr_i))
+             && !`DATA_PATH.dcache_inst.u_core.inport_ack_o) begin
+            ro_cnt <= ro_cnt + 1;
+            if (ro_cnt > ro_max) ro_max <= ro_cnt;
+            if (ro_cnt == RO_THRESH) begin
+                ro_rep <= 1'b1;
+                $display("[REALOP] *** GENUINE mem-op held>=%0d @cyc=%0d paddr=%h rd=%b wstb=%h L2state=%0d refill_so_far=%0d",
+                         RO_THRESH, fm_cycle, `DATA_PATH.dcache_inst.u_core.inport_paddr_i,
+                         `DATA_PATH.dcache_inst.u_core.inport_rd_i,
+                         `DATA_PATH.dcache_inst.u_core.inport_wr_i,
+                         `DATA_PATH.dcache_inst.u_core.state_q, fm_refill_iss);
+            end
+        end else begin
+            if (ro_rep)
+                $display("[REALOP] mem-op COMPLETED after held=%0d (recovered)", ro_cnt);
+            ro_cnt <= 0; ro_rep <= 1'b0;
+        end
+        if (`DATA_PATH.dcache_cpu_accept_o && !`DATA_PATH.dcache_ack_o) begin
+            fm_cnt <= fm_cnt + 1;
+            fm_st_cyc[`DATA_PATH.dcache_inst.u_core.state_q] <=
+                fm_st_cyc[`DATA_PATH.dcache_inst.u_core.state_q] + 1;
+            if (`DATA_PATH.dcache_inst.u_core.outport_rd_o && !fm_prev_rd)
+                fm_refill_iss <= fm_refill_iss + 1;
+            if (`DATA_PATH.dcache_inst.u_core.outport_wr_o && !fm_prev_wr)
+                fm_evict_iss  <= fm_evict_iss + 1;
+            if (`DATA_PATH.dcache_inst.u_core.inport_rd_i || (|`DATA_PATH.dcache_inst.u_core.inport_wr_i))
+                fm_req_cyc <= fm_req_cyc + 1;
+            if (`DATA_PATH.dcache_inst.u_core.tag_hit_any_m_w) fm_hit_cyc <= fm_hit_cyc + 1;
+            if (`DATA_PATH.dcache_inst.u_core.inport_accept_o)  fm_accept_cyc <= fm_accept_cyc + 1;
+            if (`DATA_PATH.dcache_cpu_accept_o)                 fm_coreaccept_cyc <= fm_coreaccept_cyc + 1;
+            if (`DATA_PATH.core_mem_read)                       fm_cmrd_cyc <= fm_cmrd_cyc + 1;
+            if (`DATA_PATH.core_mem_read && !`DATA_PATH.is_dcacheable) fm_uncache_cyc <= fm_uncache_cyc + 1;
+            if (`DATA_PATH.DTLBMissM)                           fm_dtlbm_cyc <= fm_dtlbm_cyc + 1;
+            if (`DATA_PATH.uncached_rd_req)                     fm_ucreq_cyc <= fm_ucreq_cyc + 1;
+            if (`DATA_PATH.uncached_axi_arvalid_o)              fm_ucarv_cyc <= fm_ucarv_cyc + 1;
+            if (fm_cnt == FM_THRESH) begin
+                fm_rep <= 1'b1;
+                fm_trip_paddr <= `DATA_PATH.dcache_inst.u_core.inport_paddr_i;
+                $display("[L2FSM] stall TRIP @cyc=%0d paddr=%h rd_i=%b wr_i=%b hit=%b acc_o=%b ack_r=%b flush=%b b2b=%b s1=%b s2=%b",
+                         fm_cycle, `DATA_PATH.dcache_inst.u_core.inport_paddr_i,
+                         `DATA_PATH.dcache_inst.u_core.inport_rd_i,
+                         `DATA_PATH.dcache_inst.u_core.inport_wr_i,
+                         `DATA_PATH.dcache_inst.u_core.tag_hit_any_m_w,
+                         `DATA_PATH.dcache_inst.u_core.inport_accept_o,
+                         `DATA_PATH.dcache_inst.u_core.inport_ack_r,
+                         `DATA_PATH.dcache_inst.u_core.flushing_q,
+                         `DATA_PATH.dcache_inst.u_core.b2b_stalled_q,
+                         `DATA_PATH.dcache_inst.u_core.settle1_stalled_q,
+                         `DATA_PATH.dcache_inst.u_core.settle2_stalled_q);
+            end
+        end else begin
+            if (fm_rep) begin
+                if (fm_cnt > fm_worst_held) fm_worst_held <= fm_cnt;
+                $display("[L2FSM] stall END held=%0d UPSTREAM[cmrd_cyc=%0d uncache_cyc=%0d dtlbmiss_cyc=%0d ucreq_cyc=%0d ucARVALID_cyc=%0d] req_cyc=%0d hit_cyc=%0d refill_iss=%0d evict_iss=%0d cyc[LOOKUP=%0d REFILL=%0d EVICT=%0d] trip_paddr=%h",
+                         fm_cnt, fm_cmrd_cyc, fm_uncache_cyc, fm_dtlbm_cyc, fm_ucreq_cyc, fm_ucarv_cyc,
+                         fm_req_cyc, fm_hit_cyc, fm_refill_iss, fm_evict_iss,
+                         fm_st_cyc[3], fm_st_cyc[6], fm_st_cyc[7], fm_trip_paddr);
+            end
+            fm_cnt <= 0; fm_rep <= 1'b0; fm_refill_iss <= 0; fm_evict_iss <= 0;
+            fm_cmrd_cyc <= 0; fm_uncache_cyc <= 0; fm_dtlbm_cyc <= 0; fm_ucreq_cyc <= 0; fm_ucarv_cyc <= 0;
+            fm_req_cyc <= 0; fm_hit_cyc <= 0; fm_accept_cyc <= 0; fm_coreaccept_cyc <= 0;
+            foreach (fm_st_cyc[i]) fm_st_cyc[i] <= 0;
+        end
+        fm_prev_rd <= `DATA_PATH.dcache_inst.u_core.outport_rd_o;
+        fm_prev_wr <= `DATA_PATH.dcache_inst.u_core.outport_wr_o;
+    end
+    final $display("[L2FSM] SUMMARY worst-held=%0d  REALOP worst-held=%0d (RO_THRESH=%0d)", fm_worst_held, ro_max, RO_THRESH);
+`endif
 
     // Preload DDR2 memory before calibration starts (at time 0)
     // The memory_write task writes directly to the model's internal array,
@@ -1236,6 +2677,26 @@ module tb_mig_top;
             $display("[REPRO] HPTW exact-replica preload from %s", repro_dir);
             preload_file_behavioral({repro_dir, "/fw_jump.bin"}, 32'h0000_0000);
             preload_hexbytes_behavioral({repro_dir, "/pagetables.hex"});
+`ifdef STATE_RESTORE
+        end else if (restore_mode) begin
+            // STATE RESTORE memory baseline:
+            //   - if +boot_image_dir is ALSO given, load the static boot images
+            //     first (OpenSBI/kernel/DTB) then OVERLAY the captured runtime
+            //     pages on top (the captured pages win on overlap);
+            //   - otherwise start from zeroed memory and load only the overlay
+            //     (a standalone / dry-run capture).
+            if (boot_mode) begin
+                $display("[RESTORE] baseline boot images from %s", boot_image_dir);
+                preload_file_behavioral({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
+                preload_file_behavioral({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
+                preload_file_behavioral({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
+                // Seed page-present over the static image extents so the uncovered-
+                // read detector doesn't false-positive on the boot image.
+                for (longint p = 0; p <= (64'h07F8_0000 >> 12); p++)
+                    restore_page_present[p] = 1'b1;
+            end
+            if (have_restore_mem) restore_overlay_mem(restore_mem_path);
+`endif
         end else if (boot_mode) begin
             $display("[TB_MIG] BEHAVIORAL_DDR + BOOT_MODE: loading from %s", boot_image_dir);
             preload_file_behavioral({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
@@ -1306,6 +2767,469 @@ module tb_mig_top;
         );
     `endif
 
+`ifdef STATE_RESTORE
+    // ========================================================================
+    // STATE RESTORE engine — inject GPRs / CSRs / priv / PC and start the core
+    // fetching at the captured PC instead of running the reset boot sequence.
+    //
+    // HOW WE "BEGIN AT RESTORED PC, NOT AT RESET":
+    //   soc_reset_n is driven by the MIG/calib logic and is NOT TB-controllable,
+    //   so we cannot literally hold the core in reset arbitrarily long. Instead
+    //   we exploit the fact that the PC register (`DATA_PATH.PC_inst.n_bit_reg)
+    //   resets to 0x80000000 and the core only *commits* its first instruction
+    //   several cycles later (fetch -> ITLB(bare) -> icache -> decode -> issue ->
+    //   complete -> commit). On the FIRST ui_clk edge after soc_reset_n
+    //   deasserts we:
+    //     (1) force a pipeline BUBBLE — drive inst_valid_{if2,id,exe,mem}=0 and
+    //         current_pc_if1=restore_pc — mirroring the proven repro_int_force
+    //         bubble (tb_mig_top.sv) so NOTHING from 0x80000000 can retire;
+    //     (2) deposit the GPRs, CSRs and priv_lvl while the bubble holds;
+    //     (3) force PC_inst.n_bit_reg = restore_pc so the next fetch is at the
+    //         captured PC;
+    //     (4) release everything together. The core then fetches restore_pc with
+    //         the injected architectural state — cold-microarch, which the
+    //         first ~hundreds of instructions re-warm (caches/TLBs/ROB derived,
+    //         not captured).
+    //   This is the same force/release idiom the TB already uses for a0/a1 and
+    //   for repro_int_force; packed-scalar force is Verilator-safe (Issue #27's
+    //   caveat is only for UNPACKED-array element force — reg_file[N] writes use
+    //   the SystemVerilog deposit below to dodge that).
+    //
+    //   NOTE on reg_file: `force reg_file[N]` does NOT compile under Verilator
+    //   (VlUnpacked). We instead DEPOSIT with a procedural blocking assignment
+    //   inside an initial (a backdoor poke), which Verilator accepts for unpacked
+    //   array elements. We re-poke each cycle of the bubble window to defeat the
+    //   reset-clear (reg_file async-clears while reset_n low; by the time we poke,
+    //   reset is already deasserted, so a single deposit holds).
+    // ========================================================================
+
+    // Split a "name=value" whitespace-delimited token on the first '='.
+    // The $fscanf here has no %[ scanset support, so we read whole tokens with %s
+    // and split manually. Returns 1 on success, 0 on no '='. Outputs the name +
+    // 64-bit hex value.
+    function automatic int restore_split_kv(input string tok,
+                                            output string name,
+                                            output longint unsigned val);
+        int eq;
+        string vstr;
+        begin
+            eq = -1;
+            for (int i = 0; i < tok.len(); i++)
+                if (tok[i] == "=" && eq < 0) eq = i;
+            if (eq < 0) begin name = ""; val = 0; return 0; end
+            name = tok.substr(0, eq-1);
+            vstr = tok.substr(eq+1, tok.len()-1);
+            // Parse the FULL 64-bit hex. string::atohex() returns a 32-bit int and
+            // sign-extends any value with bit 31 set (e.g. 0x..deadbeef -> 0xffffffff_deadbeef),
+            // which would corrupt injected 64-bit pointers. $sscanf %h into a longint
+            // reads all 64 bits verbatim. (Bug found 2026-07-31.)
+            if ($sscanf(vstr, "%h", val) != 1) val = vstr.atohex();
+            return 1;
+        end
+    endfunction
+
+    task automatic restore_load_regs(input string path);
+        int fd, rc, idx, ok;
+        string tok, nametok;
+        longint unsigned val;
+        int unsigned nregs;
+        begin
+            fd = $fopen(path, "r");
+            if (fd == 0) begin
+                $display("[RESTORE] ERROR: cannot open regs file %s", path);
+                return;
+            end
+            nregs = 0;
+            while (!$feof(fd)) begin
+                rc = $fscanf(fd, "%s", tok);
+                if (rc != 1) break;
+                if (tok.len() == 0) continue;
+                ok = restore_split_kv(tok, nametok, val);
+                if (!ok) continue;
+                idx = restore_gpr_index(nametok);
+                if (idx >= 1 && idx <= 31) begin
+                    `DATA_PATH.reg_file_inst.reg_file[idx] = val;
+                    restore_reg_val[idx] = val;
+                    restore_reg_set[idx] = 1'b1;
+                    nregs = nregs + 1;
+                end
+            end
+            $fclose(fd);
+            $display("[RESTORE] GPRs loaded: %0d registers from %s", nregs, path);
+        end
+    endtask
+
+    task automatic restore_load_csrs(input string path);
+        int fd, rc, kidx, ok;
+        string tok, nametok;
+        longint unsigned val;
+        int unsigned ncsr;
+        begin
+            fd = $fopen(path, "r");
+            if (fd == 0) begin
+                $display("[RESTORE] ERROR: cannot open csrs file %s", path);
+                return;
+            end
+            ncsr = 0;
+            while (!$feof(fd)) begin
+                rc = $fscanf(fd, "%s", tok);
+                if (rc != 1) break;
+                if (tok.len() == 0) continue;
+                ok = restore_split_kv(tok, nametok, val);
+                if (!ok) continue;
+                ncsr = ncsr + 1;
+                case (nametok)
+                    "satp":     `DATA_PATH.csr_file_inst.satp_reg     = val;
+                    "mstatus":  `DATA_PATH.csr_file_inst.mstatus_reg  = val;
+                    "sstatus":  `DATA_PATH.csr_file_inst.mstatus_reg  = val; // sstatus is a view of mstatus
+                    "mepc":     `DATA_PATH.csr_file_inst.mepc_reg     = val;
+                    "sepc":     `DATA_PATH.csr_file_inst.sepc_reg     = val;
+                    "stvec":    `DATA_PATH.csr_file_inst.stvec_reg    = val;
+                    "sscratch": `DATA_PATH.csr_file_inst.sscratch_reg = val;
+                    "mie":      `DATA_PATH.csr_file_inst.mie_reg      = val;
+                    "sie":      `DATA_PATH.csr_file_inst.mie_reg      = val; // sie is a delegated view of mie
+                    "mip":      `DATA_PATH.csr_file_inst.mip_reg      = val;
+                    "sip":      `DATA_PATH.csr_file_inst.mip_reg      = val;
+                    "medeleg":  `DATA_PATH.csr_file_inst.medeleg_reg  = val;
+                    "mideleg":  `DATA_PATH.csr_file_inst.mideleg_reg  = val;
+                    "mtvec":    `DATA_PATH.csr_file_inst.mtvec_reg    = val;
+                    "mscratch": `DATA_PATH.csr_file_inst.mscratch_reg = val;
+                    "scause":   `DATA_PATH.csr_file_inst.scause_reg   = val;
+                    "stval":    `DATA_PATH.csr_file_inst.stval_reg    = val;
+                    "mcause":   `DATA_PATH.csr_file_inst.mcause_reg   = val;
+                    "mtval":    `DATA_PATH.csr_file_inst.mtval_reg    = val;
+                    "menvcfg":  `DATA_PATH.csr_file_inst.menvcfg_reg  = val;
+                    "priv": begin
+                        // 0=U,1=S,3=M
+                        `DATA_PATH.csr_file_inst.priv_lvl = priv_lvl_t'(val[1:0]);
+                    end
+                    default: begin
+                        // pmpcfgK / pmpaddrK
+                        if (nametok.substr(0,5) == "pmpcfg") begin
+                            kidx = nametok.substr(6, nametok.len()-1).atoi();
+                            if (kidx >= 0 && kidx <= 7)
+                                `DATA_PATH.csr_file_inst.pmpcfg_reg[kidx] = val;
+                        end else if (nametok.substr(0,6) == "pmpaddr") begin
+                            kidx = nametok.substr(7, nametok.len()-1).atoi();
+                            if (kidx >= 0 && kidx <= 15)
+                                `DATA_PATH.csr_file_inst.pmpaddr_reg[kidx] = val;
+                        end else begin
+                            $display("[RESTORE] WARN: unknown CSR '%s' (skipped)", nametok);
+                            ncsr = ncsr - 1;
+                        end
+                    end
+                endcase
+            end
+            $fclose(fd);
+            $display("[RESTORE] CSRs loaded: %0d from %s", ncsr, path);
+        end
+    endtask
+
+    // The restore sequencer + pipeline-bubble force.
+    bit restore_done;
+    initial restore_done = 1'b0;
+    initial begin : restore_sequencer
+        if (!restore_mode) disable restore_sequencer;
+        // Wait until the core is out of reset (reg_file/CSR async-reset have
+        // released) so deposits stick.
+        wait (soc_reset_n === 1'b1);
+        @(posedge ui_clk);
+
+        // (1) freeze the pipeline + steer PC to restore_pc (bubble window)
+        force `DATA_PATH.inst_valid_mem = 1'b0;
+        force `DATA_PATH.inst_valid_exe = 1'b0;
+        force `DATA_PATH.inst_valid_id  = 1'b0;
+        force `DATA_PATH.inst_valid_if2 = 1'b0;
+        if (have_restore_pc) begin
+            force `DATA_PATH.current_pc_if1 = restore_pc;
+        end
+
+        // (2) deposit architectural state while the bubble holds
+        if (have_restore_regs) restore_load_regs(restore_regs_path);
+        if (have_restore_csrs) restore_load_csrs(restore_csrs_path);
+
+        // (3) jam the PC flop to restore_pc (packed scalar -> force is OK)
+        if (have_restore_pc) begin
+            force `DATA_PATH.PC_inst.n_bit_reg = restore_pc;
+        end
+
+        // Hold the bubble + PC for several cycles so deposits propagate and no
+        // reset-boot instruction is in flight. RE-POKE the GPRs every cycle: the
+        // reg_file lives in the core_clk domain and its async reset (core_reset_n,
+        // a 4-stage sync of calib) can deassert a few cycles AFTER soc_reset_n and
+        // clear a single early deposit. Per-cycle re-poke from the parsed array
+        // defeats that. (Bug found 2026-07-31: without it, injected GPRs read 0.)
+        repeat (8) begin
+            @(posedge ui_clk);
+            if (have_restore_regs)
+                for (int i = 1; i <= 31; i++)
+                    if (restore_reg_set[i])
+                        `DATA_PATH.reg_file_inst.reg_file[i] = restore_reg_val[i];
+            // 2026-09-07 STATE_RESTORE UART pre-init: a replay skips OpenSBI's uart8250 init, so the
+            // 16550 divisor latch stays 0, the transmitter never drains, LSR.THRE never re-asserts and
+            // the FIRST SBI console putc spins forever at 0x800138f0 (both fork-1 and late replays did).
+            // Deposit a live divisor + 8N1 + enable so console prints complete ([UART] lines still come
+            // from the THR-write snoop). Re-poked each bubble cycle like the GPRs.
+            DUT.uart16550_0.regs.dl     = 16'd4;
+            DUT.uart16550_0.regs.lcr    = 8'h03;
+            DUT.uart16550_0.regs.enable = 1'b1;
+        end
+
+        if (have_restore_pc) begin
+            release `DATA_PATH.PC_inst.n_bit_reg;
+            release `DATA_PATH.current_pc_if1;
+        end
+        release `DATA_PATH.inst_valid_mem;
+        release `DATA_PATH.inst_valid_exe;
+        release `DATA_PATH.inst_valid_id;
+        release `DATA_PATH.inst_valid_if2;
+
+        restore_done = 1'b1;
+        $display("[RESTORE] ===== STATE INJECTED, core released at PC=0x%h (t=%0t) =====",
+                 have_restore_pc ? restore_pc : `DATA_PATH.current_pc_if1, $time);
+        $display("[RESTORE]   reg a0(x10)=%h ra(x1)=%h sp(x2)=%h",
+                 `DATA_PATH.reg_file_inst.reg_file[10],
+                 `DATA_PATH.reg_file_inst.reg_file[1],
+                 `DATA_PATH.reg_file_inst.reg_file[2]);
+        $display("[RESTORE]   satp=%h mstatus=%h priv=%0d sepc=%h",
+                 `DATA_PATH.csr_file_inst.satp_reg,
+                 `DATA_PATH.csr_file_inst.mstatus_reg,
+                 `DATA_PATH.csr_file_inst.priv_lvl,
+                 `DATA_PATH.csr_file_inst.sepc_reg);
+    end
+
+    // VCD arm over the whole restore window (corruption captured cycle-by-cycle).
+    initial begin : restore_vcd
+        if (!restore_mode || !restore_vcd_en) disable restore_vcd;
+        $dumpfile(restore_vcd_file);
+        wait (restore_done === 1'b1);
+        $dumpvars(0, tb_mig_top);
+        $display("[RESTORE] VCD armed -> %s", restore_vcd_file);
+    end
+
+    // ----- per-committed-instruction trace + window stop -----
+    int unsigned restore_commit_no;
+    initial restore_commit_no = 0;
+    initial begin : restore_trace_open
+        if (!restore_mode) disable restore_trace_open;
+        restore_trace_fd = $fopen(restore_trace_path, "w");
+        if (restore_trace_fd == 0)
+            $display("[RESTORE] WARN: cannot open trace %s", restore_trace_path);
+    end
+    always @(posedge ui_clk) if (restore_mode && restore_done &&
+                                 `DATA_PATH.rvfi_valid &&
+                                 ~&`DATA_PATH.rvfi_pc_rdata[31:12]) begin
+        restore_commit_no = restore_commit_no + 1;
+        if (restore_trace_fd != 0)
+            $fwrite(restore_trace_fd,
+                    "%0d pc=%h insn=%h rd=%0d wdata=%h\n",
+                    restore_commit_no, `DATA_PATH.rvfi_pc_rdata,
+                    `DATA_PATH.rvfi_insn, `DATA_PATH.rvfi_rd_addr,
+                    `DATA_PATH.rvfi_rd_wdata);
+        if ((restore_commit_no % 1000) == 0)
+            $display("[RESTORE] commit #%0d pc=%h", restore_commit_no,
+                     `DATA_PATH.rvfi_pc_rdata);
+        if (restore_commit_no >= restore_window) begin
+            $display("[RESTORE] window of %0d committed instructions reached -> $finish",
+                     restore_window);
+            if (restore_trace_fd != 0) $fclose(restore_trace_fd);
+            if (restore_vcd_en) $dumpflush;
+            $finish;
+        end
+    end
+
+    // ----- UNCOVERED READ detector -----
+    // Watch the behavioral memory's accepted AXI read address. If a read lands
+    // on a 4 KB page that was NEVER written by the baseline image OR the capture
+    // overlay, the silicon dump was incomplete: that page must be added to the
+    // next +restore_mem capture. Address is DDR-relative / masked 0x07FFFFFF
+    // (same space as mem[] and the overlay).
+    int unsigned restore_uncov_count;
+    initial restore_uncov_count = 0;
+    always @(posedge ui_clk) if (restore_mode && restore_done &&
+                                 DUT.u_behavioral_mem.arvalid &&
+                                 DUT.u_behavioral_mem.arready) begin
+        automatic longint unsigned rpage =
+            (longint'(DUT.u_behavioral_mem.araddr) & 64'h07FF_FFFF) >> 12;
+        if (!restore_page_present.exists(rpage)) begin
+            restore_uncov_count = restore_uncov_count + 1;
+            if (restore_uncov_count <= 256) // bound the log
+                $display("[RESTORE][UNCOVERED-READ] @t=%0t araddr=0x%08h page=0x%0h (NOT in capture -> add to next dump) commit#=%0d",
+                         $time, DUT.u_behavioral_mem.araddr, rpage, restore_commit_no);
+            // Mark it present so we don't spam the same page repeatedly.
+            restore_page_present[rpage] = 1'b1;
+        end
+    end
+`endif // STATE_RESTORE
+
+    // ========================================================================
+    // CKPT — corruption-window capture instrumentation  (+define+CKPT)
+    // ------------------------------------------------------------------------
+    // ADDITIVE: every line below is `ifdef CKPT-guarded, so the macro-off build
+    // is byte-identical to the canonical TB. Does NOT touch src/soc/**.
+    //
+    // Purpose: when the boot reaches the late-init memory-corruption region, give
+    // full waveform + memory-snapshot visibility around the first corrupting
+    // access, WITHOUT having to re-run the 60-90 min boot for every look.
+    //
+    // Because this TB uses the timing scheduler (SystemVerilog coroutines /
+    // VlDelayScheduler), the Verilator save-restore serializer CANNOT compile
+    // (VlDelayScheduler has no serialize operator, verified 2026-06-22). So a
+    // true checkpoint-restore of the whole model is impossible for this TB. The
+    // fallback (as the mission anticipated) is implemented here:
+    //   (1) a TRIGGER on the first committed PC == +ckpt_trig_pc (default the
+    //       first refcount corruption symptom 0xffffffff80644a30),
+    //   (2) at the trigger we dump the ARCH state (PC/sepc/scause/stval/satp/GPRs
+    //       a0/ra/sp) for the silicon fidelity check, and the full touched DDR
+    //       (the sparse assoc-array) to a .mem snapshot file,
+    //   (3) a VCD window that can be armed two ways:
+    //         (a) by COMMIT-cycle:  +ckpt_arm_cycle=N  turns $dumpvars ON at the
+    //             Nth committed instruction and OFF at N + ckpt_win (default
+    //             5000). Use this on the REPLAY run: feed N = (trigger commit #
+    //             printed by run-1) minus a margin, to get the PRE-corruption
+    //             window in the waveform.
+    //         (b) auto-forward: with no +ckpt_arm_cycle, $dumpvars turns ON the
+    //             instant the trigger PC commits and runs ckpt_win cycles forward
+    //             then $finish — captures corruption + after (single-pass).
+    // Plusargs:
+    //   +ckpt_trig_pc=0x...   trigger PC          (default 0xffffffff80644a30)
+    //   +ckpt_arm_cycle=N     arm VCD at commit #N (replay mode; 0 = auto-forward)
+    //   +ckpt_win=N           VCD window length in committed instrs (default 5000)
+    //   +ckpt_vcd=path        VCD file            (default ckpt_window.vcd)
+    //   +ckpt_memdump=path    DDR snapshot .mem   (default ckpt_ddr_snapshot.mem)
+    //   +ckpt_finish_at_trig  $finish right after dump (skip forward window)
+    // ========================================================================
+`ifdef CKPT
+    longint unsigned ckpt_trig_pc;
+    int unsigned     ckpt_arm_cycle;
+    int unsigned     ckpt_win;
+    string           ckpt_vcd_path;
+    string           ckpt_mem_path;
+    int unsigned     ckpt_commit_no;
+    bit              ckpt_vcd_on;
+    bit              ckpt_triggered;
+    int unsigned     ckpt_off_at;
+    bit              ckpt_fin_at_trig;
+
+    // Dump the architectural state needed for the silicon fidelity check, plus
+    // a few key GPRs.  reg_file path is under the core; GPRs via the RVFI-visible
+    // commit data are not a full snapshot, so we read the architectural reg_file.
+    task automatic ckpt_dump_arch(input string tag);
+        $display("[CKPT] ==== ARCH STATE @ %s  (commit #%0d, t=%0t) ====",
+                 tag, ckpt_commit_no, $time);
+        $display("[CKPT]   commit_pc = %h  insn = %h",
+                 `DATA_PATH.rvfi_pc_rdata, `DATA_PATH.rvfi_insn);
+        $display("[CKPT]   sepc   = %h", `DATA_PATH.csr_file_inst.sepc_reg);
+        $display("[CKPT]   scause = %h", `DATA_PATH.csr_file_inst.scause_reg);
+        $display("[CKPT]   stval  = %h", `DATA_PATH.csr_file_inst.stval_reg);
+        $display("[CKPT]   satp   = %h", `DATA_PATH.csr_file_inst.satp_reg);
+        $display("[CKPT]   mepc   = %h  mcause = %h  mtval = %h",
+                 `DATA_PATH.csr_file_inst.mepc_reg,
+                 `DATA_PATH.csr_file_inst.mcause_reg,
+                 `DATA_PATH.csr_file_inst.mtval_reg);
+        // Silicon ground-truth (2026-06-22): sepc=0xffffffff80277808,
+        // scause=0xd, stval=0x68, satp=0x80000000000829d7, a0=0(NULL),
+        // ra=0xffffffff8022fe14, sp=0xffffffc80007bae0.
+        $display("[CKPT]   FIDELITY-CHECK target: sepc=...80277808 scause=d stval=68 satp=...829d7 a0=0");
+    endtask
+
+    // Snapshot the full sparse DDR (the assoc-array) to a flat .mem so it can be
+    // inspected / diffed offline.  Lines: "@<byteaddr-hex> <byte-hex>".
+    task automatic ckpt_dump_ddr(input string path);
+        int fd;
+        longint unsigned k;
+        int unsigned ndumped;
+        fd = $fopen(path, "w");
+        if (fd == 0) begin
+            $display("[CKPT] ERROR: cannot open DDR snapshot %s", path);
+            return;
+        end
+        ndumped = 0;
+`ifdef BEHAVIORAL_DDR
+        // u_behavioral_mem.mem : bit[7:0] mem[longint], byte-addressed at DDR
+        // offset (0-based, masked 0x07FFFFFF per Issue #26).
+        if (DUT.u_behavioral_mem.mem.first(k))
+            do begin
+                $fwrite(fd, "@%011h %02h\n", k, DUT.u_behavioral_mem.mem[k]);
+                ndumped = ndumped + 1;
+            end while (DUT.u_behavioral_mem.mem.next(k));
+`endif
+        $fclose(fd);
+        $display("[CKPT] DDR snapshot: %0d bytes -> %s", ndumped, path);
+    endtask
+
+    initial begin : ckpt_setup
+        ckpt_commit_no   = 0;
+        ckpt_vcd_on      = 0;
+        ckpt_triggered   = 0;
+        ckpt_off_at      = 0;
+        if (!$value$plusargs("ckpt_trig_pc=%h", ckpt_trig_pc))
+            ckpt_trig_pc = 64'hffffffff80644a30;
+        if (!$value$plusargs("ckpt_arm_cycle=%d", ckpt_arm_cycle))
+            ckpt_arm_cycle = 0;
+        if (!$value$plusargs("ckpt_win=%d", ckpt_win))
+            ckpt_win = 5000;
+        if (!$value$plusargs("ckpt_vcd=%s", ckpt_vcd_path))
+            ckpt_vcd_path = "ckpt_window.vcd";
+        if (!$value$plusargs("ckpt_memdump=%s", ckpt_mem_path))
+            ckpt_mem_path = "ckpt_ddr_snapshot.mem";
+        ckpt_fin_at_trig = $test$plusargs("ckpt_finish_at_trig");
+        $dumpfile(ckpt_vcd_path);
+        $display("[CKPT] ENABLED  trig_pc=%h  arm_cycle=%0d  win=%0d  vcd=%s  memdump=%s  fin_at_trig=%0b",
+                 ckpt_trig_pc, ckpt_arm_cycle, ckpt_win, ckpt_vcd_path,
+                 ckpt_mem_path, ckpt_fin_at_trig);
+    end
+
+    // Per-committed-instruction CKPT engine.
+    always @(posedge ui_clk) if (`DATA_PATH.rvfi_valid &&
+                                  ~&`DATA_PATH.rvfi_pc_rdata[31:12]) begin
+        ckpt_commit_no = ckpt_commit_no + 1;
+
+        // --- REPLAY mode: arm VCD purely by commit index ---
+        if (ckpt_arm_cycle != 0 && !ckpt_vcd_on && ckpt_commit_no >= ckpt_arm_cycle) begin
+            $display("[CKPT] VCD ARM (by cycle) @ commit #%0d pc=%h t=%0t",
+                     ckpt_commit_no, `DATA_PATH.rvfi_pc_rdata, $time);
+            $dumpvars(0, tb_mig_top);
+            ckpt_vcd_on = 1;
+            ckpt_off_at = ckpt_commit_no + ckpt_win;
+        end
+
+        // --- TRIGGER: first commit of the corruption PC ---
+        if (!ckpt_triggered && `DATA_PATH.rvfi_pc_rdata == ckpt_trig_pc) begin
+            ckpt_triggered = 1;
+            $display("[CKPT] *** TRIGGER HIT *** commit #%0d  pc=%h  t=%0t",
+                     ckpt_commit_no, `DATA_PATH.rvfi_pc_rdata, $time);
+            ckpt_dump_arch("TRIGGER");
+            ckpt_dump_ddr(ckpt_mem_path);
+            if (ckpt_arm_cycle == 0) begin
+                // auto-forward: start the VCD now (corruption + after)
+                if (!ckpt_vcd_on) begin
+                    $dumpvars(0, tb_mig_top);
+                    ckpt_vcd_on = 1;
+                    ckpt_off_at = ckpt_commit_no + ckpt_win;
+                    $display("[CKPT] VCD ARM (auto-forward) @ commit #%0d", ckpt_commit_no);
+                end
+            end
+            if (ckpt_fin_at_trig) begin
+                ckpt_dump_arch("FINISH");
+                $dumpflush;
+                $display("[CKPT] finish_at_trig -> $finish");
+                $finish;
+            end
+        end
+
+        // --- close VCD window + finish ---
+        if (ckpt_vcd_on && ckpt_off_at != 0 && ckpt_commit_no >= ckpt_off_at) begin
+            $display("[CKPT] VCD window done @ commit #%0d (off_at=%0d). $dumpoff + $finish.",
+                     ckpt_commit_no, ckpt_off_at);
+            $dumpoff;
+            $dumpflush;
+            ckpt_dump_arch("WINDOW-END");
+            $finish;
+        end
+    end
+`endif
+
     // ========================================================================
     // Simulation Control & Register Display
     // ========================================================================
@@ -1356,24 +3280,67 @@ module tb_mig_top;
         fork
             begin : early_monitor
                 integer mon_count;
+                integer sort_trace_cnt;
                 mon_count = 0;
+                sort_trace_cnt = 0;
                 forever begin
-                    @(posedge ui_clk);
-                    if (`DATA_PATH.rvfi_valid) begin
-                        if ((mon_count % 5000) == 0) $display("[TB_MIG] COMMIT #%0d: PC=%h INSN=%h RD=%0d WDATA=%h",
-                                 mon_count,
-                                 `DATA_PATH.rvfi_pc_rdata,
-                                 `DATA_PATH.rvfi_insn,
-                                 `DATA_PATH.rvfi_rd_addr,
-                                 `DATA_PATH.rvfi_rd_wdata);
+                    // 2026-07-15 FIX: sample on soc_clk (= core_clk), NOT ui_clk. commit_reg is a
+                    // core_clk-domain retire pulse held for a full core_clk period = 8 ui_clk under
+                    // Y2 /8, so an ui_clk-sampled counter over-counted every retire ~8x. Any
+                    // "wedged at N commits" figure taken from an ui_clk-sampled run is inflated and
+                    // NOT comparable across clock configs. soc_clk == ui_clk on single-clock builds.
+                    @(posedge soc_clk);
+`ifdef CORRUPT_WINDOW
+                    // 2026-07-16: dense per-retire trace in the deterministic corruption window
+                    // (no-ftrace run wedges ~#15.334M in of_core_init printk path). Catch the exact
+                    // instruction that transfers control to the garbage low address + what fed it.
+                    if (`DATA_PATH.commit_reg && mon_count >= `CW_LO && mon_count <= `CW_HI) begin
+                        $display("[CW] #%0d pc=%h if=%h ra=%h sp=%h ifault=%b priv=%0d",
+                                 mon_count, `DATA_PATH.current_pc_mem, `DATA_PATH.current_pc_if,
+                                 `DATA_PATH.reg_file_inst.reg_file[1], `DATA_PATH.reg_file_inst.reg_file[2],
+                                 `DATA_PATH.exception_mem, `DATA_PATH.current_priv_mode);
+                        $fflush();
+                    end
+`endif
+                    if (`DATA_PATH.commit_reg) begin
+                        // NO-tracer instret/progress counter: rvfi_*/commit_pc/commit_inst
+                        // are tracer-only; commit_reg (retire pulse) exists unconditionally.
+                        // 2026-07-15: $fflush is MANDATORY here. stdout is block-buffered (~4KB) when redirected to a
+                        // file. The ONLY other $fflush is in the UART console monitor, so once OpenSBI stops
+                        // printing (end of banner) these markers sat UNFLUSHED for ~an hour -> the log froze at a
+                        // constant size and looked EXACTLY like a hard stall at #500000/pc=0x8000dfca. It was not:
+                        // the boot was progressing at unchanged IPC the whole time. Cost a full false root-cause
+                        // chain (phantom 90x MMIO slowdown / watchdog-give-up theory). Never print progress here
+                        // without flushing.
+                        if ((mon_count % `MON_EVERY) == 0) begin
+                            $display("[TB_MIG] COMMIT #%0d retired @t=%0t pc_mem=%h priv=%0d", mon_count, $time, `DATA_PATH.current_pc_mem, `DATA_PATH.current_priv_mode);
+                            $fflush();
+                        end
                         mon_count = mon_count + 1;
                         if (mon_count >= 100000000) disable early_monitor; // raised; print every Nth via gate // raised from 50 for OpenSBI boot trace (2026-06-05)
+`ifdef SORT_TRACE
+                        // Dense per-instruction trace of the sort_r/do_swap/do_cmp region
+                        // (0x...80633560..0x...806338a0) to root-cause the heapsort livelock.
+                        // Prints source operand values + result so each instr can be checked.
+                        if (`DATA_PATH.rvfi_pc_rdata >= 64'hffffffff80633560 &&
+                            `DATA_PATH.rvfi_pc_rdata <= 64'hffffffff806338a0 &&
+                            sort_trace_cnt < 400000) begin
+                            $display("[SORTTR] PC=%h IN=%h rs1=x%0d:%h rs2=x%0d:%h rd=x%0d:%h",
+                                 `DATA_PATH.rvfi_pc_rdata, `DATA_PATH.rvfi_insn,
+                                 `DATA_PATH.rvfi_rs1_addr, `DATA_PATH.rvfi_rs1_rdata,
+                                 `DATA_PATH.rvfi_rs2_addr, `DATA_PATH.rvfi_rs2_rdata,
+                                 `DATA_PATH.rvfi_rd_addr,  `DATA_PATH.rvfi_rd_wdata);
+                            sort_trace_cnt = sort_trace_cnt + 1;
+                            if (sort_trace_cnt == 400000) $display("[SORTTR] trace buffer full (400000) — stopping trace");
+                        end
+`endif
                     end
                 end
             end
         join_none
 
         // ========== DEBUG: Monitor uncached AXI transactions ==========
+`ifdef UC_AXI_DBG
         fork
             begin : uc_axi_monitor
                 forever begin
@@ -1409,6 +3376,7 @@ module tb_mig_top;
                 end
             end
         join_none
+`endif
 
         // ---- Per-cycle SIM_DEBUG monitors (ported from tb_top.sv) ----
 `ifdef SIM_DEBUG
@@ -1760,7 +3728,7 @@ module tb_mig_top;
         // ecall reaching MEM is NOT retire; in-flight multi-cycle ops
         // (esp. div_unit ~64 iter) need to finish or ROB wedges.
         begin : test_end_phase
-            int sim_to_cycles;
+            longint sim_to_cycles;
             int drain_cap_cnt;
             bit ecall_seen;
             bit trap_seen;
@@ -2631,4 +4599,79 @@ module tb_mig_top;
   // verilator lint_on WIDTH
 `endif // JTAG_TEST
 
+
+`ifdef CT_TRACE_WRITER
+    // 2026-09-07 recorder POSITIVE CONTROL (fix12 ring came back with RECORDS=0 on silicon):
+    // count the writer's pushes / wants / source pulses / AXI AW handshakes and print them.
+    longint ctwm_push=0, ctwm_gwant=0, ctwm_sen=0, ctwm_full=0, ctwm_aw=0, ctwm_cap=0, ctwm_ctv=0, ctwm_trig=0, ctwm_frz=0;
+`ifdef CT_MISSSRC
+    longint ctwm_kind [8]; initial for (int q=0;q<8;q++) ctwm_kind[q]=0;
+    always @(posedge `DATA_PATH.clk) for (int q=0;q<8;q++) if (DUT.dbg_w_miss_kind[q]) ctwm_kind[q]++;
+    final $display("[CTWMON-KINDS] DTLBmiss=%0d ITLBmiss=%0d L2Dmiss=%0d (bit3)=%0d walk=%0d Dwalk=%0d DTLBwr=%0d ITLBwr=%0d", ctwm_kind[0],ctwm_kind[1],ctwm_kind[2],ctwm_kind[3],ctwm_kind[4],ctwm_kind[5],ctwm_kind[6],ctwm_kind[7]);
+`endif
+    always @(posedge DUT.u_commit_trace_writer.clk) begin
+        if (DUT.u_commit_trace_writer.fifo_push) ctwm_push++;
+        if (DUT.u_commit_trace_writer.g_want)    ctwm_gwant++;
+        if (|DUT.u_commit_trace_writer.s_en)     ctwm_sen++;
+        if (DUT.u_commit_trace_writer.fifo_full) ctwm_full++;
+        if (DUT.u_commit_trace_writer.capturing) ctwm_cap++;
+        if (DUT.u_commit_trace_writer.ct_valid)  ctwm_ctv++;
+        if (DUT.u_commit_trace_writer.m_awvalid & DUT.u_commit_trace_writer.m_awready) ctwm_aw++;
+        if (DUT.u_commit_trace_writer.trig_ext) ctwm_trig++;
+        if (DUT.u_commit_trace_writer.frozen_q) ctwm_frz++;
+    end
+    always @(posedge ui_clk) if (($time/1000) % 20000000 == 0)
+        $display("[CTWMON] push=%0d gwant=%0d sen=%0d full=%0d capturing=%0d ct_valid=%0d aw=%0d", ctwm_push, ctwm_gwant, ctwm_sen, ctwm_full, ctwm_cap, ctwm_ctv, ctwm_aw);
+    final $display("[CTWMON-FINAL] push=%0d gwant=%0d sen=%0d full=%0d capturing=%0d ct_valid=%0d aw=%0d trig=%0d frozen=%0d", ctwm_push, ctwm_gwant, ctwm_sen, ctwm_full, ctwm_cap, ctwm_ctv, ctwm_aw, ctwm_trig, ctwm_frz);
+`endif
+
+`ifdef SPURIOUS_IWALK_INJECT
+    // positive control for the RED-gate injection: count injected walker starts / aborts / sel_hptw rises
+    longint injm_start=0, injm_abort=0, injm_selh=0; reg injm_selh_q=0;
+    always @(posedge `DATA_PATH.clk) begin
+        if (`DATA_PATH.inj_iwalk) injm_start++;
+        if (`DATA_PATH.inj_abort) injm_abort++;
+        injm_selh_q <= `DATA_PATH.sel_hptw; if (`DATA_PATH.sel_hptw & ~injm_selh_q) injm_selh++;
+    end
+    final $display("[INJMON] inj_iwalk=%0d inj_abort=%0d sel_hptw_rises=%0d", injm_start, injm_abort, injm_selh);
+`endif
+
+`ifdef STWATCH
+    // instrument positive control: the CSR-file inputs the JTAG readout returns (fix12c silicon read all zero)
+    always @(posedge ui_clk) if (($time/1000) % 5000000 == 0 && $time > 0)
+        $display("[INSTMON] stw_cnt=%0d pcwit_cnt=%0d stw_pc=%h stw_data=%h stw_caddr=%h pcwit_v0=%h", `DATA_PATH.csr_file_inst.stw_cnt_i, `DATA_PATH.csr_file_inst.pcwit_cnt_i, `DATA_PATH.csr_file_inst.stw_pc_i, `DATA_PATH.csr_file_inst.stw_data_i, `DATA_PATH.csr_file_inst.stw_caddr_i, `DATA_PATH.csr_file_inst.pcwit_v0_i);
+    final $display("[INSTMON-FINAL] stw_cnt=%0d pcwit_cnt=%0d stw_pc=%h stw_data=%h stw_caddr=%h pcwit_v0=%h", `DATA_PATH.csr_file_inst.stw_cnt_i, `DATA_PATH.csr_file_inst.pcwit_cnt_i, `DATA_PATH.csr_file_inst.stw_pc_i, `DATA_PATH.csr_file_inst.stw_data_i, `DATA_PATH.csr_file_inst.stw_caddr_i, `DATA_PATH.csr_file_inst.pcwit_v0_i);
+    // idiom check: which PC net carries the committing PC, and which store indicator is live
+    longint idm_cep16820=0, idm_cepdie=0, idm_pcmem16820=0, idm_memwr=0, idm_corewr=0, idm_rhc=0, idm_ctpc16820=0;
+    always @(posedge `DATA_PATH.clk) begin
+        if (`DATA_PATH.rob_head_commit) idm_rhc++;
+        if (`DATA_PATH.rob_head_commit && `DATA_PATH.commit_exception_pc == 64'hffffffff80016820) idm_cep16820++;
+        if (`DATA_PATH.rob_head_commit && `DATA_PATH.commit_exception_pc == 64'hffffffff80004270) idm_cepdie++;
+        if (`DATA_PATH.inst_valid_mem && `DATA_PATH.current_pc_mem == 64'hffffffff80016820) idm_pcmem16820++;
+        if (`DATA_PATH.mem_write_mem) idm_memwr++;
+        if (`DATA_PATH.core_mem_write) idm_corewr++;
+`ifdef HIWORDPROBE
+        if (`DATA_PATH.dbg_w_wb_valid && `DATA_PATH.dbg_w_wb_pc == 64'hffffffff80016820) idm_ctpc16820++;
+`endif
+    end
+    final $display("[IDIOM-FINAL] rob_head_commit=%0d cep==16820:%0d cep==die:%0d pc_mem==16820:%0d wbpc==16820:%0d mem_write_mem=%0d core_mem_write=%0d", idm_rhc, idm_cep16820, idm_cepdie, idm_pcmem16820, idm_ctpc16820, idm_memwr, idm_corewr);
+`endif
+
+    // +irq_at_pc=<hex> (2026-09-08 RED gate): force the interrupt-pending input high for 24 cycles starting
+    // the cycle the given PC commits, so the interrupt is taken at the next commit boundary (EPC_INT_NEXT
+    // path). Used to land an interrupt exactly around the pid-store sequence of copy_process.
+    longint unsigned irqpc_target; bit irqpc_en; int irqpc_hold; int irqpc_fired;
+    initial begin irqpc_en = $value$plusargs("irq_at_pc=%h", irqpc_target); irqpc_hold = 0; irqpc_fired = 0;
+        if (irqpc_en) $display("[IRQPC] armed at pc=%h", irqpc_target); end
+    always @(posedge `DATA_PATH.clk) if (irqpc_en) begin
+        if (irqpc_hold == 0 && irqpc_fired == 0 && `DATA_PATH.rob_head_commit && `DATA_PATH.commit_exception_pc == irqpc_target) begin
+            irqpc_hold = 24; irqpc_fired = 1;
+            force `DATA_PATH.csr_file_inst.interrupt_pending = 1'b1;
+            $display("[IRQPC] FORCED interrupt_pending at commit of %h t=%0t", irqpc_target, $time);
+        end else if (irqpc_hold > 0) begin
+            irqpc_hold = irqpc_hold - 1;
+            if (irqpc_hold == 0) begin release `DATA_PATH.csr_file_inst.interrupt_pending; $display("[IRQPC] released t=%0t", $time); end
+        end
+        if (irqpc_fired == 1 && `DATA_PATH.trap) begin $display("[IRQPC] trap taken: cause=%h epc=%h t=%0t", `DATA_PATH.trap_cause, `DATA_PATH.trap_return_pc, $time); irqpc_fired = 2; end
+    end
 endmodule
