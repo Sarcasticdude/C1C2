@@ -966,6 +966,13 @@ module tb_mig_top;
 
     initial boot_mode = $value$plusargs("boot_image_dir=%s", boot_image_dir);
 
+    // RISC-V ACT batch runner: flat ELF bin from objcopy, loaded @ PA 0x80000000.
+    string  act_bin_path;
+    bit     act_mode;
+    bit     act_finish_en;
+    initial act_mode       = $value$plusargs("act_bin=%s", act_bin_path);
+    initial act_finish_en  = $test$plusargs("act_finish");
+
     // HPTW exact-replica reproduction mode (+repro_dir=/abs/path).
     string  repro_dir;
     bit     repro_mode;
@@ -1838,6 +1845,13 @@ module tb_mig_top;
     // 4x ("OOOOppppeeeennnn..."). Edge-detect makes it one event per transfer,
     // independent of the clock ratio.
     string uart_line = "";
+    function automatic bit uart_line_has_rvcp_summary(input string s);
+        int i;
+        for (i = 0; i + 12 < s.len(); i++) begin
+            if (s.substr(i, i + 12) == "RVCP-SUMMARY:") return 1'b1;
+        end
+        return 1'b0;
+    endfunction
     wire uart_wr_xfer = DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
                         DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
                         (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
@@ -1847,7 +1861,12 @@ module tb_mig_top;
     always @(posedge ui_clk) begin
         if (uart_wr_xfer && !uart_wr_xfer_q) begin
             if (DUT.wb_m2s_uart1_dat[7:0] == 8'h0A || uart_line.len() >= 200) begin
-                $display("[UART] %s", uart_line); $fflush(); uart_line = "";
+                $display("[UART] %s", uart_line); $fflush();
+                if (act_finish_en && uart_line_has_rvcp_summary(uart_line)) begin
+                    $display("[TB_MIG] ACT: RVCP-SUMMARY seen on UART — finishing");
+                    $finish;
+                end
+                uart_line = "";
             end else if (DUT.wb_m2s_uart1_dat[7:0] != 8'h0D) begin
                 uart_line = {uart_line, $sformatf("%c", DUT.wb_m2s_uart1_dat[7:0])};
             end
@@ -2671,7 +2690,10 @@ module tb_mig_top;
         #1;  // Small delay to let model initialize
         $write("[TB_DBG] post #1 in preload-decision @ t=%0t\n", $time); $fflush;
 `ifdef BEHAVIORAL_DDR
-        if (repro_mode) begin
+        if (act_mode) begin
+            $display("[TB_MIG] ACT: loading flat bin %s @ PA 0x80000000", act_bin_path);
+            preload_file_behavioral(act_bin_path, 32'h0000_0000);
+        end else if (repro_mode) begin
             // HPTW exact-replica: bootstrap at offset 0 (PA 0x80000000) + the
             // silicon page tables / code / stack byte-hex at their masked offsets.
             $display("[REPRO] HPTW exact-replica preload from %s", repro_dir);
@@ -3742,12 +3764,18 @@ module tb_mig_top;
             // ecalls that are NOT test-end; ignore ecall_seen so the sim runs the
             // full sim_timeout. riscv-dv path (no boot_mode) is unchanged → does
             // not regress Common Issue #14.
-            while (sim_to_cycles > 0 && (!ecall_seen || boot_mode)) begin
+            // act_finish_en (+act_finish): ACT cleanup uses T-SBI ecalls (GOTO_MMODE
+            // etc.) before printing RVCP-SUMMARY on UART; do not treat those as
+            // riscv-dv test-end or the sim exits before the UART summary line.
+            while (sim_to_cycles > 0 && (!ecall_seen || boot_mode || act_finish_en)) begin
                 @(posedge ui_clk);
                 if (`DATA_PATH.ecall_mem) ecall_seen = 1;
                 sim_to_cycles = sim_to_cycles - 1;
             end
-            if (!ecall_seen) begin
+            if (act_finish_en) begin
+                if (!ecall_seen)
+                    $display("[TB_MIG] WARNING: ACT sim timeout reached without RVCP-SUMMARY on UART");
+            end else if (!ecall_seen) begin
                 $display("[TB_MIG] WARNING: Simulation timeout reached without ECALL");
             end else begin
                 @(posedge ui_clk);

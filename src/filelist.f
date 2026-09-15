@@ -8,12 +8,12 @@
 #   VCS:       vcs -full64 -sverilog -timescale=1ps/100fs -f filelist.f -top tb_mig_top -o simv
 #   Verilator: verilator --binary --timing --top-module tb_mig_top -f filelist.f -o Vtb_mig_top
 #
-# Define policy (see HANDOVER_2026_09_08/08_DEFINE_FLAGS_CATALOGUE for every flag):
+# Define policy (mirrors wrap_fixes.tcl prod16 boot stack, Sept 2026):
 #   - all RTL defect fixes and silicon-only settling fixes are ON below;
 #   - BEHAVIORAL_DDR replaces the MIG with tb/axi_behavioral_mem.sv (fast, deterministic);
 #   - board-only flags (USE_FPGA_JTAG, BSCAN_UPDATE_FIX, CORE_CLK_MMCM*) are OFF here: they
 #     belong to the FPGA wrapper, not to this testbench;
-#   - the dead instrument CSRs (STWATCH*, PCWITNESS, BAKED_TRIGGERS) are OFF.
+#   - debug/instrument CSRs (STWATCH*, PCWITNESS, BAKED_TRIGGERS, STWCAP, CT_*) are OFF.
 # =============================================================================
 
 # ---- include paths ----
@@ -25,9 +25,8 @@
 +incdir+soc/uncore/i2c/rtl
 
 # ---- defines: simulator/environment ----
-+define+tracer                      # instruction tracer: writes trace_core_00000001.log, required to
-                                    # compare against the riscv-dv Spike golden traces. Comment this
-                                    # line out for long boot simulations (the log grows ~1 GB / 10 min).
+# instruction tracer: writes trace_core_00000001.log (disable for long boots; log ~1 GB / 10 min)
++define+tracer
 +define+VIVADO_SIM
 +define+USE_MIG_DDR2
 +define+BEHAVIORAL_DDR
@@ -36,7 +35,7 @@
 +define+LDORPHAN_ASSERT=1
 +define+LSU_STALE_ASSERT=1
 
-# ---- defines: RTL fixes (silicon-mirror set) ----
+# ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----
 +define+IDX_FIX
 +define+SPANFIX
 +define+STDATFWFIX
@@ -62,7 +61,9 @@
 +define+SFENCE_DRAIN_FIX
 +define+HPTW_STORE_ORDER_FIX
 +define+WB_SEL_WIDTH_FIX
-+define+SBEAT_FILL +define+HPTW_STALE_ACK_FIX +define+L2_OUTPORT_WDOG
++define+SBEAT_FILL
++define+HPTW_STALE_ACK_FIX
++define+L2_OUTPORT_WDOG
 +define+ICWAIT_REDIRECT_FIX
 +define+Y2_DUAL_CLOCK
 +define+AMO_RMW_STALE_FIX
@@ -78,6 +79,58 @@
 
 # ---- defines: remaining production fixes (were passed on the command line before) ----
 +define+CVW_ICACHE
++define+COUNTEREN_TM
+// CSR: read-only access to a non-existent CSR traps (not only writes)
++define+CSR_NONEXIST_READ_TRAP
+// Fetch: an all-zero instruction word traps as illegal instead of being dropped as a bubble
++define+ZERO_INST_ILLEGAL
+// DMMU pre-check: latch data access faults (PMP / unbacked PA) like page faults
++define+DPRECHECK_AF_LATCH
+// A: misaligned LR/SC/AMO raise access faults (LR: load, SC/AMO: store/AMO), not address-misaligned
++define+ATOMIC_MISALIGN_AF
+// A: LR is checked as a load, SC/AMO as store/AMO (fault cause + W permission)
++define+ATOMIC_ACCESS_TYPE
+// LSU: a trap cancels an in-flight AMO's write
++define+AMO_TRAP_KILL
+// IMMU: in M-mode (no translation) the fetch uses the live PC even while a D-walk runs
++define+IMMU_MMODE_LIVE_PC
+// PMP: enforce data-access PMP with satp=Bare (was PMA-only)
++define+PMP_BARE_DATA_CHECK
+// LSU: drop a committed store whose MEM-stage translation/PMP check faulted
++define+STORE_FAULT_CANCEL
+// CSR: with mstatus.TVM=1 any S-mode satp access traps (not only writes)
++define+TVM_SATP_READ_TRAP
+// Fetch: a held wrong-path fetch fault is cleared on a branch/jump redirect
++define+IFAULT_HOLD_REDIRECT_CLR
+// PMP: RV64 pmpaddr implements bits 53:0 only (upper bits read zero)
++define+PMPADDR_WARL_54
+// PMP: pmpcfg locks only on its own L bit; pmpaddr also locks under a locked TOR entry above it
++define+PMP_LOCK_RULES
+// MMU: a PMP/access fault on a data walk's PTE read takes the original access type (store vs load)
++define+PTW_AF_ACCESS_TYPE
+// CSR: implement senvcfg (FIOM only)
++define+SENVCFG_CSR
+// Sim: do not inject the RVFI tracer parity into m_external_irq
++define+TRACER_NO_IRQ_INJECT
+// MMIO: 8-byte store keeps its real address (addr[2] from the start of the byte strobe)
++define+UC_WADDR_8B_FIX
+// CLINT: 64-bit Wishbone lanes (8-byte mtimecmp/mtime stores and reads)
++define+CLINT_WB64
+// Interrupts: evaluate enables with the post-mret/sret state on an xRET commit boundary
++define+XRET_INT_POSTSTATE
+// SIMULATION/TEST ONLY: software-controlled MEIP/SEIP lines for ACT (not for FPGA builds)
++define+SIM_INT_GEN
+// WFI: illegal in U-mode; waits in MEM until a locally enabled interrupt is pending
++define+WFI_U_ILLEGAL
++define+WFI_WAIT
++define+XRET_PRIV_ILLEGAL
++define+MSTATUS_WARL
++define+MENVCFG_FIOM
++define+SRET_MPRV_CLR
++define+MEDELEG_18_19
++define+ZICNTR_M
++define+SRET_PRIV_FETCH
++define+XRET_STALL_HOLD
 +define+ICLDRET_ACKLATCH
 +define+DCACHE_WB2B_STALL
 +define+L2RD_SETTLE_ROWHOLD
@@ -93,6 +146,8 @@
 +define+CDC_RDATA_SYNC_FIX
 +define+FENCEI_DCACHE_DRAIN
 +define+FENCEI_L1_DRAIN
+// fence.i: re-invalidate the I-cache when the D-cache drain releases (needs FENCEI_ICACHE_INVAL + FENCEI_DCACHE_DRAIN)
++define+FENCEI_ICACHE_POSTDRAIN
 +define+SATP_WRITE_REFETCH
 +define+IFAULT_DELIVER_FIX
 +define+DPRECHECK_FIX
@@ -253,7 +308,8 @@ soc/core/cvw_cache/ahbcacheinterface.sv
 soc/core/cvw_cache/cvw_ahb_to_memout.sv
 soc/core/cvw_cache/cvw_core_adapter.sv
 soc/core/cvw_cache/cvw_cache_wrap.sv
-soc/core/l2_cache_outport_32.v      # AXI egress used by cvw_icache_wrap (CVW_ICACHE)
+# AXI egress used by cvw_icache_wrap (CVW_ICACHE)
+soc/core/l2_cache_outport_32.v
 soc/core/cvw_cache/cvw_icache_wrap.sv
 soc/axi2wb_bridge/skidbuffer.v
 soc/axi2wb_bridge/sfifo.v

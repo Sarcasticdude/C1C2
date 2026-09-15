@@ -153,6 +153,9 @@ module data_path import cvw::*; #(
     output logic satp_wr_mem,      // CSR op on satp in MEM: treated as a fetch barrier (refetch pc+4)
 `endif
     output logic fenceiM,
+`ifdef FENCEI_ICACHE_POSTDRAIN
+    output logic fencei_icache_reinval,  // I$ invalidate on the fence.i drain's last stalled cycle
+`endif
 
     output logic [63:0] next_pc_if1,        // (pc was changed to 64 bits!)
     output logic        ebreak_inst_mem,
@@ -719,6 +722,7 @@ module data_path import cvw::*; #(
         // whole-file elaboration; VCS creates an implicit 1-bit undriven net at the use site.
         bit          sel_hptw;             // HPTW owns the bus
         logic        if_fault_pending_q;   // IFAULT_DELIVER_FIX
+        logic        ifault_redirect_armed_q; // IFAULT_DELIVER_FIX
         logic [63:0] mem_addr;             // MEM-stage address (64 bits)
         // VCS-XZ-FIX (2026-06-23): forward-declare hptw_pcspill BEFORE its first
         // use at the I-MMU instantiation (~line 1076). It was previously only
@@ -2853,10 +2857,16 @@ module data_path import cvw::*; #(
         bit STATUS_SUM;
 `ifdef SYS_TW_TVM_TRAP
         bit STATUS_TW;   // AUDIT-FIX CORE-B5: mstatus.TW
+`ifdef XRET_PRIV_ILLEGAL
+        bit STATUS_TSR;  // mstatus.TSR
+`endif
         bit STATUS_TVM;  // AUDIT-FIX CORE-B5: mstatus.TVM
 `endif
         bit STATUS_MPRV;
         bit [1 : 0] STATUS_MPP; 
+`ifdef SRET_PRIV_FETCH
+        bit STATUS_SPP;
+`endif
         bit ENVCFG_PBMTE;   
         bit ENVCFG_ADUE;
         bit TLBFlush;
@@ -2864,8 +2874,8 @@ module data_path import cvw::*; #(
         bit ITLBMissOrUpdateAF;
         bit ITLBMissF;
         bit InstrUpdateAF;
-        var bit [7 : 0] PMPCFG_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
-        var bit [53 : 0] PMPADDR_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
+        var logic [7 : 0] PMPCFG_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
+        var logic [53 : 0] PMPADDR_ARRAY_REGW [P.PMP_ENTRIES-1 : 0];
         logic [1:0] current_priv_mode;
 
         bit hptw_instr_page_fault;
@@ -2973,6 +2983,7 @@ module data_path import cvw::*; #(
         // case needs this; sret never has stale-M (the core is already in S during
         // sret). Off by default => baseline byte-identical.
         logic [1:0] immu_priv_eff;
+        logic [1:0] immu_priv_base;
 `ifdef MRET_PRIV_FETCH_FIX
         logic       mret_priv_settle_q;
         logic [1:0] mret_ret_priv_q;
@@ -3046,11 +3057,33 @@ module data_path import cvw::*; #(
         // On the redirect cycle itself use the LIVE STATUS_MPP (the flop has not
         // latched yet); on the following window cycles use the latched copy (MPP
         // has since been cleared at commit).
-        assign immu_priv_eff = mret_to_translate   ? STATUS_MPP      :
+        assign immu_priv_base = mret_to_translate   ? STATUS_MPP      :
                                mret_priv_settle_q  ? mret_ret_priv_q :
                                                      current_priv_mode;
 `else
-        assign immu_priv_eff = current_priv_mode;
+        assign immu_priv_base = current_priv_mode;
+`endif
+
+`ifdef SRET_PRIV_FETCH
+        // SRET_PRIV_FETCH (2026-09-14): sret redirects at MEM, but priv changes only when the sret
+        // commits. For sret S->U the first user fetches were translated as S, and S may not execute
+        // U pages -> ITLB page fault on the user entry point. xv6 livelocked there: after
+        // prepare_return/userret `sret` to initcode VA 0xe4, MMU_DBG showed endless instruction page
+        // faults at VA 0xe4.., the sret never committed (no PRIV 1->0), commits stopped at ~3.2M.
+        // (The MRET_PRIV_FETCH_FIX comment assumed sret has no stale-priv case; S->U does.)
+        // Present the return privilege U to the I-MMU from the MEM-stage redirect until the sret
+        // commits, or until any trap supersedes it. ACT U-mode tests enter U via mret, so this
+        // path was not covered.
+        wire  sret_to_user = trap_sret_mem & inst_valid_mem & (current_priv_mode == 2'b01) & ~STATUS_SPP;
+        logic sret_priv_settle_q;
+        always_ff @(posedge clk or negedge reset_n) begin
+            if (!reset_n)                          sret_priv_settle_q <= 1'b0;
+            else if (trap | commit_trap_sret)      sret_priv_settle_q <= 1'b0;
+            else if (sret_to_user)                 sret_priv_settle_q <= 1'b1;
+        end
+        assign immu_priv_eff = (sret_to_user | sret_priv_settle_q) ? 2'b00 : immu_priv_base;
+`else
+        assign immu_priv_eff = immu_priv_base;
 `endif
 
         mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
@@ -3170,6 +3203,16 @@ module data_path import cvw::*; #(
         //     Instruction Align and Decompress Unit
         // ============================================
         
+`ifdef ZERO_INST_ILLEGAL
+        // ZERO_INST_ILLEGAL (2026-09-14): an all-zero instruction word is ILLEGAL (Sail:
+        // c.illegal 0x0000, mtval=0), but inst_valid_if2 = |inst treated it as a bubble and
+        // the core ran straight past it (ACT ExceptionsSm-00 @0x8000425c). A zero word is
+        // valid when the IADU reports a real decode (not its NOP placeholder / post-flush
+        // cycle). PC 0 is excluded: an IF1-IF2 clear leaves current_pc=0 and PA 0 is never
+        // executable here. Nonzero words keep the original |inst behaviour exactly.
+        logic iadu_inst_real_if2;
+        wire  zero_inst_real_if2 = iadu_inst_real_if2 & ~(|inst_if2_uncomp) & (corrected_pc_if2 != 64'd0);
+`endif
         iadu iadu_inst (
             .clk(clk),
             .reset_n(reset_n),
@@ -3185,6 +3228,9 @@ module data_path import cvw::*; #(
             .o_pc_corrected(corrected_pc_if2),
             .o_increment_pc_by_2(increment_pc_by_2),
             .o_fetch_busy(prv_fetch_busy)
+`ifdef ZERO_INST_ILLEGAL
+            ,.o_inst_real(iadu_inst_real_if2)
+`endif
         );
  
 
@@ -3233,7 +3279,17 @@ module data_path import cvw::*; #(
         logic pf_if1_hold_q, af_if1_hold_q;
         always_ff @(posedge clk or negedge reset_n) begin
             if (!reset_n)                          begin pf_if1_hold_q <= 1'b0; af_if1_hold_q <= 1'b0; end
+`ifdef IFAULT_HOLD_REDIRECT_CLR
+            // IFAULT_HOLD_REDIRECT_CLR (2026-09-14): a fetch fault held for a WRONG-PATH IF1 PC
+            // must not survive a branch/jump redirect (if_id_reg_clr). Otherwise the next IF1->IF2
+            // advance pins it on the redirect target. ACT sv39_VA_all_ones_Smode: jalr to VA
+            // 0xFFFFFFFFFFFFFFFC; the run-ahead fetch wraps to VA 0 -> PA 0 access fault held;
+            // the `ret` redirects to 0x1800005dc with the hold still set -> phantom instruction
+            // access fault at 0x1800005dc (probe: afraw=0 afnow=1 at pc1=0x1800005dc).
+            else if (if1_if2_clr | if_id_reg_en | if_id_reg_clr)  begin pf_if1_hold_q <= 1'b0; af_if1_hold_q <= 1'b0; end
+`else
             else if (if1_if2_clr | if_id_reg_en)  begin pf_if1_hold_q <= 1'b0; af_if1_hold_q <= 1'b0; end
+`endif
             else begin
                 if (pf_if1_raw) pf_if1_hold_q <= 1'b1;
                 if (af_if1_raw) af_if1_hold_q <= 1'b1;
@@ -3247,7 +3303,18 @@ module data_path import cvw::*; #(
             .data_i({af_if1_now, pf_if1_now}), .data_o(fault_if2_q));
         wire pf_if2 = fault_if2_q[0];
         wire af_if2 = fault_if2_q[1];
-        assign inst_valid_if2 = (|inst_if2_uncomp) | pf_if2 | af_if2;
+        // Deliver fetch faults only when the PC is non-zero OR a redirect is armed.
+        // IF2-ID clear leaves corrected_pc_if2=0; without the armed gate that bubble
+        // plus af_if2 was a phantom instr-access fault at boot (COMMIT #0 pc=0) before
+        // ExceptionsSm reached its intentional jalr-to-PA0 coverpoint.
+        wire fetch_fault_if2    = pf_if2 | af_if2;
+        wire fetch_fault_deliver = fetch_fault_if2
+                                 & ((corrected_pc_if2 != 64'd0) | ifault_redirect_armed_q);
+`ifdef ZERO_INST_ILLEGAL
+        assign inst_valid_if2 = (|inst_if2_uncomp) | fetch_fault_deliver | zero_inst_real_if2;
+`else
+        assign inst_valid_if2 = (|inst_if2_uncomp) | fetch_fault_deliver;
+`endif
         // (declaration moved to the forward-declaration block near the top)
         always_ff @(posedge clk or negedge reset_n) begin
             if (!reset_n)                                     if_fault_pending_q <= 1'b0;
@@ -3255,7 +3322,11 @@ module data_path import cvw::*; #(
             else if (if_id_reg_en & (pf_if1_now | af_if1_now)) if_fault_pending_q <= 1'b1;
         end
 `else
+`ifdef ZERO_INST_ILLEGAL
+        assign inst_valid_if2 = (|inst_if2_uncomp) | zero_inst_real_if2;
+`else
         assign inst_valid_if2 =  |inst_if2_uncomp; // valid if not zero
+`endif
 `endif
     
         // ============================================
@@ -3366,6 +3437,8 @@ module data_path import cvw::*; #(
     
     
         assign csr_inst_id    = sys_inst_id & ~(fun3_id == 0);
+        // Zicsr: only CSRRS/CSRRC (fun3[1]=1) skip the write when rs1=x0, and only CSRRSI/CSRRCI
+        // when uimm=0. CSRRW/CSRRWI always write — `csrw satp, zero` must clear satp.
         assign csr_en_id      = csr_inst_id & ~((fun3_id[1] & rs1_id  == 0) | (fun3_id[2] & fun3_id[1] & imm_id==0));
         assign ecall_inst_id  = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h000);
         assign ebreak_inst_id = sys_inst_id &  (fun3_id == 0) &  (fun12_id == 12'h001);
@@ -3376,8 +3449,21 @@ module data_path import cvw::*; #(
         assign sfencevma_id   = sys_inst_id &  (fun3_id == 0) &  (fun7_id == 7'b0001001);
         logic fencei_id;
         assign fencei_id      = (opcode_id == 7'b0001111) & (fun3_id == 3'b001);
+`ifdef XRET_PRIV_ILLEGAL
+        // XRET_PRIV_ILLEGAL (2026-09-14): mret below M, and sret in U (or in S with TSR=1),
+        // are illegal instructions. Decode them as illegal in ID and keep trap_*ret_id low, so
+        // the MEM-stage xRET redirect (epc = trap_mret_mem ? mepc : sepc) cannot fire for them.
+        // Before: ACT S-00 `mret` in S-mode at 0x80002d38 redirected to mepc (0x80002d14) ahead
+        // of its illegal-instruction trap (Sail: scause=2, stval=0x30200073, sepc=0x80002d38).
+        wire xret_priv_illegal_id = (mret_inst_id & (current_priv_mode != 2'b11))
+                                  | (sret_inst_id & ((current_priv_mode == 2'b00) |
+                                                     ((current_priv_mode == 2'b01) & STATUS_TSR)));
+        assign trap_mret_id    = mret_inst_id & ~xret_priv_illegal_id;
+        assign trap_sret_id    = sret_inst_id & ~xret_priv_illegal_id;
+`else
         assign trap_mret_id    = mret_inst_id;
         assign trap_sret_id    = sret_inst_id;
+`endif
         assign is_mul_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    & ~fun3_id[2];
         assign is_div_id      = r_type_id   & fun7_id[0] & ~|fun7_id[6:1]    &  fun3_id[2];
 
@@ -3863,10 +3949,25 @@ module data_path import cvw::*; #(
             // priv transitions flush the pipeline. Not a Linux-boot blocker (Linux
             // runs with TW=0/TVM=0); conformance/virtualization fix, gated.
             illegal_inst_id | invalid_encoding_id
+`ifdef ZERO_INST_ILLEGAL
+              | (inst_id == 32'd0)   // all-zero word: illegal (bubbles are masked by inst_valid in MEM)
+`endif
               | (wfi_inst_id   & STATUS_TW  & (current_priv_mode != 2'b11))
+`ifdef XRET_PRIV_ILLEGAL
+              | xret_priv_illegal_id
+`endif
+`ifdef WFI_U_ILLEGAL
+              // WFI_U_ILLEGAL (2026-09-14): with S-mode implemented, WFI in U-mode raises
+              // illegal-instruction (Priv spec §3.1.6.5; ACT InterruptsU-00 wfi @0x80000770).
+              | (wfi_inst_id   & (current_priv_mode == 2'b00))
+`endif
               | (sfencevma_id  & STATUS_TVM & (current_priv_mode == 2'b01)),
 `else
-            illegal_inst_id | invalid_encoding_id,
+            illegal_inst_id | invalid_encoding_id
+`ifdef ZERO_INST_ILLEGAL
+              | (inst_id == 32'd0)
+`endif
+            ,
 `endif
             inst_valid_id,
             ebreak_inst_id,
@@ -4224,6 +4325,35 @@ module data_path import cvw::*; #(
     wire  dprecheck_st_pending;
     wire  lpf_mem_eff, spf_mem_eff;
     logic precheck_done_q, precheck_clean_q, precheck_lpf_q, precheck_spf_q, precheck_fault_q;
+`ifdef DPRECHECK_AF_LATCH
+    logic precheck_laf_q, precheck_saf_q;
+`endif
+`ifdef ATOMIC_MISALIGN_AF
+    logic atomic_malign_mem;   // forward decl (ATOMIC_MISALIGN_AF; driven below)
+`endif
+`ifdef WFI_WAIT
+    // WFI_WAIT (2026-09-14): WFI must actually wait. It was a no-op, so an interrupt armed just
+    // before WFI (ACT InterruptsSm-00 cp_wfi_mie_1_tw_*: mtimecmp = mtime+100; wfi) was never
+    // taken — the test disabled the timer again before it fired. Hold MEM on a valid WFI until a
+    // locally enabled interrupt is pending (mie & mip); WFI then commits and a globally enabled
+    // interrupt is taken at that commit boundary with epc = wfi+4 (EPC_INT_NEXT), as in Sail.
+    logic wfi_wake;
+    logic wfi_dec_illegal_mem;   // = exe_mem_bus_o.illegal_inst (assigned with the MEM-stage decodes)
+    // Use the registered decode-illegal bit, NOT illegal_inst_mem: the latter includes csr_file's
+    // illegal_decode (fed by csr_en <- mem_wb_reg_en), which closed a combinational loop
+    // csr_en -> illegal_decode -> wfi_wait_stall -> atomic_unit_stall -> take_interrupt -> trap
+    // -> LSU flush -> lsu_stall -> mem_wb_reg_en -> csr_en (Vivado DRC LUTLP-1, 2026-09-15 build).
+    // WFI is never a CSR instruction, so csr_illegal_access cannot apply to it; the U-mode WFI
+    // illegal term (WFI_U_ILLEGAL) is decoded in ID and is part of exe_mem_bus_o.illegal_inst.
+    wire  wfi_wait_stall = inst_valid_mem & (inst_mem == 32'h10500073) & ~wfi_dec_illegal_mem
+                         & ~wfi_wake & ~core_halted;
+`endif
+`ifdef STORE_FAULT_CANCEL
+    logic store_fault_cancel_mem;   // forward decl (STORE_FAULT_CANCEL; driven at the DPRECHECK block)
+`endif
+`ifdef PTW_AF_ACCESS_TYPE
+    logic dmmu_laf_cls, dmmu_saf_cls;   // forward decl (PTW_AF_ACCESS_TYPE; driven at the DPRECHECK block)
+`endif
 `endif
     // (declaration moved to the forward-declaration block near the top — VCS needs it before first use)
     bit hptw_flush;       // internal flush signal (optional depending on LSU)
@@ -4325,7 +4455,18 @@ module data_path import cvw::*; #(
     // above (near corrected_pc_if1). Continuous assignments are order-independent,
     // so forward references to sel_hptw / iptw_vaddr_stable are fine; only the NET
     // DECLARATION had to precede the first use at the I-MMU instantiation.
+`ifdef IMMU_MMODE_LIVE_PC
+    // IMMU_MMODE_LIVE_PC (2026-09-14): only an I-side walk needs the walker's latched VA, and
+    // the I-MMU translates nothing when its effective privilege is M, so no I-walk can be in
+    // progress then. A D-walk started by an MPRV data access in M-mode left iptw_vaddr_stable=0
+    // on the IMMU: current_pc_if = PA 0, the I$ fetched PA 0, got an AXI error, held it and
+    // reported it on the next real fetch -> phantom instruction access fault on M-mode code
+    // (ACT sv39_exceptions_mprv_U_Mmode: mepc=mtval=0x800002dc right after an MPRV store;
+    // probe: afraw=1 from icache_fetch_err_i with iaf=hiaf=0). Give the IMMU the live PC then.
+    assign hptw_pcspill = (sel_hptw && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
+`else
     assign hptw_pcspill = sel_hptw ? iptw_vaddr_stable : corrected_pc_if1;
+`endif
 
     // SPURIOUS_IWALK_INJECT (2026-09-07, RED-GATE ONLY — never ship): the fix12c silicon ring showed the
     // walker starting on EVERY 32-byte fetch block with no I-TLB write (transient I-TLB miss per fetch
@@ -4422,7 +4563,29 @@ module data_path import cvw::*; #(
 `endif
 
 `ifdef DPRECHECK_FIX
+`ifdef ATOMIC_ACCESS_TYPE
+ `define DMMU_WR_REQ dmmu_wr_req_mem
+`else
+ `define DMMU_WR_REQ mem_write_req_mem
+`endif
+`ifdef PTW_AF_ACCESS_TYPE
+ `define DMMU_LAF dmmu_laf_cls
+ `define DMMU_SAF dmmu_saf_cls
+`else
+ `define DMMU_LAF LSULoadAccessFaultM
+ `define DMMU_SAF LSUStoreAmoAccessFaultM
+`endif
+`ifdef ATOMIC_ACCESS_TYPE
+    // ATOMIC_ACCESS_TYPE (2026-09-14): access TYPE for the MEM-stage pre-check of LR/SC/AMO.
+    // mem_write_req_mem is not set for atomics, so SC and AMO were translated/checked as
+    // READS: a faulting SC/AMO reported a LOAD access/page fault and did not need W. Priv spec
+    // 20260120 §3.1.15: LR raises load exceptions; SC and AMO raise store/AMO exceptions.
+    // (ACT sv39_exceptions_Zalrsc_Smode: sc @VA 0x140000000 -> cause 5, Sail 7.)
+    wire dmmu_wr_req_mem = mem_write_req_mem | (is_atomic_mem & (fun5_mem != 5'b00010));
+    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(dmmu_serve_mem ? {mem_to_reg_req_mem, dmmu_wr_req_mem} : hptw_memrw_in), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
+`else
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(dmmu_serve_mem ? {mem_to_reg_req_mem, mem_write_req_mem} : hptw_memrw_in), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
+`endif
 `else
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_in), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
 `endif
@@ -4631,7 +4794,7 @@ module data_path import cvw::*; #(
       .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
       .UpdateDA(DataUpdateDAM), .CMOpM('b0),
 `ifdef DPRECHECK_FIX
-      .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM((dmmu_serve_mem & ~sel_hptw) ? mem_write_req_mem : hptw_muxed_rw[0]), .ReadAccessM((dmmu_serve_mem & ~sel_hptw) ? mem_to_reg_req_mem : hptw_muxed_rw[1]),
+      .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM((dmmu_serve_mem & ~sel_hptw) ? `DMMU_WR_REQ : hptw_muxed_rw[0]), .ReadAccessM((dmmu_serve_mem & ~sel_hptw) ? mem_to_reg_req_mem : hptw_muxed_rw[1]),
 `else
       .AtomicAccessM(|LSUAtomicM), .ExecuteAccessF(1'b0), .WriteAccessM(hptw_muxed_rw[0]), .ReadAccessM(hptw_muxed_rw[1]),
 `endif
@@ -4721,7 +4884,18 @@ module data_path import cvw::*; #(
         // it an implicit undriven 1-bit net (x/z) that fed this register clear and the
         // flush_stale_mem reset below. Use the live signal trap_ret_mem (= trap_mret_mem
         // | trap_sret_mem, assigned ~line 840).
+`ifdef XRET_STALL_HOLD
+        // XRET_STALL_HOLD (2026-09-15): an mret/sret redirecting from MEM while MEM is stalled
+        // (mem_wb_reg_en=0) was cleared out of exe_mem before it could move to WB, so it never
+        // completed in the ROB: priv never changed and the ROB wedged behind it. Seen on xv6
+        // userret: `sret` in MEM while hptw_pipeline_stall=1 (look-ahead fetch fault) -> MEM empty
+        // next cycle, wrong-path user code filled the ROB, no commit ever again
+        // (sretrepro/sret_u.S reproduces it). Branches already clear only with mem_wb_reg_en;
+        // xRETs now do the same (the redirect re-fires while held, like a held branch).
+        .clear((exe_mem_reg_clr & mem_wb_reg_en) | trap | (trap_ret_mem & mem_wb_reg_en) | ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
+`else
         .clear((exe_mem_reg_clr & mem_wb_reg_en) | trap | trap_ret_mem | ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
+`endif
         .wen(exe_mem_reg_en),
         .data_i(exe_mem_bus_i),
         .data_o(exe_mem_bus_o)
@@ -4791,6 +4965,9 @@ module data_path import cvw::*; #(
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
     assign ecall_mem           = exe_mem_bus_o.ecall;
     assign illegal_inst_mem    = (exe_mem_bus_o.illegal_inst | csr_illegal_access) & inst_valid_mem;
+`ifdef WFI_WAIT
+    assign wfi_dec_illegal_mem = exe_mem_bus_o.illegal_inst;
+`endif
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
@@ -5122,6 +5299,10 @@ module data_path import cvw::*; #(
     wire        stfw_any_w, stfw_all_w;
 `endif
     lsu lsu_inst (
+`ifdef STORE_FAULT_CANCEL
+        .st_cancel_i(store_fault_cancel_mem),
+        .st_cancel_rob_id_i(rob_id_mem),
+`endif
 `ifdef FWDWITNESS
         .st_fwd_hit_o(stfw_hit_w),
         .st_fwd_bsel_o_dbg(stfw_bsel_w),
@@ -5147,12 +5328,20 @@ module data_path import cvw::*; #(
         // access-fault gating so a faulting access neither performs the memory op
         // nor advances the pipeline before the trap. Verified by exc_fault_matrix.S.
 `ifdef DPRECHECK_FIX
+`ifdef ATOMIC_MISALIGN_AF
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~lpf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress & ~atomic_malign_mem),
+`else
         .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~lpf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress),
+`endif
 `else
         .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~LSULoadPageFaultM & ~flush_stale_mem & ~giveup_lsu_suppress),
 `endif
 `ifdef DPRECHECK_FIX
+`ifdef ATOMIC_MISALIGN_AF
+        .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~spf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress & ~atomic_malign_mem),
+`else
         .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~spf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress),
+`endif
 `else
         .mem_write_i(mem_write_req_mem & ~store_amo_addr_malign_mem & ~store_amo_access_fault_mem & ~LSUStoreAmoPageFaultM & ~flush_stale_mem & ~giveup_lsu_suppress),
 `endif
@@ -5304,16 +5493,59 @@ module data_path import cvw::*; #(
         .CMOpM('b0),
         .AtomicAccessM(is_atomic_mem),
         .ExecuteAccessF(1'b0),
+`ifdef ATOMIC_ACCESS_TYPE
+        // bare-mode PMA check: LR is a load, SC/AMO are store/AMO (was: every atomic a write)
+        .WriteAccessM(mem_write_req_mem | (is_atomic_mem & (fun5_mem != 5'b00010))),
+        .ReadAccessM((mem_to_reg_req_mem & ~is_atomic_mem) | (is_atomic_mem & (fun5_mem == 5'b00010))),
+`else
         .WriteAccessM(mem_write_req_mem | is_atomic_mem),
         .ReadAccessM(mem_to_reg_req_mem & ~is_atomic_mem),
+`endif
         .PBMemoryType(2'b00),
         .Cacheable(mem_stage_cacheable),
         .Idempotent(),
         .SelTIM(),
         .PMAInstrAccessFaultF(),
+`ifdef PMP_BARE_DATA_CHECK
+        .PMALoadAccessFaultM(pma_load_fault_pma),
+        .PMAStoreAmoAccessFaultM(pma_store_amo_fault_pma)
+    );
+    // PMP_BARE_DATA_CHECK (2026-09-14): with satp=Bare the data-side fault is taken from this
+    // PMA-only checker (the D-MMU's combined PMA|PMP fault is deliberately ignored in bare
+    // mode, hw_014 v7), so S/U-mode data PMP was NEVER enforced without paging: a load or
+    // store in a locked/no-R/no-W region simply ran (ACT PMPS_cfg_XWR: `lb` in locked entry 5
+    // with R=0 -> Sail load-access-fault, core read 0x67; 0 data PMP traps in the whole run).
+    // Add a PMP-only check on the same bare-mode PA / size / access type, at the effective
+    // (MPRV-aware) privilege; pmpchecker itself only enforces M-mode on locked entries.
+    logic pma_load_fault_pma, pma_store_amo_fault_pma;
+    logic pmp_bare_load_fault, pmp_bare_store_fault;
+    wire [1:0] pmp_bare_priv = (current_priv_mode == 2'b11 && STATUS_MPRV) ? STATUS_MPP : current_priv_mode;
+    pmpchecker #(P) mem_stage_pmp (
+        .PhysicalAddress(mem_addr[P.PA_BITS-1:0]),
+        .EffectivePrivilegeModeW(pmp_bare_priv),
+        .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW),
+        .PMPADDR_ARRAY_REGW(PMPADDR_ARRAY_REGW),
+        .ExecuteAccessF(1'b0),
+`ifdef ATOMIC_ACCESS_TYPE
+        .WriteAccessM(mem_write_req_mem | (is_atomic_mem & (fun5_mem != 5'b00010))),
+        .ReadAccessM((mem_to_reg_req_mem & ~is_atomic_mem) | (is_atomic_mem & (fun5_mem == 5'b00010))),
+`else
+        .WriteAccessM(mem_write_req_mem | is_atomic_mem),
+        .ReadAccessM(mem_to_reg_req_mem & ~is_atomic_mem),
+`endif
+        .Size(fun3_mem[1:0]),
+        .CMOpM(4'b0),
+        .PMPInstrAccessFaultF(),
+        .PMPLoadAccessFaultM(pmp_bare_load_fault),
+        .PMPStoreAmoAccessFaultM(pmp_bare_store_fault)
+    );
+    assign pma_load_fault_mem      = pma_load_fault_pma      | pmp_bare_load_fault;
+    assign pma_store_amo_fault_mem = pma_store_amo_fault_pma | pmp_bare_store_fault;
+`else
         .PMALoadAccessFaultM(pma_load_fault_mem),
         .PMAStoreAmoAccessFaultM(pma_store_amo_fault_mem)
     );
+`endif
 
     // Zicclsm: when ZICCLSM_SUPPORTED and address is cacheable, misaligned
     // loads/stores are handled in hardware — suppress the fault.
@@ -5323,8 +5555,27 @@ module data_path import cvw::*; #(
 
     assign load_addr_malign_mem = mem_to_reg_req_mem & ~is_atomic_mem & ld_misalign_raw
                                   & ~zicclsm_suppress;
+`ifdef ATOMIC_MISALIGN_AF
+    // ATOMIC_MISALIGN_AF (2026-09-14): a misaligned LR/SC/AMO raises an ACCESS fault, not an
+    // address-misaligned exception. Priv spec 20260120 §3.6.4: LR/SC always raise an exception
+    // when misaligned, a misaligned AMO without a MAG PMA raises one, and "implementations may
+    // raise access-fault exceptions instead of address-misaligned exceptions ... indicating the
+    // instruction should not be emulated by a trap handler" (OpenSBI emulates only plain
+    // loads/stores). §3.1.15: LR raises LOAD exceptions, SC/AMO raise store/AMO exceptions —
+    // the old path reported cause 6 for LR too. Matches the ACT config (sail.json amo/lrsc =
+    // AccessFault, LRSC_MISALIGNED_BEHAVIOR "always raise access fault"). Like the misaligned
+    // exception it replaces (and Sail, which checks alignment before translation), it outranks
+    // the page fault.
+    assign atomic_malign_mem  = is_atomic_mem & st_misalign_raw;
+    wire atomic_malign_lr_mem = atomic_malign_mem & (fun5_mem == 5'b00010);
+    wire atomic_malign_laf    = atomic_malign_lr_mem;
+    wire atomic_malign_saf    = atomic_malign_mem & ~atomic_malign_lr_mem;
+    assign store_amo_addr_malign_mem = mem_write_req_mem & ~is_atomic_mem & st_misalign_raw
+                                       & ~zicclsm_suppress;
+`else
     assign store_amo_addr_malign_mem = (mem_write_req_mem | is_atomic_mem) & st_misalign_raw
                                        & ~(zicclsm_suppress & ~is_atomic_mem);
+`endif
     // hw_014 v7 (2026-06-07): use mem_stage_pma in BARE mode only, LSU*AccessFaultM in
     // SV39 mode only. Never OR them — the D-MMU's internal pmachecker fires spurious
     // faults on legit MMIO/DRAM stores in bare mode (verified Phase 12 WFI loop on
@@ -5349,25 +5600,57 @@ module data_path import cvw::*; #(
     wire dcache_giveup_error_w;
     wire l2_giveup_err_mem = dcache_giveup_error_w & dcache_ack_o & ~sel_hptw;
 `ifdef DPRECHECK_FIX
+`ifdef DPRECHECK_AF_LATCH
+    assign load_access_fault_mem      = (mmu_active_w ? ((`DMMU_LAF & dmmu_serve_mem) | precheck_laf_q) : pma_load_fault_mem)
+`else
     assign load_access_fault_mem      = (mmu_active_w ? (LSULoadAccessFaultM & dmmu_serve_mem)      : pma_load_fault_mem)
+`endif
 `else
     assign load_access_fault_mem      = (mmu_active_w ? LSULoadAccessFaultM      : pma_load_fault_mem)
 `endif
-                                        | (l2_giveup_err_mem & mem_to_reg_req_mem);
+                                        | (l2_giveup_err_mem & mem_to_reg_req_mem)
+`ifdef ATOMIC_MISALIGN_AF
+                                        | atomic_malign_laf
+`endif
+                                        ;
 `ifdef DPRECHECK_FIX
+`ifdef DPRECHECK_AF_LATCH
+    assign store_amo_access_fault_mem = (mmu_active_w ? ((`DMMU_SAF & dmmu_serve_mem) | precheck_saf_q) : pma_store_amo_fault_mem)
+`else
     assign store_amo_access_fault_mem = (mmu_active_w ? (LSUStoreAmoAccessFaultM & dmmu_serve_mem) : pma_store_amo_fault_mem)
+`endif
 `else
     assign store_amo_access_fault_mem = (mmu_active_w ? LSUStoreAmoAccessFaultM : pma_store_amo_fault_mem)
 `endif
-                                        | (l2_giveup_err_mem & (mem_write_req_mem | is_atomic_mem));
+                                        | (l2_giveup_err_mem & (mem_write_req_mem | is_atomic_mem))
+`ifdef ATOMIC_MISALIGN_AF
+                                        | atomic_malign_saf
+`endif
+                                        ;
 `else
 `ifdef DPRECHECK_FIX
+`ifdef DPRECHECK_AF_LATCH
+    assign load_access_fault_mem      = (mmu_active_w ? ((`DMMU_LAF & dmmu_serve_mem) | precheck_laf_q) : pma_load_fault_mem)
+`ifdef ATOMIC_MISALIGN_AF
+                                        | atomic_malign_laf
+`endif
+                                        ;
+`else
     assign load_access_fault_mem      = mmu_active_w ? (LSULoadAccessFaultM & dmmu_serve_mem)      : pma_load_fault_mem;
+`endif
 `else
     assign load_access_fault_mem      = mmu_active_w ? LSULoadAccessFaultM      : pma_load_fault_mem;
 `endif
 `ifdef DPRECHECK_FIX
+`ifdef DPRECHECK_AF_LATCH
+    assign store_amo_access_fault_mem = (mmu_active_w ? ((`DMMU_SAF & dmmu_serve_mem) | precheck_saf_q) : pma_store_amo_fault_mem)
+`ifdef ATOMIC_MISALIGN_AF
+                                        | atomic_malign_saf
+`endif
+                                        ;
+`else
     assign store_amo_access_fault_mem = mmu_active_w ? (LSUStoreAmoAccessFaultM & dmmu_serve_mem) : pma_store_amo_fault_mem;
+`endif
 `else
     assign store_amo_access_fault_mem = mmu_active_w ? LSUStoreAmoAccessFaultM : pma_store_amo_fault_mem;
 `endif
@@ -5440,6 +5723,23 @@ module data_path import cvw::*; #(
             if (dmmu_serve_mem & LSUStoreAmoPageFaultM) precheck_spf_q <= 1'b1;
         end
     end
+`ifdef DPRECHECK_AF_LATCH
+    // DPRECHECK_AF_LATCH (2026-09-14): latch pre-check ACCESS faults like page faults.
+    // A DMMU access fault (PMP / unbacked PA) is only visible while dmmu_serve_mem is high;
+    // the next cycle precheck_fault_q drops dmmu_serve_mem, so load/store_access_fault_mem
+    // fell back to 0 while the fault was still asserted. If MEM was stalled in that single
+    // cycle the exception was lost and the store went out anyway (ACT sv39_exceptions_Smode:
+    // `sw` to VA 0x140000010 -> PA 0x10 took no trap; probe: saf_mem=1 for one cycle with
+    // mem_wb_reg_en=0, then 0, then the store launched on the uncached path).
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)                            begin precheck_laf_q <= 1'b0; precheck_saf_q <= 1'b0; end
+        else if (mem_wb_reg_en | mem_wb_reg_clr) begin precheck_laf_q <= 1'b0; precheck_saf_q <= 1'b0; end
+        else begin
+            if (dmmu_serve_mem & `DMMU_LAF)     precheck_laf_q <= 1'b1;
+            if (dmmu_serve_mem & `DMMU_SAF) precheck_saf_q <= 1'b1;
+        end
+    end
+`endif
     assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
                           & ~precheck_fault_now & ~precheck_fault_q;
     assign dprecheck_st_pending = dprecheck_hold & mem_write_req_mem;
@@ -5458,7 +5758,17 @@ module data_path import cvw::*; #(
     // them in M-mode from mtval, so mtval=0 silently returns garbage from PA 0 (silicon fix6:
     // DTB parsing crawled through nonsense with no S-trap). Non-page faults keep the original
     // MEM-stage attribution; only the pre-check's page faults use the deferred path.
+`ifdef DPRECHECK_AF_LATCH
+    // DPRECHECK_AF_LATCH: DMMU ACCESS faults (PMP / unbacked PA) share the page faults'
+    // problem — the pre-checked store's ROB entry can retire before the fault is known, so a
+    // plain MEM-stage exception has no live entry and is dropped (probe: saf_mem held until
+    // mem_wb_reg_en, no trap). Deliver them via the deferred path too. Misaligned faults stay
+    // excluded: they are not DMMU faults (the mtval=0 concern above).
+    wire         pf_now      = dmmu_serve_mem & (LSULoadPageFaultM | LSUStoreAmoPageFaultM
+                                                | `DMMU_LAF | `DMMU_SAF);
+`else
     wire         pf_now      = dmmu_serve_mem & (LSULoadPageFaultM | LSUStoreAmoPageFaultM);
+`endif
     logic        pf_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            pf_q <= 1'b0;
@@ -5483,6 +5793,41 @@ module data_path import cvw::*; #(
     // MEM nothing younger can pass MEM, hence nothing younger can retire before the fault is
     // known; the exception then lands on the live head with the store's PC as epc.
     wire  dfault_commit_block = 1'b0;
+`endif
+`ifdef IFAULT_DELIVER_FIX
+    // Armed from a redirect (branch/jal/jalr/mret/sret) until the first fetch that follows it
+    // succeeds. fetch_fault_deliver uses it to accept a fetch fault at PC 0, which is otherwise
+    // indistinguishable from the IF2 bubble. The fault's epc stays the faulting target PC
+    // (cinst_pc): Sail reports ExceptionsSm's jalr @0x80000260 -> PA0 as mepc=0, mtval=0.
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            ifault_redirect_armed_q <= 1'b0;
+        end else if (trap) begin
+            ifault_redirect_armed_q <= 1'b0;
+        end else if (pc_sel_mem_v | trap_mret_mem | trap_sret_mem) begin
+            ifault_redirect_armed_q <= 1'b1;
+        end else if (if_id_reg_en & ifault_redirect_armed_q
+                     & (|inst_if2_uncomp) & ~af_if1_now & ~pf_if1_now) begin
+            // Successful post-redirect fetch (IF1 saw no fault this advance).
+            ifault_redirect_armed_q <= 1'b0;
+        end
+    end
+`endif
+`ifdef PTW_AF_ACCESS_TYPE
+    // PTW_AF_ACCESS_TYPE (2026-09-14): an access fault on the page-table READ of a data walk takes
+    // the type of the ORIGINAL access (Priv spec: implicit PTE accesses raise the exception of the
+    // explicit access that caused the walk). While the MEM data access is served and the walker
+    // runs, the D-MMU's pmpchecker sees the PTE read and flags a LOAD access fault even for a
+    // store (ACT sv39_pmp_on_pte_Smode: PMP-protected page-table page, store -> cause 5, Sail 7).
+    // Outside a walk the D-MMU classification is unchanged; attribution is unchanged too.
+    wire dmmu_walk_af = sel_hptw & (LSULoadAccessFaultM | LSUStoreAmoAccessFaultM);
+    assign dmmu_laf_cls = sel_hptw ? (dmmu_walk_af & ~`DMMU_WR_REQ) : LSULoadAccessFaultM;
+    assign dmmu_saf_cls = sel_hptw ? (dmmu_walk_af &  `DMMU_WR_REQ) : LSUStoreAmoAccessFaultM;
+`endif
+`ifdef STORE_FAULT_CANCEL
+    // STORE_FAULT_CANCEL: the pre-checked store faulted -> drop its (already committed) LSU entry
+    assign store_fault_cancel_mem = dmmu_serve_mem & mem_write_req_mem & ~is_atomic_mem
+                                  & (LSUStoreAmoPageFaultM | `DMMU_SAF);
 `endif
     assign lpf_mem_eff = (LSULoadPageFaultM     & dmmu_serve_mem) | precheck_lpf_q;
     assign spf_mem_eff = (LSUStoreAmoPageFaultM & dmmu_serve_mem) | precheck_spf_q;
@@ -5942,6 +6287,23 @@ module data_path import cvw::*; #(
     // Stall term OR'd into atomic_unit_stall (see below). Holds the MEM stage / the
     // fence.i refetch until the drain completes. Constant-0 when the macro is off.
     wire fencei_drain_stall = fencei_drain_busy_q & ~fencei_drain_wdog;
+
+`ifdef FENCEI_ICACHE_POSTDRAIN
+    // FENCEI_ICACHE_POSTDRAIN (2026-09-14): second I-cache invalidate at drain RELEASE.
+    // The fence.i entry pulse (FENCEI_ICACHE_INVAL) invalidates the I$ when fence.i reaches
+    // MEM, but fenceiM holds redirect_now/next_pc=pc+4 for the whole drain, so the I$
+    // immediately REFILLS the next code line from DRAM -- before the D$ has written the
+    // patched code back. After the drain that stale line is still valid and is executed.
+    // Seen on ACT Zifencei-fence.i-00: I$ read of 0x80000090 at t=5.090e9, D$ writeback of
+    // the patched word at t=5.152e9, drain DONE at t=5.567e9, decode of the stale word.
+    // Pulse on the cycle busy clears: the stall and fenceiM (so redirect_now) are still
+    // high, exactly like the entry pulse, and DRAM now holds the patched code.
+    assign fencei_icache_reinval = fencei_drain_busy_q & (fencei_drain_done | fencei_drain_wdog)
+`ifdef FENCEI_L1_DRAIN
+                                   & ((fencei_seq_q == 2'd2) | fencei_drain_wdog)
+`endif
+                                   & ~fencei_dc_flush_pulse;
+`endif
 `endif
 
     // --------------------------------------------------------
@@ -6485,7 +6847,15 @@ module data_path import cvw::*; #(
                         // -> dropped. Silicon-proven by regmap (SCR@0x1C -> reg6/MSR).
                         // Recover addr[2] from the byte strobe (mem_wsel_mem[4]=high
                         // nibble = addr[2]=1), mirroring the DM hw047 address fix.
+`ifdef UC_WADDR_8B_FIX
+                        // UC_WADDR_8B_FIX (2026-09-14): addr[2]=1 only when the store STARTS in the
+                        // upper half. An 8-byte store (wsel=0xFF) also has wsel[4] set, so it went
+                        // out at addr+4 and the 32-bit lane swap scrambled it (ACT InterruptsU-00:
+                        // sd mtimecmp@0x20014000 -> AXI awaddr 0x20014004, low half dropped).
+                        uc_addr_q    <= {mem_addr_mem[31:3], mem_wsel_mem[4] & ~mem_wsel_mem[0], 2'b00};
+`else
                         uc_addr_q    <= {mem_addr_mem[31:3], mem_wsel_mem[4], 2'b00};
+`endif
                         uc_wdata_q   <= mem_wdata_mem;
                         uc_wstrb_q   <= mem_wsel_mem;
                         uc_is_write_q <= 1'b1;
@@ -8067,9 +8437,17 @@ module data_path import cvw::*; #(
     wire sfence_drain_stall = sfencevmaM & ~(lsu_store_drained & l2_store_settled);
 `ifdef MMIO_HPTW_WDOG
 `ifdef L2ACK_WDOG
+`ifdef WFI_WAIT
+    assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
+`else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall;
+`endif
+`else
+`ifdef WFI_WAIT
+    assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall;
+`endif
 `endif
 `else
 `ifdef L2ACK_WDOG
@@ -8110,9 +8488,17 @@ module data_path import cvw::*; #(
     wire sfence_drain_stall = sfencevmaM & ~lsu_store_drained;
 `ifdef MMIO_HPTW_WDOG
 `ifdef L2ACK_WDOG
+`ifdef WFI_WAIT
+    assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
+`else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall;
+`endif
+`else
+`ifdef WFI_WAIT
+    assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall;
+`endif
 `endif
 `else
 `ifdef L2ACK_WDOG
@@ -8214,8 +8600,10 @@ module data_path import cvw::*; #(
     // misalignment bits.  Because trap has priority over pc_sel_mem in the
     // next_pc_if1 mux, the IFU is automatically sent to the handler and never
     // fetches from the misaligned address.
-    // With C extension, 2-byte alignment is valid; only bit 0 indicates misalignment.
-    assign inst_addr_malign_mem  = pc_sel_mem_v & pc_jump_mem[0];
+    // ACT/Sail concordia2-rv64ima has Zca=false (IALIGN=32): trap on any [1:0]!=00.
+    // The old pc_jump_mem[0]-only check missed taken branches to +6 (target [1:0]=10),
+    // so ExceptionsSm misaligned-branch coverpoints never trapped.
+    assign inst_addr_malign_mem  = pc_sel_mem_v & |pc_jump_mem[1:0];
     // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem);
 `ifdef INST_AF_ENABLE
     // AUDIT-FIX CORE-B2 (cvw IFU PMA fetch-fault; cva6_mmu.sv:477): the core could
@@ -8426,8 +8814,14 @@ module data_path import cvw::*; #(
         // LSULoad/StoreAmoAccessFaultM wiring) and are naturally 0 when satp=Bare or
         // in M-mode (Translate=0). Reproduced + verified by hptw_invalid_pte_fault.S.
 `ifdef DPRECHECK_FIX
+`ifdef ATOMIC_MISALIGN_AF
+        // a misaligned LR/SC/AMO access fault outranks the page fault (see ATOMIC_MISALIGN_AF)
+        .load_page_fault         (lpf_mem_eff & ~atomic_malign_mem),
+        .store_amo_page_fault    (spf_mem_eff & ~atomic_malign_mem)
+`else
         .load_page_fault         (lpf_mem_eff),
         .store_amo_page_fault    (spf_mem_eff)
+`endif
 `else
         .load_page_fault         (LSULoadPageFaultM),
         .store_amo_page_fault    (LSUStoreAmoPageFaultM)
@@ -8762,6 +9156,9 @@ module data_path import cvw::*; #(
         .illegal_access  (csr_illegal_access),
         .msip_out        (msip_out),
         .csr_inst        (csr_inst_mem),
+`ifdef ZICNTR_M
+        .instret_inc_i   (commit_reg),
+`endif
         .misa            (misa_csr_reg)
         // TO BE ADDED with MMU --------------------
         ,.SATP_REGW       (SATP_REGW), 
@@ -8769,10 +9166,19 @@ module data_path import cvw::*; #(
         .STATUS_SUM      (STATUS_SUM),
 `ifdef SYS_TW_TVM_TRAP
         .STATUS_TW       (STATUS_TW),
+`ifdef XRET_PRIV_ILLEGAL
+        .STATUS_TSR      (STATUS_TSR),
+`endif
+`ifdef WFI_WAIT
+        .wfi_wake_o      (wfi_wake),
+`endif
         .STATUS_TVM      (STATUS_TVM),
 `endif
         .STATUS_MPRV     (STATUS_MPRV),
         .STATUS_MPP      (STATUS_MPP), 
+`ifdef SRET_PRIV_FETCH
+        .STATUS_SPP      (STATUS_SPP),
+`endif
         .ENVCFG_PBMTE    (ENVCFG_PBMTE),   
         .ENVCFG_ADUE     (ENVCFG_ADUE),
         .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW), 

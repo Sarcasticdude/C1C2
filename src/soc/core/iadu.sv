@@ -33,6 +33,9 @@ module iadu (
     output logic        o_hold,             // Hold PC (don't advance) - for STATE_HOLD transition
     output logic        o_increment_pc_by_2, // Subtract 2 from PC in IF1 (compressed PC correction)
     output logic        o_fetch_busy        // IADU is busy assembling - stall downstream pipeline
+`ifdef ZERO_INST_ILLEGAL
+    ,output logic       o_inst_real         // o_inst is a real decode, not a NOP placeholder
+`endif
 );
 
     parameter NOP = 32'h00000000; // All-zeros: makes inst_valid_if2=0 to squash this bubble
@@ -179,6 +182,12 @@ module iadu (
         o_is_comp           = 1'b0;
         o_inst              = 32'd0;
         o_fetch_busy        = 1'b0;  
+`ifdef ZERO_INST_ILLEGAL
+        // ZERO_INST_ILLEGAL: o_inst == 0 is also this module's bubble marker (NOP), so a
+        // real all-zero word (c.illegal 0x0000 / 32-bit 0x00000000) was indistinguishable
+        // from a placeholder and dropped. Every placeholder path below clears this flag.
+        o_inst_real         = 1'b1;
+`endif
 
         case (state) 
         // ==========================================================
@@ -207,6 +216,9 @@ module iadu (
                     o_inst       = NOP;
                     o_fetch_busy = 1'b1;
                     o_is_comp    = 1'b0;
+`ifdef ZERO_INST_ILLEGAL
+                    o_inst_real  = 1'b0;
+`endif
                 end
             end
             else if (is_comp & ~o_is_illegal) begin 
@@ -324,6 +336,9 @@ module iadu (
             decomp_in           = 16'd0;
             o_is_comp           = 1'b0;
             o_inst              = 32'd0;        
+`ifdef ZERO_INST_ILLEGAL
+            o_inst_real         = 1'b0;
+`endif
         end
         endcase
 
@@ -338,6 +353,9 @@ module iadu (
             o_is_comp           = 1'b0;
             o_fetch_busy        = 1'b0;
             o_pc_corrected      = i_pc;
+`ifdef ZERO_INST_ILLEGAL
+            o_inst_real         = 1'b0;
+`endif
         end
     end
 

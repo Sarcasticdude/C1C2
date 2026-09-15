@@ -3280,6 +3280,9 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     // ============================================
 
     logic msip_out;
+`ifdef SIM_INT_GEN
+    logic sim_meip, sim_seip;   // SIM_INT_GEN: test-only external interrupt lines (see clint_wb.sv)
+`endif
     clint_top clint_inst (
         .clk_i       (clk            ),
         .rst_i       (wb_rst),
@@ -3287,7 +3290,13 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .stb_i       (wb_m2s_clint_stb),
         .adr_i       (wb_m2s_clint_adr),
         .we_i        (wb_m2s_clint_we ),
+`ifdef CLINT_WB64
+        // wb_mux hands every slave only sel[3:0]; the CLINT takes the master's full 8-bit
+        // select (only the addressed slave sees cyc/stb, so this is safe).
+        .sel_i       (wb_m2s_io_sel),
+`else
         .sel_i       (wb_m2s_clint_sel),
+`endif
         .dat_i       (wb_m2s_clint_dat),
         .dat_o       (wb_s2m_clint_dat),
         .ack_o       (wb_s2m_clint_ack),
@@ -3295,6 +3304,10 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
         .msip_out    (msip_out),
         .timer_irq   (timer_irq),
         .mtime_o     (mtime_i)
+`ifdef SIM_INT_GEN
+        ,.sim_meip   (sim_meip),
+        .sim_seip    (sim_seip)
+`endif
     );
 
 
@@ -3474,8 +3487,15 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     logic [PLIC_NUM_CONTEXTS-1:0] irq_mode_vec;
     logic m_external_irq;
     logic s_external_irq;
+`ifdef SIM_INT_GEN
+    // SIM_INT_GEN (simulation/test only): OR in the software-controlled lines so ACT's
+    // RVMODEL_SET_MEXT_INT / SET_SEXT_INT can raise external interrupts.
+    assign m_external_irq = irq_mode_vec[0] | sim_meip;
+    assign s_external_irq = irq_mode_vec[1] | sim_seip;
+`else
     assign m_external_irq = irq_mode_vec[0]; // M-mode external interrupt to core (MEIP)
     assign s_external_irq = irq_mode_vec[1]; // S-mode external interrupt to core (SEIP)
+`endif
     // Platform Level Interrupt Controller, according the riscv spec
     plic_top #(
         .NUM_SOURCES_P (7),

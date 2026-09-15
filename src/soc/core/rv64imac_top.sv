@@ -488,6 +488,11 @@ module rv64imac_top import cvw::*; #(
     logic satp_wr_mem;              // from data_path (.*): CSR op on satp in MEM = fetch barrier
 `endif
     logic fenceiM;
+`ifdef FENCEI_ICACHE_POSTDRAIN
+    // Re-invalidate the I$ when the fence.i D$ drain releases: the I$ refilled stale DRAM
+    // during the drain (see data_path.sv FENCEI_ICACHE_POSTDRAIN). Bound via .* from data_path_inst.
+    logic fencei_icache_reinval;
+`endif
     logic lsu_stall;
     logic atomic_unit_stall;
     logic is_atomic_mem;
@@ -641,7 +646,17 @@ module rv64imac_top import cvw::*; #(
         .dbg_csr_rdata_o    (dbg_csr_result),
 `endif
         `ifdef tracer
+`ifdef TRACER_NO_IRQ_INJECT
+            // TRACER_NO_IRQ_INJECT (2026-09-14): tracer_aggregate is the XOR parity of every RVFI
+            // trace signal (a keep-alive for the trace nets). ORing it into m_external_irq made
+            // MEIP go pending whenever that parity was 1: mip read 0x800 at random (ACT
+            // Sm_shadow-00 sip_mip_1s: core 0x800, Sail 0) and any test enabling MEIE could take
+            // phantom external interrupts. Simulation-only (+define+tracer); keep the parity net
+            // but do not inject it.
+            .m_external_irq(m_external_irq),
+`else
             .m_external_irq(m_external_irq | tracer_aggregate),
+`endif
             .s_external_irq(s_external_irq),
         `endif
         .mem_addr_mem_o(mem_addr_mem),
@@ -1115,7 +1130,11 @@ module rv64imac_top import cvw::*; #(
         .dbg_mode_i(1'b0),
 `endif
 `ifdef FENCEI_ICACHE_INVAL
+        `ifdef FENCEI_ICACHE_POSTDRAIN
+        .icache_inval_i(fenceiM_pulse | fencei_icache_reinval),
+`else
         .icache_inval_i(fenceiM_pulse),
+`endif
 `endif
         .SelHPTW(icache_mode_pipt),
 

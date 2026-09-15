@@ -25,6 +25,12 @@ module store_unit #(
     input  logic                  rob_head_is_store_i, // 1 when ROB head entry is a store not yet committed
     // Trap-only flush: clears comp_q (ghost stores after exception)
     input  logic                 trap_i,
+`ifdef STORE_FAULT_CANCEL
+    // Cancel a store whose MEM-stage translation/PMP check faulted after it committed
+    input  logic                 st_cancel_i,
+    input  logic [ROB_BITS-1:0]  st_cancel_rob_id_i,
+    input  logic                 st_head_busy_i,   // comm_q head is being written (store_in_progress)
+`endif
 
     // =================================================
     // 1) Enqueue interface (from MEM stage)
@@ -413,6 +419,33 @@ module store_unit #(
     end
 
 
+`ifdef STORE_FAULT_CANCEL
+    // STORE_FAULT_CANCEL (2026-09-14): a store COMMITS before its MEM-stage pre-check (DMMU
+    // translation + PMP) finishes (see data_path DFAULT_DEFER_EPC: gating that commit starves
+    // the page walker). When the pre-check then reports a store page/access fault, the trap is
+    // delivered with the store's PC, but its entry was already in comm_q, which traps never
+    // flush: it later drained to the untranslated PA, and until then loads FORWARDED its data
+    // (ACT sv39_mstatus_mxr_Smode: faulting `sw a2` -> later `lw` read a2=0x820, Sail
+    // 0xbeefcaf2; probe: no D$ write, value from the stale comm_q entry). While the faulting
+    // store is held in MEM nothing younger can commit, so it is the comm_q TAIL (or is being
+    // pushed this cycle). Drop it, unless it is the head already being written.
+    logic                cxl_pend_q;
+    logic [ROB_BITS-1:0] cxl_pend_id_q;
+    wire                 cxl_act  = st_cancel_i | cxl_pend_q;
+    wire [ROB_BITS-1:0]  cxl_id   = st_cancel_i ? st_cancel_rob_id_i : cxl_pend_id_q;
+    wire [$clog2(DEPTH)-1:0] comm_tail_last = comm_tail_ptr - 1'b1;
+    wire                 cxl_push = cxl_act && do_commit_move && (comm_q_in.rob_id == cxl_id);
+    wire                 cxl_tail = cxl_act && !do_commit_move && !comm_empty
+                                    && comm_q[comm_tail_last].valid && (comm_q[comm_tail_last].rob_id == cxl_id)
+                                    && !((comm_tail_last == comm_head_ptr) && (st_head_busy_i || do_issue));
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n)                  begin cxl_pend_q <= 1'b0; cxl_pend_id_q <= '0; end
+        else if (cxl_push || cxl_tail) cxl_pend_q <= 1'b0;              // done
+        else if (trap_i)               cxl_pend_q <= 1'b0;              // the store commits before its trap; give up
+        else if (st_cancel_i)        begin cxl_pend_q <= 1'b1; cxl_pend_id_q <= st_cancel_rob_id_i; end
+    end
+`endif
+
     // Move a comp_q entry (by CAM match) or bypass via direct commit
     assign do_commit_move = commit_valid_i && !comm_full
                             && (commit_slot_found || bypass_direct);
@@ -699,6 +732,22 @@ module store_unit #(
             end
 
             endcase
+
+`ifdef STORE_FAULT_CANCEL
+            // =========================================
+            // 2b) STORE_FAULT_CANCEL: drop a committed store whose translation faulted
+            // =========================================
+            if (cxl_push) begin
+                // it committed this very cycle: undo the push (tail slot not advanced, not valid)
+                comm_q[comm_tail_ptr].valid <= 1'b0;
+                comm_tail_ptr               <= comm_tail_ptr;
+                comm_count                  <= do_issue ? comm_count - 1'b1 : comm_count;
+            end else if (cxl_tail) begin
+                comm_q[comm_tail_last].valid <= 1'b0;
+                comm_tail_ptr                <= comm_tail_last;
+                comm_count                   <= comm_count - 1'b1;
+            end
+`endif
 
             // =========================================
             // 3) Selective comp_q flush on branch mispredict

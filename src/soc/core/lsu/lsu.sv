@@ -77,6 +77,10 @@ module lsu #(
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
     input logic [ROB_BITS-1:0]   rob_head_i,          // ROB head pointer for selective comp_q flush
     input logic                  trap_i,   // trap-only flush for comp_q
+`ifdef STORE_FAULT_CANCEL
+    input logic                  st_cancel_i,         // MEM store's pre-check faulted: drop its committed entry
+    input logic [ROB_BITS-1:0]   st_cancel_rob_id_i,
+`endif
     // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
     output logic                 lsu_rob_stall_o,
@@ -436,6 +440,11 @@ module lsu #(
         .rob_n_i(rob_n_i),
         .rob_head_is_store_i(rob_head_is_store_i),
         .trap_i(trap_i),
+`ifdef STORE_FAULT_CANCEL
+        .st_cancel_i(st_cancel_i),
+        .st_cancel_rob_id_i(st_cancel_rob_id_i),
+        .st_head_busy_i(store_in_progress),
+`endif
 
         .st_valid_i(mem_write_i & ~amo_active),
         .st_ready_o(st_ready),
@@ -648,6 +657,9 @@ module lsu #(
         .clk(clk),
         .reset_n(reset_n),
         .flush_i(rob_flush_i),
+`ifdef AMO_TRAP_KILL
+        .trap_i(trap_i),
+`endif
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),

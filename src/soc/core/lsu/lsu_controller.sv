@@ -3,6 +3,9 @@ module lsu_controller (
     input logic clk,
     input logic reset_n,
     input logic flush_i,          // pipeline flush (used to detect when AMO was flushed)
+`ifdef AMO_TRAP_KILL
+    input logic trap_i,           // trap: every uncommitted instruction, incl. an in-flight AMO, is cancelled
+`endif
 
     // from load unit
     input logic ld_has_entry_i,
@@ -173,6 +176,28 @@ module lsu_controller (
             amo_state <= amo_state_next;
     end
 
+`ifdef AMO_TRAP_KILL
+    // AMO_TRAP_KILL (2026-09-14): a trap must cancel an in-flight AMO's WRITE.
+    // An AMO enqueues its read while the MEM-stage page walk is still running, before any
+    // fault is known. When the trap fires, the LSU flush id is rob_id_mem = the AMO itself,
+    // and the load queue only flushes entries strictly YOUNGER than that id, so the AMO stays
+    // at the head; the abort above also requires the head to no longer be an AMO. The FSM then
+    // ran LOAD -> COMPUTE -> STORE_WRITE after the trap and wrote the AMO result anyway
+    // (ACT sv39_exceptions_Zaamo_Smode: amoadd.w @0x1c00025ac page-faults, trap to S, then the
+    // LSU re-walks VA 0x180009000 and writes 0xbeef01ac to PA 0x80009000). Every AMO in the LSU
+    // is uncommitted, so any trap while one is active/at the head kills it: a read already on
+    // the bus finishes its handshake, the store is never issued, and the AMO completes and
+    // dequeues as before (the same path a killed AMO whose write hit unmapped PA already took).
+    logic amo_killed_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)                                             amo_killed_q <= 1'b0;
+        else if (trap_i && (amo_state != IDLE || amo_at_head_i))  amo_killed_q <= 1'b1;
+        else if (amo_state == AMO_COMPLETE || (amo_state == IDLE && !amo_at_head_i))
+                                                                  amo_killed_q <= 1'b0;
+    end
+    wire amo_killed = amo_killed_q | (trap_i && (amo_state != IDLE || amo_at_head_i));
+`endif
+
     always_comb begin
         amo_state_next   = amo_state;
         amo_load_issue_o  = 1'b0;
@@ -212,6 +237,10 @@ module lsu_controller (
                         // LR: no store needed, just complete
                         // SC fail: no store needed, rd=1
                         amo_state_next = AMO_COMPLETE;
+`ifdef AMO_TRAP_KILL
+                    end else if (amo_killed) begin
+                        amo_state_next = AMO_COMPLETE;   // cancelled by a trap: never issue the write
+`endif
                     end else if (amo_mem_write_req_i) begin
                         // AMO or SC success: write result directly to memory
                         amo_state_next = AMO_STORE_WRITE;

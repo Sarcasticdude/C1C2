@@ -17,9 +17,17 @@ module clint_wb #(
   input  wire        stb_i,    // Strobe valid
   input  wire [31:0] adr_i,    // Address (in the CLINT region)
   input  wire        we_i,     // Write enable
+`ifdef CLINT_WB64
+  // CLINT_WB64 (2026-09-14): full 64-bit lanes so an 8-byte store (sd mtimecmp / mtime)
+  // updates both halves in ONE access; 32-bit accesses keep working (sel[7:4]=0).
+  input  wire [7:0]  sel_i,    // Byte select (8 lanes)
+  input  wire [63:0] dat_i,    // Write data (64-bit)
+  output reg  [63:0] dat_o,    // Read data (64-bit)
+`else
   input  wire [3:0]  sel_i,    // Byte select
   input  wire [31:0] dat_i,    // Write data
   output reg  [31:0] dat_o,    // Read data
+`endif
   output reg         ack_o,    // Wishbone acknowledge
 
   input wire         halt,
@@ -30,6 +38,12 @@ module clint_wb #(
   // `time` CSR (0xC01 / rdtime). Lets S/U-mode rdtime read the CLINT
   // mtime directly instead of trapping to M-mode (OpenSBI emulation).
   output wire [63:0] mtime_o
+`ifdef SIM_INT_GEN
+  // SIM_INT_GEN (2026-09-14, SIMULATION/TEST ONLY): software-controlled external interrupt lines
+  // for ACT (RVMODEL_SET/CLR_MEXT_INT). base+0x8000 bit0 = force MEIP, base+0x8004 bit0 = force SEIP.
+  ,output wire       sim_meip,
+  output wire        sim_seip
+`endif
 );
 
   // 64-bit mtime registers (split into two 32-bit registers)
@@ -42,6 +56,22 @@ module clint_wb #(
   wire mtime_tick;
   wire mtime_we;      // VCS-parse: declared before use at line ~137 (def below)
   reg [31:0] msip;    // Software interruts reg
+`ifdef SIM_INT_GEN
+  localparam SIM_MEIP_ADDR = 32'h20018000;
+  localparam SIM_SEIP_ADDR = 32'h20018004;
+  reg sim_meip_q, sim_seip_q;
+  assign sim_meip = sim_meip_q;
+  assign sim_seip = sim_seip_q;
+  always @(posedge clk_i or posedge rst_i) begin
+    if (rst_i) begin
+      sim_meip_q <= 1'b0;
+      sim_seip_q <= 1'b0;
+    end else if (cyc_i && stb_i && we_i && sel_i[0]) begin
+      if (adr_i == SIM_MEIP_ADDR) sim_meip_q <= dat_i[0];
+      if (adr_i == SIM_SEIP_ADDR) sim_seip_q <= dat_i[0];
+    end
+  end
+`endif
 
 `ifdef Y2_DUAL_CLOCK
   // Y2 (N=4 slow-clock 2026-06-07): core_clk = 20.3125 MHz (ui_clk / 4).
@@ -131,6 +161,25 @@ module clint_wb #(
             if (sel_i[3]) msip[31:24] <= dat_i[31:24];
           end
         endcase
+`ifdef CLINT_WB64
+        // Upper lanes of an 8-byte store at the LOW address write the HIGH register.
+        // (A 32-bit store to +4 arrives lane-swapped on sel[3:0] at the HIGH address above.)
+        case (adr_i)
+          MTIMECMP_LOW_ADDR: begin
+            if (sel_i[4]) mtimecmp_hi[7:0]   <= dat_i[39:32];
+            if (sel_i[5]) mtimecmp_hi[15:8]  <= dat_i[47:40];
+            if (sel_i[6]) mtimecmp_hi[23:16] <= dat_i[55:48];
+            if (sel_i[7]) mtimecmp_hi[31:24] <= dat_i[63:56];
+          end
+          MTIME_LOW_ADDR: begin
+            if (sel_i[4]) mtime_hi[7:0]   <= dat_i[39:32];
+            if (sel_i[5]) mtime_hi[15:8]  <= dat_i[47:40];
+            if (sel_i[6]) mtime_hi[23:16] <= dat_i[55:48];
+            if (sel_i[7]) mtime_hi[31:24] <= dat_i[63:56];
+          end
+          default: ;
+        endcase
+`endif
       end
 
       // Increment the mtime counter on a mtime_tick, unless THIS cycle has a write to
@@ -154,6 +203,22 @@ module clint_wb #(
   // Combinational read logic for the Wishbone interface.
   //-------------------------------------------------------------------------
   always @(*) begin
+`ifdef CLINT_WB64
+    // LOW address returns the full 64-bit register; HIGH address returns the upper half in
+    // the low lanes (the bridge de-swaps addr[2]=1 reads, the load aligner picks the bytes).
+    case (adr_i)
+      MTIMECMP_LOW_ADDR:  dat_o = {mtimecmp_hi, mtimecmp_lo};
+      MTIMECMP_HIGH_ADDR: dat_o = {32'd0, mtimecmp_hi};
+      MTIME_LOW_ADDR:     dat_o = {mtime_hi, mtime_lo};
+      MTIME_HIGH_ADDR:    dat_o = {32'd0, mtime_hi};
+      MSIP :              dat_o = {32'd0, msip};
+`ifdef SIM_INT_GEN
+      SIM_MEIP_ADDR:      dat_o = {63'd0, sim_meip_q};
+      SIM_SEIP_ADDR:      dat_o = {63'd0, sim_seip_q};
+`endif
+      default:            dat_o = 64'd0;
+    endcase
+`else
     case (adr_i)
       MTIMECMP_LOW_ADDR:  dat_o = mtimecmp_lo;
       MTIMECMP_HIGH_ADDR: dat_o = mtimecmp_hi;
@@ -162,6 +227,7 @@ module clint_wb #(
       MSIP :              dat_o = msip;
       default:            dat_o = 32'd0;
     endcase
+`endif
   end
 
   // Generate Wishbone acknowledge signal.

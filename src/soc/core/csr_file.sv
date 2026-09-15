@@ -58,6 +58,9 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic [63:0]  csr_wdata,
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
+`ifdef ZICNTR_M
+    input  logic         instret_inc_i,   // ZICNTR_M: one instruction retired this cycle (commit_reg)
+`endif
 
     input  logic [63:0]  cinst_pc,
 `ifdef DFAULT_DEFER_EPC
@@ -138,10 +141,19 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     // AUDIT-FIX CORE-B5 (cvw privdec.sv:79,82-84): expose mstatus.TW(21)/TVM(20) so
     // the decode path can trap WFI (under TW) and SFENCE.VMA (under TVM).
     output logic STATUS_TW,
+`ifdef XRET_PRIV_ILLEGAL
+    output logic STATUS_TSR,   // mstatus.TSR(22): sret in S-mode is illegal
+`endif
+`ifdef WFI_WAIT
+    output logic wfi_wake_o,   // WFI_WAIT: a locally enabled interrupt is pending (ends WFI)
+`endif
     output logic STATUS_TVM,
 `endif
     output logic STATUS_MPRV,   // Status CSR: modify machine privilege
     output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
+`ifdef SRET_PRIV_FETCH
+    output logic         STATUS_SPP, // mstatus.SPP (sret return privilege)
+`endif
     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
     output logic ENVCFG_ADUE,    // HPTW A/D Update enable
 
@@ -186,6 +198,51 @@ end
     // CSR Registers
     logic [63:0] mstatus_reg, mtval_reg, mtvec_reg, mepc_reg, mcause_reg, misa_reg;
     logic [63:0] mie_reg, mip_reg, mscratch_reg,  medeleg_reg, mideleg_reg;
+`ifdef WFI_WAIT
+    // Priv spec §3.3.3: WFI resumes when any interrupt is pending and locally enabled
+    // (mie & mip), regardless of the global MIE/SIE bits.
+    assign wfi_wake_o = |(mie_reg & mip_reg);
+`endif
+`ifdef XRET_INT_POSTSTATE
+    // XRET_INT_POSTSTATE (2026-09-14): interrupts are taken at a commit boundary together
+    // with the retiring instruction (INT_BOUNDARY_GATE + EPC_INT_NEXT: epc = next PC). When
+    // that instruction is an mret/sret, interrupt enables must be evaluated with the state
+    // AFTER the return (priv = xPP, xIE = xPIE) — otherwise an interrupt unmasked by the
+    // return is missed on its boundary and the NEXT instruction retires first (ACT
+    // InterruptsU-00: MSI pending, mret M->S, Sail takes MSI with mepc = mret target
+    // 0x800025dc; the core ran the sret there first and trapped at 0x800025e0).
+    // priv_x / mstatus_x are the post-xRET view (identical to the live state otherwise).
+    wire         xret_m_now = trap_mret && (priv_lvl == PRIV_M);
+    wire         xret_s_now = trap_sret && (priv_lvl >= PRIV_S);
+    priv_lvl_t   priv_x;
+    logic [63:0] mstatus_x;
+    always_comb begin
+        priv_x    = priv_lvl;
+        mstatus_x = mstatus_reg;
+        if (xret_m_now) begin
+            priv_x = priv_lvl_t'(mstatus_reg[12:11]);
+            if (mstatus_reg[12:11] < PRIV_M) mstatus_x[17] = 1'b0;   // MPRV
+            mstatus_x[3]     = mstatus_reg[7];                          // MIE  <= MPIE
+            mstatus_x[7]     = 1'b1;                                    // MPIE <= 1
+            mstatus_x[12:11] = 2'b00;                                   // MPP  <= U
+        end else if (xret_s_now) begin
+            priv_x = priv_lvl_t'({1'b0, mstatus_reg[8]});
+`ifdef SRET_MPRV_CLR
+            mstatus_x[17] = 1'b0;                                       // MPRV (sret never returns to M)
+`else
+            if (mstatus_reg[8] == 1'b0) mstatus_x[17] = 1'b0;          // MPRV
+`endif
+            mstatus_x[1] = mstatus_reg[5];                              // SIE  <= SPIE
+            mstatus_x[5] = 1'b1;                                        // SPIE <= 1
+            mstatus_x[8] = 1'b0;                                        // SPP  <= U
+        end
+    end
+    wire int_is_m_mode = (priv_x == PRIV_M);
+    wire int_is_s_mode = (priv_x == PRIV_S);
+    wire int_is_u_mode = (priv_x == PRIV_U);
+    wire int_glb_MIE   = mstatus_x[3];
+    wire int_glb_SIE   = mstatus_x[1];
+`endif
 `ifdef PCWITNESS
     logic [63:0] pcwit_trig_reg;
     assign pcwit_trig_o = pcwit_trig_reg;
@@ -206,10 +263,16 @@ end
     assign STATUS_SUM = mstatus_reg[18];
 `ifdef SYS_TW_TVM_TRAP
     assign STATUS_TW  = mstatus_reg[21]; // AUDIT-FIX CORE-B5: timeout-wait
+`ifdef XRET_PRIV_ILLEGAL
+    assign STATUS_TSR = mstatus_reg[22];
+`endif
     assign STATUS_TVM = mstatus_reg[20]; // AUDIT-FIX CORE-B5: trap virtual memory
 `endif
     assign STATUS_MPRV = mstatus_reg[17];
     assign STATUS_MPP = mstatus_reg[12 : 11];
+`ifdef SRET_PRIV_FETCH
+    assign STATUS_SPP = mstatus_reg[8];
+`endif
     assign ENVCFG_PBMTE = menvcfg_reg[62];
     assign ENVCFG_ADUE = 1'b0; // FIX 2026-06-22: HW A/D-update (Svadu) write-back broken -> store-page-fault loop in new_slab (DM: scause=15, sepc=new_slab, pc=_save_context). rv64imac has NO Svadu; the menvcfg-addr fix let OpenSBI set ADUE=1 & expose it. Force OFF -> software A/D (ucp5-proven). // was: menvcfg_reg[61]
 
@@ -321,6 +384,9 @@ end
     localparam ADDR_MEDELEG   = 12'h302;
     localparam ADDR_MIDELEG   = 12'h303;
     localparam ADDR_MENVCFG   = 12'h30A;  // RISC-V Privileged spec: menvcfg @ 0x30A in RV64. (0x31A is menvcfgh, RV32-only.) Assemblers emit `csrs menvcfg, ...` as csrs 0x30A — fixing this avoids an illegal-instruction trap on every menvcfg access.
+`ifdef SENVCFG_CSR
+    localparam ADDR_SENVCFG   = 12'h10A;  // senvcfg (required when S-mode is implemented)
+`endif
 
     // Zicntr user-mode counter CSRs (read-only, 0xC00-0xC02). RV64 = single
     // 64-bit registers (no *h high-half). `time` (0xC01) backs rdtime, which
@@ -332,13 +398,21 @@ end
     localparam ADDR_TIME      = 12'hC01;
     localparam ADDR_INSTRET   = 12'hC02;
 
+`ifdef MSTATUS_WARL
+    // MSTATUS_WARL (2026-09-14): rv64ima (no F/V, no UBE/SBE/MBE, UXL/SXL fixed): only
+    // SIE,MIE,SPIE,MPIE,SPP,MPP,MPRV,SUM,MXR,TVM,TW,TSR are writable; FS/VS/XS/SD read 0.
+    // Matches Sail (all-ones write -> 0x0000000A007E19AA; ACT Sm_mcsr_access/walk, Sm_mstatus_sd).
+    localparam MSTATUS_WR_MASK  = 64'h00000000_007E19AA;
+`else
     localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
+`endif
     localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
     localparam MTVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
     localparam MSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam MCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h9000003F;
     localparam MTVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
-    localparam MEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFE; // 32'hFFFFFFFE;
+    // IALIGN=32 (no C): mepc[1:0] hardwired to 0 on write (Priv 1.12 §3.1.16).
+    localparam MEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFC;
     localparam MIP_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA;
 
     // S-Mode CSR addresses and masks
@@ -357,7 +431,7 @@ end
     localparam SIE_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222; 
     localparam STVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
     localparam SSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
-    localparam SEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFE; // 32'hFFFFFFFE;
+    localparam SEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFC;
     localparam SCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h8000003F;
     localparam STVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam SIP_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222;
@@ -365,14 +439,30 @@ end
     // AUDIT-FIX CSR#5 (cvw csrm.sv:105 MEDELEG_MASK=16'hB3FF): clear reserved
     // bits 10 and 14 (and keep ECALL-from-M bit 11 clear, already so). Allowing SW
     // to set reserved medeleg bits is a WARL violation; Linux never sets them.
+`ifdef MEDELEG_18_19
+    localparam MEDELEG_WR_MASK  = 64'h0000_0000_000C_B3FF; // + software-check(18)/hardware-error(19): Sail 0xcb3fe (ACT Sm_mcsr_access)
+`else
     localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_B3FF; // match Wally (clear reserved 10/14 + ECALL-M 11)
+`endif
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
+`ifdef MENVCFG_FIOM
+    localparam MENVCFG_WR_MASK  = 64'h0000_0000_0000_0001; // FIOM(0) only; PBMTE(62)/ADUE(61) read-only 0 (Sail; ACT Sm_mcsr_walk-10, Sm_mcsr_access)
+`else
     localparam MENVCFG_WR_MASK  = 64'h6000_0000_0000_0000; // only 62(PMBTE) and 61(ADUE) but writeable
+`endif
 
     // PMP masks - bits 2 and 6 are reserved and hardwired to zero in each pmpcfg byte
     // Each pmpcfg register contains 8 configuration bytes
     localparam PMPNCFG_BYTE_MASK = 8'h9F;  // 10011111 - bits 6 and 7 are zero
+`ifdef PMPADDR_WARL_54
+    // PMPADDR_WARL_54 (2026-09-14): RV64 pmpaddrN is WARL with only bits 53:0 implemented
+    // (Priv spec §3.7.1); bits 63:54 must read zero. The PMP checker already uses [53:0], so
+    // only the CSR read-back was wrong (ACT PMPSm_pmpaddr_upper-00: all-ones write read back
+    // with 0xffc0000000000000 in the upper bits; Sail reads 0x003FFFFFFFFFFFF8).
+    localparam PMPADDR_WR_MASK  = 64'h003FFFFF_FFFFFFFF;
+`else
     localparam PMPADDR_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;  // Full 64-bit address
+`endif
 
     // PMP Granularity
     // G=3 implies 2^(3+2) = 32 bytes = 256 bits (One Cache Line)
@@ -414,6 +504,13 @@ end
 
             // AUDIT-FIX PMP-P3: per-entry CFGLocked[n] (was shared scalar pmpncfg_locked).
             // Check if this entry is locked
+`ifdef PMP_LOCK_RULES
+            // PMP_LOCK_RULES (2026-09-14), Priv spec §3.7.1: pmpcfg[i] is locked ONLY by its own
+            // L bit. A locked TOR entry i+1 locks pmpaddr[i], not pmpcfg[i] (ACT
+            // PMPSm_cfg_L_modify_tor-00 test 44: writing pmpcfg[0] under a locked TOR entry 1 was
+            // dropped; Sail accepts it and reads back 0x9F00000000008F07).
+            CFGLocked[n] = PMPnCFG[n][7];
+`else
             if (PMPnCFG[n][7]) begin
                 CFGLocked[n] = 1'b1;
             end
@@ -422,6 +519,7 @@ end
                 if (PMPnCFG[n + 1][7] && PMPnCFG[n + 1][4:3] == 2'b01) CFGLocked[n] = 1'b1;
                 else CFGLocked[n] = 1'b0;
             end else CFGLocked[n] = 1'b0;
+`endif
 
             // Set write mask: if CFGLocked[n], mask = 0x00 (no writes allowed)
             if (!CFGLocked[n]) begin
@@ -484,6 +582,25 @@ end
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin mstatus_reg <= 64'h0; priv_lvl <= PRIV_M; end
         else if (trap) begin
+`ifdef XRET_INT_POSTSTATE
+            // A trap on an xRET commit boundary wins over the xRET, so fold the xRET's own
+            // effects in first (mstatus_x/priv_x == live state when no xRET commits).
+            mstatus_reg <= mstatus_x;
+            case (trap_priv)
+            PRIV_M: begin
+                    mstatus_reg[7] <= mstatus_x[3];     // MPIE <= MIE (post-xRET)
+                    mstatus_reg[3] <= 1'b0;             // MIE <= 0
+                    mstatus_reg[12:11] <= priv_x;       // MPP <= priv (post-xRET)
+                    priv_lvl <= PRIV_M;
+                end
+            PRIV_S: begin
+                    mstatus_reg[5] <= mstatus_x[1];     // SPIE <= SIE (post-xRET)
+                    mstatus_reg[1] <= 1'b0;             // SIE <= 0
+                    mstatus_reg[8] <= priv_x[0];        // SPP <= priv (post-xRET)
+                    priv_lvl <= PRIV_S;
+                end
+            endcase
+`else
             case (trap_priv)
             PRIV_M: begin       
                     mstatus_reg[7] <= mstatus_reg[3]; // MPIE <= MIE
@@ -498,6 +615,7 @@ end
                     priv_lvl <= PRIV_S;
                 end
             endcase
+`endif
         end else if (trap_mret && priv_lvl == PRIV_M) begin 
              // mret
                     priv_lvl <= priv_lvl_t'(mstatus_reg[12:11]);
@@ -513,18 +631,32 @@ end
                     // MPRV. (When SPP=S we may still keep MPRV as it gates the SAME-priv-as-M
                     // memory translation behavior; only U-mode return must clear.) MRET path at
                     // line 335 already handles its case correctly.
+`ifdef SRET_MPRV_CLR
+                    // SRET_MPRV_CLR (2026-09-14): Priv §3.1.6.3 — an xRET to a mode < M clears MPRV,
+                    // and sret always returns to S or U. ACT Sm_xret-00 spp_1_mprv_1: Sail 0x..000a0.
+                    mstatus_reg[17] <= 1'b0;
+`else
                     if (mstatus_reg[8] == 1'b0) mstatus_reg[17] <= 1'b0;
+`endif
                     mstatus_reg[1] <= mstatus_reg[5];  // SIE <= SPIE
                     mstatus_reg[5] <= 1'b1;            // SPIE <= 1
                     mstatus_reg[8] <= 1'b0;            // SPP cleared
         end
         else if ((csr_en && csr_addr == ADDR_MSTATUS)) begin
                 if (priv_lvl == PRIV_M) begin
+`ifdef MSTATUS_WARL
+                // MPP is WARL: the reserved value 2'b10 is not stored (keep the old MPP), as in
+                // Sail (ACT Sm_mcsr_walk-00 mstatus_set_bit_12_mpp_legal).
+                mstatus_reg <= {mstatus_wr_new[63:13],
+                                (mstatus_wr_new[12:11] == 2'b10) ? mstatus_reg[12:11] : mstatus_wr_new[12:11],
+                                mstatus_wr_new[10:0]};
+`else
                 case (csr_cmd)
                     2'b01: mstatus_reg <= csr_wdata & MSTATUS_WR_MASK;
                     2'b10: mstatus_reg <= mstatus_reg | (csr_wdata & MSTATUS_WR_MASK);
                     2'b11: mstatus_reg <= mstatus_reg & ~(csr_wdata & MSTATUS_WR_MASK);
                 endcase
+`endif
             end 
         end else if ((csr_en && csr_addr == ADDR_SSTATUS)) begin
             if (priv_lvl >= PRIV_S) begin
@@ -749,6 +881,54 @@ end
         end
     end
 
+`ifdef MSTATUS_WARL
+    logic [63:0] mstatus_wr_new;
+    always_comb begin
+        case (csr_cmd)
+            2'b10:   mstatus_wr_new = mstatus_reg | (csr_wdata & MSTATUS_WR_MASK);
+            2'b11:   mstatus_wr_new = mstatus_reg & ~(csr_wdata & MSTATUS_WR_MASK);
+            default: mstatus_wr_new = csr_wdata & MSTATUS_WR_MASK;
+        endcase
+    end
+`endif
+
+`ifdef ZICNTR_M
+    // ZICNTR_M (2026-09-14): machine counters mcycle(0xB00)/minstret(0xB02) and mcountinhibit
+    // (0x320, CY=bit0/IR=bit2 writable). cycle/instret (0xC00/0xC02) read these. mcycle counts
+    // retired instructions (like minstret, as Sail does). Before: no mcycle/minstret (illegal
+    // instruction) and cycle/instret aliased mtime (ACT Sm_mcsr_cntr-00).
+    logic [63:0] mcycle_reg, minstret_reg;
+    logic [2:0]  mcountinhibit_reg;
+    logic        cy_skip, ir_skip;
+    wire [63:0]  cntr_wdata_cy = (csr_cmd == 2'b10) ? (mcycle_reg   |  csr_wdata) :
+                                 (csr_cmd == 2'b11) ? (mcycle_reg   & ~csr_wdata) : csr_wdata;
+    wire [63:0]  cntr_wdata_ir = (csr_cmd == 2'b10) ? (minstret_reg |  csr_wdata) :
+                                 (csr_cmd == 2'b11) ? (minstret_reg & ~csr_wdata) : csr_wdata;
+    wire [63:0]  cntr_wdata_ih = (csr_cmd == 2'b10) ? ({61'd0, mcountinhibit_reg} |  csr_wdata) :
+                                 (csr_cmd == 2'b11) ? ({61'd0, mcountinhibit_reg} & ~csr_wdata) : csr_wdata;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            mcycle_reg <= 64'd0; minstret_reg <= 64'd0; mcountinhibit_reg <= 3'd0; cy_skip <= 1'b0; ir_skip <= 1'b0;
+        end else begin
+            // The CSR write lands in MEM, before the writing instruction retires; that
+            // instruction's own retire pulse must not count (Sail: csrw minstret,-1; nop;
+            // csrr -> 0; ACT minstret_wrap). cy_skip/ir_skip drop the next retire pulse.
+            if (csr_en && csr_addr == 12'hB00 && priv_lvl == PRIV_M) begin mcycle_reg <= cntr_wdata_cy; cy_skip <= 1'b1; end
+            else if (instret_inc_i) begin
+                if (cy_skip) cy_skip <= 1'b0;
+                else if (!mcountinhibit_reg[0]) mcycle_reg <= mcycle_reg + 64'd1;  // per retired instr, as Sail
+            end
+            if (csr_en && csr_addr == 12'hB02 && priv_lvl == PRIV_M) begin minstret_reg <= cntr_wdata_ir; ir_skip <= 1'b1; end
+            else if (instret_inc_i) begin
+                if (ir_skip) ir_skip <= 1'b0;
+                else if (!mcountinhibit_reg[2]) minstret_reg <= minstret_reg + 64'd1;
+            end
+            if (csr_en && csr_addr == 12'h320 && priv_lvl == PRIV_M)
+                mcountinhibit_reg <= {cntr_wdata_ih[2], 1'b0, cntr_wdata_ih[0]};
+        end
+    end
+`endif
+
      // MEDELEG // Machine Exception Delegation Register
     // This register indicates which exceptions are delegated to S-mode.
     always_ff @(posedge clk or negedge reset_n) begin
@@ -779,6 +959,27 @@ end
         end
     end
 
+`ifdef SENVCFG_CSR
+    // SENVCFG_CSR (2026-09-14): senvcfg (0x10A) is required whenever S-mode is implemented
+    // (Priv spec §4.1.10) but did not exist; accesses returned 0 and, since
+    // CSR_NONEXIST_READ_TRAP, trapped (ACT Sm_scsr_from_m-00: csrr senvcfg @0x80000614 ->
+    // illegal; InterruptsU-00: boot `csrw senvcfg` trapped). Only FIOM (bit 0) is implemented,
+    // matching Sail (sail.json "writable_fiom": true; all-ones write reads back 0x1). CBIE/CBCFE/
+    // CBZE, PMM, LPE, SSE stay read-only zero. FIOM has no hardware effect here (no H, no I/O
+    // trapping of U-mode CSRs), which the spec permits for a storage-only bit.
+    logic senvcfg_fiom;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) senvcfg_fiom <= 1'b0;
+        else if (csr_en && csr_addr == ADDR_SENVCFG && priv_lvl >= PRIV_S) begin
+            case (csr_cmd)
+                2'b01: senvcfg_fiom <= csr_wdata[0];
+                2'b10: senvcfg_fiom <= senvcfg_fiom |  csr_wdata[0];
+                2'b11: senvcfg_fiom <= senvcfg_fiom & ~csr_wdata[0];
+                default: ;
+            endcase
+        end
+    end
+`endif
     // MENVCFG 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) menvcfg_reg <= 64'h0;
@@ -792,6 +993,35 @@ end
             end
         end
     end
+
+`ifdef COUNTEREN_TM
+    // MCOUNTEREN / SCOUNTEREN — only TM (bit 1) is implemented; CY (bit 0) and IR (bit 2)
+    // are read-only zero, which Priv 1.12 §3.1.11 permits. TM must be real: OpenSBI writes
+    // mcounteren=-1 before entering S-mode, and both its own rdtime emulation
+    // (sbi_emulate_csr.c hpm_allowed) and native S-mode rdtime depend on the bit sticking.
+    // Linux later writes scounteren=0x2 so user-mode rdtime (vDSO) works.
+    logic mcounteren_tm, scounteren_tm;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) mcounteren_tm <= 1'b0;
+        else if (csr_en && csr_addr == 12'h306 && priv_lvl == PRIV_M) begin
+            case (csr_cmd)
+                2'b01: mcounteren_tm <= csr_wdata[1];
+                2'b10: mcounteren_tm <= mcounteren_tm |  csr_wdata[1];
+                2'b11: mcounteren_tm <= mcounteren_tm & ~csr_wdata[1];
+            endcase
+        end
+    end
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) scounteren_tm <= 1'b0;
+        else if (csr_en && csr_addr == 12'h106 && priv_lvl >= PRIV_S) begin
+            case (csr_cmd)
+                2'b01: scounteren_tm <= csr_wdata[1];
+                2'b10: scounteren_tm <= scounteren_tm |  csr_wdata[1];
+                2'b11: scounteren_tm <= scounteren_tm & ~csr_wdata[1];
+            endcase
+        end
+    end
+`endif
     
     // SATP // S-Mode Address Translation and Protection Register
     // WARL on MODE: only Bare (0) and Sv39 (8) are legal in this configuration.
@@ -900,7 +1130,12 @@ end
             // < 16 to < PMP_ENTRIES(8) so writes to pmpaddr8-15 are dropped (WARL), keeping
             // the implemented-register count consistent for the OpenSBI probe.
             if ((csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 8))
+`ifdef PMP_LOCK_RULES
+                // pmpaddr[i] is locked by its own L bit OR by a locked TOR entry i+1 (ADDRLocked)
+                && (pmpaddr_n < 8) && ~ADDRLocked[pmpaddr_n[3:0]]) begin
+`else
                 && (pmpaddr_n < 8) && ~PMPnCFG[pmpaddr_n[3:0]][7]) begin
+`endif
                 case (csr_cmd)
                     2'b01: pmpaddr_reg[pmpaddr_n[3:0]] <= csr_wdata & PMPADDR_WR_MASK;
                     2'b10: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] | (csr_wdata & PMPADDR_WR_MASK);
@@ -1045,25 +1280,38 @@ end
     // still died: the bug is invisible to any check that does not compare an instruction
     // against its OWN previous execution.
     // ==================================================================================
+    logic [63:0] sync_epc_on_trap;
+    always_comb begin
+        sync_epc_on_trap = cinst_pc;
+`ifdef DFAULT_DEFER_EPC
+        if (dfault_epc_valid)
+            sync_epc_on_trap = dfault_epc;
+        else
+`endif
+            sync_epc_on_trap = cinst_pc;
+    end
+
+    logic [63:0] epc_on_trap;
 `ifdef EPC_INT_NEXT
-  // v4 (2026-08-03): the interrupt rule must apply ONLY when the trap is ACTUALLY taken as an
-  // interrupt. `take_interrupt` is merely "an interrupt is pending AND we are at a commit
-  // boundary" -- it can be 1 in the SAME cycle a synchronous exception commits, in which case
-  // trap_cause correctly reports the EXCEPTION but v3 still used the interrupt epc.
-  // OBSERVED ON SILICON: scause=0x0f (store page fault) on `sd zero,0(a0)` @0x80c0f85c in
-  // __clear_user, but sepc=0x80c0f860 (fault+4) -> the store is SKIPPED instead of retried.
-  // An exception's epc MUST be the faulting instruction.
-`ifdef DFAULT_DEFER_EPC
-  `define EPC_ON_TRAP (dfault_epc_valid ? dfault_epc : ((take_interrupt & ~exception_i) ? (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4)) : cinst_pc))
+    // v4 (2026-08-03): interrupt epc only when the trap is actually taken as an interrupt.
+    always_comb begin
+        if (take_interrupt & ~exception_i)
+`ifdef XRET_INT_POSTSTATE
+            // Interrupt taken on an mret/sret commit boundary: the retiring xRET "continues" at its
+            // return target, so epc = mepc/sepc (not yet overwritten this cycle). An xRET commit is
+            // not flagged by commit_pc_select_i, so without this epc became xRET_pc+4 (ACT
+            // InterruptsU-00: mepc 0x80001d14, Sail 0x800025dc).
+            epc_on_trap = xret_m_now ? mepc_reg :
+                          xret_s_now ? sepc_reg :
+                          (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4));
 `else
-  `define EPC_ON_TRAP ((take_interrupt & ~exception_i) ? (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4)) : cinst_pc)
+            epc_on_trap = commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4);
 `endif
+        else
+            epc_on_trap = sync_epc_on_trap;
+    end
 `else
-`ifdef DFAULT_DEFER_EPC
-  `define EPC_ON_TRAP (dfault_epc_valid ? dfault_epc : cinst_pc)
-`else
-  `define EPC_ON_TRAP cinst_pc
-`endif
+    assign epc_on_trap = sync_epc_on_trap;
 `endif
 
     // MEPC
@@ -1077,13 +1325,17 @@ end
         else if (trap) begin
             case(trap_priv)
                 PRIV_M: begin
-                    mepc_reg <= `EPC_ON_TRAP;
+                    mepc_reg <= epc_on_trap & MEPC_WR_MASK;
                     // hw_013 diag (2026-06-06): print mtval_i + satp_reg to surface
                     // sv39 translation bugs (kernel fetch fault right after MMU enable).
-                    $display("CSR_DBG: trap! mepc <= cinst_pc=%h exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mtval=%h satp=%h mie=%h mip=%h mstatus=%h",
-                             cinst_pc, exception_i, trap_priv, e_code, trap_cause, mtval_i, satp_reg, mie_reg, mip_reg, mstatus_reg);
+                    $display("CSR_DBG: trap! mepc <= epc_on_trap=%h (cinst_pc=%h) exception_i=%b trap_priv=%b e_code=%0d trap_cause=%0d mtval=%h satp=%h mie=%h mip=%h mstatus=%h",
+                             epc_on_trap, cinst_pc, exception_i, trap_priv, e_code, trap_cause, mtval_i, satp_reg, mie_reg, mip_reg, mstatus_reg);
                 end
-                PRIV_S: sepc_reg <= `EPC_ON_TRAP;
+                PRIV_S: begin
+                    sepc_reg <= epc_on_trap & SEPC_WR_MASK;
+                    $display("CSR_DBG: strap! sepc <= epc_on_trap=%h (cinst_pc=%h) exception_i=%b dfault_v=%b dfault_epc=%h trap_cause=%0d priv=%0d",
+                             epc_on_trap, cinst_pc, exception_i, dfault_epc_valid, dfault_epc, trap_cause, priv_lvl);
+                end
             endcase
         end
         else if (csr_en && csr_addr == ADDR_MEPC) begin
@@ -1137,6 +1389,19 @@ logic valid_m_soft_M, valid_m_timer_M, valid_m_ext_M;
 // Last letter show which mode it should trap into like valid_s_soft_S <-- this S show it should trap to S mode
 // -----------------------------
 // S-mode interrupts (only from U or S-mode)
+`ifdef XRET_INT_POSTSTATE
+assign valid_s_soft_S  = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_soft  && ssie && ssip;
+assign valid_s_timer_S = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_timer && stie && stip;
+assign valid_s_ext_S   = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_ext   && seie && seip;
+
+assign valid_s_soft_M  =  ~deleg_s_soft  && ssie && ssip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
+assign valid_s_timer_M =  ~deleg_s_timer && stie && stip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
+assign valid_s_ext_M   =  ~deleg_s_ext   && seie && seip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
+
+assign valid_m_soft_M  = msie && msip && (int_is_m_mode ? int_glb_MIE : 1'b1);
+assign valid_m_timer_M = mtie && mtip && (int_is_m_mode ? int_glb_MIE : 1'b1);
+assign valid_m_ext_M   = meie && meip && (int_is_m_mode ? int_glb_MIE : 1'b1);
+`else
 assign valid_s_soft_S  = ((is_u_mode) || (is_s_mode && glb_SIE)) && deleg_s_soft  && ssie && ssip;
 assign valid_s_timer_S = ((is_u_mode) || (is_s_mode && glb_SIE)) && deleg_s_timer && stie && stip;
 assign valid_s_ext_S   = ((is_u_mode) || (is_s_mode && glb_SIE)) && deleg_s_ext   && seie && seip;
@@ -1149,6 +1414,7 @@ assign valid_s_ext_M   =  ~deleg_s_ext   && seie && seip && ((is_m_mode) ? glb_M
 assign valid_m_soft_M  = msie && msip && (is_m_mode ? glb_MIE : 1'b1);
 assign valid_m_timer_M = mtie && mtip && (is_m_mode ? glb_MIE : 1'b1);
 assign valid_m_ext_M   = meie && meip && (is_m_mode ? glb_MIE : 1'b1);
+`endif
 
 logic delegated_exception;
 // Exception is delegated only if from U/S mode AND bit set in medeleg
@@ -1242,6 +1508,9 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             |(csr_addr == ADDR_MEDELEG)
                             |(csr_addr == ADDR_MIDELEG)
                             |(csr_addr == ADDR_MENVCFG)
+`ifdef SENVCFG_CSR
+                            |(csr_addr == ADDR_SENVCFG)
+`endif
 
                             |(csr_addr == ADDR_SSTATUS)
                             |(csr_addr == ADDR_SIE)
@@ -1316,8 +1585,14 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             |(csr_addr == 12'h320)  // mcountinhibit
                             |(csr_addr == 12'h30C)  // mstateen0 (Issue 13)
                             |(csr_addr == 12'h31C)  // mstateen0h (RV32 only — present as zero in RV64)
+`ifdef ZICNTR_M
+                            |(csr_addr == 12'hB00)  // mcycle
+                            |(csr_addr == 12'hB02)  // minstret
+                            // mhpmcounter3..31 / mhpmevent3..31: not implemented (no Zihpm) -> illegal, as Sail
+`else
                             |(csr_addr >= 12'hB03 && csr_addr <= 12'hB1F) // mhpmcounter3..31
                             |(csr_addr >= 12'h323 && csr_addr <= 12'h33F) // mhpmevent3..31
+`endif
 
                             // Zicntr user counters (read-only). `time` backs
                             // rdtime; making these existent here means a read
@@ -1327,7 +1602,9 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             // traps to M-mode (where OpenSBI emulation hangs).
                             // counter-enable (mcounteren/scounteren) is left
                             // hardwired-0 per the existing Issue 8/12 intent;
-                            // this RTL does not gate `time` on it.
+                            // this RTL does not gate `time` on it — unless
+                            // COUNTEREN_TM, which implements the TM bit and
+                            // gates S/U access in illegal_decode.
                             |(csr_addr == ADDR_CYCLE)
                             |(csr_addr == ADDR_TIME)
                             |(csr_addr == ADDR_INSTRET)
@@ -1354,6 +1631,35 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             // gate does not block OpenOCD reads of RO CSRs.
             if (csr_en && csr_addr[11:10] == 2'b11)
                 illegal_decode = 1'b1;
+`ifdef COUNTEREN_TM
+            // Priv 1.12 §3.1.11/§4.1.5: below M-mode, cycle/time/instret are accessible only
+            // when the matching counter-enable bit is set — mcounteren for S-mode, and both
+            // mcounteren and scounteren for U-mode. CY/IR are hardwired 0, so S/U reads of
+            // cycle and instret always trap. A read with no write still traps.
+            if ((csr_addr == ADDR_CYCLE || csr_addr == ADDR_TIME || csr_addr == ADDR_INSTRET)
+                && priv_lvl < PRIV_M) begin
+                if (csr_addr != ADDR_TIME || !mcounteren_tm ||
+                    (priv_lvl == PRIV_U && !scounteren_tm))
+                    illegal_decode = 1'b1;
+            end
+`endif
+`ifdef TVM_SATP_READ_TRAP
+            // Priv spec §3.1.6.5: with mstatus.TVM=1, attempts to READ or WRITE satp while in
+            // S-mode raise illegal-instruction. illegal_exec checks this only when csr_en (a
+            // write) is set, so `csrr satp` / `csrc satp,zero` in S-mode ran (ACT
+            // sv_mstatus_tvm_test: traps expected at 0x800000f8/0x800000fc, none taken).
+            if (csr_addr == ADDR_SATP && priv_lvl == PRIV_S && mstatus_reg[20])
+                illegal_decode = 1'b1;
+`endif
+`ifdef CSR_NONEXIST_READ_TRAP
+            // Priv 1.12 §2.1: ANY access to a non-existent CSR raises illegal-instruction,
+            // including the read-only forms (CSRRS/CSRRC with rs1=x0, CSRRSI/CSRRCI with
+            // uimm=0). illegal_exec only checks non_existent when csr_en (a write) is set, so
+            // those reads silently returned 0. Found by ACT ExceptionsSm-00: the four reads
+            // of `seed` (0x015, Zkr not implemented) did not trap.
+            if (non_existent)
+                illegal_decode = 1'b1;
+`endif
         end
     end
    always_comb begin
@@ -1457,13 +1763,28 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             ADDR_MEDELEG:  csrdata = medeleg_reg;
             ADDR_MIDELEG:  csrdata = mideleg_reg;
             ADDR_MENVCFG:  csrdata = menvcfg_reg;
+`ifdef SENVCFG_CSR
+            ADDR_SENVCFG:  csrdata = {63'd0, senvcfg_fiom};
+`endif
 
             // Zicntr user counters. `time` returns the live 64-bit CLINT mtime.
             // cycle/instret alias mtime (no dedicated counters in this build) so
             // they read a monotonically-advancing value instead of trapping.
             ADDR_TIME:     csrdata = mtime_i;
+`ifdef ZICNTR_M
+            ADDR_CYCLE:    csrdata = mcycle_reg;
+            ADDR_INSTRET:  csrdata = minstret_reg;
+            12'hB00:       csrdata = mcycle_reg;
+            12'hB02:       csrdata = minstret_reg;
+            12'h320:       csrdata = {61'd0, mcountinhibit_reg};
+`else
             ADDR_CYCLE:    csrdata = mtime_i;
             ADDR_INSTRET:  csrdata = mtime_i;
+`endif
+`ifdef COUNTEREN_TM
+            12'h306:       csrdata = {62'd0, mcounteren_tm, 1'b0};
+            12'h106:       csrdata = {62'd0, scounteren_tm, 1'b0};
+`endif
 `ifdef GIVEUP_DETECT
             ADDR_GIVEUP_STAT: csrdata = {56'd0, giveup_ever_i};  // 0xFC0: [2]=D wdog-fired(#1 armed?), [7:4]=D max-retry, [1]=I giveup, [0]=D giveup
 `endif
