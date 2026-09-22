@@ -1,3 +1,12 @@
+`ifndef ROB_ID_W
+`ifdef ROB64
+    `define ROB_ID_W 6
+`elsif ROB16
+    `define ROB_ID_W 4
+`else
+    `define ROB_ID_W 5
+`endif
+`endif
 import riscv_types::*;
 
 // ---- ILA_UNCSTORE debug attribute (moved here 2026-09-03: it was declared
@@ -15,7 +24,18 @@ module data_path import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
     parameter IMEM_DEPTH = 1024,
+`ifdef ROB64
+    parameter ROB_DEPTH = 64          // ROB64: 6-bit rob_id (ids recycle every 64, not 32)
+`elsif ROB16
+    // ROB16 (2026-09-18): halve the ROB so rob_ids recycle every 16 instructions instead of
+    // 32. Diagnostic for the silent store loss: if the defect is driven by a STALE COPY of a
+    // rob_id (in the MEM register or a comp_q entry) outliving its entry, halving the recycle
+    // period should make it markedly WORSE. If the error count is unchanged, recycling is not
+    // the driver. ROB64 was tried and failed PLACEMENT (69,245 LUTs vs 63,400); 16 shrinks.
+    parameter ROB_DEPTH = 16
+`else
     parameter ROB_DEPTH = 32
+`endif
 )(
     input logic clk,
 `ifdef DBG_CSR_READ
@@ -186,9 +206,9 @@ module data_path import cvw::*; #(
     output logic rst_rs2_valid,
 
     // ROB ID signals for WB forwarding guard (needed by forwarding unit)
-    output logic [4:0] rs1_rob_id,
-    output logic [4:0] rs2_rob_id,
-    output logic [4:0] rob_id_wb,
+    output logic [`ROB_ID_W-1:0] rs1_rob_id,
+    output logic [`ROB_ID_W-1:0] rs2_rob_id,
+    output logic [`ROB_ID_W-1:0] rob_id_wb,
 
     // PORTS FOR I-CACHE CONTROL
     output logic [63:0] SATP_REGW_o,          // Expose SATP
@@ -304,17 +324,6 @@ module data_path import cvw::*; #(
     ,output logic        dbg_hp_bus_stall     // hptw_bus_stall_input (DCacheBusStallM into HPTW)
 `endif
 
-`ifdef STWCAP
-    // STWCAP (2026-06-16): pass-through of the D-cache data-RAM write-port taps
-    // from dcache_inst (l2_cache → l2_cache_core_vipt) up to soc_top, where the
-    // last-2-write + counter shadow capture lives. Pure observation, no logic.
-    ,output logic        dbg_dw_we
-    ,output logic [31:0] dbg_dw_strb
-    ,output logic [15:0] dbg_dw_addr
-    ,output logic [ 3:0] dbg_dw_state
-    ,output logic [ 1:0] dbg_dw_lane
-    ,output logic [63:0] dbg_dw_data
-`endif
 
 `ifdef AMOCAP
     // AMOCAP (2026-06-23, TEMPORARY — PROD14 Candidate #1): pass-through of the AMO
@@ -525,7 +534,7 @@ module data_path import cvw::*; #(
     ,output logic        dbg_w_wb_valid
 `ifdef CT_TRIG_NONCANON
     ,output logic        dbg_ct_trig_noncanon
-`endif       // commit_reg (a reg-write retired)
+`endif
     ,output logic [63:0] dbg_w_wb_pc          // commit_pc (PC of the retiring instr)
     ,output logic        dbg_w_wb_drop        // high32==0 && low32[31]==1 on commit_data, qualified by commit_reg
     // (2) EXE / ALU result (catches a *w sign-ext producer: sext.w/addiw/addw/sllw/subw)
@@ -678,7 +687,7 @@ module data_path import cvw::*; #(
 `endif
 
 // changed address and data to 64 bits!
-    `ifdef tracer
+`ifdef tracer
         ,output logic [31:0] rvfi_insn,
         output logic [4:0]  rvfi_rs1_addr,
         output logic [4:0]  rvfi_rs2_addr,
@@ -692,7 +701,7 @@ module data_path import cvw::*; #(
         output logic [63:0] rvfi_mem_wdata,
         output logic [63:0] rvfi_mem_rdata,
         output logic        rvfi_valid
-    `endif
+`endif
     );
         
         // 2 bits are being added for selection between SHA instructions 
@@ -796,10 +805,10 @@ module data_path import cvw::*; #(
         logic [63:0] mul_result_mem;                                 // now 64 bits wide
         logic [63:0] div_result;                                                    // now 64 bits wide
         // logic [4:0]  mul_rd;
-    `ifdef tracer
+`ifdef tracer
         logic [63:0] div_pc;                                                        // now 64 bits wide
         logic [31:0] div_inst;
-    `endif
+`endif
         logic [$clog2(ROB_DEPTH)-1:0] div_rob_id;
     
         logic        reg_write_mem_;
@@ -839,6 +848,12 @@ module data_path import cvw::*; #(
         // ROB signals 
         logic [$clog2(ROB_DEPTH)-1:0] next_rob_id;
         logic [$clog2(ROB_DEPTH)-1:0] rob_id_id, rob_id_exe, rob_id_mem;
+`ifdef STQ_ROBUST
+        logic [`ROB_GEN_W-1:0] gen_id, gen_exe, gen_mem;
+        logic [`ROB_GEN_W-1:0] rb_next_gen_w;
+        logic                  rb_live_w;
+        logic [`ROB_GEN_W-1:0] rb_head_gen_w;
+`endif
         // rob_id_wb is now an output port
         logic [$clog2(ROB_DEPTH)-1:0] flush_reg_id;
         logic flush_rst;
@@ -846,1770 +861,6 @@ module data_path import cvw::*; #(
         logic rob_empty;
         logic [$clog2(ROB_DEPTH)-1:0] rob_head;
         logic lsu_st_direct_valid;
-`ifdef PCWITNESS
-    logic [63:0] pcwit_trig_w, pcwit_v0_w, pcwit_v1_w, pcwit_v2_w, pcwit_cnt_w, pcwit_bad_w, pcwit_badi_w;
-`ifdef STWATCH
-    // ---- STORE-ADDRESS WATCHPOINT (the instrument PCWITNESS cannot be) ----
-    // PCWITNESS latches rd_data, which is meaningless for a store. To answer "WHICH store wrote
-    // this address", watch the MEM-stage store port directly. All three signals already exist here
-    // (they are exported as dbg_w_st_addr / dbg_w_st_data), so this needs NO cross-module plumbing.
-    //   CSR 0x7D0 (RW) watch address — set over JTAG before resume, no rebuild per target
-    //   CSR 0x7D1 (RO) PC of the FIRST store that matched
-    //   CSR 0x7D2 (RO) the data it wrote
-    //   CSR 0x7D3 (RO) {stores_total[63:32], matches[31:0]}  <- POSITIVE CONTROL
-    // stores_total == 0 => the watchpoint never ran => ANY reading is VOID.
-    logic [63:0] stw_addr_w;                 // from csr_file (CSR 0x7D0)
-    logic [63:0] stw_pc_q, stw_data_q;
-    logic [31:0] stw_hit_q, stw_all_q;
-    logic        stw_valid_q;
-
-    // ---- BADPTR: address-INDEPENDENT catch for the bit-0 pointer corruption ----
-    // The defect (2026-08-06) is a stored kernel pointer with bit 0 SET. Kernel `list_head`
-    // pointers are ALWAYS 8-aligned, so "kernel-VA-shaped but not 8-aligned" is an invariant
-    // violation that needs NO prior knowledge of the address — which matters because the failure
-    // is NON-DETERMINISTIC (addresses differ every boot) and the corrupt address is only learned
-    // from the UART warning AFTER the fact, far too late to arm an address match.
-    //   CSR 0x7D4 PC of the first offending store   0x7D5 the data it wrote
-    //   CSR 0x7D6 {valid, count}   (stores_total in 0x7D3 remains the positive control)
-    logic [63:0] bp_pc_q, bp_data_q, bp_addr_q;
-    logic [63:0] bp_val_w;            // CSR 0x7D7 (RW) — the exact store data to watch for
-    logic [31:0] bp_cnt_q;
-    logic        bp_valid_q;
-    // Require the kernel direct-map prefix actually observed in the corruption (0xffffffd8)
-    // rather than a bare 0xff, to cut false hits from longs/masks/poison values.
-`ifdef BADPTR_SIMLOOSE
-    // SIM-ONLY positive control: drop the kernel-prefix requirement so ordinary riscv-dv stores
-    // (which never contain kernel VAs) can exercise the latch and counters. NEVER for silicon.
-    wire bp_bad = mem_write_mem && (mem_wdata_frw_mem[2:0] != 3'b000);
-`else
-    // v2 (2026-08-06): EXACT-VALUE match, CSR-programmable via 0x7D7.
-    // v1 used a loose shape predicate ("kernel-VA-ish and not 8-aligned") and latched an innocent
-    // register spill (`sd s1,696(sp)` in unflatten_dt_nodes) on the first hit — ordinary 4-aligned
-    // pointers satisfy it all over a real boot. riscv-dv could not expose that: it has NO kernel
-    // pointers. The corrupt value is now KNOWN and REPRODUCIBLE across two boots, so match it
-    // exactly and the latched PC is unambiguously the writer.
-    wire bp_bad = mem_write_mem
-               && (bp_val_w != 64'd0)
-               && (mem_wdata_frw_mem == bp_val_w);
-`endif
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        bp_pc_q <= '0; bp_data_q <= '0; bp_addr_q <= '0; bp_cnt_q <= '0; bp_valid_q <= 1'b0;
-      end else if (bp_bad) begin
-        bp_cnt_q <= bp_cnt_q + 32'd1;
-        if (!bp_valid_q) begin
-          bp_valid_q <= 1'b1;
-          bp_pc_q    <= current_pc_mem;
-          bp_data_q  <= mem_wdata_frw_mem;
-          bp_addr_q  <= mem_addr_mem;
-        end
-      end
-    end
-
-    wire stw_is_store = mem_write_mem;
-`ifdef STWATCH_SIMALL
-    // SIM-ONLY positive control: match EVERY store, so matches must equal stores_total. Proves the
-    // latch, both counters and the CSR read path end-to-end. NEVER set this for silicon — there the
-    // address is written into CSR 0x7D0 over JTAG.
-    wire stw_match    = stw_is_store;
-`elsif STWATCH_PCMODE
-    // 2026-08-06 ADDRESS-BY-PC MODE — the DUAL of the normal watchpoint.
-    // Normal STWATCH answers "which PC wrote this address". That cannot answer the question left
-    // open by the attribution run: our store COMMITS (88 hits) but is not the last writer of the
-    // address it targets, so either it presented a DIFFERENT address, or it was dropped between
-    // commit and the memory port. To tell those apart we must watch the PC and capture the ADDRESS.
-    //
-    // No new CSR is needed: the armed value in 0x7D0 self-describes which mode is meant.
-    // `mem_addr_mem` is a POST-MMU PHYSICAL address (see data_path.sv:2579) and on this SoC is a
-    // ~32-bit value, so bit 63 is always 0. A kernel PC is a SIGN-EXTENDED VA, so bit 63 is always 1.
-    // Hence bit 63 of the armed value is a free, unambiguous mode bit.
-    //   arm 0x00000000828037c8 -> address mode (unchanged behaviour)
-    //   arm 0xffffffff8017bcbc -> PC mode: capture the ADDRESS that PC stored to
-    // In PC mode the two capture slots are repurposed:
-    //   0x7D1 (stw_pc_q)   <- mem_addr_mem        the address the store actually presented
-    //   0x7D2 (stw_data_q) <- mem_wdata_frw_mem   the data it actually carried
-    wire        stw_pcmode = stw_addr_w[63];
-    wire [63:0] stw_cmp    = stw_pcmode ? current_pc_mem : mem_addr_mem;
-    wire stw_match    = stw_is_store && (stw_addr_w != 64'd0) && (stw_cmp == stw_addr_w);
-`else
-    wire stw_match    = stw_is_store && (stw_addr_w != 64'd0) && (mem_addr_mem == stw_addr_w);
-`endif
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        stw_pc_q <= '0; stw_data_q <= '0; stw_hit_q <= '0; stw_all_q <= '0; stw_valid_q <= 1'b0;
-      end else begin
-        if (stw_is_store) stw_all_q <= stw_all_q + 32'd1;   // positive control
-        if (stw_match) begin
-          stw_hit_q <= stw_hit_q + 32'd1;
-`ifdef STWATCH_LAST
-          // 2026-08-06 ATTRIBUTION MODE: keep the LAST match, not the first.
-          // Sticky-first is useless when the watched address is a STACK SLOT reused by many
-          // frames: it latches whichever unrelated function touched it earliest in the boot
-          // (measured: 604 matches, first from an unrelated PC), so it can never say WHO wrote
-          // the value that is actually sitting there at the fault.
-          // Keeping the LAST match names the final writer before the core stopped retiring:
-          //   pc == the store under test, data == 0        -> the write was LOST after MEM
-          //   pc == some other PC, data == that stale value-> something wrote into this frame
-          // Both readings are decisive; sticky-first gives neither.
-          stw_valid_q <= 1'b1;
-`ifdef STWATCH_PCMODE
-          // PC mode repurposes the PC slot to hold the ADDRESS the store presented (see the
-          // mode-bit note at the stw_match definition). Address mode keeps the original meaning.
-          stw_pc_q    <= stw_pcmode ? mem_addr_mem : current_pc_mem;
-`else
-          stw_pc_q    <= current_pc_mem;
-`endif
-          stw_data_q  <= mem_wdata_frw_mem;
-`else
-          if (!stw_valid_q) begin                           // sticky: keep the FIRST match
-            stw_valid_q <= 1'b1;
-            stw_pc_q    <= current_pc_mem;
-            stw_data_q  <= mem_wdata_frw_mem;
-          end
-`endif
-        end
-      end
-    end
-
-    final begin
-      $display("[STWATCH] watch_addr=%h stores_total=%0d matches=%0d valid=%0b pc=%h data=%h",
-               stw_addr_w, stw_all_q, stw_hit_q, stw_valid_q, stw_pc_q, stw_data_q);
-      $display("[BADPTR] valid=%0b count=%0d pc=%h addr=%h data=%h",
-               bp_valid_q, bp_cnt_q, bp_pc_q, bp_addr_q, bp_data_q);
-      if (stw_all_q == 0)
-        $display("[STWATCH] *** stores_total=0 -- watchpoint never ran; ANY reading is VOID ***");
-    end
-`endif
-
-`ifdef FWDSEL2_WITNESS
-    // =================================================================================
-    // FWDSEL2 (2026-08-06): the EXE-side dual of FWDSEL. FWDSEL proved ID serves the
-    // CORRECT base from the RF while the committed MEM address is stale -- so capture the
-    // EXE stage: when the armed PC occupies EXE, stage {forward_rd1_exe, inst_valid_mem,
-    // inst_valid_wb, rd_mem, rd_wb, rdata1_frw_exe[49:0]}; promote at that PC's commit.
-    // Read via REPURPOSED CSR 0x7D6 (BADPTR BPINFO -- idle all session) under this ifdef.
-    //   [63:62] forward_rd1_exe  [61] inst_valid_mem  [60] inst_valid_wb
-    //   [59:55] rd_mem           [54:50] rd_wb        [49:0] rdata1_frw_exe[49:0]
-    // =================================================================================
-    logic [63:0] fws2_pend_q, fws2_prom_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        fws2_pend_q <= '0; fws2_prom_q <= '0;
-      end else begin
-        if (current_pc_exe == stw_addr_w && stw_addr_w != 64'd0)
-          fws2_pend_q <= {forward_rd1_exe, inst_valid_mem, inst_valid_wb,
-                          rd_mem, rd_wb, rdata1_frw_exe[49:0]};
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w))
-          fws2_prom_q <= fws2_pend_q;
-      end
-    end
-`endif
-
-`ifdef FWDSEL_WITNESS
-    // =================================================================================
-    // FWDSEL (2026-08-06): WHICH PATH serves the base register of the armed PC?
-    // Green test proved the stale s0 is NOT the (now gen-guarded) 3'b100 ROB-forward case.
-    // Suspects: the 3'b000 "no-forward" case (which still resolves to rob_rs1_data via
-    // data_path:1855 when rst_rs1_valid==0 -- NO ready/gen check on that route), and the
-    // EXE-stage bypasses. Stage {select, rst_valid, value} every cycle the armed PC is in
-    // ID; promote at that PC's commit (same semantics as STWATCH_CADDR). CSR 0x7CF (RO):
-    //   [63:61] forward_rd1_id   [60] rst_rs1_valid   [55:0] served value low 56 bits
-    // =================================================================================
-    logic [63:0] fws_pend_q, fws_prom_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        fws_pend_q <= '0; fws_prom_q <= '0;
-      end else begin
-        if (current_pc_id == stw_addr_w && stw_addr_w != 64'd0)
-          fws_pend_q <= {forward_rd1_id, rst_rs1_valid, 4'd0, reg_rdata1_id[55:0]};
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w))
-          fws_prom_q <= fws_pend_q;
-      end
-    end
-`endif
-
-`ifdef MEMCTX
-    // =================================================================================
-    // MEMCTX v2 (2026-08-07): STAGE UNCONDITIONALLY AT MEM, PROMOTE AT THE MISMATCH.
-    // v1 gated the MEM capture on `bcmp_a_v` (set only at the known-good store's COMMIT).
-    // The core commits IN ORDER but executes OOO, so PC_B reaches MEM BEFORE that commit —
-    // the trigger was unreachable and captured 0 events across 2 real mismatches.
-    // v2 uses the promote-at-commit shape that has fired reliably all session.
-    // 0x7C7[63:32]: [63:59] rob_id_mem [58:56] forward_rd1_id [55:54] forward_rd1_exe
-    //   [53] rst_rs1_valid [52] id_exe_reg_en [51] exe_mem_reg_en [50] lsu_stall
-    //   [49] trap [48] pc_sel_mem [47] sel_hptw [46:42] rob_n [41:37] rob_head [36:32] rsvd
-    // =================================================================================
-    logic [31:0] memctx_p, memctx_q;
-    logic [31:0] memctx_id_p, memctx_id_q;
-`ifdef TRIPOINT
-    logic [22:0] tri_exe_p, tri_exe_q, tri_mem_p, tri_mem_q;
-`endif
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin memctx_p <= '0; memctx_q <= '0; memctx_id_p <= '0; memctx_id_q <= '0;
-`ifdef TRIPOINT
-        tri_exe_p <= '0; tri_exe_q <= '0; tri_mem_p <= '0; tri_mem_q <= '0;
-`endif
-      end
-      else begin
-        // v3 (2026-08-07): sample ID-STAGE controls IN THE ID STAGE. v2 sampled
-        // forward_rd1_id/rst_rs1_valid at the store's MEM cycle, where they belong to a
-        // YOUNGER instruction — the readings never described this store.
-        if ((current_pc_id == bp_val_w) && bp_val_w != 64'd0)
-          memctx_id_p <= { forward_rd1_id, rst_rs1_valid, rs1_rob_id[4:0], reg_rdata1_id[22:0] };
-`ifdef TRIPOINT
-        // 3-POINT: the SAME base value sampled in EACH stage, in its OWN stage. ID is proven
-        // CORRECT and the MEM EA is WRONG, so the first stage that deviates NAMES the latch.
-        if ((current_pc_exe == bp_val_w) && bp_val_w != 64'd0) tri_exe_p <= reg_rdata1_exe[22:0];
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0) tri_mem_p <= reg_rdata1_mem[22:0];
-`endif
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0)
-          memctx_p <= { rob_id_mem[4:0], forward_rd1_id, forward_rd1_exe,
-                        rst_rs1_valid, id_exe_reg_en, exe_mem_reg_en, lsu_stall,
-                        trap, pc_sel_mem, sel_hptw, rob_n[4:0], rob_head[4:0], 5'd0 };
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0
-            && bcmp_a_v && ((eaw2_ld_p + 64'd136) != bcmp_a_p) && (bcmp_bad == 16'd0))
-          begin memctx_q <= memctx_p; memctx_id_q <= memctx_id_p;
-`ifdef TRIPOINT
-                tri_exe_q <= tri_exe_p; tri_mem_q <= tri_mem_p;
-`endif
-          end
-      end
-    end
-`endif
-
-`ifdef TRIATTR
-    // =================================================================================
-    // TRIATTR (2026-08-07): closes the TWO holes cycle 26 left open. Requires TRIPOINT.
-    //
-    // (1) ATTRIBUTION. Cycle 26's three samples were not rob_id-tagged, so "same
-    //     instruction" was inferred, not proven. Tag each stage sample with its rob_id and
-    //     record the COMMITTING rob_head at the freeze.
-    //     ⚠ PRE-COMMITTED READING — do NOT invert this when the data lands:
-    //       tri_mem_rid != tri_cmt_rid  => MEM was presenting a DIFFERENT ROB entry than the
-    //                                      one that committed. That IS the stale-bundle
-    //                                      signature. It is NOT a failed measurement and
-    //                                      must NOT be discarded as a confound.
-    //       all three equal             => one instruction throughout, so a wrong
-    //                                      reg_rdata1_mem beside a correct reg_rdata1_exe
-    //                                      means the exe_mem register mis-captured the field.
-    //
-    // (2) ADDRESS vs SIBLING FIELD. Cycle 26 sampled reg_rdata1_mem, which for a PLAIN store
-    //     is a carried-along field — the address is alu_result_mem
-    //     (mem_addr = is_atomic_mem ? reg_rdata1_mem : alu_result_mem). Sample alu_result_mem
-    //     at the SAME cycle and publish the EA-derived bases so the MEM sample can be tied to
-    //     the address that actually issued:
-    //       tri_mem_q == bcmp_b_q  => whole bundle stale; cycle-26 reading CONFIRMED
-    //       tri_mem_q != bcmp_b_q  => per-field: reg_rdata1 and alu_result disagree
-    //     (bcmp_b_p = eaw2_ld_p + 136, and eaw2_ld_p <= alu_result_mem at :1138 — the legacy
-    //      "LOAD EA" name is wrong; it is this store's real EA.)
-    //
-    // Readout:
-    //   0x7D1 = {bcmp_a_q[22:0], bcmp_b_q[22:0], exe_rid[4:0], mem_rid[4:0], cmt_rid[4:0], 3'd0}
-    //   0x7D2 = {tri_alu_q[22:0], tri_exe_q[22:0], memctx_id_q[17:0]}
-    //   0x7C7 = {tri_mem_q[22:0], ctl[8:0], bcmp_pairs[15:0], bcmp_bad[15:0]}
-    //     ctl = {flush_rst, flush_stale_mem, mem_wb_reg_en, exe_mem_reg_en, id_exe_reg_en,
-    //            lsu_stall, trap, pc_sel_mem, rob_head_commit} at the MEM cycle.
-    //     flush_rst + flush_stale_mem are here because they are the exact pair named by the
-    //     mechanism story at data_path.sv:~3059 (flush fires, exe_mem clear suppressed by
-    //     mem_wb_reg_en=0, wrong-path instruction survives in exe_mem).
-    //
-    // Own registers only — nothing here is driven by any other always_ff (no MULTIDRIVEN).
-    // =================================================================================
-    logic [22:0] tri_alu_p, tri_alu_q;
-    logic [4:0]  tri_exe_rid_p, tri_exe_rid_q, tri_mem_rid_p, tri_mem_rid_q, tri_cmt_rid_q;
-    logic [8:0]  tri_ctl_p, tri_ctl_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        tri_alu_p     <= '0; tri_alu_q     <= '0;
-        tri_exe_rid_p <= '0; tri_exe_rid_q <= '0;
-        tri_mem_rid_p <= '0; tri_mem_rid_q <= '0; tri_cmt_rid_q <= '0;
-        tri_ctl_p     <= '0; tri_ctl_q     <= '0;
-      end else begin
-        if ((current_pc_exe == bp_val_w) && bp_val_w != 64'd0)
-          tri_exe_rid_p <= rob_id_exe[4:0];
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0) begin
-          tri_alu_p     <= alu_result_mem[22:0];
-          tri_mem_rid_p <= rob_id_mem[4:0];
-          tri_ctl_p     <= { flush_rst, flush_stale_mem, mem_wb_reg_en, exe_mem_reg_en,
-                             id_exe_reg_en, lsu_stall, trap, pc_sel_mem, rob_head_commit };
-        end
-        // SAME freeze condition as the TRIPOINT promote: the FIRST EA-derived mismatch only,
-        // so every register in this block describes the same single defect event.
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0
-            && bcmp_a_v && ((eaw2_ld_p + 64'd136) != bcmp_a_p) && (bcmp_bad == 16'd0))
-          begin
-            tri_alu_q     <= tri_alu_p;
-            tri_exe_rid_q <= tri_exe_rid_p;
-            tri_mem_rid_q <= tri_mem_rid_p;
-            tri_cmt_rid_q <= rob_head[4:0];
-            tri_ctl_q     <= tri_ctl_p;
-          end
-      end
-    end
-`endif
-
-`ifdef MEMSLOT
-    // =================================================================================
-    // MEMSLOT (2026-08-07, cycle 28) — rob_id-INDEXED capture. Fixes the confound that
-    // invalidated cycles 26 and 27.
-    //
-    // THE BUG IN THE OLD WITNESSES: `tri_mem_p <= ... when (current_pc_mem == bp_val_w)`
-    // latches "the LAST time this PC was at MEM". Promote-at-commit then copies that value —
-    // but it belongs to whatever INSTANCE of the PC was last at MEM, which is NOT the
-    // instruction committing. Cycle 27 proved it: exe_rid=31, cmt_rid=31, but **mem_rid=26**.
-    // Different ROB entry, different stack frame => cycle 26's "base wrong at MEM" was
-    // comparing two different instructions. (Aggravated by `lsu_st_direct_valid`: a store at
-    // the ROB head commits in the SAME cycle it presents at MEM, so the promote reads a `_p`
-    // latched before that instance's own MEM write.)
-    //
-    // THE FIX: index every sample by its own rob_id, then read the COMMITTING entry's slot.
-    //
-    // THE PAYOFF — a defect test contained ENTIRELY WITHIN ONE INSTRUCTION:
-    //     mslot_addr[rob_head] + 136  ==  mslot_exe[rob_head] ?
-    // i.e. this store's OWN effective address, re-derived, vs this store's OWN EXE-stage base.
-    // No comparison against a neighbouring store, no frame assumption, no reliance on the
-    // known-good control store. If they differ, the base was corrupted between EXE and the
-    // memory port for THAT instruction — unambiguous.  (`sd a5,-136(s0)` => base = EA + 136.)
-    //
-    // 0x7C7 deliberately still carries the OLD confounded BASECMP counters, so ONE boot shows
-    // old vs new side by side and settles whether the 1-in-288 "rate" was ever real.
-    //
-    // Readout:
-    //   0x7D1 = {ms_exe_q[22:0], ms_base_q[22:0], ms_ctl_q[8:0], 9'd0}
-    //   0x7D2 = {9'd0, ms_addr_q[22:0], ms_hits_q[15:0], ms_bad_q[15:0]}
-    //   0x7C7 = OLD {tri_mem_q, tri_ctl_q, bcmp_pairs, bcmp_bad}  (confounded, for comparison)
-    // ms_hits_q is the POSITIVE CONTROL: 0 => the store never committed => VOID, not "clean".
-    // =================================================================================
-    logic [22:0] mslot_exe  [ROB_DEPTH];
-    logic [22:0] mslot_base [ROB_DEPTH];
-    logic [22:0] mslot_addr [ROB_DEPTH];
-    logic [8:0]  mslot_ctl  [ROB_DEPTH];
-    logic [22:0] ms_exe_q, ms_base_q, ms_addr_q;
-    logic [8:0]  ms_ctl_q;
-    logic [15:0] ms_hits_q, ms_bad_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int m = 0; m < ROB_DEPTH; m++) begin
-          mslot_exe[m]  <= '0; mslot_base[m] <= '0;
-          mslot_addr[m] <= '0; mslot_ctl[m]  <= '0;
-        end
-        ms_exe_q <= '0; ms_base_q <= '0; ms_addr_q <= '0; ms_ctl_q <= '0;
-        ms_hits_q <= '0; ms_bad_q <= '0;
-      end else begin
-        if ((current_pc_exe == bp_val_w) && bp_val_w != 64'd0)
-          mslot_exe[rob_id_exe] <= reg_rdata1_exe[22:0];
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0) begin
-          mslot_base[rob_id_mem] <= reg_rdata1_mem[22:0];
-          mslot_addr[rob_id_mem] <= alu_result_mem[22:0];
-          mslot_ctl [rob_id_mem] <= { flush_rst, flush_stale_mem, mem_wb_reg_en, exe_mem_reg_en,
-                                      id_exe_reg_en, lsu_stall, trap, pc_sel_mem, rob_head_commit };
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (ms_hits_q != 16'hffff) ms_hits_q <= ms_hits_q + 16'd1;
-          // SELF-CONSISTENCY of ONE instruction: its own EA+136 must equal its own EXE base.
-          if ((mslot_addr[rob_head] + 23'd136) != mslot_exe[rob_head]) begin
-            if (ms_bad_q == 16'd0) begin
-              ms_exe_q  <= mslot_exe [rob_head];
-              ms_base_q <= mslot_base[rob_head];
-              ms_addr_q <= mslot_addr[rob_head];
-              ms_ctl_q  <= mslot_ctl [rob_head];
-            end
-            if (ms_bad_q != 16'hffff) ms_bad_q <= ms_bad_q + 16'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef LDSLOT
-    // =================================================================================
-    // LDSLOT (2026-08-07, cycle 29) — the LOAD side, rob_id-indexed. Requires MEMSLOT.
-    //
-    // From the real disassembly (vmlinux byte-matching the booted image):
-    //     8017bcbc  sd a5,-136(s0)   spills `order`      <- armed on 0x7D7 (bp_val_w)
-    //     8017bd50  ld a5,-136(s0)   reads `order` back  <- armed on 0x7C8 (pcwit_trig_w)
-    // Both use the SAME s0 and the SAME -136 offset, so within one call their effective
-    // addresses MUST BE IDENTICAL. That makes store-EA vs load-EA a clean, instruction-exact
-    // test needing no frame assumption.
-    //
-    // AND it tests the ORIGINAL symptom directly: the store wrote a5=0 (129/129) yet the load
-    // read back 0xffffffff8017d904 — the return address of `jal prep_new_page`, i.e. saved-`ra`
-    // frame data. So capture the store's DATA and the load's COMMITTED DATA and compare:
-    //     addresses differ  => a BASE is corrupted (and which side is now named)
-    //     addresses equal but DATA differs => the write never reached memory, or something
-    //                                          overwrote the slot => STORE->DRAM path
-    // These two counters separate the two hypotheses that have been conflated all session.
-    //
-    // Readout (repurposes the idle PCWITNESS result CSRs):
-    //   0x7C9 = {ld_exe_q[22:0], ld_addr_q[22:0], ld_ctl_q[8:0], 9'd0}
-    //   0x7CA = {st_addr_q2[22:0], ld_hits_q[15:0], ld_bad_q[11:0], lddat_bad_q[11:0], 1'd0}
-    //   0x7CB = {ld_data_q[31:0], st_data_q[31:0]}
-    // ld_hits_q is the POSITIVE CONTROL: 0 => the load never committed => VOID, not "clean".
-    // =================================================================================
-    logic [22:0] lslot_exe [ROB_DEPTH];
-    logic [22:0] lslot_addr[ROB_DEPTH];
-    logic [8:0]  lslot_ctl [ROB_DEPTH];
-    logic [31:0] sdata_arr [ROB_DEPTH];
-    logic [22:0] ld_exe_q, ld_addr_q, st_addr_q2;
-    logic [8:0]  ld_ctl_q;
-    logic [31:0] ld_data_q, st_data_q;
-    logic [15:0] ld_hits_q;
-    logic [11:0] ld_bad_q, lddat_bad_q;
-    logic        st_seen_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int k = 0; k < ROB_DEPTH; k++) begin
-          lslot_exe[k] <= '0; lslot_addr[k] <= '0; lslot_ctl[k] <= '0; sdata_arr[k] <= '0;
-        end
-        ld_exe_q <= '0; ld_addr_q <= '0; st_addr_q2 <= '0; ld_ctl_q <= '0;
-        ld_data_q <= '0; st_data_q <= '0; ld_hits_q <= '0;
-        ld_bad_q <= '0; lddat_bad_q <= '0; st_seen_q <= 1'b0;
-      end else begin
-        // ---- STORE side: its data, indexed by rob_id; promoted at its own commit ----
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0)
-          sdata_arr[rob_id_mem] <= mem_wdata_frw_mem[31:0];
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          st_addr_q2 <= mslot_addr[rob_head];   // this store's OWN EA (MEMSLOT array)
-          st_data_q  <= sdata_arr [rob_head];   // this store's OWN data
-          st_seen_q  <= 1'b1;
-        end
-        // ---- LOAD side ----
-        if ((current_pc_exe == pcwit_trig_w) && pcwit_trig_w != 64'd0)
-          lslot_exe[rob_id_exe] <= reg_rdata1_exe[22:0];
-        if ((current_pc_mem == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          lslot_addr[rob_id_mem] <= alu_result_mem[22:0];
-          lslot_ctl [rob_id_mem] <= { flush_rst, flush_stale_mem, mem_wb_reg_en, exe_mem_reg_en,
-                                      id_exe_reg_en, lsu_stall, trap, pc_sel_mem, rob_head_commit };
-        end
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          if (ld_hits_q != 16'hffff) ld_hits_q <= ld_hits_q + 16'd1;
-          // TEST 1 — ADDRESS: this load's own EA vs the last committed store's own EA.
-          if (st_seen_q && (lslot_addr[rob_head] != st_addr_q2) && (ld_bad_q != 12'hfff))
-            ld_bad_q <= ld_bad_q + 12'd1;
-          // TEST 2 — DATA: what the load actually returned vs what the store actually wrote.
-          if (st_seen_q && (commit_data[31:0] != st_data_q)) begin
-            if (lddat_bad_q == 12'd0) begin        // freeze the FIRST data divergence
-              ld_exe_q  <= lslot_exe [rob_head];
-              ld_addr_q <= lslot_addr[rob_head];
-              ld_ctl_q  <= lslot_ctl [rob_head];
-              ld_data_q <= commit_data[31:0];
-            end
-            if (lddat_bad_q != 12'hfff) lddat_bad_q <= lddat_bad_q + 12'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef LDDATA
-    // =================================================================================
-    // LDDATA (2026-08-07, cycle 30) — THE DATA PATH. Requires MEMSLOT + LDSLOT.
-    //
-    // CYCLE 29 ESTABLISHED: the load's ADDRESS is provably correct (its own EA+136 == its own
-    // EXE base, instruction-exact) yet it COMMITTED 0xFFFFFFFF where the store wrote 0.
-    // Forward-simulated, a5=-1 reproduces the observed stval exactly. So the defect is in the
-    // DATA path. This build subdivides that path:
-    //
-    //   commit_data == lsu_data  and both WRONG  => the MEMORY SYSTEM returned wrong data
-    //                                               (cache / store-forward / DRAM)
-    //   lsu_data CORRECT, commit_data WRONG      => the ROB / writeback corrupted it AFTER
-    //                                               the memory system delivered it
-    // `d_lsucmt_q` counts exactly that disagreement, so the two are never conflated.
-    //
-    // ALSO FIXES the cycle-29 artefact: a ROB-head store commits in the SAME cycle it presents
-    // at MEM (`lsu_st_direct_valid`), so a nonblocking array write is invisible to a same-cycle
-    // array read -> cycle 29 read reset values (all-zero) and the decoder reported a phantom
-    // ms_bad=2. Every array read below therefore has an explicit SAME-CYCLE BYPASS.
-    //
-    // Data is captured FULL 64-BIT: low-32 cannot tell 0x00000000_FFFFFFFF from
-    // 0xFFFFFFFF_FFFFFFFF, and the SIGN is what decides the `bge` that drives the whole bug.
-    //
-    // Readout:
-    //   0x7C9 = commit_data (64)      what the load actually wrote to its register
-    //   0x7CA = lsu_data    (64)      what the memory system handed the ROB for that load
-    //   0x7CB = {hits[15:0], datbad[15:0], lsucmt_bad[15:0], 16'd0}
-    //   0x7D1 = {ld_ea[22:0], st_ea[22:0], ld_exe_base[17:0]}
-    //   0x7D2 = store_data (64)       what the store actually wrote
-    // hits==0 => VOID (the load never committed), NOT "clean".
-    // =================================================================================
-    logic [63:0] lsudat_arr  [ROB_DEPTH];
-    logic [63:0] stdat64_arr [ROB_DEPTH];
-    logic [22:0] ldea_arr    [ROB_DEPTH];
-    logic [22:0] ldexe_arr   [ROB_DEPTH];
-    logic [63:0] d_cmt_q, d_lsu_q, d_st_q, stdat_last_q;
-    logic [22:0] d_ldea_q, d_stea_q, d_ldexe_q, stea_last_q;
-    logic [15:0] d_hits_q, d_bad_q, d_lsucmt_q;
-
-    // ---- same-cycle bypasses: the array write this cycle is not visible to a read this cycle
-    wire ld_same_w  = (current_pc_mem == pcwit_trig_w) && (pcwit_trig_w != 64'd0)
-                      && (rob_id_mem == rob_head);
-    wire st_same_w  = (current_pc_mem == bp_val_w) && (bp_val_w != 64'd0)
-                      && (rob_id_mem == rob_head);
-    wire [63:0] lsu_sel_w = (lsu_rob_complete_mem && (lsu_rob_id_mem == rob_head))
-                            ? lsu_rob_data_mem : lsudat_arr[rob_head];
-    wire [22:0] ldea_sel_w = ld_same_w ? alu_result_mem[22:0] : ldea_arr[rob_head];
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int q = 0; q < ROB_DEPTH; q++) begin
-          lsudat_arr[q] <= '0; stdat64_arr[q] <= '0; ldea_arr[q] <= '0; ldexe_arr[q] <= '0;
-        end
-        d_cmt_q <= '0; d_lsu_q <= '0; d_st_q <= '0; stdat_last_q <= '0;
-        d_ldea_q <= '0; d_stea_q <= '0; d_ldexe_q <= '0; stea_last_q <= '0;
-        d_hits_q <= '0; d_bad_q <= '0; d_lsucmt_q <= '0;
-      end else begin
-        // every load completion: remember what the memory system returned, by rob_id
-        if (lsu_rob_complete_mem) lsudat_arr[lsu_rob_id_mem] <= lsu_rob_data_mem;
-        // STORE side
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0)
-          stdat64_arr[rob_id_mem] <= mem_wdata_frw_mem;
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          stea_last_q  <= st_same_w ? alu_result_mem[22:0] : mslot_addr[rob_head];
-          stdat_last_q <= st_same_w ? mem_wdata_frw_mem    : stdat64_arr[rob_head];
-        end
-        // LOAD side
-        if ((current_pc_exe == pcwit_trig_w) && pcwit_trig_w != 64'd0)
-          ldexe_arr[rob_id_exe] <= reg_rdata1_exe[22:0];
-        if ((current_pc_mem == pcwit_trig_w) && pcwit_trig_w != 64'd0)
-          ldea_arr[rob_id_mem] <= alu_result_mem[22:0];
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          if (d_hits_q != 16'hffff) d_hits_q <= d_hits_q + 16'd1;
-          // TEST A — the round trip: did the load commit what the store wrote?
-          if (commit_data != stdat_last_q) begin
-            if (d_bad_q == 16'd0) begin           // freeze the FIRST divergence
-              d_cmt_q   <= commit_data;
-              d_lsu_q   <= lsu_sel_w;
-              d_st_q    <= stdat_last_q;
-              d_ldea_q  <= ldea_sel_w;
-              d_stea_q  <= stea_last_q;
-              d_ldexe_q <= ldexe_arr[rob_head];
-            end
-            if (d_bad_q != 16'hffff) d_bad_q <= d_bad_q + 16'd1;
-          end
-          // TEST B — THE SUBDIVISION: memory-system value vs what actually got committed
-          if ((commit_data != lsu_sel_w) && (d_lsucmt_q != 16'hffff))
-            d_lsucmt_q <= d_lsucmt_q + 16'd1;
-        end
-      end
-    end
-`endif
-
-`ifdef FWDCAP
-    // =================================================================================
-    // FWDCAP (2026-08-07, cycle 31) — WHICH SOURCE fed the failing load?
-    // Requires FWDWITNESS (ports) + LDDATA (the divergence detector).
-    //
-    // Cycle 30 proved: the MEMORY SYSTEM returned 0xFFFFFFFFFFFFFFFF (-1) for a correctly
-    // addressed load, and commit==lsu on all 107 loads, so the ROB/writeback is EXONERATED.
-    // Remaining suspects: store-to-load FORWARDING, or the D-cache/L2/DRAM read.
-    //
-    //   fwd_hit = 1  => FORWARDING delivered the value. Then read ld_bsel:
-    //                     ld_bsel == 0 => the trivially-true hit that STFWD_BSEL_NONZERO had to
-    //                                     harden (`(fwd_bsel & 0) == 0`), i.e. a ZERO-BYTE
-    //                                     forward — exactly the shape that yields all-ones.
-    //                     ld_bsel != 0 => the store queue held the wrong DATA.
-    //   fwd_hit = 0  => the CACHE/L2/DRAM returned -1 (stale or poisoned line).
-    //
-    // Captured at the load's COMPLETION and indexed by lsu_rob_id_mem, then read at that
-    // instruction's own commit. CAVEAT stated up front: st_fwd_hit is combinational at the LSU
-    // queue head, so sampling it at completion ties it to the completing load but not to a
-    // guaranteed cycle — treat a lone fwd_hit bit as corroborating, and let ld_bsel/fwd_bsel
-    // carry the weight since those travel with the queue entry.
-    //
-    // Readout: 0x7C7 = {fwd_hit, 7'd0, fwd_bsel[7:0], ld_bsel[7:0], hits[15:0], nofwd[15:0]}
-    // =================================================================================
-    logic        fwdhit_arr  [ROB_DEPTH];
-    logic [7:0]  fwdbsel_arr [ROB_DEPTH];
-    logic [7:0]  ldbsel_arr  [ROB_DEPTH];
-    logic        f_hit_q;
-    logic [7:0]  f_bsel_q, f_ldbsel_q;
-    logic [15:0] f_hits_q, f_nofwd_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int z = 0; z < ROB_DEPTH; z++) begin
-          fwdhit_arr[z] <= 1'b0; fwdbsel_arr[z] <= '0; ldbsel_arr[z] <= '0;
-        end
-        f_hit_q <= 1'b0; f_bsel_q <= '0; f_ldbsel_q <= '0; f_hits_q <= '0; f_nofwd_q <= '0;
-      end else begin
-        if (lsu_rob_complete_mem) begin
-          fwdhit_arr [lsu_rob_id_mem] <= stfw_hit_w;
-          fwdbsel_arr[lsu_rob_id_mem] <= stfw_bsel_w;
-          ldbsel_arr [lsu_rob_id_mem] <= stfw_ldbsel_w;
-        end
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          if (f_hits_q != 16'hffff) f_hits_q <= f_hits_q + 16'd1;
-          // freeze on the SAME event LDDATA freezes on: the first round-trip divergence
-          if ((commit_data != stdat_last_q) && (d_bad_q == 16'd0)) begin
-            f_hit_q    <= (lsu_rob_complete_mem && (lsu_rob_id_mem == rob_head))
-                          ? stfw_hit_w : fwdhit_arr[rob_head];
-            f_bsel_q   <= (lsu_rob_complete_mem && (lsu_rob_id_mem == rob_head))
-                          ? stfw_bsel_w : fwdbsel_arr[rob_head];
-            f_ldbsel_q <= (lsu_rob_complete_mem && (lsu_rob_id_mem == rob_head))
-                          ? stfw_ldbsel_w : ldbsel_arr[rob_head];
-          end
-          if (!fwdhit_arr[rob_head] && (f_nofwd_q != 16'hffff)) f_nofwd_q <= f_nofwd_q + 16'd1;
-        end
-      end
-    end
-`endif
-
-`ifdef STMATCH
-    // =================================================================================
-    // STMATCH (2026-08-07, cycle 33) — tie the STORE to the SAME INVOCATION as the failing
-    // LOAD, by matching on ADDRESS instead of rob_id. Requires LDDATA.
-    //
-    // WHY: cycle 32 proved the failure is NOT deterministic per bitstream (same bitstream:
-    // one boot wedged at 6,964 B in rmqueue_bulk, the next reached 20,600 B and Oopsed
-    // elsewhere), so arming a run-specific PHYSICAL ADDRESS is a gamble. And rob_id-indexed
-    // store records are the LAST COMMITTED store, which is routinely from a DIFFERENT call
-    // (cycle 30/31: the recorded store EA landed in init_stack while the failing frame was
-    // elsewhere). Neither keying answers "what did the store to THIS address do?".
-    //
-    // A tiny address-keyed table does. On every commit of the armed STORE PC, record
-    // (EA, data). When the LOAD diverges, search for the entry whose EA equals the LOAD's EA:
-    //   found, data == 0      => the store PRESENTED the right address with the right data
-    //                            => the write died AFTER the memory port (cache/L2/DRAM).
-    //   found, data != 0      => the store carried the wrong DATA.
-    //   NOT found             => no store to that address was ever committed => the store was
-    //                            LOST or MISDIRECTED before/at commit.
-    // 8 entries is ample: the store runs once per call and the load diverges within that call.
-    //
-    // Readout 0x7C7 = {found, 7'd0, st_hit_data[31:0], st_seen_n[7:0], ld_ea_lo[15:0]}
-    // =================================================================================
-    localparam int STM_N = 8;
-    logic [22:0] stm_ea   [STM_N];
-    logic [63:0] stm_data [STM_N];
-    logic [2:0]  stm_wr;
-    logic        stm_found_q;
-    logic [31:0] stm_hitdata_q;
-    logic [7:0]  stm_seen_q;
-    logic [15:0] stm_ldea_q;
-    // combinational search for the load's EA (ldea_sel_w comes from LDDATA)
-    logic        stm_hit_c;
-    logic [63:0] stm_hitdata_c;
-    always_comb begin
-      stm_hit_c = 1'b0; stm_hitdata_c = '0;
-      for (int q = 0; q < STM_N; q++)
-        if (stm_ea[q] == ldea_sel_w) begin stm_hit_c = 1'b1; stm_hitdata_c = stm_data[q]; end
-    end
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int q = 0; q < STM_N; q++) begin stm_ea[q] <= '1; stm_data[q] <= '0; end
-        stm_wr <= '0; stm_found_q <= 1'b0; stm_hitdata_q <= '0; stm_seen_q <= '0; stm_ldea_q <= '0;
-      end else begin
-        // record every committed instance of the armed STORE (its OWN EA + data, bypassed)
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          stm_ea  [stm_wr] <= st_same_w ? alu_result_mem[22:0] : mslot_addr[rob_head];
-          stm_data[stm_wr] <= st_same_w ? mem_wdata_frw_mem    : stdat64_arr[rob_head];
-          stm_wr <= stm_wr + 3'd1;
-          if (stm_seen_q != 8'hff) stm_seen_q <= stm_seen_q + 8'd1;
-        end
-        // on the LOAD's FIRST divergence, look up the store that wrote THIS address
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0
-            && (commit_data != stdat_last_q) && (d_bad_q == 16'd0)) begin
-          stm_found_q   <= stm_hit_c;
-          stm_hitdata_q <= stm_hitdata_c[31:0];
-          stm_ldea_q    <= ldea_sel_w[15:0];
-        end
-      end
-    end
-`endif
-
-`ifdef TRIADDR
-    // =================================================================================
-    // TRIADDR (2026-08-07, cycle 35) — WHICH SIDE is misdirected: the store or the load?
-    // Requires LDDATA + MEMSLOT.
-    //
-    // Cycle 33: the failing load's EA matched NONE of 88 committed stores. Two readings
-    // survive — the STORE was misdirected, or the LOAD was (self-consistently computed from a
-    // WRONG BASE; cycle 29 proved internal consistency, which does NOT prove the base is the
-    // right frame's). Picking one without evidence is exactly what made cycles 26-28
-    // retractable.
-    //
-    // THE TEST: three addresses, all derived from the SAME `s0` inside ONE call —
-    //   base_load  = EA(ld  a5,-136(s0)) + 136     <- armed on 0x7C8
-    //   base_store = EA(sd  a5,-136(s0)) + 136     <- armed on 0x7D7
-    //   base_ctrl  = EA(sd  a5,-208(s0)) + 208     <- armed on 0x7D0
-    // TWO WILL AGREE; THE ODD ONE OUT IS THE CORRUPTED SIDE. No frame assumption, no reliance
-    // on `fp`-at-halt (which is the trap context, not the function's frame).
-    //
-    // The control store's EA is rob_id-indexed with a same-cycle bypass, exactly like the
-    // failing store's — "last seen at MEM" would re-introduce the instance aliasing that
-    // invalidated cycles 26/27.
-    //
-    // Readout 0x7C7 = {ld[20:0], st[20:0], ct[20:0], 1'b0}   (= 64 bits EXACTLY; 21 bits
-    // spans 2 MB, far more than any frame delta)
-    // =================================================================================
-    logic [22:0] ctslot_addr [ROB_DEPTH];
-    logic [22:0] ct_ea_last_q, st_ea_last_q;
-    logic [20:0] ta_ld_q, ta_st_q, ta_ct_q;
-    wire ct_same_w = (current_pc_mem == stw_addr_w) && (stw_addr_w != 64'd0)
-                     && (rob_id_mem == rob_head);
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int y = 0; y < ROB_DEPTH; y++) ctslot_addr[y] <= '0;
-        ct_ea_last_q <= '0; st_ea_last_q <= '0;
-        ta_ld_q <= '0; ta_st_q <= '0; ta_ct_q <= '0;
-      end else begin
-        if ((current_pc_mem == stw_addr_w) && stw_addr_w != 64'd0)
-          ctslot_addr[rob_id_mem] <= alu_result_mem[22:0];
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w) && stw_addr_w != 64'd0)
-          ct_ea_last_q <= ct_same_w ? alu_result_mem[22:0] : ctslot_addr[rob_head];
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0)
-          st_ea_last_q <= st_same_w ? alu_result_mem[22:0] : mslot_addr[rob_head];
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0
-            && (commit_data != stdat_last_q) && (d_bad_q == 16'd0)) begin
-          ta_ld_q <= ldea_sel_w[20:0];
-          ta_st_q <= st_ea_last_q[20:0];
-          ta_ct_q <= ct_ea_last_q[20:0];
-        end
-      end
-    end
-`endif
-
-`ifdef RS1SRC
-    // =================================================================================
-    // RS1SRC (2026-08-08, cycle 36) — WHERE does the failing store's wrong base come from?
-    // Requires LDDATA.
-    //
-    // Cycle 35 proved the FAILING STORE is misdirected: load and CONTROL store agree on base
-    // 0x003850, the failing store used 0x003AE0 (+0x290). The two stores are 8 BYTES APART
-    // (consecutive instructions, same architectural s0) — one right, one wrong. So capture the
-    // rs1 SOURCE for BOTH at their OWN ID stage, rob_id-indexed, and compare in one boot.
-    //
-    // Payload (32b): {forward_rd1_id[2:0], rst_rs1_valid, rs1_rob_id[4:0], reg_rdata1_id[22:0]}
-    //   sel 0 + rst_valid=1 -> REGISTER FILE supplied it
-    //   sel 1/2/3           -> EXE/MEM/WB forward (the selector names the stage)
-    //   sel 4               -> ROB read `rob_rs1_data` — `rob.sv:723` has NO GENERATION COMPARE
-    //                          on that read, a recycled-slot hazard already on the list.
-    //
-    // Sampled in the ID STAGE (v3 lesson: ID-stage controls sampled at the MEM cycle describe a
-    // YOUNGER instruction) and rob_id-indexed with a same-cycle bypass (cycles 26/27 lesson:
-    // promote-at-commit keys a PC, not an instruction).
-    //
-    // ⚠ Cycle 26 measured this payload as sel=0/rst_valid=1/value CORRECT — but PC-keyed and
-    // aliased, so it CANNOT be cited. This redoes it instance-exactly:
-    //   ID correct for the committing instance  => corruption is AFTER ID (id_exe / exe_mem)
-    //   ID already wrong                        => corruption is UPSTREAM in rs1 delivery
-    //
-    // Readout 0x7C7 = {store_payload[31:0], ctrl_payload[31:0]}  (= 64 bits EXACTLY)
-    // =================================================================================
-    logic [31:0] rs1_st_arr [ROB_DEPTH];
-    logic [31:0] rs1_ct_arr [ROB_DEPTH];
-    logic [31:0] rs1_st_last_q, rs1_ct_last_q, rs1_st_q, rs1_ct_q;
-    wire [31:0]  rs1_pay_w = { forward_rd1_id, rst_rs1_valid, rs1_rob_id[4:0], reg_rdata1_id[22:0] };
-    wire st_id_same_w = (current_pc_id == bp_val_w)   && (bp_val_w   != 64'd0) && (rob_id_id == rob_head);
-    wire ct_id_same_w = (current_pc_id == stw_addr_w) && (stw_addr_w != 64'd0) && (rob_id_id == rob_head);
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int v = 0; v < ROB_DEPTH; v++) begin rs1_st_arr[v] <= '0; rs1_ct_arr[v] <= '0; end
-        rs1_st_last_q <= '0; rs1_ct_last_q <= '0; rs1_st_q <= '0; rs1_ct_q <= '0;
-      end else begin
-        if ((current_pc_id == bp_val_w)   && bp_val_w   != 64'd0) rs1_st_arr[rob_id_id] <= rs1_pay_w;
-        if ((current_pc_id == stw_addr_w) && stw_addr_w != 64'd0) rs1_ct_arr[rob_id_id] <= rs1_pay_w;
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0)
-          rs1_st_last_q <= st_id_same_w ? rs1_pay_w : rs1_st_arr[rob_head];
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w) && stw_addr_w != 64'd0)
-          rs1_ct_last_q <= ct_id_same_w ? rs1_pay_w : rs1_ct_arr[rob_head];
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0
-            && (commit_data != stdat_last_q) && (d_bad_q == 16'd0)) begin
-          rs1_st_q <= rs1_st_last_q;
-          rs1_ct_q <= rs1_ct_last_q;
-        end
-      end
-    end
-`endif
-
-`ifdef EXECAP
-    // =================================================================================
-    // EXECAP (2026-08-08, cycle 37) — close the last window: is the base correct at EXE?
-    // Requires MEMSLOT (which already captures both signals rob_id-indexed) + LDDATA.
-    //
-    // Cycle 36 proved the base is CORRECT AT ID (sel=0 REGFILE, value 0x603850, identical to
-    // the known-good control store) yet the memory port sees 0x003AE0 (+0x290). So the
-    // corruption is AFTER ID. Between ID and the memory port there is only:
-    //   id_exe latch -> reg_rdata1_exe (== alu_op1_exe, a bare passthrough) -> ALU -> exe_mem
-    // MEMSLOT already records `mslot_exe[rob_id_exe] = reg_rdata1_exe` and
-    // `mslot_addr[rob_id_mem] = alu_result_mem`. What it LACKED was a same-cycle bypass, which
-    // is why cycle 29's ms_bad read all-zero reset values and was VOID.
-    //
-    // Test, on the store's OWN commit, with the bypass:
-    //     (its own alu_result_mem + 136)  ==  (its own reg_rdata1_exe) ?
-    //   equal    => EXE is correct and the ALU/address is correct => the wrong base appears
-    //               only at the memory port => attack the exe_mem->memory-port path
-    //   differ   => EXE base and the issued address disagree => the ALU or the exe_mem capture
-    //   exe wrong vs the known-good 0x603850 => the id_exe LATCH itself dropped it
-    //
-    // Readout 0x7C7 = {exe[22:0], alu[22:0], bad[8:0], hits[8:0]}  (= 64 bits EXACTLY)
-    // =================================================================================
-    logic [22:0] ec_exe_q, ec_alu_q;
-    logic [8:0]  ec_bad_q, ec_hits_q;
-    wire ec_exe_same_w = (current_pc_exe == bp_val_w) && (bp_val_w != 64'd0) && (rob_id_exe == rob_head);
-    wire [22:0] ec_exe_sel_w = ec_exe_same_w ? reg_rdata1_exe[22:0] : mslot_exe [rob_head];
-    wire [22:0] ec_alu_sel_w = st_same_w     ? alu_result_mem[22:0] : mslot_addr[rob_head];
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        ec_exe_q <= '0; ec_alu_q <= '0; ec_bad_q <= '0; ec_hits_q <= '0;
-      end else if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-        if (ec_hits_q != 9'h1ff) ec_hits_q <= ec_hits_q + 9'd1;
-        if ((ec_alu_sel_w + 23'd136) != ec_exe_sel_w) begin
-          if (ec_bad_q == 9'd0) begin        // freeze the FIRST disagreement
-            ec_exe_q <= ec_exe_sel_w;
-            ec_alu_q <= ec_alu_sel_w;
-          end
-          if (ec_bad_q != 9'h1ff) ec_bad_q <= ec_bad_q + 9'd1;
-        end
-      end
-    end
-`endif
-
-`ifdef IDXFER
-    // =================================================================================
-    // IDXFER (2026-08-08, cycle 38) — WHY does the id_exe latch not take the correct value?
-    // Requires LDDATA.
-    //
-    // Cycle 37 closed the bracket: base CORRECT at ID (0x603850) and WRONG at EXE (0x603AE0,
-    // exactly the value cycle 35 saw at the memory port). `n_bit_reg_wclr` (lib.sv:229) gives
-    // `clear` PRIORITY over `wen` and zeroes the WHOLE register, so a cleared bubble carries
-    // reg_rdata1 = 0 — NOT a neighbouring frame's s0. Therefore the register HELD:
-    // en = 0 AND clr = 0 on the cycle the store should have transferred.
-    //
-    // This captures, at the store's OWN ID cycle (rob_id-indexed), the transfer control state:
-    //   {reg_rdata1_id[22:0], id_exe_reg_en, id_exe_reg_clr, if_id_reg_en, rob_stall_id,
-    //    lsu_stall, icache_stall, mul_hazard, div_conflict, atomic_unit_stall}
-    // and separately the value the register ACTUALLY holds one cycle later, so the capture
-    // cycle and its outcome can be compared directly.
-    //
-    // Readout 0x7C7 = {idv[22:0], ctl[8:0], exev[22:0], bad[5:0], hits[3:0]} = 64 bits EXACTLY
-    // =================================================================================
-    logic [22:0] ix_idv_arr [ROB_DEPTH];
-    logic [8:0]  ix_ctl_arr [ROB_DEPTH];
-    logic [22:0] ix_idv_q, ix_exev_q;
-    logic [8:0]  ix_ctl_q;
-    logic [5:0]  ix_bad_q;
-    logic [3:0]  ix_hits_q;
-    // NOTE: icache_stall / mul_hazard / div_conflict are not visible at data_path scope
-    // (pipeline_controller-internal). Use the signals that ARE, and pad — a witness must never
-    // reference a name it cannot see; the 70/70 compile is the gate that catches it.
-    wire [8:0] ix_ctl_w = { id_exe_reg_en, id_exe_reg_clr, if_id_reg_en, rob_stall_id,
-                            lsu_stall, atomic_unit_stall, trap, trap_ret_mem, exe_mem_reg_en };
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int w = 0; w < ROB_DEPTH; w++) begin ix_idv_arr[w] <= '0; ix_ctl_arr[w] <= '0; end
-        ix_idv_q <= '0; ix_exev_q <= '0; ix_ctl_q <= '0; ix_bad_q <= '0; ix_hits_q <= '0;
-      end else begin
-        if ((current_pc_id == bp_val_w) && bp_val_w != 64'd0) begin
-          ix_idv_arr[rob_id_id] <= reg_rdata1_id[22:0];
-          ix_ctl_arr[rob_id_id] <= ix_ctl_w;
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (ix_hits_q != 4'hf) ix_hits_q <= ix_hits_q + 4'd1;
-          // the transfer FAILED iff the value that reached EXE differs from the one at ID
-          if (mslot_exe[rob_head] != ix_idv_arr[rob_head]) begin
-            if (ix_bad_q == 6'd0) begin
-              ix_idv_q  <= ix_idv_arr[rob_head];
-              ix_exev_q <= mslot_exe [rob_head];
-              ix_ctl_q  <= ix_ctl_arr[rob_head];
-            end
-            if (ix_bad_q != 6'h3f) ix_bad_q <= ix_bad_q + 6'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef WAYCMP
-    // =================================================================================
-    // WAYCMP (2026-08-08, cycle 46) — does the STORE write one way while the LOAD reads
-    // another? The documented false-alias hazard, tested directly for the first time.
-    //
-    // WHY. c44 exonerated the whole core (store healthy end-to-end AND same base as the load),
-    // c45 showed data-RAM writes DO follow the store. What remains is the hazard named in
-    // l2_cache_core_vipt.sv:1378 and redirected to the ACTIVE CVW D-cache: "a wrong-way tag write
-    // installs a FALSE ALIAS so a later read hits the stale way". It has never been testable
-    // because every existing tap is ANY-WAY (cache.sv:66: "at line granularity (any-way) since
-    // the taps are per-cache").
-    //
-    // NO NEW PORTS ANYWHERE. dbg_dw_state was DEAD -- tied 4'd0 with "CVW has no l2 FSM state_q
-    // equivalent" -- yet already routed to data_path, and NUMWAYS is exactly 4. It now carries
-    // the one-hot HitWay. A store that HITS writes the way HitWay selects, so sampling it at the
-    // store's access and again at the load's access is the direct comparison.
-    //
-    // ⚠ FIXES MY OWN c45 FLAW: there I made the capture registers GLOBAL and never cleared them
-    // per instance, so they accumulated across every store and no write was attributable to the
-    // armed one. Here every sample is rob_id-INDEXED, and the store/load pair is bound by
-    // IN-ORDER COMMIT exactly as in c44 (the store's PC precedes the load's in the same block).
-    //
-    // nst/nld are PER-ARM POSITIVE CONTROLS -- either ==0 => VOID, never "clean".
-    //
-    // Readout 0x7C7 = {st_way[3:0], ld_way[3:0], st_set[15:0], ld_set[15:0],
-    //                  nst[3:0], nld[3:0], bad[3:0], hits[3:0], st_hit, ld_hit, 6'b0}
-    // =================================================================================
-    logic [3:0]  wc_stway_arr [ROB_DEPTH];
-    logic [3:0]  wc_ldway_arr [ROB_DEPTH];
-    logic [15:0] wc_stset_arr [ROB_DEPTH];
-    logic [15:0] wc_ldset_arr [ROB_DEPTH];
-    logic        wc_sthit_arr [ROB_DEPTH];
-    logic        wc_ldhit_arr [ROB_DEPTH];
-    logic [3:0]  wc_stway_last_q; logic [15:0] wc_stset_last_q; logic wc_sthit_last_q;
-    logic        wc_stseen_q;
-    logic [3:0]  wc_stway_q, wc_ldway_q;
-    logic [15:0] wc_stset_q, wc_ldset_q;
-    logic        wc_sthit_q, wc_ldhit_q;
-    logic [3:0]  wc_nst_q, wc_nld_q, wc_bad_q, wc_hits_q;
-
-    wire wc_st_acc_w = (current_pc_mem == bp_val_w)     && (bp_val_w     != 64'd0) && mem_write_mem;
-    wire wc_ld_acc_w = (current_pc_mem == pcwit_trig_w) && (pcwit_trig_w != 64'd0);
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int k = 0; k < ROB_DEPTH; k++) begin
-          wc_stway_arr[k] <= '0; wc_ldway_arr[k] <= '0;
-          wc_stset_arr[k] <= '0; wc_ldset_arr[k] <= '0;
-          wc_sthit_arr[k] <= 1'b0; wc_ldhit_arr[k] <= 1'b0;
-        end
-        wc_stway_last_q <= '0; wc_stset_last_q <= '0; wc_sthit_last_q <= 1'b0; wc_stseen_q <= 1'b0;
-        wc_stway_q <= '0; wc_ldway_q <= '0; wc_stset_q <= '0; wc_ldset_q <= '0;
-        wc_sthit_q <= 1'b0; wc_ldhit_q <= 1'b0;
-        wc_nst_q <= '0; wc_nld_q <= '0; wc_bad_q <= '0; wc_hits_q <= '0;
-      end else begin
-        if (wc_st_acc_w) begin
-          wc_stway_arr[rob_id_mem] <= dbg_dw_state;   // one-hot HitWay at the STORE's access
-          wc_stset_arr[rob_id_mem] <= dbg_dw_addr;
-          wc_sthit_arr[rob_id_mem] <= (dbg_dw_state != 4'd0);
-        end
-        if (wc_ld_acc_w) begin
-          wc_ldway_arr[rob_id_mem] <= dbg_dw_state;   // ...and at the LOAD's access
-          wc_ldset_arr[rob_id_mem] <= dbg_dw_addr;
-          wc_ldhit_arr[rob_id_mem] <= (dbg_dw_state != 4'd0);
-        end
-        // in-order commit: the store retires first within an iteration -> stage it for the load
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          wc_stway_last_q <= wc_stway_arr[rob_head];
-          wc_stset_last_q <= wc_stset_arr[rob_head];
-          wc_sthit_last_q <= wc_sthit_arr[rob_head];
-          wc_stseen_q     <= 1'b1;
-          if (wc_nst_q != 4'hf) wc_nst_q <= wc_nst_q + 4'd1;
-        end
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          if (wc_nld_q  != 4'hf) wc_nld_q  <= wc_nld_q  + 4'd1;
-          if (wc_hits_q != 4'hf) wc_hits_q <= wc_hits_q + 4'd1;
-          // SAME SET but DIFFERENT WAY is the false alias. Judge only when both sides hit.
-          if (wc_stseen_q && wc_sthit_last_q && wc_ldhit_arr[rob_head]
-              && (wc_stset_last_q == wc_ldset_arr[rob_head])
-              && (wc_stway_last_q != wc_ldway_arr[rob_head])) begin
-            if (wc_bad_q == 4'd0) begin
-              wc_stway_q <= wc_stway_last_q; wc_ldway_q <= wc_ldway_arr[rob_head];
-              wc_stset_q <= wc_stset_last_q; wc_ldset_q <= wc_ldset_arr[rob_head];
-              wc_sthit_q <= wc_sthit_last_q; wc_ldhit_q <= wc_ldhit_arr[rob_head];
-            end
-            if (wc_bad_q != 4'hf) wc_bad_q <= wc_bad_q + 4'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef L1WCAP
-    // =================================================================================
-    // L1WCAP (2026-08-08, cycle 45) — does the failing store's write ever reach the L1
-    // D-cache DATA RAM?
-    //
-    // WHY HERE. Cycle 44 completed a single-boot, instance-bound chain that exonerates the whole
-    // core: operand stable at ID (c39) -> unchanged through id_exe (c38) -> base == control
-    // store's (c40) -> AGU add correct (c40) -> address correct and stable across all 3 MEM
-    // presentations with data 0 (c42) -> leaves the committed queue with bsel=0xFF (c43) -> and
-    // the LOAD uses the SAME BASE (c44). The store is healthy and correctly addressed, yet the
-    // load returns the PRIOR CONTENTS. So the defect is in the memory system.
-    //
-    // NO INTERFACE CHANGE NEEDED (corrected 2026-08-08): the "CVW cache is a debug black box"
-    // claim is STALE for this path. cvw_cache_wrap.sv:398 drives dbg_dw_we/addr/lane/data FOR
-    // REAL from the cache's data-RAM write port under `STWCAP`, and they are already routed to
-    // data_path scope. STWCAP was merely dropped from the wrapper for congestion.
-    //
-    // WHAT IT MEASURES. On the armed store's MEM presentation, open a 32-cycle window and record
-    // the FIRST data-RAM write in it: its set, word-lane, and low 32 bits of data, plus how many
-    // writes occurred. Deliberately window-based rather than deriving set/lane from the EA — that
-    // derivation needs exact cache geometry and would be a silent mis-decode if I got it wrong.
-    //   nwe==0            -> NO array write followed the store at all: the write never reached
-    //                        the L1 data RAM. seen is the positive control and is ALSO the
-    //                        finding, so the freeze is NOT gated on it.
-    //   nwe>0, data!=0    -> a write happened but carried the WRONG DATA.
-    //   nwe>0, data==0    -> the store's data DID reach the array => the loss is the WAY/tag
-    //                        select (a later read hits a stale way) or the writeback path.
-    //                        Note the WAY is not exported (dbg_ramw_lane is the word offset
-    //                        within the line, cache.sv:206), so a way-select fault would need a
-    //                        further export.
-    //
-    // Readout 0x7C7 = {set[15:0], data[31:0], lane[1:0], nwe[3:0], seen, bad[2:0], hits[2:0],
-    //                  3'b0} = 16+32+2+4+1+3+3+3 = 64 EXACTLY (first draft was 62; the checker
-    //                  caught it — the FOURTH width error that tool has intercepted today).
-    // =================================================================================
-    logic [15:0] lw_set_q;
-    logic [31:0] lw_data_q;
-    logic [1:0]  lw_lane_q;
-    logic [3:0]  lw_nwe_q;
-    logic        lw_seen_q;
-    logic [2:0]  lw_bad_q, lw_hits_q;
-    logic [5:0]  lw_win_q;        // countdown window after the store presents at MEM
-    logic        lw_got_q;        // captured the FIRST write in this window
-
-    wire lw_trigger_w = (current_pc_mem == bp_val_w) && (bp_val_w != 64'd0) && mem_write_mem;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        lw_set_q <= '0; lw_data_q <= '0; lw_lane_q <= '0; lw_nwe_q <= '0;
-        lw_seen_q <= 1'b0; lw_bad_q <= '0; lw_hits_q <= '0; lw_win_q <= '0; lw_got_q <= 1'b0;
-      end else begin
-        if (lw_trigger_w) begin
-          lw_win_q <= 6'd32; lw_got_q <= 1'b0;      // (re)open the window on each presentation
-        end else if (lw_win_q != 6'd0) begin
-          lw_win_q <= lw_win_q - 6'd1;
-        end
-        if ((lw_win_q != 6'd0) && dbg_dw_we) begin
-          if (lw_nwe_q != 4'hf) lw_nwe_q <= lw_nwe_q + 4'd1;
-          if (!lw_got_q) begin
-            lw_got_q  <= 1'b1;
-            lw_set_q  <= dbg_dw_addr;
-            lw_lane_q <= dbg_dw_lane;
-            lw_data_q <= dbg_dw_data[31:0];
-            lw_seen_q <= 1'b1;
-          end
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (lw_hits_q != 3'h7) lw_hits_q <= lw_hits_q + 3'd1;
-          // nwe==0 IS the finding, so count it as bad rather than skipping the instance
-          if ((lw_nwe_q == 4'd0) || (lw_data_q != 32'd0))
-            if (lw_bad_q != 3'h7) lw_bad_q <= lw_bad_q + 3'd1;
-        end
-      end
-    end
-`endif
-
-`ifdef BASECMP2
-    // =================================================================================
-    // BASECMP2 (2026-08-08, cycle 44) — the WITHIN-BOOT, instance-bound base comparison
-    // that every cross-boot inference has been standing in for.
-    //
-    // THREE MEASUREMENTS DISAGREE, AND EACH CAME FROM A DIFFERENT BOOT of a
-    // non-deterministic fault:
-    //   c33 STMATCH : "the load's address matched NO committed store"
-    //   c35 TRIADDR : "the failing store's base is +0x290 vs the load and the control store"
-    //   c40/c42     : the store's base EQUALS the control store's, and its address is stable
-    //                 and self-consistent across all 3 MEM presentations
-    // Only a single-boot, rob_id-bound measurement can adjudicate. `sd a5,-136(s0)` at
-    // 0x8017bcbc and `ld a5,-136(s0)` at 0x8017bd50 use THE SAME REGISTER and THE SAME OFFSET,
-    // so their bases MUST be equal. c29 already showed the LOAD is self-consistent (its own
-    // EA+136 == its own EXE base), so if the bases differ, the odd one out names which side is
-    // misdirected — with no cross-boot inference anywhere in the chain.
-    //
-    // THE BINDING IS SOUND BECAUSE COMMIT IS IN-ORDER. The store (PC 0x...bcbc) is earlier in
-    // the same basic block than the load (PC 0x...bd50), so within one loop iteration the store
-    // ALWAYS commits first. Latching "the most recently committed store base" at the load's
-    // commit therefore pairs them within the SAME iteration — this is exactly the binding
-    // cycle 30 could not justify ("stea_last_q may be cross-call stale") and that in-order
-    // commit does justify.
-    //
-    // nst/nld are PER-ARM POSITIVE CONTROLS. Either == 0 => VOID, never "clean".
-    //
-    // Readout 0x7C7 = {st_base[23:0], ld_base[23:0], nst[3:0], nld[3:0], bad[3:0], hits[3:0]}
-    //                 = 24+24+4+4+4+4 = 64 EXACTLY.
-    // =================================================================================
-    logic [23:0] b2_st_arr [ROB_DEPTH];
-    logic [23:0] b2_ld_arr [ROB_DEPTH];
-    logic [23:0] b2_st_last_q;          // most recent COMMITTED store base (in-order => same iter)
-    logic        b2_st_seen_q;
-    logic [23:0] b2_st_q, b2_ld_q;
-    logic [3:0]  b2_nst_q, b2_nld_q, b2_bad_q, b2_hits_q;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int y = 0; y < ROB_DEPTH; y++) begin b2_st_arr[y] <= '0; b2_ld_arr[y] <= '0; end
-        b2_st_last_q <= '0; b2_st_seen_q <= 1'b0;
-        b2_st_q <= '0; b2_ld_q <= '0;
-        b2_nst_q <= '0; b2_nld_q <= '0; b2_bad_q <= '0; b2_hits_q <= '0;
-      end else begin
-        // EXE-stage base of each instruction, rob_id-bound
-        if ((current_pc_exe == bp_val_w)     && bp_val_w     != 64'd0)
-          b2_st_arr[rob_id_exe] <= reg_rdata1_exe[23:0];
-        if ((current_pc_exe == pcwit_trig_w) && pcwit_trig_w != 64'd0)
-          b2_ld_arr[rob_id_exe] <= reg_rdata1_exe[23:0];
-
-        // the STORE commits first (in-order) -> stage its base for the load in this iteration
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          b2_st_last_q <= b2_st_arr[rob_head];
-          b2_st_seen_q <= 1'b1;
-          if (b2_nst_q != 4'hf) b2_nst_q <= b2_nst_q + 4'd1;
-        end
-
-        // the LOAD commits second -> compare against the store from the SAME iteration
-        if (rob_head_commit && (commit_exception_pc == pcwit_trig_w) && pcwit_trig_w != 64'd0) begin
-          if (b2_nld_q != 4'hf) b2_nld_q <= b2_nld_q + 4'd1;
-          if (b2_hits_q != 4'hf) b2_hits_q <= b2_hits_q + 4'd1;
-          if (b2_st_seen_q && (b2_ld_arr[rob_head] != b2_st_last_q)) begin
-            if (b2_bad_q == 4'd0) begin
-              b2_st_q <= b2_st_last_q;
-              b2_ld_q <= b2_ld_arr[rob_head];
-            end
-            if (b2_bad_q != 4'hf) b2_bad_q <= b2_bad_q + 4'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef STQOUT
-    // =================================================================================
-    // STQOUT (2026-08-08, cycle 43) — did the store ever LEAVE the committed queue, and
-    // with what BYTE SELECT?
-    //
-    // WHY NOW. Cycle 42 settled the address side with a real positive control: npres=3
-    // presentations, all carrying the SAME address, store data 0 — and the load still read back
-    // -1. So the store is correct everywhere still observable and THE WRITE IS LOST AFTER THE
-    // MEMORY PORT. The far side was unreachable from data_path scope, so cycle 43 exports it
-    // (pure observability, no functional change; see the STQOUT block in lsu.sv).
-    //
-    // THE DECISIVE FIELDS, all bound to the failing store's rob_id in ONE boot:
-    //   seen   : did st_comm_rob_id_o ever equal this rob_id while st_has_entry was HIGH —
-    //            i.e. did the instance reach the COMMITTED queue and get presented to the bus?
-    //            seen==0 => it never left; the loss is the comp_q->comm_q handoff or the drain.
-    //   bsel   : the BYTE SELECT at that moment. bsel==0 => the store issues but writes ZERO
-    //            BYTES: it would land nothing while looking perfectly healthy at every address
-    //            stage, which is exactly the observed symptom. THIS IS THE LEADING HYPOTHESIS
-    //            AND IT HAS NEVER BEEN MEASURED — the whole point of this cycle.
-    //   why    : st_blk_why[6:0], the existing "which gate refused the store" code.
-    //   nseen  : appearance COUNT = the MANDATORY POSITIVE CONTROL. nseen==0 makes the readout
-    //            VOID, never "clean" (the trap cycle 41 escaped only by borrowing STWATCH's
-    //            counter, and that cycle 42 fixed by carrying npres).
-    //
-    // Readout 0x7C7 = {addr[22:0], data[15:0], bsel[7:0], why[6:0], nseen[3:0], bad[2:0],
-    //                  hits[2:0]} = 23+16+8+7+4+3+3 = 64 EXACTLY.
-    // (first written as addr[18:0] = 60 bits; check_concat_width.py caught it -- THIRD time that
-    //  tool has caught a width error that would have shifted every upper field.)
-    // =================================================================================
-    logic [22:0] sq_addr_arr [ROB_DEPTH];
-    logic [15:0] sq_data_arr [ROB_DEPTH];
-    logic [7:0]  sq_bsel_arr [ROB_DEPTH];
-    logic [6:0]  sq_why_arr  [ROB_DEPTH];
-    logic [3:0]  sq_nseen_arr[ROB_DEPTH];
-    logic [22:0] sq_addr_q;
-    logic [15:0] sq_data_q;
-    logic [7:0]  sq_bsel_q;
-    logic [6:0]  sq_why_q;
-    logic [3:0]  sq_nseen_q;
-    logic [2:0]  sq_bad_q, sq_hits_q;
-
-    // the instance is AT the committed-queue head AND the queue is actually presenting
-    wire sq_at_head_w = stq_has_entry_w && (st_comm_rob_id_o == rob_id_mem);
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int z = 0; z < ROB_DEPTH; z++) begin
-          sq_addr_arr[z] <= '0; sq_data_arr[z] <= '0; sq_bsel_arr[z] <= '0;
-          sq_why_arr[z]  <= '0; sq_nseen_arr[z] <= '0;
-        end
-        sq_addr_q <= '0; sq_data_q <= '0; sq_bsel_q <= '0; sq_why_q <= '0;
-        sq_nseen_q <= '0; sq_bad_q <= '0; sq_hits_q <= '0;
-      end else begin
-        if (sq_at_head_w) begin
-          sq_addr_arr[st_comm_rob_id_o] <= stq_addr_w[22:0];
-          sq_data_arr[st_comm_rob_id_o] <= stq_data_w[15:0];
-          sq_bsel_arr[st_comm_rob_id_o] <= stq_bsel_w;
-          sq_why_arr [st_comm_rob_id_o] <= st_blk_why;
-          if (sq_nseen_arr[st_comm_rob_id_o] != 4'hf)
-            sq_nseen_arr[st_comm_rob_id_o] <= sq_nseen_arr[st_comm_rob_id_o] + 4'd1;
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (sq_hits_q != 3'h7) sq_hits_q <= sq_hits_q + 3'd1;
-          if (sq_bad_q == 3'd0) begin      // freeze the FIRST committed instance unconditionally:
-            sq_addr_q  <= sq_addr_arr [rob_head];   // nseen==0 is itself the finding, so this
-            sq_data_q  <= sq_data_arr [rob_head];   // must NOT be gated on having been seen
-            sq_bsel_q  <= sq_bsel_arr [rob_head];
-            sq_why_q   <= sq_why_arr  [rob_head];
-            sq_nseen_q <= sq_nseen_arr[rob_head];
-          end
-          if ((sq_nseen_arr[rob_head] == 4'd0) || (sq_bsel_arr[rob_head] == 8'd0))
-            if (sq_bad_q != 3'h7) sq_bad_q <= sq_bad_q + 3'd1;
-          sq_nseen_arr[rob_head] <= 4'd0;   // retire the instance
-        end
-      end
-    end
-`endif
-
-`ifdef STPRES
-    // =================================================================================
-    // STPRES (2026-08-08, cycle 42) — a store presents at MEM ~3 TIMES. Which one lands?
-    //
-    // WHY. STWATCH_CADDR's own note records "390 MEM occurrences vs 130 commits (exactly 3x)
-    // for the store under test", and cycle 41 measured matches=390 on this very boot. So each
-    // store instance presents at MEM about three times (speculative issue + replays). That makes
-    // both previous port measurements inconclusive by construction:
-    //     cycle 40 OVERWROTE every presentation  -> kept the LAST  -> read 0x00000 (an idle cycle)
-    //     cycle 41 latched the FIRST presentation -> read CLEAN
-    // Neither settles it, because a first presentation can be correct while a later replay
-    // carries a different address, and it is the replay that reaches memory.
-    //
-    // FIX: capture the FIRST and the LAST valid presentation per rob_id, plus how many there
-    // were, plus the store DATA. Same first/last construction that made IDSTAB readable.
-    //   first != last            -> the address CHANGES across replays; the landed one is LAST
-    //   first == last, data != 0 -> address stable, but the wrong DATA is presented
-    //   first == last, data == 0 -> address AND data correct at the port
-    //                               => the write is lost AFTER the port (comp_q/comm_q/L1/L2),
-    //                                  which is cycle 31's "THE STORE IS LOST" line, reopened
-    //                                  by cycle 41 (csr1993=csr1994=0xffffffff8017d904, the
-    //                                  saved ra, read back at a correctly-addressed slot).
-    //
-    // POSITIVE CONTROL IS MANDATORY (cycle 41's near miss: `bad=0` was only interpretable
-    // because STWATCH's independent counter proved the construction fires). `npres` IS that
-    // control: npres==0 means the MEM arm never fired and the whole readout is VOID, not clean.
-    //
-    // Readout 0x7C7 = {first[18:0], last[18:0], stdata[15:0], npres[3:0], bad[2:0], hits[2:0]}
-    //                 = 19+19+16+4+3+3 = 64 EXACTLY.
-    // =================================================================================
-    logic [18:0] sp_first_arr [ROB_DEPTH];
-    logic [18:0] sp_last_arr  [ROB_DEPTH];
-    logic [15:0] sp_data_arr  [ROB_DEPTH];
-    logic [3:0]  sp_npres_arr [ROB_DEPTH];
-    logic [18:0] sp_first_q, sp_last_q;
-    logic [15:0] sp_data_q;
-    logic [3:0]  sp_npres_q;
-    logic [2:0]  sp_bad_q, sp_hits_q;
-
-    wire sp_pres_w = (current_pc_mem == bp_val_w) && (bp_val_w != 64'd0) && mem_write_mem;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int q = 0; q < ROB_DEPTH; q++) begin
-          sp_first_arr[q] <= '0; sp_last_arr[q] <= '0;
-          sp_data_arr[q]  <= '0; sp_npres_arr[q] <= '0;
-        end
-        sp_first_q <= '0; sp_last_q <= '0; sp_data_q <= '0;
-        sp_npres_q <= '0; sp_bad_q <= '0; sp_hits_q <= '0;
-      end else begin
-        if (sp_pres_w) begin
-          if (sp_npres_arr[rob_id_mem] == 4'd0) sp_first_arr[rob_id_mem] <= mem_addr_mem[18:0];
-          sp_last_arr[rob_id_mem] <= mem_addr_mem[18:0];          // overwrite => LAST
-          sp_data_arr[rob_id_mem] <= rdata2_frw_mem[15:0];        // what the store is writing
-          if (sp_npres_arr[rob_id_mem] != 4'hf)
-            sp_npres_arr[rob_id_mem] <= sp_npres_arr[rob_id_mem] + 4'd1;
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (sp_hits_q != 3'h7) sp_hits_q <= sp_hits_q + 3'd1;
-          // judge ONLY instances the MEM arm actually saw; npres==0 is VOID, never "clean"
-          if (sp_npres_arr[rob_head] != 4'd0) begin
-            if (sp_bad_q == 3'd0) begin
-              sp_first_q <= sp_first_arr[rob_head];
-              sp_last_q  <= sp_last_arr [rob_head];
-              sp_data_q  <= sp_data_arr [rob_head];
-              sp_npres_q <= sp_npres_arr[rob_head];
-            end
-            if ((sp_first_arr[rob_head] != sp_last_arr[rob_head]) || (sp_data_arr[rob_head] != 16'd0))
-              if (sp_bad_q != 3'h7) sp_bad_q <= sp_bad_q + 3'd1;
-          end
-          sp_npres_arr[rob_head] <= 4'd0;   // retire the instance
-        end
-      end
-    end
-`endif
-
-`ifdef AGUCAP
-    // =================================================================================
-    // AGUCAP (2026-08-08, cycle 40) — close the ONLY gap left, in ONE boot.
-    //
-    // WHY. Two measurements are valid because each was taken WITHIN a single boot:
-    //   c38: ID-last operand == EXE operand for the same rob_id  (bad=0 while datbad=2)
-    //   c35: memory-port bases -> load 0x003850, ctrl 0x003850, FAILING STORE 0x003AE0
-    // So the operand survives ID->EXE intact yet the port sees a base +0x290 wrong. The
-    // corruption must be in EXE-operand -> AGU add -> exe_mem -> memory port. Cycle 37 left
-    // exactly that field VOID (alu_result_mem read 0x000000 = an unwritten array entry).
-    //
-    // ⚠ c37's headline ("the id_exe latch is the defect") came from comparing c36's ID to
-    // c37's EXE across DIFFERENT BOOTS, which is invalid for a ~1-in-2 non-deterministic
-    // fault. This instrument takes all three points in ONE boot, rob_id-indexed, so no
-    // cross-boot inference is needed.
-    //
-    // THE INVARIANT: for `sd a5,-136(s0)`,  alu_result_exe == reg_rdata1_exe - 136,  and
-    // mem_addr_mem == alu_result_exe. Whichever equality breaks names the stage.
-    //
-    // Readout 0x7C7 = {base[18:0], alu[18:0], mem[18:0], bad[2:0], hits[3:0]} = 64 EXACTLY.
-    // 19 bits is ample: the competing bases differ at 0x3850 vs 0x3AE0.
-    // =================================================================================
-    // REVISED 2026-08-08 08:15, BEFORE building: the first version compared only
-    //   alu == base-136   and   mem == alu.
-    // Both of those HOLD when the base arrives ALREADY WRONG at EXE — so the instrument would
-    // have reported "clean" on precisely the case being hunted. Blind spot found by self-testing
-    // the decoder against a synthetic already-wrong-base payload.
-    // FIX: also capture the CONTROL store's base (PC 0x8017bcb4, 8 bytes earlier, SAME
-    // architectural s0). Then the comparison is SELF-REFERENTIAL — no hardcoded run-specific
-    // constant — and reproduces c35's port-level finding at EXE instead:
-    //   failing-base != control-base  =>  the base is already wrong when it reaches EXE.
-    // The two invariants are kept as single-bit flags to pay for the extra 19-bit field.
-    logic [18:0] ag_base_arr [ROB_DEPTH];
-    logic [18:0] ag_mem_arr  [ROB_DEPTH];
-    logic        ag_agu_arr  [ROB_DEPTH];   // alu == base-136 for this instance
-    logic        ag_bwr_arr  [ROB_DEPTH];
-    logic        ag_mwr_arr  [ROB_DEPTH];
-    logic        ag_port_arr [ROB_DEPTH];   // mem == alu for this instance
-    logic [18:0] ag_ctrl_q;                 // control store's base, latest seen (rolling)
-    logic [18:0] ag_cb_arr   [ROB_DEPTH];   // ...SNAPSHOTTED per failing-store instance
-    logic        ag_cbv_arr  [ROB_DEPTH];   // ...and whether that snapshot is valid
-    logic [18:0] ag_base_q, ag_cbase_q, ag_mem_q;
-    logic        ag_agu_q, ag_port_q;
-    logic [1:0]  ag_bad_q;
-    logic [2:0]  ag_hits_q;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int g = 0; g < ROB_DEPTH; g++) begin
-          ag_base_arr[g] <= '0; ag_mem_arr[g] <= '0; ag_agu_arr[g] <= 1'b0;
-          ag_bwr_arr[g]  <= 1'b0; ag_mwr_arr[g] <= 1'b0; ag_port_arr[g] <= 1'b0;
-          ag_cb_arr[g]   <= '0; ag_cbv_arr[g] <= 1'b0;
-        end
-        ag_ctrl_q <= '0; ag_base_q <= '0; ag_cbase_q <= '0; ag_mem_q <= '0;
-        ag_agu_q  <= 1'b0; ag_port_q <= 1'b0; ag_bad_q <= '0; ag_hits_q <= '0;
-      end else begin
-        // CONTROL store at EXE (stw_addr_w = 0xffffffff8017bcb4): same s0, 8 bytes earlier.
-        if ((current_pc_exe == stw_addr_w) && stw_addr_w != 64'd0)
-          ag_ctrl_q <= reg_rdata1_exe[18:0];
-        // EXE side: the operand, and whether the ALU add matches it
-        if ((current_pc_exe == bp_val_w) && bp_val_w != 64'd0) begin
-          ag_base_arr[rob_id_exe] <= reg_rdata1_exe[18:0];
-          ag_agu_arr [rob_id_exe] <= (alu_result_exe[18:0] == (reg_rdata1_exe[18:0] - 19'd136));
-          ag_bwr_arr [rob_id_exe] <= 1'b1;      // written-flag: 0 must NOT be read as a value
-          // BIND the control base to THIS instance. ag_ctrl_q alone is a rolling global
-          // latch, so a control store from a LATER call could overwrite it between this
-          // instruction's EXE and its commit -- exactly the instance-aliasing that forced
-          // the cycles 26/27 retraction (promote-at-commit keyed a PC, not an instruction).
-          ag_cb_arr  [rob_id_exe] <= ag_ctrl_q;
-          ag_cbv_arr [rob_id_exe] <= (ag_ctrl_q != 19'd0);
-        end
-        // MEM side: the address actually presented to memory
-        // ⚠ FIXED 2026-08-08 09:55 after cycle 40 returned mem=0x00000. The previous version
-        // fired on PC MATCH ALONE and OVERWROTE every matching cycle, so it recorded whatever
-        // mem_addr_mem happened to be on the LAST such cycle -- including cycles where the store
-        // is not driving an address at all (it is a live combinational LSU output). The
-        // ag_mwr_arr flag proved the array was WRITTEN, not that the value was MEANINGFUL: a
-        // real distinction, and the same family as cycle 37's unwritten-entry void.
-        // FIX: (a) gate on mem_write_mem, the store-valid qualifier, and (b) latch the FIRST
-        // valid presentation per instance instead of overwriting, so a later idle cycle cannot
-        // clobber a good sample.
-        if ((current_pc_mem == bp_val_w) && bp_val_w != 64'd0
-            && mem_write_mem && !ag_mwr_arr[rob_id_mem]) begin
-          ag_mem_arr [rob_id_mem] <= mem_addr_mem[18:0];
-          ag_port_arr[rob_id_mem] <= (mem_addr_mem[18:0] ==
-                                      (ag_base_arr[rob_id_mem] - 19'd136));
-          ag_mwr_arr [rob_id_mem] <= 1'b1;
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (ag_hits_q != 3'h7) ag_hits_q <= ag_hits_q + 3'd1;
-          // Only judge when BOTH sides were actually written for this instance -- cycle 37 was
-          // voided by treating an unwritten array entry (reading 0) as a measured value.
-          // THREE failure modes now, not two. The third (base already wrong at EXE) is the
-          // one the original version was blind to.
-          if (ag_bwr_arr[rob_head] && ag_mwr_arr[rob_head]
-              && (!ag_agu_arr[rob_head] || !ag_port_arr[rob_head]
-                  || (ag_cbv_arr[rob_head] && ag_base_arr[rob_head] != ag_cb_arr[rob_head]))) begin
-            if (ag_bad_q == 2'd0) begin
-              ag_base_q  <= ag_base_arr[rob_head];
-              ag_cbase_q <= ag_cb_arr[rob_head];
-              ag_mem_q   <= ag_mem_arr [rob_head];
-              ag_agu_q   <= ag_agu_arr [rob_head];
-              ag_port_q  <= ag_port_arr[rob_head];
-            end
-            if (ag_bad_q != 2'h3) ag_bad_q <= ag_bad_q + 2'd1;
-          end
-          ag_bwr_arr[rob_head] <= 1'b0; ag_mwr_arr[rob_head] <= 1'b0;   // retire the instance
-          ag_cbv_arr[rob_head] <= 1'b0;
-        end
-      end
-    end
-`endif
-
-`ifdef IDSTAB
-    // =================================================================================
-    // IDSTAB (2026-08-08, cycle 39) — is the ID operand STABLE across a multi-cycle stall?
-    // Requires MEMSLOT + LDDATA (for the mslot_exe compare and the datbad witness).
-    //
-    // WHY THIS EXISTS, written BEFORE cycle 38's data landed.
-    // Cycle 37 said "the id_exe latch is the defect". Cycle 38 can only weaken that, because
-    // a HOLD is structurally incapable of losing a store: pipeline_controller.sv:56-57 makes
-    // id_exe_reg_en's stall set a STRICT SUBSET of if_id_reg_en's (the latter adds only
-    // div_hazard and trap_ret_delay), so
-    //         id_exe_reg_en == 0  IMPLIES  if_id_reg_en == 0,
-    // i.e. ID stalls too and the store merely RETRIES. And clr=1 would drive EXE to 0
-    // (lib.sv:229, CLR_VALUE=0), not to the measured 0x003AE0. So both remaining outcomes
-    //   (a) en=1, wrong data already on data_i at the edge, and
-    //   (b) cycle 38's bad==0 while datbad>0 (ID-last == EXE ⇒ transfer INNOCENT)
-    // ask the SAME question, which is the one below.
-    //
-    // THE QUESTION: RS1SRC (c36) and IDXFER (c38) both OVERWRITE their rob_id-indexed array on
-    // every matching ID cycle, so both hold the LAST ID sample. Neither can see whether the
-    // operand MOVED while the instruction sat at ID. It can move: forward_rd1_id is recomputed
-    // every cycle as the producer marches EXE->MEM->WB->regfile, and what the latch captures is
-    // whichever source the mux names on the RELEASE cycle. If sel switches to a stale source
-    // late (rob.sv:723's ROB read has NO generation compare), the value changes under a
-    // perfectly healthy enable — which is exactly a defect that (i) needs no timing violation,
-    // (ii) is invisible to 2-state sim, and (iii) fires only when the stall is long enough.
-    //
-    // So capture the FIRST ID cycle and the LAST ID cycle separately, plus how many cycles the
-    // instruction sat there.  first != last  =>  the operand moved at ID, and the two sel
-    // fields name what it switched FROM and TO.
-    //
-    // `seen` is cleared whenever a DIFFERENT instruction occupies ID with that rob_id, which is
-    // what makes "first" mean first-for-this-instance rather than first-ever.
-    //
-    // ⭐ THE ROUTE THIS IS REALLY HUNTING (found 2026-08-08 07:30, reading the RTL while cycle 38
-    // loaded). data_path.sv:2880 is
-    //        assign reg_rdata1 = rst_rs1_valid ? rf_rdata1 : rob_rs1_data;
-    // and the "no forwarding" case 3'b000 feeds straight off it. So when rst_rs1_valid == 0 the
-    // operand comes from rob_rs1_data with NO ready check and NO generation compare:
-    //   * rob.sv's FWD_GEN_FIX gen-compare guards only `rob_rs1_ready`, and
-    //   * `rob_read_stall` (data_path.sv:2926) consults rob_rs1_ready ONLY for sel == 3'b100.
-    // A recycled ROB slot therefore serves FOREIGN data through the sel=0 route, unguarded and
-    // unstalled. That is precisely why FWD_GEN_FIX was 70/70-green yet silicon-negative: it never
-    // touched this route. data_path.sv:977-978 already suspected exactly this and never closed it.
-    //
-    // Cycle 36 measured sel=0 with rst_rs1_valid=1 (=> register file, correct) — but on ONE
-    // sampled cycle. If rst_rs1_valid flips 1 -> 0 later in the same stall, the operand silently
-    // switches from the RF to the unguarded ROB read WITHOUT sel changing. So rst_rs1_valid must
-    // be captured on the FIRST ID cycle as well as the last; a 1->0 flip IS the signature.
-    // `cnt` shrinks 5->4 bits (saturating at 15) to pay for it and keep the concat at 64.
-    //
-    // Readout 0x7C7 = {f_sel[2:0], f_val[22:0], l_sel[2:0], l_val[22:0], cnt[3:0],
-    //                  rstv_f, rstv_l, bad[2:0], hits[2:0]} = 3+23+3+23+4+1+1+3+3 = 64 EXACTLY.
-    // =================================================================================
-    logic [25:0] is_first_arr [ROB_DEPTH];
-    logic [25:0] is_last_arr  [ROB_DEPTH];
-    logic [3:0]  is_cnt_arr   [ROB_DEPTH];
-    logic        is_seen_arr  [ROB_DEPTH];
-    logic        is_rstvf_arr [ROB_DEPTH];
-    logic        is_rstv_arr  [ROB_DEPTH];
-    logic [25:0] is_first_q, is_last_q;
-    logic [3:0]  is_cnt_q;
-    logic        is_rstvf_q, is_rstv_q;
-    logic [2:0]  is_bad_q, is_hits_q;
-
-    wire [25:0] is_pay_w  = { forward_rd1_id, reg_rdata1_id[22:0] };
-    wire        is_at_id_w = (current_pc_id == bp_val_w) && (bp_val_w != 64'd0);
-
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int u = 0; u < ROB_DEPTH; u++) begin
-          is_first_arr[u] <= '0; is_last_arr[u] <= '0; is_cnt_arr[u] <= '0;
-          is_seen_arr[u]  <= 1'b0; is_rstv_arr[u] <= 1'b0; is_rstvf_arr[u] <= 1'b0;
-        end
-        is_first_q <= '0; is_last_q <= '0; is_cnt_q <= '0;
-        is_rstv_q  <= 1'b0; is_rstvf_q <= 1'b0;
-        is_bad_q   <= '0; is_hits_q <= '0;
-      end else begin
-        if (is_at_id_w) begin
-          if (!is_seen_arr[rob_id_id]) begin
-            is_first_arr[rob_id_id] <= is_pay_w;
-            is_rstvf_arr[rob_id_id] <= rst_rs1_valid;   // FIRST cycle's route selector
-            is_seen_arr [rob_id_id] <= 1'b1;
-            is_cnt_arr  [rob_id_id] <= 4'd1;
-          end else if (is_cnt_arr[rob_id_id] != 4'hf) begin
-            is_cnt_arr  [rob_id_id] <= is_cnt_arr[rob_id_id] + 4'd1;
-          end
-          is_last_arr[rob_id_id] <= is_pay_w;          // overwrite => LAST ID cycle
-          is_rstv_arr[rob_id_id] <= rst_rs1_valid;
-        end else begin
-          // a different instruction now holds this ID slot => next match starts a new instance
-          is_seen_arr[rob_id_id] <= 1'b0;
-        end
-
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          if (is_hits_q != 3'h7) is_hits_q <= is_hits_q + 3'd1;
-          // "bad" here = the operand MOVED while the instruction waited at ID
-          if (is_first_arr[rob_head] != is_last_arr[rob_head]) begin
-            if (is_bad_q == 3'd0) begin
-              is_first_q <= is_first_arr[rob_head];
-              is_last_q  <= is_last_arr [rob_head];
-              is_cnt_q   <= is_cnt_arr  [rob_head];
-              is_rstvf_q <= is_rstvf_arr[rob_head];
-              is_rstv_q  <= is_rstv_arr [rob_head];
-            end
-            if (is_bad_q != 3'h7) is_bad_q <= is_bad_q + 3'd1;
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef MEMSEEN_CHECK
-    // =================================================================================
-    // MEMSEEN_CHECK (2026-08-07) — SIM-ONLY. NEVER put this define in a silicon wrapper.
-    //
-    // THE INVARIANT: every instruction that commits must have PRESENTED AT MEM at least once
-    // since it was allocated. Cycle 26 measured a base that was correct at ID and EXE and wrong
-    // at MEM, and the leading explanation is that exe_mem re-presented a STALE bundle — i.e. the
-    // committing instruction's own bundle never reached MEM. That is exactly this invariant.
-    //
-    // WHY THIS IS THE RED GATE the red-before-green policy demands: it is stated over the
-    // pipeline's own structure, needs no kernel PCs, and runs inside the existing 70/70. If it
-    // fires in the stock regression, the defect is reproducible in Verilator in seconds instead
-    // of a ~2 h board cycle. If it never fires, 70/70 is BLIND to this path and any fix judged
-    // by 70/70 alone is unjustified — which would itself explain five 70/70-green,
-    // silicon-negative fixes.
-    //
-    // Bit per rob_id: SET when the instruction is valid at MEM, CLEARED at its commit. A rob_id
-    // reused without ever passing MEM commits with bit=0 => fire. The
-    // `!(inst_valid_mem && rob_id_mem == rob_head)` term suppresses the legitimate same-cycle
-    // MEM-and-commit case, which is not a violation.
-    //
-    // Uses only signals already proven live in this scope (rob_head, rob_head_commit,
-    // rob_id_mem, commit_exception_pc are all used by BASECMP/TRIPOINT above); deliberately
-    // avoids rob_insert_id, which is declared at ~7141 and would be a use-before-declaration.
-    // =================================================================================
-    logic [ROB_DEPTH-1:0] memseen_q;
-    logic [15:0]          memseen_bad_q;
-    logic [63:0]          memseen_pc_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        memseen_q <= '0; memseen_bad_q <= '0; memseen_pc_q <= '0;
-      end else begin
-        if (inst_valid_mem) memseen_q[rob_id_mem] <= 1'b1;
-        if (rob_head_commit) begin
-          if (!memseen_q[rob_head] && !(inst_valid_mem && (rob_id_mem == rob_head))) begin
-            if (memseen_bad_q != 16'hffff) memseen_bad_q <= memseen_bad_q + 16'd1;
-            if (memseen_bad_q == 16'd0)    memseen_pc_q  <= commit_exception_pc;
-            $display("MEMSEEN_VIOLATION t=%0t rob_head=%0d pc=%h (n=%0d)",
-                     $time, rob_head, commit_exception_pc, memseen_bad_q + 16'd1);
-          end
-          memseen_q[rob_head] <= 1'b0;
-        end
-      end
-    end
-    final $display("MEMSEEN_SUMMARY violations=%0d first_pc=%h", memseen_bad_q, memseen_pc_q);
-`endif
-
-`ifdef BADCTX
-    // =================================================================================
-    // BADCTX (2026-08-07): capture the MACHINE STATE at the mismatching invocation.
-    // BASECMP proved the defect is RARE (1 bad in 130) ⇒ NOT a static instruction property
-    // (a W-op/offset/back-to-back cause would corrupt all 130). The trigger is a DYNAMIC
-    // coincidence. So stop asking WHAT the instruction is and capture WHEN it happens:
-    // freeze the concurrent control state on the single mismatch. Read via 0x7C7:
-    //   [63:56] rob_head          [55:48] num_entries
-    //   [47] trap        [46] pc_sel_mem   [45] trap_mret_mem  [44] trap_sret_mem
-    //   [43] sfencevmaM  [42] fenceiM      [41] lsu_stall      [40] mem_write_mem
-    //   [39] sel_hptw    [38] rob_head_commit                  [37:32] (rsvd)
-    //   [31:16] pairs    [15:0] mismatches
-    // =================================================================================
-    logic [63:0] badctx_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) badctx_q <= '0;
-      else if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0
-               && bcmp_a_v && ((eaw2_ld_p + 64'd136) != bcmp_a_p) && (bcmp_bad == 16'd0)) begin
-        badctx_q <= { rob_head, 3'd0, rob_n[4:0],
-                      trap, pc_sel_mem, trap_mret_mem, trap_sret_mem,
-                      sfencevmaM, fenceiM, lsu_stall, mem_write_mem,
-                      sel_hptw, rob_head_commit, 6'd0,
-                      16'd0, 16'd0 };
-      end
-    end
-`endif
-
-`ifdef BASECMP
-    // =================================================================================
-    // BASECMP (2026-08-07): PER-INVOCATION BASE COMPARATOR — the RED gate this hunt lacks.
-    // Measured: within ONE invocation, `bcb4 sd a5,-208(s0)` yields the CORRECT base while
-    // `bcbc sd a5,-136(s0)` yields one 0x220 too high. Both stores are in the same function
-    // with the same s0. So the RTL can compare them itself:
-    //   base_A = EA_A + 208  (PC_A = 0x7D0 armed, the KNOWN-GOOD store)
-    //   base_B = EA_B + 136  (PC_B = 0x7D7 armed, the FAILING store)
-    // A mismatch is a DEFECT EVENT. Counting them turns one sampled invocation into an error
-    // RATE, and the identical comparator runs in Verilator — where a directed
-    // W-op -> dependent-store sequence can be swept under injected stalls until it fires.
-    // Readout: 0x7D1 = first mismatching base_A, 0x7D2 = first mismatching base_B,
-    //          0x7C7 = {pairs_compared[15:0], mismatches[15:0], 32'd0}
-    // Offsets are parameters of the armed pair; keep them in sync with the armed PCs.
-    // =================================================================================
-    logic [63:0] bcmp_a_p, bcmp_b_p, bcmp_a_q, bcmp_b_q;
-    logic        bcmp_a_v, bcmp_b_v;
-    logic [15:0] bcmp_pairs, bcmp_bad;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        bcmp_a_p <= '0; bcmp_b_p <= '0; bcmp_a_q <= '0; bcmp_b_q <= '0;
-        bcmp_a_v <= 1'b0; bcmp_b_v <= 1'b0; bcmp_pairs <= '0; bcmp_bad <= '0;
-      end else begin
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w) && stw_addr_w != 64'd0) begin
-          bcmp_a_p <= eaw2_st_p + 64'd208; bcmp_a_v <= 1'b1;   // known-good store's base
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          bcmp_b_p <= eaw2_ld_p + 64'd136; bcmp_b_v <= 1'b1;   // failing store's base
-          if (bcmp_a_v) begin
-            bcmp_pairs <= bcmp_pairs + 16'd1;
-            if ((eaw2_ld_p + 64'd136) != bcmp_a_p) begin
-              bcmp_bad <= bcmp_bad + 16'd1;
-              if (bcmp_bad == 16'd0) begin      // capture the FIRST mismatching pair
-                bcmp_a_q <= bcmp_a_p; bcmp_b_q <= eaw2_ld_p + 64'd136;
-              end
-            end
-            bcmp_a_v <= 1'b0;                   // one pairing per A
-          end
-        end
-      end
-    end
-`endif
-
-`ifdef EAW2
-    // =================================================================================
-    // EAW2 (2026-08-07): FRAME-INDEPENDENT store-vs-load EA comparison.
-    // The store (armed PC, 0x7D0) and the load 148B later share the SAME s0 and nothing
-    // writes s0 between them. Capture BOTH effective addresses, each promoted at ITS OWN
-    // commit, and compare. This needs NO frame pointer and NO knowledge of the true s0 —
-    // the previous "stale base" reading was invalid because `fp` at halt belongs to the
-    // TRAP HANDLER, not to rmqueue_bulk.
-    //   equal    -> the write did not LAND where the load then read (write-completion path)
-    //   differ   -> operand-delivery defect, and the delta names which one is stale
-    // The second PC is armed via CSR 0x7D7 (BADPTR BPVAL, RW, idle). Readout:
-    //   0x7D1 = store EA (promoted at the store's commit)
-    //   0x7D2 = load  EA (promoted at the load's commit)
-    //   0x7C7 = {store_hits[15:0], load_hits[15:0], 32'd0}  positive control for BOTH
-    // =================================================================================
-    logic [63:0] eaw2_st_p, eaw2_ld_p, eaw2_st_q, eaw2_ld_q;
-    logic [15:0] eaw2_st_n, eaw2_ld_n;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        eaw2_st_p <= '0; eaw2_ld_p <= '0; eaw2_st_q <= '0; eaw2_ld_q <= '0;
-        eaw2_st_n <= '0; eaw2_ld_n <= '0;
-      end else begin
-        if (current_pc_mem == stw_addr_w  && stw_addr_w  != 64'd0) eaw2_st_p <= alu_result_mem;
-        if (current_pc_mem == bp_val_w    && bp_val_w    != 64'd0) eaw2_ld_p <= alu_result_mem;
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w) && stw_addr_w != 64'd0) begin
-          eaw2_st_q <= eaw2_st_p; eaw2_st_n <= eaw2_st_n + 16'd1;
-        end
-        if (rob_head_commit && (commit_exception_pc == bp_val_w) && bp_val_w != 64'd0) begin
-          eaw2_ld_q <= eaw2_ld_p; eaw2_ld_n <= eaw2_ld_n + 16'd1;
-        end
-      end
-    end
-`endif
-
-`ifdef EAWITNESS
-    // =================================================================================
-    // EAWITNESS (2026-08-07): WHICH INPUT of the EA is stale?
-    // Proven: every MEM presentation of the armed store carries the SAME stale EA while
-    // ID+EXE operands are correct ⇒ the staleness is created in the EXE→MEM capture.
-    // Capture the three EA ingredients at the armed PC's MEM cycle, promote at commit:
-    //   0x7DA = reg_rdata1_mem  (the base operand AS SEEN AT MEM)
-    //   0x7DB = alu_result_mem  (the EA itself, post crypto-mux)
-    //   0x7DC = imm_mem
-    // rdata1_mem stale  -> the id_exe/exe_mem OPERAND capture (re-add the 2212-2236 snapshot mux)
-    // rdata1_mem right  -> the ALU/crypto-mux result path (alu_result_mem/crypto_alu_result)
-    // =================================================================================
-    logic [63:0] eaw_r1_p, eaw_alu_p, eaw_imm_p;
-    logic [63:0] eaw_r1_q, eaw_alu_q, eaw_imm_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        eaw_r1_p <= '0; eaw_alu_p <= '0; eaw_imm_p <= '0;
-        eaw_r1_q <= '0; eaw_alu_q <= '0; eaw_imm_q <= '0;
-      end else begin
-        if (current_pc_mem == stw_addr_w && stw_addr_w != 64'd0) begin
-          eaw_r1_p  <= reg_rdata1_mem;
-          eaw_alu_p <= alu_result_mem;
-          eaw_imm_p <= imm_mem;
-        end
-        if (rob_head_commit && (commit_exception_pc == stw_addr_w)) begin
-          eaw_r1_q  <= eaw_r1_p;
-          eaw_alu_q <= eaw_alu_p;
-          eaw_imm_q <= eaw_imm_p;
-        end
-      end
-    end
-`endif
-
-`ifdef STQTRACE
-    // pipeline-side identity for the store-queue tracker: the armed PC occupies MEM with a store
-    logic [63:0] stq_info_w, stq_enq_addr_w, stq_iss_addr_w;
-    wire stq_pcm_w = (current_pc_mem == stw_addr_w) && (stw_addr_w != 64'd0);
-`endif
-
-`ifdef STREPLAY_CHECK
-    // =================================================================================
-    // RED GATE (2026-08-06, sim-only): STORE-REPLAY ADDRESS STABILITY.
-    // Silicon measured (0x7C7 vs 0x7D1, 4 reproductions): the SAME static store presented
-    // DIFFERENT addresses across MEM occurrences (~3 replays per commit), each consistent
-    // with s0-136 for a DIFFERENT (older) frame base -- i.e. the base-register forward
-    // read served a RECYCLED ROB slot's data (rob.sv:723 has no gen compare).
-    // INVARIANT: all MEM presentations of one store (same rob_id, no flush in between,
-    // not yet committed) must present the SAME address. Any difference = RED.
-    // Observation-only; drives nothing. Zero-fire => stimulus insufficient, DISCARD.
-    // =================================================================================
-    logic [63:0] srp_addr_q  [ROB_DEPTH-1:0];
-    logic        srp_valid_q [ROB_DEPTH-1:0];
-    logic [31:0] srp_fire_q, srp_pres_q;
-    initial $display("[STREPLAY_BUILD] v4: flush-qualified + !sel_hptw + pc!=0");
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        for (int i = 0; i < ROB_DEPTH; i++) begin
-          srp_addr_q[i] <= '0; srp_valid_q[i] <= 1'b0;
-        end
-        srp_fire_q <= '0; srp_pres_q <= '0;
-`ifdef SATP_WRITE_REFETCH
-      end else if (trap | pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM | satp_wr_mem) begin
-`else
-      end else if (trap | pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM) begin
-`endif
-        // ANY flush source (trap, branch redirect, xret, fences) recycles wrong-path rob_ids --
-        // reset tracking wholesale, else a new occupant of a recycled id fires FALSELY.
-        for (int i = 0; i < ROB_DEPTH; i++) srp_valid_q[i] <= 1'b0;
-      end else begin
-        // entry retires: stop tracking its rob_id (slot may be recycled next)
-        if (rob_head_commit) srp_valid_q[rob_head] <= 1'b0;
-        if (mem_write_mem && !sel_hptw && (current_pc_mem != 64'd0)) begin
-          // !sel_hptw: HPTW page-walk writes present WALKER addresses under the stalled
-          // instruction's rob_id_mem -- a false-fire source, not store-replay instability.
-          srp_pres_q <= srp_pres_q + 32'd1;
-          if (!srp_valid_q[rob_id_mem]) begin
-            srp_valid_q[rob_id_mem] <= 1'b1;
-            srp_addr_q[rob_id_mem]  <= mem_addr_mem;
-          end else if (srp_addr_q[rob_id_mem] != mem_addr_mem) begin
-            srp_fire_q <= srp_fire_q + 32'd1;
-            $display("[STREPLAY] t=%0t RED: store rob_id=%0d re-presented addr %h (was %h) pc=%h",
-                     $time, rob_id_mem, mem_addr_mem, srp_addr_q[rob_id_mem], current_pc_mem);
-          end
-        end
-      end
-    end
-    final begin
-      $display("[STREPLAY_SUMMARY] presentations=%0d addr_changes=%0d", srp_pres_q, srp_fire_q);
-      if (srp_pres_q == 0)
-        $display("[STREPLAY_SUMMARY] *** ZERO STORES -- stimulus never exercised; DISCARD ***");
-      else if (srp_fire_q == 0)
-        $display("[STREPLAY_SUMMARY] no replay address instability under this stimulus");
-    end
-`endif
-
-`ifdef STWATCH_CADDR
-    // =================================================================================
-    // STWATCH_CADDR (2026-08-06): the address of the LAST **COMMITTED** execution of the
-    // armed PC. The PCMODE latch above records the last MEM-stage occurrence, which can be
-    // SPECULATIVE or a replay -- measured 390 MEM occurrences vs 130 commits (exactly 3x)
-    // for the store under test, so the last-MEM address alone cannot be attributed. This
-    // register promotes the staged MEM address ONLY when the committing ROB head's PC
-    // equals the armed PC (commit_exception_pc / rob_head_commit, both module-scope).
-    // Readout decides three ways:
-    //   caddr == the intended fp-136 PA  -> committed store presented the RIGHT address
-    //                                       => the write is lost AFTER MEM (cache/comm_q)
-    //   caddr == the stale-frame PA      -> committed store used a STALE s0
-    //                                       => writeback/forwarding defect (arithmetic proof)
-    //   caddr == 0 (never promoted)      -> the store never presented-and-committed
-    // CSR 0x7C7 (RO). Zero is a safe "never" sentinel: no store targets PA 0.
-    // =================================================================================
-    logic [63:0] stw_caddr_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin
-        stw_caddr_q <= '0;
-      end else if (stw_pcmode && rob_head_commit && (commit_exception_pc == stw_addr_w)) begin
-        stw_caddr_q <= stw_pc_q;   // stw_pc_q holds the latest MEM address staged for this PC
-      end
-    end
-`endif
-`endif
         logic rob_head_is_store;  // store at MEM matching ROB head, bypass comp_q
         logic [$clog2(ROB_DEPTH):0] rob_n;  // current ROB occupancy
         logic commit_store;
@@ -2658,14 +909,14 @@ module data_path import cvw::*; #(
     
     
         // turned data and pc to 64 bits!
-        `ifdef tracer 
+`ifdef tracer
             logic [31:0] inst_wb;
             logic [4:0]  rs1_mem;
             logic [4:0]  rs1_wb, rs2_wb;
             logic [63:0] reg_rdata1_wb, reg_rdata2_wb;
             logic [63:0] current_pc_wb;
             logic [63:0] mem_wdata_wb, mem_addr_wb;
-        `endif
+`endif
     
         // ============================================   
         //                Fetch Stage 1 
@@ -2805,23 +1056,23 @@ module data_path import cvw::*; #(
     
         n_bit_reg #( // TODO might need a register with clear
             .n(64),
-            `ifdef BOOT
+`ifdef BOOT
     		.RESET_VALUE(64'hfffff000)
-    	`elsif VCS_SIM
-    		`ifdef tracer
+`elsif VCS_SIM
+`ifdef tracer
                          .RESET_VALUE(64'h80000000)
                             // .RESET_VALUE(64'h10000000)
-    		`else 
+`else
     	             .RESET_VALUE(64'h80000000)
-    		`endif
+`endif
                 //.RESET_VALUE(64'hFFFFF000)
-        `elsif VIVADO_SIM
+`elsif VIVADO_SIM
                 .RESET_VALUE(64'h80000000)
-    	`elsif tracer
+`elsif tracer
                 .RESET_VALUE(64'h80000000)
-        `else
+`else
                 .RESET_VALUE(64'hfffff000)
-        `endif
+`endif
     
         ) PC_inst (
             .clk(clk),
@@ -3634,29 +1885,8 @@ module data_path import cvw::*; #(
         );
     
         // TODO: final rs1 rs2 data after considering RST (decode stage)
-`ifdef ROBRD_POISON
-        // RED GATE (2026-08-08) — SIM-ONLY. Never synthesise.
-        // ROBRD_UNSAFE_CHECK proved the window (sel=0 & !rst_valid & !rob_ready) is REACHABLE:
-        // 68/70 sims, 5-27 times each. But it stayed 70/70 GREEN because in a short test from
-        // reset the not-yet-complete entry's stale .rd_data is almost always 0 (ROB allocation,
-        // rob.sv:523-538, never clears .rd_data), so the wrong operand coincides with the right
-        // one. Under Linux every slot holds a live pointer instead -- which is the silicon
-        // symptom (a plausible foreign frame pointer, 0x603AE0).
-        //
-        // THIS GATE removes the coincidence: serve a DISTINCTIVE value in exactly the unsafe
-        // case, changing nothing else. Then
-        //   70/70 still GREEN => the operand is never actually consumed => window is BENIGN and
-        //                        no RTL edit is justified (the discipline that killed WBSTALE);
-        //   tests FAIL        => the operand IS consumed unguarded => the hazard is REAL and a
-        //                        stall/ready-check fix is warranted (red-before-green satisfied).
-        assign reg_rdata1 = rst_rs1_valid ? rf_rdata1
-                          : (rob_rs1_ready ? rob_rs1_data : 64'hDEADBEEFDEADBEEF);
-        assign reg_rdata2 = rst_rs2_valid ? rf_rdata2
-                          : (rob_rs2_ready ? rob_rs2_data : 64'hDEADBEEFDEADBEEF);
-`else
         assign reg_rdata1 = rst_rs1_valid ? rf_rdata1 : rob_rs1_data;
         assign reg_rdata2 = rst_rs2_valid ? rf_rdata2 : rob_rs2_data;
-`endif
     
         // Immediate unit (decode stage_)
         imm_gen imm_gen_inst (
@@ -3874,8 +2104,11 @@ module data_path import cvw::*; #(
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard;
 `endif
         assign rob_id_id   = next_rob_id;
+`ifdef STQ_ROBUST
+        assign gen_id = rb_next_gen_w;
+`endif
 
-        `ifdef SIM_DEBUG
+`ifdef SIM_DEBUG
         // DEBUG: track CSR stall behavior with ebreak-triggered watch window
         integer dp_cyc;
         integer dp_ebreak_watch;
@@ -3897,7 +2130,7 @@ module data_path import cvw::*; #(
             if (dp_ebreak_watch > 0)
                 $display("PIPE_DBG cyc=%0d: pc_id=%h pc_exe=%h pc_mem=%h v_id=%b v_exe=%b v_mem=%b csr_en_mem=%b rob_empty=%b rob_ins=%b id_exe_en=%b id_exe_clr=%b exe_mem_en=%b exe_mem_clr=%b trap=%b ew=%0d", dp_cyc, current_pc_id, current_pc_exe, current_pc_mem, inst_valid_id, id_exe_bus_o.inst_valid, inst_valid_mem, csr_en_mem, rob_empty, rob_insert_id, id_exe_reg_en, id_exe_reg_clr, exe_mem_reg_en, exe_mem_reg_clr, trap, dp_ebreak_watch);
         end
-        `endif
+`endif
 
         // ============================================
         //             ID-EXE Pipeline Register
@@ -3923,6 +2156,9 @@ module data_path import cvw::*; #(
             imm_id,
             csr_addr_id,
             rob_id_id,
+`ifdef STQ_ROBUST
+            gen_id,
+`endif
             // control signals
             reg_write_id_,
             mem_write_id,
@@ -4018,38 +2254,6 @@ module data_path import cvw::*; #(
     assign reg_write_exe     = id_exe_bus_o.reg_write;
     assign mem_write_exe     = id_exe_bus_o.mem_write;
 
-`ifdef STADDR_POISON
-    // =============================================================================
-    // STADDR_POISON (2026-08-08) — SIM-ONLY GATE-POWER CHECK. Never synthesise.
-    //
-    // THE QUESTION, asked BEFORE cycle 40 names a stage: does the 70/70 riscv-dv suite have ANY
-    // power to detect a wrong STORE BASE? If it does not, then no fix at that stage can ever be
-    // red-before-green validated with this gate, and I must build a directed test FIRST --
-    // knowing that now costs 2 minutes, discovering it after cycle 40 costs a wasted cycle.
-    //
-    // Models the silicon defect exactly: every Nth STORE gets its base offset by +0x290, the
-    // measured delta. Only stores are touched, so a failure cannot be blamed on collateral
-    // corruption of unrelated ALU results (which is what poisoning reg_rdata1_exe wholesale
-    // would have done, and would have given a FALSE "the suite has power" answer).
-    //   70/70 RED   => the suite detects wrong store addresses; it can gate a fix.
-    //   70/70 GREEN => COVERAGE GAP confirmed; the suite is blind here and a directed test
-    //                  (riscv-dv/custom_tests/plan_e/stld_roundtrip.S) becomes the gate.
-    // =============================================================================
-    integer stp_cnt, stp_hits;
-    always_ff @(posedge clk or negedge reset_n) begin
-      if (!reset_n) begin stp_cnt <= 0; stp_hits <= 0; end
-      else if (mem_write_exe && exe_mem_reg_en) begin
-        stp_cnt <= stp_cnt + 1;
-        if (stp_cnt % `STADDR_POISON_EVERY == 0) begin
-          stp_hits <= stp_hits + 1;
-          if (stp_hits < 4)
-            $display("[STADDR_POISON] store #%0d at pc=%h base poisoned +0x290", stp_cnt, current_pc_exe);
-        end
-      end
-    end
-    final $display("[STADDR_POISON_TOTAL] stores=%0d poisoned=%0d", stp_cnt, stp_hits);
-    wire stp_now = mem_write_exe && (stp_cnt % `STADDR_POISON_EVERY == 0);
-`endif
     assign mem_to_reg_exe    = id_exe_bus_o.mem_to_reg;
     assign branch_exe        = id_exe_bus_o.branch;
     assign alu_src_exe       = id_exe_bus_o.alu_src;
@@ -4077,6 +2281,9 @@ module data_path import cvw::*; #(
     assign is_fencei_exe     = id_exe_bus_o.is_fencei;
     assign inst_exe          = id_exe_bus_o.inst;
     assign rob_id_exe        = id_exe_bus_o.rob_id;
+`ifdef STQ_ROBUST
+    assign gen_exe           = id_exe_bus_o.gen;
+`endif
 
 
 
@@ -4117,13 +2324,7 @@ module data_path import cvw::*; #(
 
     // Forwarding now happens at DECODE stage, so EXE stage just uses the forwarded values
     // Data has already been forwarded at ID stage through reg_rdata1_id and reg_rdata2_id
-`ifdef STADDR_POISON
-    // Inject ONLY on the store path (stp_now is gated by mem_write_exe), so a 70/70 failure
-    // cannot come from collateral damage to unrelated ALU operands.
-    assign rdata1_frw_exe = stp_now ? (reg_rdata1_exe + 64'h290) : reg_rdata1_exe;
-`else
     assign rdata1_frw_exe = reg_rdata1_exe;
-`endif
     assign rdata2_frw_exe = reg_rdata2_exe;
 
 
@@ -4225,7 +2426,7 @@ module data_path import cvw::*; #(
     );
 
 // didnt make any changes here for the moment
-    `ifdef pqc
+`ifdef pqc
 
         logic [63:0] pqc_result_mem;
         logic [63:0] pqc_result_wb;
@@ -4241,16 +2442,16 @@ module data_path import cvw::*; #(
 
         // assign result_exe = is_montgomery_exe ? pqc_result_exe: crypto_alu_result_exe;
         assign result_exe = crypto_alu_result_exe;
-    `else 
-        assign result_exe = crypto_alu_result_exe;
-    `endif
 `else
-    `ifdef pqc
+        assign result_exe = crypto_alu_result_exe;
+`endif
+`else
+`ifdef pqc
         // assign result_exe = is_montgomery_exe ? pqc_result_exe: alu_result_exe;
         assign result_exe = alu_result_exe;
-    `else
+`else
         assign result_exe = alu_result_exe;
-    `endif
+`endif
 `endif
 
 
@@ -4299,7 +2500,7 @@ module data_path import cvw::*; #(
         .rd_i(rd_exe),
         .ready_o(div_ready),
         .busy_o(div_busy),
-`ifdef tracer 
+`ifdef tracer
         .pc_i(current_pc_exe),
         .inst_i(inst_exe),
         .pc_o(div_pc),
@@ -4406,23 +2607,7 @@ module data_path import cvw::*; #(
 `endif
     // (moved 2026-09-09: declares hptw_imiss_in used by the always_ff below; VCS needs
     //  the declaration to precede the use.)
-`ifdef SPURIOUS_IWALK_INJECT
-    logic [58:0] inj_blk_q;
-    always_ff @(posedge clk or negedge reset_n)
-        if (!reset_n) inj_blk_q <= '0; else inj_blk_q <= current_pc_if1[63:5];
-    wire inj_iwalk = (inj_blk_q != current_pc_if1[63:5]) & ~sel_hptw & (SATP_REGW[63:60] != 4'd0) & (immu_priv_eff != 2'b11);
-    wire hptw_imiss_in = ITLBMissOrUpdateAF | inj_iwalk;
-    // SPURIOUS_IWALK_ABORT: silicon walks were mostly aborted before their PTE reads (7k reads / 27k
-    // starts) -> reset the walker 2 cycles after an injected start so sel_hptw only pulses (lend/unlend edges).
-`ifdef SPURIOUS_IWALK_ABORT
-    logic inj_d1_q, inj_d2_q;
-    always_ff @(posedge clk or negedge reset_n)
-        if (!reset_n) begin inj_d1_q <= 1'b0; inj_d2_q <= 1'b0; end else begin inj_d1_q <= inj_iwalk; inj_d2_q <= inj_d1_q; end
-    wire inj_abort = inj_d2_q;
-`else
-    wire inj_abort = 1'b0;
-`endif
-`elsif ITLB_MISS_SETTLE
+`ifdef ITLB_MISS_SETTLE
     // ITLB_MISS_SETTLE (2026-09-07, fix13a): the fix12c silicon ring showed the walker starting on every
     // 32-byte fetch block with no I-TLB write => a transient (glitch) I-TLB miss per fetch-address
     // transition launches spurious walks that lend the D$ port continuously. Require the I-side miss
@@ -4752,15 +2937,15 @@ module data_path import cvw::*; #(
     // ============================================================================
     logic [1:0] dmmu_priv_eff;
 `ifdef MRET_PRIV_DATA_FIX
- `ifdef MRET_PRIV_FETCH_FIX
+`ifdef MRET_PRIV_FETCH_FIX
     assign dmmu_priv_eff = mret_to_translate   ? STATUS_MPP      :
                            mret_priv_settle_q  ? mret_ret_priv_q :
                                                  current_priv_mode;
- `else
+`else
     // The post-mret settle latch lives under MRET_PRIV_FETCH_FIX; without it
     // there is no settled-priv source, so fall back to the baseline behavior.
     assign dmmu_priv_eff = current_priv_mode;
- `endif
+`endif
 `else
     assign dmmu_priv_eff = current_priv_mode;
 `endif
@@ -4845,6 +3030,9 @@ module data_path import cvw::*; #(
     csr_addr_exe,
     current_pc_exe,
     rob_id_exe,
+`ifdef STQ_ROBUST
+    gen_exe,
+`endif
     // control signals
     reg_write_exe,
     mem_write_exe,
@@ -4869,9 +3057,9 @@ module data_path import cvw::*; #(
     instr_af_exe,
     is_sfencevma_exe,
     is_fencei_exe
-    `ifdef tracer
+`ifdef tracer
         ,rs1_exe
-    `endif
+`endif
     };
 
     n_bit_reg_wclr #(
@@ -4941,6 +3129,11 @@ module data_path import cvw::*; #(
     // control signals
     assign reg_write_mem_      = exe_mem_bus_o.reg_write;
     assign mem_write_req_mem   = exe_mem_bus_o.mem_write;
+
+`ifdef STDBG
+    logic [63:0] stv_b2_w, stv_c2_w, stv_d2_w, stv_e2_w, stv_f2_w, stv_g2_w, stv_h2_w, stv_i2_w;
+    logic [63:0] rob_stcnt_w;
+`endif
     assign mem_to_reg_req_mem  = exe_mem_bus_o.mem_to_reg;
     assign mem_to_reg_pipl_mem = exe_mem_bus_o.mem_to_reg;  // pipelined version for forwarding unit
     assign branch_mem          = exe_mem_bus_o.branch;
@@ -4971,6 +3164,9 @@ module data_path import cvw::*; #(
     assign ebreak_inst_mem     = exe_mem_bus_o.ebreak_inst;
     assign is_montgomery_mem   = exe_mem_bus_o.is_montgomery;
     assign rob_id_mem          = exe_mem_bus_o.rob_id;
+`ifdef STQ_ROBUST
+    assign gen_mem             = exe_mem_bus_o.gen;
+`endif
 `ifdef SATP_WRITE_REFETCH
     // The exported sfencevmaM (ROB flush, pipeline-controller IF/ID/EXE clears, redirect,
     // srp reset, store drain) INCLUDES a CSR op on satp: measured in sim, flushing only the
@@ -4984,9 +3180,9 @@ module data_path import cvw::*; #(
 `endif
     assign fenceiM             = exe_mem_bus_o.is_fencei    & inst_valid_mem;
     // assign inst_mem            = exe_mem_bus_o.inst;
-    `ifdef tracer 
+`ifdef tracer
     assign rs1_mem             = exe_mem_bus_o.rs1;
-    `endif
+`endif
 
     // ============================================
     //                Memory Stage 
@@ -5109,11 +3305,29 @@ module data_path import cvw::*; #(
     // );
 
     logic lsu_rob_complete_mem;
+`ifdef L2DBG
+    // L2DBG cache fill-path counters (l2_cache -> csr 0xdcc/0xdcd/0xdce)
+    logic [63:0] l2dbg_a_w, l2dbg_b_w, l2dbg_c_w;
+`endif
+`ifdef STDBG
+    // NOTE: must NOT be nested inside ROB_GEN_TAG -- that define is off in production
+    // builds, so these 64-bit wires were never declared and the connections below became
+    // implicit 1-bit nets (the CSR read returned 1 instead of the counter value).
+    logic [63:0] stq_acct_a_w, stq_acct_b_w, stq_acct_w_w;
+`ifdef STDBG
+    logic [63:0] orph_a_w, orph_b_w, orph_c_w, orph_d_w, orph_e_w, orph_f_w, orph_g_w, orph_h_w;
+    // rpd_y_w must NOT be nested inside ROBPOPDBG: every other rpd_y site (the lsu and
+    // store_unit ports, both data_path connections, the csr_file port and read arms) is
+    // guarded by STQ_COMPVALID_FIX alone. With ROBPOPDBG off and the fix on, the declaration
+    // vanished while the connections stayed -- an implicit 1-bit net, silently truncated by
+    // Vivado. Same failure that turned lsu_st_enq_rob_id_w into a 1-bit net and hung the core.
+`ifdef STDBG
+    logic [63:0] rpd_y_w;
+`endif
+`endif
+`endif
 `ifdef ROB_GEN_TAG
     logic [2:0] lsu_rob_gen, rob_gen_query_val;
-`ifdef STQ_GEN_TAG
-    logic [2:0] stq_rob_head_gen_w;
-`endif
     logic [$clog2(ROB_DEPTH)-1:0] rob_gen_query_id;
 `endif
     logic [$clog2(ROB_DEPTH)-1:0] lsu_rob_id_mem;
@@ -5123,13 +3337,8 @@ module data_path import cvw::*; #(
     logic [$clog2(ROB_DEPTH)-1:0] lsu_st_rob_id_mem;
     logic [$clog2(ROB_DEPTH)-1:0] st_comm_rob_id_o;
     logic [63:0] lsu_rob_data_mem;
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
     logic [6:0]  st_blk_why;
-`ifdef STQOUT
-    logic        stq_has_entry_w;   // committed_q not empty (the bus-issue qualifier)
-    logic [7:0]  stq_bsel_w;        // BYTE SELECT leaving the queue -- 0 => writes nothing
-    logic [63:0] stq_addr_w, stq_data_w;
-`endif      // which do_enq gate refused the store at the ROB head -> CSR 0x7C1
 `endif
 `ifdef CT_TRIG_NONCANON
     // ===== NON-CANONICAL FAULT TRIGGER for the commit-trace recorder =====
@@ -5160,43 +3369,6 @@ module data_path import cvw::*; #(
     assign dbg_ct_trig_noncanon = ct_trig_noncanon | ct_trig_pc;
 `else
     assign dbg_ct_trig_noncanon = ct_trig_noncanon;
-`endif
-`endif
-`ifdef FAULTWITNESS
-    // ===== STORE-PAGE-FAULT vs SFENCE WITNESS (CSR 0x7C6) =====
-    // MEASURED on silicon: an INFINITE store-page-fault refault loop (same stval 0x36438, same
-    // sepc 0x80c0f860 across 45 s) while the ROB provably never stalls. Hardware A/D update is
-    // force-disabled (csr_file.sv ENVCFG_ADUE=0), so the KERNEL must set the dirty bit and then
-    // invalidate the TLB. The retry keeps failing, so one of those two steps is not taking effect.
-    //
-    // This ratio splits the remaining hypothesis space in one reading:
-    //   faults >> sfences  => the kernel never reaches the dirty-bit/flush path (software issue)
-    //   faults ~= sfences  => the kernel IS flushing and the retry STILL fails => TLB/PTE issue
-    logic [15:0] fw_spf_cnt_q;    // store/AMO page faults raised
-    logic [15:0] fw_sfence_cnt_q; // sfence.vma executed
-    logic        fw_spf_q, fw_sfence_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            fw_spf_cnt_q    <= '0;
-            fw_sfence_cnt_q <= '0;
-            fw_spf_q        <= 1'b0;
-            fw_sfence_q     <= 1'b0;
-        end else begin
-            fw_spf_q    <= LSUStoreAmoPageFaultM;
-            fw_sfence_q <= sfencevmaM;
-            // rising edges only, so a multi-cycle MEM-stage hold counts once
-            if (LSUStoreAmoPageFaultM & ~fw_spf_q    & (fw_spf_cnt_q    != 16'hffff))
-                fw_spf_cnt_q    <= fw_spf_cnt_q + 16'd1;
-            if (sfencevmaM         & ~fw_sfence_q & (fw_sfence_cnt_q != 16'hffff))
-                fw_sfence_cnt_q <= fw_sfence_cnt_q + 16'd1;
-        end
-    end
-    wire [31:0] fault_witness = {fw_sfence_cnt_q, fw_spf_cnt_q};
-`ifdef FAULTWITNESS_TRACE
-    always_ff @(posedge clk)
-        if (reset_n & ((LSUStoreAmoPageFaultM & ~fw_spf_q) | (sfencevmaM & ~fw_sfence_q)))
-            $display("[FAULTW] spf=%0d sfence=%0d (spf_now=%b sfence_now=%b)",
-                     fw_spf_cnt_q, fw_sfence_cnt_q, LSUStoreAmoPageFaultM, sfencevmaM);
 `endif
 `endif
 `ifdef ROBSTALL_CLASS
@@ -5291,32 +3463,30 @@ module data_path import cvw::*; #(
 `else
     wire         giveup_lsu_suppress = 1'b0;
 `endif
-`ifdef FWDWITNESS
-    // staged for cycle 31 — which source fed the failing load: a forwarded store or the cache?
-    wire        stfw_hit_w;
-    wire [7:0]  stfw_bsel_w;
-    wire [7:0]  stfw_ldbsel_w;
-    wire        stfw_any_w, stfw_all_w;
-`endif
     lsu lsu_inst (
 `ifdef STORE_FAULT_CANCEL
+`ifdef STDBG
+        .stq_acct_a_o(stq_acct_a_w),
+        .stq_acct_b_o(stq_acct_b_w),
+        .stq_acct_w_o(stq_acct_w_w),
+`ifdef STDBG
+        .orph_a_o(orph_a_w), .orph_b_o(orph_b_w), .orph_c_o(orph_c_w), .orph_d_o(orph_d_w),
+        .orph_e_o(orph_e_w), .orph_f_o(orph_f_w), .orph_g_o(orph_g_w), .orph_h_o(orph_h_w),
+`ifdef STDBG
+        .rpd_y_o(rpd_y_w),
+`endif
+`endif
+`endif
         .st_cancel_i(store_fault_cancel_mem),
         .st_cancel_rob_id_i(rob_id_mem),
+`ifdef STQ_ROBUST
+        .st_cancel_rgen_i(gen_mem),
 `endif
-`ifdef FWDWITNESS
-        .st_fwd_hit_o(stfw_hit_w),
-        .st_fwd_bsel_o_dbg(stfw_bsel_w),
-        .head_ld_bsel_o(stfw_ldbsel_w),
-        .fwd_hit_any_o(stfw_any_w),
-        .fwd_comp_all_o(stfw_all_w),
 `endif
         .clk(clk),
         .reset_n(reset_n),
 
         .mem_addr_mem_i(mem_addr),
-`ifdef STQ_GEN_TAG
-        .rob_head_gen_i(stq_rob_head_gen_w),
-`endif 
         .mem_wdata_mem_i(mem_wdata_frw_mem),
         .mem_fun3_mem_i(fun3_mem),
         .mem_rd_mem_i(rd_mem),
@@ -5397,6 +3567,11 @@ module data_path import cvw::*; #(
         .rob_head_i(rob_head),
         .rob_n_i(rob_n),
         .rob_head_is_store_i(rob_head_is_store),
+`ifdef STQ_ROBUST
+        .st_alive_i(rb_live_w),
+        .st_rgen_i(gen_mem),
+        .commit_rgen_i(rb_head_gen_w),
+`endif
         .lsu_st_direct_valid_o(lsu_st_direct_valid),
         .trap_i(trap),
 `ifdef NOPROG_WDOG
@@ -5411,22 +3586,15 @@ module data_path import cvw::*; #(
         .rs2_id_i(rs2_id),
         .load_hazard_o(load_hazard),
         .lsu_rob_stall_o(lsu_rob_stall),
+`ifdef STDBG
+        .stv_b2_o(stv_b2_w), .stv_c2_o(stv_c2_w), .stv_d2_o(stv_d2_w),
+        .stv_e2_o(stv_e2_w), .stv_f2_o(stv_f2_w), .stv_g2_o(stv_g2_w),
+        .stv_h2_o(stv_h2_w), .stv_i2_o(stv_i2_w),
+`endif
         .lsu_st_comp_valid_o(lsu_st_comp_valid)
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
         ,.why_query_id_i (rob_head)
         ,.st_blk_why_o   (st_blk_why)
-`ifdef STQOUT
-        ,.dbg_stq_has_entry_o (stq_has_entry_w)
-        ,.dbg_stq_bsel_o      (stq_bsel_w)
-        ,.dbg_stq_addr_o      (stq_addr_w)
-        ,.dbg_stq_data_o      (stq_data_w)
-`endif
-`ifdef STQTRACE
-        ,.stq_pcm_i      (stq_pcm_w)
-        ,.stq_info_o     (stq_info_w)
-        ,.stq_enq_addr_o (stq_enq_addr_w)
-        ,.stq_iss_addr_o (stq_iss_addr_w)
-`endif
 `endif
 `ifdef HPTW_STORE_ORDER_FIX
         , .store_drained_o(lsu_store_drained)
@@ -6069,10 +4237,16 @@ module data_path import cvw::*; #(
     wire        dcache_mode_to_l2   = dcache_mode_pipt;
 `endif
 
+
     cvw_cache_wrap #(
         .AXI_ID(0)
     )
     dcache_inst (
+`ifdef L2DBG
+        .l2dbg_a_o(l2dbg_a_w),
+        .l2dbg_b_o(l2dbg_b_w),
+        .l2dbg_c_o(l2dbg_c_w),
+`endif
         .clk_i(clk),
         .rst_i(~reset_n),
 `ifdef DBG_AXI_MEM
@@ -6122,17 +4296,10 @@ module data_path import cvw::*; #(
 `ifdef HPTW_NATIVE_INTACK
         ,.inport_ack_internal_o(dcache_int_ack_o)
 `endif
-`ifdef STWCAP
-        ,.dbg_dw_we_o(dbg_dw_we)
-        ,.dbg_dw_strb_o(dbg_dw_strb)
-        ,.dbg_dw_addr_o(dbg_dw_addr)
-        ,.dbg_dw_state_o(dbg_dw_state)
-        ,.dbg_dw_lane_o(dbg_dw_lane)
-        ,.dbg_dw_data_o(dbg_dw_data)
-`endif
 `ifdef L2LKDBG
         ,.dbg_lk_o(dbg_lk)
 `endif
+
 `ifdef DIAG_MEM
         ,.dbg_m_rdata_o(dbg_m_rdata)
         ,.dbg_m_data_rd_o(dbg_m_data_rd)
@@ -6153,6 +4320,7 @@ module data_path import cvw::*; #(
         ,.dbg_c_data_r_o(dbg_c_data_r_w)
 `endif
     );
+
 
 `ifdef FENCEI_DCACHE_DRAIN
     // FENCEI_DCACHE_DRAIN (G8): hold the post-fence.i refetch until the D-cache has
@@ -6688,27 +4856,7 @@ module data_path import cvw::*; #(
     // R beat accepted into the skid this cycle.
     wire uc_rskid_accept = uncached_axi_rvalid_i & uc_rskid_rready;
     // A beat is available for the FSM to consume (held OR accepted this cycle).
-`ifdef UCDROP_INJECT
-    // RED GATE (2026-08-05): drop ONE uncached read response, permanently, to test whether the
-    // UC/MMIO FSM's total absence of a timeout is a sufficient cause of the silent wedge.
-    // UC_R_WAIT/UC_AR_WAIT exit ONLY on the AXI handshake — there is no give-up — so a single
-    // lost R beat should park the FSM forever, uc_ack_q never pulses, the load never completes,
-    // and the ROB head wedges with NO fault. Expected: classifier code 5 AND uc_state != UC_IDLE.
-    logic [31:0] ucdrop_cnt_q;
-    logic        ucdrop_armed_q;
-    always_ff @(posedge clk or negedge reset_n)
-        if (!reset_n) begin
-            ucdrop_cnt_q   <= '0;
-            ucdrop_armed_q <= 1'b0;
-        end else begin
-            if (uc_rskid_full_q | (uncached_axi_rvalid_i & uc_rskid_rready))
-                ucdrop_cnt_q <= ucdrop_cnt_q + 32'd1;
-            if (ucdrop_cnt_q == 32'd8) ucdrop_armed_q <= 1'b1;   // latch: swallow from here on
-        end
-    wire uc_rskid_avail  = (uc_rskid_full_q | uc_rskid_accept) & ~ucdrop_armed_q;
-`else
     wire uc_rskid_avail  = uc_rskid_full_q | uc_rskid_accept;
-`endif
     // Combined data/error the FSM captures (held value, or the fresh beat).
     wire [63:0] uc_rskid_rdata = uc_rskid_full_q ? uc_rskid_data_q
                                                  : uncached_axi_rdata_i;
@@ -8316,7 +6464,7 @@ module data_path import cvw::*; #(
     // Release: mask the L2-core stalls so the access-fault can reach WB. LOCAL to
     // the hptw_stall / hptw_pipeline_stall terms (see atomic_unit_stall below).
     wire l2ack_wdog_release = l2ack_wdog_fault_q;
-`endif // L2ACK_WDOG
+`endif
 
 `ifdef GIVEUP_FAULT_ALLPATHS
     // ============================================================
@@ -8374,7 +6522,7 @@ module data_path import cvw::*; #(
     wire        gaf_is_store_op = mem_write_req_mem | is_atomic_mem;
     wire        gaf_load_inj    = gaf_inject & ~gaf_is_store_op;
     wire        gaf_store_inj   = gaf_inject &  gaf_is_store_op;
-`endif // GIVEUP_FAULT_ALLPATHS
+`endif
 
 `ifdef GIVEUP_DETECT
     // Observation-only STICKY give-up detector. NO control-flow effect: records "a
@@ -8575,7 +6723,7 @@ module data_path import cvw::*; #(
 `endif
 `endif
 `endif
-`endif // NOPROG_WDOG
+`endif
 
 
 
@@ -8589,9 +6737,9 @@ module data_path import cvw::*; #(
     logic [63:0] stval;
     
     assign pc_in_boot_rom        = (current_pc_mem & 64'hFFFFF000) == 64'hFFFFF000;
-`ifdef tracer    // allow double space for tracer 64kb
+`ifdef tracer
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF0000) == 64'h80000000;
-`else 
+`else
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF8000) == 64'h80000000;
 `endif
     // Instruction address misaligned: detect when a taken branch/jump in MEM stage
@@ -8714,7 +6862,7 @@ module data_path import cvw::*; #(
     wire        la_load_af   = la_base_load_af  | l2ack_load_af;
     wire        la_store_af  = la_base_store_af | l2ack_store_af;
     wire [63:0] la_lsu_addr  = l2ack_wdog_fault_q ? l2ack_wdog_addr_q : la_base_lsu_addr;
-`endif // L2ACK_WDOG
+`endif
 `ifdef GIVEUP_FAULT_ALLPATHS
     // GIVEUP_FAULT_ALLPATHS: compose the give-up beacon ON TOP of the highest
     // existing fault tier (L2ACK_WDOG > NOPROG_WDOG > MMIO_HPTW_WDOG > plain), then
@@ -8739,7 +6887,7 @@ module data_path import cvw::*; #(
     wire        gaf_final_load_af  = gaf_b_load_af  | gaf_load_inj;
     wire        gaf_final_store_af = gaf_b_store_af | gaf_store_inj;
     wire [63:0] gaf_final_lsu_addr = giveup_fault_q ? giveup_addr_q : gaf_b_lsu_addr;
-`endif // GIVEUP_FAULT_ALLPATHS
+`endif
     exception_encoder exception_encoder_inst (
         .ecall                   (ecall_mem),
         .ebreak                  (ebreak_inst_mem),
@@ -8937,6 +7085,29 @@ module data_path import cvw::*; #(
 
     // trap_ret should now be trap_mret and trap_sret (or OR of trap_mret and trap_sret)
     csr_file csr_file_inst (
+`ifdef STDBG
+        .stq_acct_a_i(stq_acct_a_w),
+        .stq_acct_b_i(stq_acct_b_w),
+        .stq_acct_w_i(stq_acct_w_w),
+`ifdef STDBG
+        .orph_a_i(orph_a_w), .orph_b_i(orph_b_w), .orph_c_i(orph_c_w), .orph_d_i(orph_d_w),
+        .orph_e_i(orph_e_w), .orph_f_i(orph_f_w), .orph_g_i(orph_g_w), .orph_h_i(orph_h_w),
+`ifdef STDBG
+        .stv_b2_i(stv_b2_w), .stv_c2_i(stv_c2_w), .stv_d2_i(stv_d2_w),
+        .stv_e2_i(stv_e2_w), .stv_f2_i(stv_f2_w), .stv_g2_i(stv_g2_w),
+        .stv_h2_i(stv_h2_w), .stv_i2_i(stv_i2_w),
+        .rob_stcnt_i(rob_stcnt_w),
+`endif
+`ifdef STDBG
+        .rpd_y_i(rpd_y_w),
+`ifdef L2DBG
+        .l2dbg_a_i(l2dbg_a_w),
+        .l2dbg_b_i(l2dbg_b_w),
+        .l2dbg_c_i(l2dbg_c_w),
+`endif
+`endif
+`endif
+`endif
 `ifdef DBG_CSR_READ
         .dbg_csr_addr_i     (dbg_csr_addr_i),
         .dbg_csr_rdata_o    (dbg_csr_rdata_o),
@@ -8949,156 +7120,6 @@ module data_path import cvw::*; #(
         .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en & ~exception_inflight)),
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
-`ifdef FAULTWITNESS
-        .fault_witness_i(fault_witness),
-`ifdef PCWITNESS
-        .pcwit_trig_o   (pcwit_trig_w),
-`ifdef LDSLOT
-        // LDSLOT repurposes the idle PCWITNESS result CSRs for the load-side witness
-`ifdef LDDATA
-        // CYCLE 30: full 64-bit data on both sides + the memory-vs-writeback subdivision
-        .pcwit_v0_i     (d_cmt_q),                                   // 0x7C9 committed value
-        .pcwit_v1_i     (d_lsu_q),                                   // 0x7CA memory-system value
-        .pcwit_v2_i     ({d_hits_q, d_bad_q, d_lsucmt_q, 16'd0}),    // 0x7CB counts
-`else
-        .pcwit_v0_i     ({ld_exe_q, ld_addr_q, ld_ctl_q, 9'd0}),
-        .pcwit_v1_i     ({st_addr_q2, ld_hits_q, ld_bad_q, lddat_bad_q, 1'd0}),
-        .pcwit_v2_i     ({ld_data_q, st_data_q}),
-`endif
-`else
-        .pcwit_v0_i     (pcwit_v0_w),
-        .pcwit_v1_i     (pcwit_v1_w),
-        .pcwit_v2_i     (pcwit_v2_w),
-`endif
-        .pcwit_cnt_i    (pcwit_cnt_w),
-        .pcwit_bad_i    (pcwit_bad_w),
-        .pcwit_badi_i   (pcwit_badi_w),
-`endif
-`ifdef STWATCH
-        .stw_addr_o     (stw_addr_w),
-`ifdef LDDATA
-        .stw_pc_i       ({d_ldea_q, d_stea_q, d_ldexe_q[17:0]}),   // 0x7D1 addresses
-        .stw_data_i     (d_st_q),                                  // 0x7D2 store data (64)
-`elsif MEMSLOT
-        // 0x7D1: this instruction's OWN EXE base, its OWN MEM base, its OWN control state
-        .stw_pc_i       ({ms_exe_q, ms_base_q, ms_ctl_q, 9'd0}),
-        // 0x7D2: this instruction's OWN address + positive control + defect count
-        .stw_data_i     ({9'd0, ms_addr_q, ms_hits_q, ms_bad_q}),
-`elsif TRIATTR
-        // 0x7D1: the two EA-DERIVED bases (from alu_result_mem) + the attribution triple
-        .stw_pc_i       ({bcmp_a_q[22:0], bcmp_b_q[22:0],
-                          tri_exe_rid_q, tri_mem_rid_q, tri_cmt_rid_q, 3'd0}),
-        // 0x7D2: MEM-cycle ADDRESS + EXE base + ID base (low 18b is ample to discriminate)
-        .stw_data_i     ({tri_alu_q, tri_exe_q, memctx_id_q[17:0]}),
-`elsif TRIPOINT
-        .stw_pc_i       ({32'd0, memctx_id_q}),      // 0x7D1: ID controls + ID base value
-        .stw_data_i     ({41'd0, tri_exe_q}),        // 0x7D2: EXE-stage base value (low 23b)
-`elsif MEMCTX
-        .stw_pc_i       ({32'd0, memctx_id_q}),  // 0x7D1: ID-STAGE controls of the failing store
-        .stw_data_i     (stw_data_q),            // (was unconnected — PINMISSING suppressed)
-`elsif BASECMP
-        .stw_pc_i       (bcmp_a_q),    // 0x7D1: first mismatching base_A (known-good store)
-        .stw_data_i     (bcmp_b_q),   // 0x7D2: first mismatching base_B (failing store)
-`elsif EAW2
-        .stw_pc_i       (eaw2_st_q),   // 0x7D1: STORE EA (promote-at-commit)
-        .stw_data_i     (eaw2_ld_q),   // 0x7D2: LOAD  EA (promote-at-commit)
-`elsif EAWITNESS
-        .stw_pc_i       (eaw_r1_q),    // 0x7D1 REPURPOSED: reg_rdata1_mem at the armed store
-        .stw_data_i     (eaw_alu_q),   // 0x7D2 REPURPOSED: alu_result_mem (the EA)
-`else
-        .stw_pc_i       (stw_pc_q),
-        .stw_data_i     (stw_data_q),
-`endif
-        .stw_cnt_i      ({stw_all_q, stw_hit_q}),
-`ifdef FWDSEL_WITNESS
-        .fwdsel_i       (fws_prom_q),
-`endif
-`ifdef WAYCMP
-        // 0x7C7: STORE-write way vs LOAD-read way for the same set, instance-bound.
-        .stw_caddr_i    ({wc_stway_q, wc_ldway_q, wc_stset_q, wc_ldset_q,
-                          wc_nst_q, wc_nld_q, wc_bad_q, wc_hits_q,
-                          wc_sthit_q, wc_ldhit_q, 6'b0}),
-`elsif L1WCAP
-        // 0x7C7: the FIRST L1 data-RAM write after the armed store presents at MEM.
-        .stw_caddr_i    ({lw_set_q, lw_data_q, lw_lane_q, lw_nwe_q, lw_seen_q, lw_bad_q, lw_hits_q, 3'b0}),
-`elsif BASECMP2
-        // 0x7C7: the failing STORE's base vs the faulting LOAD's base, SAME iteration,
-        // paired by in-order commit. width = 24+24+4+4+4+4 = 64 EXACTLY.
-        .stw_caddr_i    ({b2_st_q, b2_ld_q, b2_nst_q, b2_nld_q, b2_bad_q, b2_hits_q}),
-`elsif STQOUT
-        // 0x7C7: the COMMITTED-QUEUE view — did this rob_id leave the queue, with what
-        // BYTE SELECT, and nseen as the mandatory positive control.
-        // width = 23+16+8+7+4+3+3 = 64 EXACTLY.
-        .stw_caddr_i    ({sq_addr_q, sq_data_q, sq_bsel_q, sq_why_q, sq_nseen_q, sq_bad_q, sq_hits_q}),
-`elsif STPRES
-        // 0x7C7: FIRST vs LAST valid MEM presentation (a store presents ~3x), the data,
-        // and npres as the mandatory positive control. width = 19+19+16+4+3+3 = 64.
-        .stw_caddr_i    ({sp_first_q, sp_last_q, sp_data_q, sp_npres_q, sp_bad_q, sp_hits_q}),
-`elsif AGUCAP
-        // 0x7C7: base at EXE, the ALU-computed address, and the address at the memory port —
-        // all three for the SAME rob_id in ONE boot. width = 19+19+19+3+4 = 64 EXACTLY.
-        .stw_caddr_i    ({ag_base_q, ag_cbase_q, ag_mem_q, ag_agu_q, ag_port_q, ag_bad_q, ag_hits_q}),
-`elsif IDSTAB
-        // 0x7C7: FIRST vs LAST ID-stage operand (+source, +dwell, +the rst_rs1_valid ROUTE
-        // selector on both cycles — a 1->0 flip means the operand switched from the register
-        // file to the UNGUARDED rob_rs1_data read at data_path.sv:2880).
-        // width = 26+26+4+1+1+3+3 = 64 EXACTLY.
-        .stw_caddr_i    ({is_first_q, is_last_q, is_cnt_q, is_rstvf_q, is_rstv_q, is_bad_q, is_hits_q}),
-`elsif IDXFER
-        // 0x7C7: the ID value, the transfer control state, and what actually reached EXE
-        .stw_caddr_i    ({ix_idv_q, ix_ctl_q, ix_exev_q, ix_bad_q, ix_hits_q}),
-`elsif EXECAP
-        // 0x7C7: the store's OWN EXE base and OWN issued address + counts
-        .stw_caddr_i    ({ec_exe_q, ec_alu_q, ec_bad_q, ec_hits_q}),
-`elsif RS1SRC
-        // 0x7C7: rs1 SOURCE+VALUE at ID for the failing store and the control store
-        .stw_caddr_i    ({rs1_st_q, rs1_ct_q}),
-`elsif TRIADDR
-        // 0x7C7: three addresses from ONE call — two agree, the odd one out is corrupted
-        .stw_caddr_i    ({ta_ld_q, ta_st_q, ta_ct_q, 1'b0}),
-`elsif STMATCH
-        // 0x7C7: did a store to the LOAD'S OWN ADDRESS ever commit, and with what data?
-        // width = 1+7+32+8+16 = 64 EXACTLY (checked: a short concat right-aligns and shifts
-        // every field — that bug produced a false ld_bsel=0x00 in cycle 31).
-        .stw_caddr_i    ({stm_found_q, 7'd0, stm_hitdata_q, stm_seen_q, stm_ldea_q}),
-`elsif FWDCAP
-        // 0x7C7: WHICH SOURCE fed the failing load + the byte-selects + counts
-        .stw_caddr_i    ({f_hit_q, 7'd0, f_bsel_q, f_ldbsel_q, f_hits_q, f_nofwd_q}),
-`elsif TRIATTR
-        // 0x7C7: MEM base + the 9 control bits at the MEM cycle + {pairs, mismatches}
-        .stw_caddr_i    ({tri_mem_q, tri_ctl_q, bcmp_pairs, bcmp_bad}),
-`elsif TRIPOINT
-        .stw_caddr_i    ({tri_mem_q, 9'd0, bcmp_pairs, bcmp_bad}),  // 0x7C7: MEM base + {pairs,mism}
-`elsif MEMCTX
-        .stw_caddr_i    ({memctx_q, bcmp_pairs, bcmp_bad}),  // 0x7C7: MEM-instant ctx + {pairs,mism}
-`elsif BADCTX
-        .stw_caddr_i    ({badctx_q[63:32], bcmp_pairs, bcmp_bad}),  // 0x7C7: ctx + {pairs,mism}
-`elsif BASECMP
-        .stw_caddr_i    ({bcmp_pairs, bcmp_bad, 32'd0}),  // 0x7C7: {pairs, mismatches}
-`elsif EAW2
-        .stw_caddr_i    ({eaw2_st_n, eaw2_ld_n, 32'd0}),  // 0x7C7: both positive controls
-`elsif EAWITNESS
-        .stw_caddr_i    (eaw_imm_q),   // 0x7C7 REPURPOSED: imm_mem
-`elsif STWATCH_CADDR
-        .stw_caddr_i    (stw_caddr_q),
-`endif
-`ifdef STQTRACE
-        .bp_pc_i        (stq_enq_addr_w),   // 0x7D4 REPURPOSED: last tagged ENQUEUED addr
-        .bp_data_i      (stq_iss_addr_w),   // 0x7D5 REPURPOSED: last tagged ISSUED addr
-`else
-        .bp_pc_i        (bp_pc_q),
-        .bp_data_i      (bp_data_q),
-`endif
-`ifdef STQTRACE
-        .bp_info_i      (stq_info_w),    // 0x7D6 REPURPOSED: {enq_cnt, mov_cnt, iss_cnt, 0}
-`elsif FWDSEL2_WITNESS
-        .bp_info_i      (fws2_prom_q),   // 0x7D6 REPURPOSED: EXE-side operand witness
-`else
-        .bp_info_i      ({bp_addr_q[31:0], bp_cnt_q[15:0], 15'b0, bp_valid_q}),
-`endif
-        .bp_val_o       (bp_val_w),
-`endif
-`endif
 `ifdef ROBSTALL_CLASS
         .rob_stall_code_i(rob_stall_code),
         .rob_stall_pc_i(rob_stall_pc),
@@ -9106,7 +7127,7 @@ module data_path import cvw::*; #(
         .rob_stall_lsu_i(rob_stall_lsu_q),
         .rob_disc_i(rob_disc),
 `endif
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
         .st_blk_why_i(st_blk_why),
 `endif
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
@@ -9187,7 +7208,7 @@ module data_path import cvw::*; #(
 
     assign dbg_csr_result = csr_rdata_mem;
 
-    `ifdef SIM_DEBUG
+`ifdef SIM_DEBUG
     // DEBUG: track CSR writes (mscratch = 0x340)
     always @(posedge clk) begin
         if (csr_en_mem & mem_wb_reg_en & ~core_halted & (csr_addr_mem == 12'h340))
@@ -9195,7 +7216,7 @@ module data_path import cvw::*; #(
         if (trap)
             $display("CSR_DBG cyc=%0d: TRAP pc=%h trap_pc=%h", dp_cyc, commit_exception_pc, tvec);
     end
-    `endif
+`endif
 
     // selecting result in the memory stage
     // it can be used in the exe, incase it's needed 
@@ -9440,10 +7461,10 @@ module data_path import cvw::*; #(
     result_mem,
     mem_rdata_mem,
     rob_id_mem,
-    `ifdef pqc
+`ifdef pqc
         pqc_result_mem,
         is_montgomery_mem,
-    `endif
+`endif
     // control signals
     reg_write_mem,
     mem_to_reg_req_mem,
@@ -9452,7 +7473,7 @@ module data_path import cvw::*; #(
     is_atomic_mem, // Added is_atomic_mem
     mul_rd
 
-    `ifdef tracer 
+`ifdef tracer
     ,pc_sel_mem,
     inst_mem, 
     rs1_mem, 
@@ -9462,7 +7483,7 @@ module data_path import cvw::*; #(
     current_pc_mem,
     mem_wdata_mem, 
     mem_addr_mem
-    `endif
+`endif
     
     };
 
@@ -9482,10 +7503,10 @@ module data_path import cvw::*; #(
     assign rd_wb_                   = mem_wb_bus_o.rd; 
     assign result_wb                = mem_wb_bus_o.result;
     assign mem_rdata_wb             = mem_wb_bus_o.mem_rdata;
-    `ifdef pqc 
+`ifdef pqc
         assign pqc_result_wb        = mem_wb_bus_o.pqc_result;
         assign is_montgomery_wb     = mem_wb_bus_o.is_montgomery;
-    `endif
+`endif
     
     // control signals
     assign reg_write_wb_            = mem_wb_bus_o.reg_write;
@@ -9496,7 +7517,7 @@ module data_path import cvw::*; #(
     assign mul_rd_wb                = mem_wb_bus_o.mul_rd;
     assign rob_id_wb                = mem_wb_bus_o.rob_id;
 
-    `ifdef tracer 
+`ifdef tracer
     assign pc_sel_wb                = mem_wb_bus_o.pc_sel;
     assign inst_wb                  = mem_wb_bus_o.inst;
     assign rs1_wb                   = mem_wb_bus_o.rs1;
@@ -9506,7 +7527,7 @@ module data_path import cvw::*; #(
     assign current_pc_wb            = mem_wb_bus_o.current_pc;
     assign mem_wdata_wb             = mem_wb_bus_o.mem_wdata;
     assign mem_addr_wb              = mem_wb_bus_o.mem_addr;
-    `endif
+`endif
 
 
     // ============================================
@@ -9515,9 +7536,9 @@ module data_path import cvw::*; #(
 
 
     assign reg_wdata_wb =  
-    `ifdef pqc
+`ifdef pqc
                           is_montgomery_wb ? pqc_result_wb: 
-    `endif
+`endif
                           result_wb; 
     assign rd_wb        = rd_wb_;
     assign reg_write_wb = reg_write_wb_;
@@ -9529,17 +7550,17 @@ module data_path import cvw::*; #(
     // ============================================
 
 
-    `ifdef tracer
+`ifdef tracer
         wire [31:0] commit_inst;
         wire [63:0] commit_rdata1, commit_rdata2;
         wire [4:0]  commit_rs1, commit_rs2;
         wire [63:0] commit_pc;
-    `elsif HIWORDPROBE
+`elsif HIWORDPROBE
         // HIWORDPROBE needs the retiring instr PC (rob_entries[head].pc) without
         // pulling in the full tracer RVFI logic. Declare a standalone wire and
         // connect rob_inst.commit_pc to it below (HIWORDPROBE-gated connection).
         wire [63:0] commit_pc;
-    `endif
+`endif
 
     logic rob_insert_id;// only valid AND fresh instructions are sent to the rob
     assign rob_insert_id = inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en;
@@ -9589,9 +7610,6 @@ module data_path import cvw::*; #(
         .lsu_rob_gen    (lsu_rob_gen),
         .gen_query_id   (rob_gen_query_id),
         .gen_query_val  (rob_gen_query_val),
-`ifdef STQ_GEN_TAG
-        .rob_head_gen_o (stq_rob_head_gen_w),
-`endif
 `endif
         .lsu_rob_id     (lsu_rob_id_mem ),
         .lsu_st_rob_id  (lsu_st_rob_id_mem),
@@ -9671,6 +7689,25 @@ module data_path import cvw::*; #(
 `ifdef INT_BOUNDARY_GATE
         .rob_head_commit_o   (rob_head_commit   ),
 `endif
+`ifdef STDBG
+        // NOT inside ROBPOPDBG: STALEDBG is selectable on its own, and nesting left
+        // rob_stcnt_w undriven (the ROB store-chain CSR then read 0).
+        .rob_stcnt_o(rob_stcnt_w),
+`endif
+`ifdef STQ_ROBUST
+        // NOT inside ROBPOPDBG. This is the STQ_ROBUST liveness interface -- the fix
+        // itself, not debug. Nested inside ROBPOPDBG it was dropped whenever that debug
+        // flag was off, leaving rb_next_gen_w and rb_live_w DECLARED BUT UNDRIVEN:
+        // every carried gen read 0 while every ROB slot gen was >=1, so rb_live_o was
+        // false for every store, g6 refused all of them, and `st_ready_o |= !st_alive_i`
+        // released each one with nothing to retry it -> 100% store loss, instant deadlock.
+        // Measured: rgen=0 alive=0 on every store, rid==head, presented=4 enqueued=0.
+        .rb_next_gen_o(rb_next_gen_w),
+        .rb_head_gen_o(rb_head_gen_w),
+        .rb_live_id_i (rob_id_mem),
+        .rb_live_gen_i(gen_mem),
+        .rb_live_o    (rb_live_w),
+`endif
 `ifdef ROBSTALL_CLASS
         .rob_stall_code_o   (rob_stall_code),
         .rob_stall_pc_o     (rob_stall_pc),
@@ -9678,18 +7715,9 @@ module data_path import cvw::*; #(
         .rob_disc_o         (rob_disc),
 `endif
 `ifdef DPRECHECK_STGATE
-        .lsu_st_direct_valid (lsu_st_direct_valid & ~dprecheck_st_pending)
+        .lsu_st_direct_valid (lsu_st_direct_valid & ~dprecheck_st_pending),
 `else
         .lsu_st_direct_valid (lsu_st_direct_valid)
-`endif
-`ifdef PCWITNESS
-        ,.pcwit_trig_pc_i    (pcwit_trig_w)
-        ,.pcwit_v0_o         (pcwit_v0_w)
-        ,.pcwit_v1_o         (pcwit_v1_w)
-        ,.pcwit_v2_o         (pcwit_v2_w)
-        ,.pcwit_cnt_o        (pcwit_cnt_w)
-        ,.pcwit_bad_o        (pcwit_bad_w)
-        ,.pcwit_badi_o       (pcwit_badi_w)
 `endif
     );
 
@@ -9698,7 +7726,7 @@ module data_path import cvw::*; #(
     // lsu_inst instantiation...
 
 // data and pc changed to 64 bits
-    `ifdef tracer
+`ifdef tracer
         assign rvfi_insn      = commit_inst;
         assign rvfi_rs1_addr  = commit_rs1;
         assign rvfi_rs2_addr  = commit_rs2;
@@ -9712,7 +7740,7 @@ module data_path import cvw::*; #(
         assign rvfi_mem_rdata = 63'd0;
         assign rvfi_mem_wdata = 63'd0;
         assign rvfi_valid     = commit_reg & ~commit_trap_mret & ~commit_trap_sret;
-    `endif
+`endif
 
     // ============================================
     //         Outputs to Top Level (I-Cache Control)

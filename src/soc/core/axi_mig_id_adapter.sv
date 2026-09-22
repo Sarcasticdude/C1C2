@@ -400,16 +400,22 @@ module axi_mig_id_adapter (
     // treated as a fresh, legitimate request. Use half the outport timeout.
     localparam ADP_WDOG_TO = (`L2_OUTPORT_WDOG_TIMEOUT > 1) ?
                              (`L2_OUTPORT_WDOG_TIMEOUT / 2) : `L2_OUTPORT_WDOG_TIMEOUT;
-    wire ar_wdog_to_w = (ar_state_q == AR_WAIT_R) &&
+    wire ar_wdog_raw_w = (ar_state_q == AR_WAIT_R) &&
                         (ar_wdog_q == ADP_WDOG_CW'(ADP_WDOG_TO));
 `else
-    wire ar_wdog_to_w = (ar_state_q == AR_WAIT_R) &&
+    wire ar_wdog_raw_w = (ar_state_q == AR_WAIT_R) &&
                         (ar_wdog_q == ADP_WDOG_CW'(`L2_OUTPORT_WDOG_TIMEOUT));
+`endif
+`ifdef AXI_WAIT_NO_FORCE
+    // AXI_WAIT_NO_FORCE: never abandon an in-flight R (a late R would be mis-routed); wait for it.
+    wire ar_wdog_to_w = 1'b0;
+`else
+    wire ar_wdog_to_w = ar_wdog_raw_w;
 `endif
     always_ff @(posedge clk) begin
         if (rst)                          ar_wdog_q <= '0;
         else if (ar_state_q != AR_WAIT_R) ar_wdog_q <= '0;
-        else if (ar_wdog_to_w)            ar_wdog_q <= '0;
+        else if (ar_wdog_raw_w)           ar_wdog_q <= '0;
         else                              ar_wdog_q <= ar_wdog_q + 1'b1;
     end
 `endif

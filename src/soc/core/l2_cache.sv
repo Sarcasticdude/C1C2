@@ -58,15 +58,6 @@ module l2_cache
     // registered return data. See l2_cache_core_vipt.sv.
     ,output          inport_ack_internal_o
 `endif
-`ifdef STWCAP
-    // STWCAP (2026-06-16): pass-through of the data-RAM write-port taps.
-    ,output          dbg_dw_we_o
-    ,output [31:0]   dbg_dw_strb_o
-    ,output [15:0]   dbg_dw_addr_o
-    ,output [ 3:0]   dbg_dw_state_o
-    ,output [ 1:0]   dbg_dw_lane_o
-    ,output [63:0]   dbg_dw_data_o
-`endif
 `ifdef L2LKDBG
     // L2LKDBG (2026-06-21): pass-through of the STATE_LOOKUP accept/escape taps.
     ,output [10:0]   dbg_lk_o
@@ -146,14 +137,6 @@ u_core
 `endif
 `ifdef HPTW_NATIVE_INTACK
     ,.inport_ack_internal_o(inport_ack_internal_o)
-`endif
-`ifdef STWCAP
-    ,.dbg_dw_we_o(dbg_dw_we_o)
-    ,.dbg_dw_strb_o(dbg_dw_strb_o)
-    ,.dbg_dw_addr_o(dbg_dw_addr_o)
-    ,.dbg_dw_state_o(dbg_dw_state_o)
-    ,.dbg_dw_lane_o(dbg_dw_lane_o)
-    ,.dbg_dw_data_o(dbg_dw_data_o)
 `endif
 `ifdef L2LKDBG
     ,.dbg_lk_o(dbg_lk_o)

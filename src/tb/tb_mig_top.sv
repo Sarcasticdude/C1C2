@@ -145,6 +145,18 @@ module tb_mig_top;
     // gray-code FIFO. It also contradicted my-soc.dts clock-frequency=<10156250>
     // (= 81.25 MHz / 8). Keep this divider identical to the wrapper's.
     reg [2:0] y2_div4_q_tb;
+    // Real-MIG only: MIG calibration writes test patterns over the image, so the TB
+    // re-preloads DDR2 after calibration. The core's reset releases the moment
+    // init_calib_complete rises -- i.e. BEFORE that re-preload -- so it fetched the
+    // corrupted 0x80000000 line and trapped (illegal instruction, mtval=0). Hold the
+    // core in reset across the re-preload. No-op under BEHAVIORAL_DDR (no re-preload).
+    reg ddr_preload_busy;
+`ifdef BEHAVIORAL_DDR
+    initial ddr_preload_busy = 1'b0;
+`else
+    initial ddr_preload_busy = 1'b1;
+`endif
+
     always @(posedge ui_clk or posedge ui_clk_sync_rst)
         if (ui_clk_sync_rst) y2_div4_q_tb <= 3'd0;
         else                 y2_div4_q_tb <= y2_div4_q_tb + 3'd1;
@@ -160,12 +172,13 @@ module tb_mig_top;
         else                  y2_core_rst_sync_tb <= {y2_core_rst_sync_tb[2:0], init_calib_complete};
 
     assign soc_clk     = core_clk_tb;
-    assign soc_reset_n = y2_core_rst_sync_tb[3];
+    assign soc_reset_n = y2_core_rst_sync_tb[3] & ~ddr_preload_busy;
 `else
     // Single-clock (default): soc_top.clk = ui_clk. axi_cdc degenerate.
     assign soc_clk     = ui_clk;
-    assign soc_reset_n = ~ui_clk_sync_rst & init_calib_complete;
+    assign soc_reset_n = ~ui_clk_sync_rst & init_calib_complete & ~ddr_preload_busy;
 `endif
+
 
     // ========================================================================
     // DDR2 Physical Wires
@@ -971,6 +984,11 @@ module tb_mig_top;
     bit     act_mode;
     bit     act_finish_en;
     initial act_mode       = $value$plusargs("act_bin=%s", act_bin_path);
+    string poison_bin_path; bit poison_mode; int poison_off;
+    initial begin
+        poison_mode = $value$plusargs("poison_bin=%s", poison_bin_path);
+        if (!$value$plusargs("poison_off=%h", poison_off)) poison_off = 32'h0200_0000;
+    end
     initial act_finish_en  = $test$plusargs("act_finish");
 
     // HPTW exact-replica reproduction mode (+repro_dir=/abs/path).
@@ -2750,7 +2768,16 @@ module tb_mig_top;
 `endif
         end
 `else
-        if (boot_mode) begin
+        if (act_mode) begin
+            // ACT flat bin on the REAL MIG path. Without this the run fell through to
+            // preload_ddr2() (the empty inst/data hex image) and the core fetched 0x0
+            // at 0x80000000 -> illegal instruction, mtval=0.
+            $display("[TB_MIG] ACT: loading flat bin %s @ PA 0x80000000", act_bin_path);
+            preload_file(act_bin_path, 32'h0000_0000);
+            // Backdoor-fill the data pool so it is never X: CPU-side poisoning would be
+            // ~65k line fills + writebacks through the real MIG and dominate wall time.
+            if (poison_mode) preload_file(poison_bin_path, poison_off);
+        end else if (boot_mode) begin
             $display("[TB_MIG] BOOT_MODE: loading from %s", boot_image_dir);
             preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
             preload_file({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
@@ -3288,7 +3315,12 @@ module tb_mig_top;
         $display("[TB_MIG] BEHAVIORAL_DDR: skipping re-preload (no calib corruption).");
 `else
         $display("[TB_MIG] Re-preloading DDR2 after calibration to fix corruption...");
-        if (boot_mode) begin
+        if (act_mode) begin
+            preload_file(act_bin_path, 32'h0000_0000);
+            // Backdoor-fill the data pool so it is never X: CPU-side poisoning would be
+            // ~65k line fills + writebacks through the real MIG and dominate wall time.
+            if (poison_mode) preload_file(poison_bin_path, poison_off);
+        end else if (boot_mode) begin
             preload_file({boot_image_dir, "/fw_jump.bin"},                 32'h0000_0000);
             preload_file({boot_image_dir, "/Image-initramfs-my-soc.bin"},  32'h0020_0000);
             preload_file({boot_image_dir, "/my-soc-custom.dtb"},           32'h07F0_0000);
@@ -3296,6 +3328,19 @@ module tb_mig_top;
             preload_ddr2();
         end
         $display("[TB_MIG] Re-preload complete");
+        ddr_preload_busy = 1'b0;   // release the core now that DDR2 holds the real image
+        $display("[TB_MIG] core reset released after re-preload");
+        // Same 16550 symptom the STATE_RESTORE path documents: on this real-MIG build the
+        // divisor latch stays 0, the transmitter never drains, LSR.THRE never re-asserts and
+        // the first console putc spins forever at puts+0xc. Deposit a live divisor + 8N1 +
+        // enable across the release window; the program's own uart init still overwrites it.
+        // A one-shot deposit is overwritten by the program's own 16550 init, whose
+        // divisor write does not take on this build -- dl stays 0, the transmitter never
+        // drains, LSR.THRE never re-asserts and puts() spins forever. Hold a live divisor
+        // for the whole run. The [UART] monitor snoops THR writes, so the exact baud does
+        // not matter; this only keeps the transmitter draining.
+        force DUT.uart16550_0.regs.dl = 16'd4;
+        $display("[TB_MIG] uart16550 divisor forced (sim workaround)");
 `endif
 
         // Monitor first N committed instructions

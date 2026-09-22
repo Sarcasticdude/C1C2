@@ -34,6 +34,7 @@
 +define+LDORPHAN_ROBID_SCOPE=1
 +define+LDORPHAN_ASSERT=1
 +define+LSU_STALE_ASSERT=1
++define+ROB_STENQ=1
 
 # ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----
 +define+IDX_FIX
@@ -97,6 +98,13 @@
 // PMP: enforce data-access PMP with satp=Bare (was PMA-only)
 +define+PMP_BARE_DATA_CHECK
 // LSU: drop a committed store whose MEM-stage translation/PMP check faulted
+// STQ (2026-09-16): the comp_q duplicate CAM matched on rob_id ALONE. With ROB_BITS=5 ids
+// recycle every 32 instructions, so under real DRAM latency a lingering entry makes a LIVE
+// store look like a duplicate; do_enq then drops it silently and nothing retries it (the
+// store is lost with no trap). Qualify the match with the address+bsel the entry already
+// carries. Local to store_unit; no ROB plumbing, so it cannot perturb the ROB completion
+// path (ROB_GEN_TAG, the repo's other candidate, regresses 3 Zaamo tests). ACT 243/243.
++define+STQ_DUP_ADDR
 +define+STORE_FAULT_CANCEL
 // CSR: with mstatus.TVM=1 any S-mode satp access traps (not only writes)
 +define+TVM_SATP_READ_TRAP
@@ -131,6 +139,7 @@
 +define+ZICNTR_M
 +define+SRET_PRIV_FETCH
 +define+XRET_STALL_HOLD
++define+AXI_WAIT_NO_FORCE
 +define+ICLDRET_ACKLATCH
 +define+DCACHE_WB2B_STALL
 +define+L2RD_SETTLE_ROWHOLD

@@ -1,3 +1,12 @@
+`ifndef ROB_ID_W
+`ifdef ROB64
+    `define ROB_ID_W 6
+`elsif ROB16
+    `define ROB_ID_W 4
+`else
+    `define ROB_ID_W 5
+`endif
+`endif
 module rv64imac_top import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 1024, 
@@ -25,11 +34,11 @@ module rv64imac_top import cvw::*; #(
     // stall signal from wishbone 
     input logic stall_pipl,
 
-    `ifndef PD_BUILD
-        `ifndef USE_SRAM
+`ifndef PD_BUILD
+`ifndef USE_SRAM
         output   if_id_reg_en,
-        `endif
-    `endif
+`endif
+`endif
 
     // timer interrupt from the clint
     input logic timer_irq,
@@ -189,16 +198,6 @@ module rv64imac_top import cvw::*; #(
     ,output logic        dbg_hp_rd_accepted
     ,output logic        dbg_hp_own_ack
     ,output logic        dbg_hp_bus_stall
-`endif
-`ifdef STWCAP
-    // STWCAP (2026-06-16): D-cache data-RAM write-port taps, bound via .* from
-    // data_path_inst, passed up to soc_top for the store-corruption shadow capture.
-    ,output logic        dbg_dw_we
-    ,output logic [31:0] dbg_dw_strb
-    ,output logic [15:0] dbg_dw_addr
-    ,output logic [ 3:0] dbg_dw_state
-    ,output logic [ 1:0] dbg_dw_lane
-    ,output logic [63:0] dbg_dw_data
 `endif
 
 `ifdef AMOCAP
@@ -538,9 +537,9 @@ module rv64imac_top import cvw::*; #(
     wire        reg_write_exe;
     wire        rst_rs1_valid;
     wire        rst_rs2_valid;
-    wire [4:0]  rs1_rob_id;
-    wire [4:0]  rs2_rob_id;
-    wire [4:0]  rob_id_wb;
+    wire [`ROB_ID_W-1:0]  rs1_rob_id;
+    wire [`ROB_ID_W-1:0]  rs2_rob_id;
+    wire [`ROB_ID_W-1:0]  rob_id_wb;
     wire        mem_to_reg_wb;
     wire        is_atomic_wb;
 
@@ -645,7 +644,7 @@ module rv64imac_top import cvw::*; #(
         .dbg_csr_addr_i     (dbg_ar_ad[11:0]),
         .dbg_csr_rdata_o    (dbg_csr_result),
 `endif
-        `ifdef tracer
+`ifdef tracer
 `ifdef TRACER_NO_IRQ_INJECT
             // TRACER_NO_IRQ_INJECT (2026-09-14): tracer_aggregate is the XOR parity of every RVFI
             // trace signal (a keep-alive for the trace nets). ORing it into m_external_irq made
@@ -658,7 +657,7 @@ module rv64imac_top import cvw::*; #(
             .m_external_irq(m_external_irq | tracer_aggregate),
 `endif
             .s_external_irq(s_external_irq),
-        `endif
+`endif
         .mem_addr_mem_o(mem_addr_mem),
         .mem_wdata_mem_o(mem_wdata_mem),
         .mem_write_mem_o(mem_write_mem),
@@ -861,7 +860,13 @@ module rv64imac_top import cvw::*; #(
         else if (!ic_wait_cnt_q[IC_WAIT_ACK_TIMEOUT_BIT])
             ic_wait_cnt_q <= ic_wait_cnt_q + 1'b1;              // saturate, don't wrap
     end
+`ifdef AXI_WAIT_NO_FORCE
+    // AXI_WAIT_NO_FORCE: never abandon an outstanding fetch on a slow ack (a late ack could be taken
+    // for the redirected PC); wait for the real ack. Counter kept for diagnostics.
+    assign ic_wait_timeout = 1'b0;
+`else
     assign ic_wait_timeout = ic_wait_cnt_q[IC_WAIT_ACK_TIMEOUT_BIT];
+`endif
 `endif
 
 `ifdef SPANFIX
@@ -1130,7 +1135,7 @@ module rv64imac_top import cvw::*; #(
         .dbg_mode_i(1'b0),
 `endif
 `ifdef FENCEI_ICACHE_INVAL
-        `ifdef FENCEI_ICACHE_POSTDRAIN
+`ifdef FENCEI_ICACHE_POSTDRAIN
         .icache_inval_i(fenceiM_pulse | fencei_icache_reinval),
 `else
         .icache_inval_i(fenceiM_pulse),

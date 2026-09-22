@@ -124,8 +124,24 @@ module ram1p1rwbe #(parameter USE_SRAM=0, DEPTH=64, WIDTH=44, PRELOAD_ENABLED=0)
     always @(posedge clk) if (ce) dout_pre <= RAM[addr];
     always @(posedge clk)         dout     <= dout_pre;
 `else
+`ifdef CVW_RW_EXCL
+    // CVW_RW_EXCL (2026-09-17): make the read and write MUTUALLY EXCLUSIVE.
+    // This module is named ram1p1rwbe -- "RAM, 1 PORT" -- but because the read and the
+    // write sit in separate always blocks with no mutual exclusion, Vivado gives each
+    // its own port and infers a DUAL-PORT RAMB36E1 (RAM_MODE=SDP, verified on the
+    // routed checkpoint). Both ports then carry the SAME address on the SAME clock, so
+    // EVERY store is a same-address read/write collision by construction -- benign in
+    // zero-delay RTL simulation, real on silicon.
+    // Gating the read with ~we removes the collision and lets the tool infer the
+    // single-port RAM the module always intended. Safe because the read output is not
+    // used on a write cycle: a store hit writes, and that cycle's ReadDataLine is
+    // discarded (loads and writeback reads all have we=0).
+    always @(posedge clk)
+      if (ce & ~we) dout <= RAM[addr];
+`else
     always @(posedge clk)
       if (ce) dout <= RAM[addr];
+`endif
 `endif
 
     // Write divided into part for bytes and part for extra msbs

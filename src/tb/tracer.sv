@@ -138,6 +138,7 @@ logic [63:0] rvfi_pc_wdata;
     end
   endfunction*/
 
+  int unsigned trace_lines = 0;   // TRACEFLUSH: periodic-flush counter
   function automatic void printbuffer_dumpline();
     string rvfi_insn_str;
 
@@ -201,6 +202,10 @@ logic [63:0] rvfi_pc_wdata;
     
     //$fwrite(file_handle, "\t%x", rvfi_valid);
     $fwrite(file_handle, "\n");
+      // TRACEFLUSH: flush every 1000 lines so the file reflects live progress.
+    // Per-line flushing would be a syscall per instruction and far too slow.
+    trace_lines++;
+    if ((trace_lines % 1000) == 0) $fflush(file_handle);
   endfunction
 
 
@@ -908,15 +913,20 @@ logic [63:0] rvfi_pc_wdata;
     end
   end
 
-  // close output file for writing
-  /*final begin
+  // TRACEFLUSH (2026-09-17): this `final` block was COMMENTED OUT and there is no
+  // $fflush anywhere, so the last stdio buffer was DISCARDED at $finish -- every
+  // trace silently lost its tail. Observed: run_kbase traced to 6.02 ms while its
+  // simulation actually ran to 24.7 ms. That was misread as a HANG three times and
+  // cost two sets of killed-but-healthy runs. Closing at exit makes the trace
+  // complete; the periodic $fflush below makes it usable DURING the run.
+  final begin
     if (file_handle != 32'h0) begin
       $fclose(file_handle);
     end
-    if (file_handle_nb != 32'h0) begin
-      $fclose(file_handle_nb);
-    end
-  end*/
+    // NOTE: only file_handle is closed. file_handle_nb's DECLARATION is commented
+    // out (`int file_handle; //,file_handle_nb;`) -- that missing declaration is why
+    // this whole block was disabled originally. The nb path is dead code.
+  end
 int i=0;
 
   // log execution

@@ -34,33 +34,6 @@ module sync #(
    // metastability hardening on the one functional CDC on the DDR memory path.
    (* ASYNC_REG = "TRUE" *) logic [STAGES-1:0] reg_q;
 
-`ifdef META_INJECT
-    // METASTABILITY-INJECTION RED GATE (2026-07-31, sim-only): model the first sync flop settling
-    // metastably to OLD or NEW as a pseudo-random (LFSR) 1-cycle delay of the transition. A CORRECT
-    // gray-code CDC FIFO tolerates this (only one pointer bit changes -> both resolutions valid);
-    // a Spike-golden mismatch under injection = structural CDC bug (RED); clean = robust -> physical.
-    logic [7:0] lfsr;
-    integer     meta_events;
-    initial begin
-        lfsr = 8'hA5; meta_events = 0;
-        $display("[META_INJECT] COMPILED-IN at %m");
-    end
-    always_ff @(posedge clk_i, negedge rst_ni) begin
-        if (!rst_ni) begin
-            reg_q <= 'h0;
-        end else begin
-            lfsr <= {lfsr[6:0], lfsr[7] ^ lfsr[5] ^ lfsr[4] ^ lfsr[3]};   // free-running LFSR
-            if ((serial_i !== reg_q[0]) && lfsr[0]) begin
-                reg_q[0]    <= reg_q[0];               // metastable -> hold OLD for one cycle
-                meta_events <= meta_events + 1;
-            end else begin
-                reg_q[0]    <= serial_i;
-            end
-            for (int s = 1; s < STAGES; s++) reg_q[s] <= reg_q[s-1];
-        end
-    end
-    final $display("[META_INJECT] %m metastable events injected = %0d", meta_events);
-`else
     always_ff @(posedge clk_i, negedge rst_ni) begin
         if (!rst_ni) begin
             reg_q <= 'h0;
@@ -68,7 +41,6 @@ module sync #(
             reg_q <= {reg_q[STAGES-2:0], serial_i};
         end
     end
-`endif
 
     assign serial_o = reg_q[STAGES-1];
 

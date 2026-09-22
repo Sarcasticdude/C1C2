@@ -1,3 +1,5 @@
+  `define ROB_ST_READY (lsu_st_rob_id == head && lsu_st_comp_valid)
+
 module rob #(
   parameter DEPTH = 64, 
   parameter PTR_WIDTH = $clog2(DEPTH)
@@ -12,7 +14,7 @@ module rob #(
     input logic        reg_write_id, 
     input logic        is_store_id,
     input logic        is_atomic_id,
-`ifdef tracer 
+`ifdef tracer
     input logic [31:0] inst_id,
     input logic [63:0] reg_rdata1_wb,
     input logic [63:0] reg_rdata2_wb,
@@ -61,9 +63,6 @@ module rob #(
     // Combinational lookup so the LSU can capture the tag of the rob_id it is enqueuing.
     input  logic [$clog2(DEPTH) -1:0] gen_query_id,
     output logic [2:0]               gen_query_val,
-`ifdef STQ_GEN_TAG
-    output logic [2:0]               rob_head_gen_o,   // gen of the entry at head (commit side)
-`endif
 `endif
     input logic [$clog2(DEPTH) -1:0] lsu_st_rob_id,  // always comp_q head rob_id; used for store commit check
     input logic [63:0]               lsu_rd_data,
@@ -161,22 +160,24 @@ module rob #(
 `endif
     // Direct valid from LSU: store is at MEM and matches ROB head (bypass comp_q case)
     input  logic                      lsu_st_direct_valid
-`ifdef PCWITNESS
-    ,
-    // ---- PC-TRIGGERED COMMIT WITNESS (the watchpoint this DM does not have) ----
-    // The RISC-V debug TRIGGER module (tselect/tdata1/mcontrol) is NOT implemented in dm.sv, so
-    // GDB `watch` cannot arm. This is the minimal replacement: name a PC over JTAG (CSR 0x7C8,
-    // WRITABLE, so no rebuild per target) and the hardware latches the RESULT VALUE of the first
-    // few commits at that PC. Self-contained in rob.sv -- same pattern as ROBSTALL_CLASS, which is
-    // the only instrument in this project that ever worked first time; every ring-buffer/flight-
-    // recorder attempt ran 57-82% drops or never triggered.
-    input  logic [63:0]               pcwit_trig_pc_i,   // CSR 0x7C8 (W) — PC to watch
-    output logic [63:0]               pcwit_v0_o,        // CSR 0x7C9 — 1st value committed at it
-    output logic [63:0]               pcwit_v1_o,        // CSR 0x7CA — 2nd
-    output logic [63:0]               pcwit_v2_o,        // CSR 0x7CB — 3rd
-    output logic [63:0]               pcwit_cnt_o,        // CSR 0x7CC — {commits_total, hits}
-    output logic [63:0]               pcwit_bad_o,       // CSR 0x7CD - FIRST out-of-range value
-    output logic [63:0]               pcwit_badi_o       // CSR 0x7CE - {valid, hit index}
+`ifdef STQ_ROBUST
+    // STQ_ROBUST: an INDEPENDENT per-slot generation (not ROB_GEN_TAG's, whose value is
+    // queried at MEM instead of carried -- see lib.sv). `rb_next_gen_o` is the generation the
+    // instruction being dispatched THIS cycle will own; the ID stage latches it into the
+    // pipeline bus so (rob_id, gen) identifies the instance for its whole life.
+    ,output logic [`ROB_GEN_W-1:0]    rb_next_gen_o
+    // liveness query: is (rb_live_id_i, rb_live_gen_i) still the instance in that slot?
+    ,input  logic [$clog2(DEPTH)-1:0] rb_live_id_i
+    ,input  logic [`ROB_GEN_W-1:0]    rb_live_gen_i
+    ,output logic                     rb_live_o
+    ,output logic [`ROB_GEN_W-1:0]    rb_head_gen_o   // generation of the instance at the ROB head
+`endif
+`ifdef STDBG
+    // STORE ACCOUNTING CHAIN (2026-09-18). The reference count everything else must match:
+    // stores ALLOCATED a ROB entry at dispatch. Unlike the LSU's `presented` (which edge-
+    // detects on rob_id and therefore MERGES two consecutive stores sharing a recycled id),
+    // this is exactly one increment per store instruction and cannot alias.
+    ,output logic [63:0]              rob_stcnt_o   // {stores dispatched, stores committed}
 `endif
 );
 
@@ -216,13 +217,13 @@ module rob #(
     logic          is_store;          // is this a store instruction?`
     logic          is_atomic;          // is this an amo instruction?
     logic          reg_write;         // does this instruction write to a register?
-  `ifdef tracer 
+`ifdef tracer
     logic [31:0]   inst;              // instruction (for tracing/debugging)
     logic [63:0]   reg_rdata1;
     logic [63:0]   reg_rdata2;
     logic [4:0]    rs1;
     logic [4:0]    rs2;
-  `endif
+`endif
   } rob_entry_t;
 
 
@@ -230,10 +231,10 @@ module rob #(
   logic commit_store_ff;
   logic trap_flush_prev; // 1-cycle delayed trap_flush to suppress stale MEM signals
 
-  `ifdef SIM_DEBUG
+`ifdef SIM_DEBUG
   integer dbg_cyc; // debug cycle counter
   integer ebreak_watch; // countdown for ebreak-triggered debug window
-  `endif
+`endif
   // ---------------- ROB Storage ----------------
 `ifdef ILA_COMMIT
   (* mark_debug = "true" *)
@@ -289,11 +290,7 @@ module rob #(
   // flushed-AND-reallocated case (guard alone cannot catch a slot re-allocated to a live entry).
   wire [PTR_WIDTH-1:0] lsu_rob_dist = lsu_rob_id - head;
 `ifdef ROB_GEN_TAG
-`ifdef GENFLIP_INJECT
-  wire [2:0] lsu_rob_gen_eff = (genflip_cnt_q == 32'd30) ? (lsu_rob_gen ^ 3'd1) : lsu_rob_gen;
-`else
   wire [2:0] lsu_rob_gen_eff = lsu_rob_gen;
-`endif
 `endif
   wire [PTR_WIDTH-1:0] wb_rob_dist  = rob_id_wb  - head;
 
@@ -308,9 +305,6 @@ module rob #(
                         ;
 `endif
 
-`ifdef ROB_DROP_INJECT
-  logic [31:0] rob_drop_cnt;
-`endif
 `ifdef ROBHEAD_WDOG
   // ⭐ 2026-08-04 ROB-HEAD STUCK WATCHDOG (diagnostic).
   // PROVEN by the ROB_DROP_INJECT red gate: a single discarded `lsu_complete` wedges the ROB head
@@ -342,25 +336,21 @@ module rob #(
   final $display("[ROBHEAD_WDOG] tripped=%b stuck_pc=%h", robhead_stuck_q, robhead_stuck_pc);
 `endif
 
+`ifdef ROBGEN_REJECT_PROBE
+  integer rejgen_cnt, rejgen_shown;
+  initial begin rejgen_cnt = 0; rejgen_shown = 0; end
+  final $display("[ROBGEN_REJECT_TOTAL] %0d", rejgen_cnt);
+`endif
 `ifdef ROB_GEN_TAG
   assign gen_query_val = rob_entries[gen_query_id].gen;
 `ifdef FWD_GEN_FIX
   assign gen_query2_val = rob_entries[gen_query2_id].gen;
 `endif
-`ifdef STQ_GEN_TAG
-  assign rob_head_gen_o = rob_entries[head].gen;
-`endif
-`endif
-`ifdef WBSTALE_INJECT
-  logic [31:0] wbinj_cnt_q;
-  always_ff @(posedge clk or negedge reset_n)
-    if (!reset_n)         wbinj_cnt_q <= '0;
-    else if (complete_wb) wbinj_cnt_q <= wbinj_cnt_q + 32'd1;
 `endif
   logic commit;
   assign commit = num_entries > 0
                   && rob_entries[head].valid
-                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid) ))
+                  && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))
                   && ~lsu_rob_stall;
 
 `ifdef ROBSTALL_CLASS
@@ -397,14 +387,11 @@ module rob #(
   logic [31:0] robstall_info_q;
   logic [7:0]  disc_cnt_q;
   logic [15:0] disc_first_q;
-`ifdef GENFLIP_INJECT
-  logic [31:0] genflip_cnt_q;
-`endif
 
   wire rs_occupied   = (num_entries > 0);
   wire rs_head_valid = rs_occupied && rob_entries[head].valid;
   wire rs_is_store   = rs_head_valid && rob_entries[head].is_store;
-  wire rs_st_match   = (lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid;
+  wire rs_st_match   = `ROB_ST_READY | lsu_st_direct_valid;
   wire rs_done       = rs_head_valid && (rob_entries[head].complete | rob_entries[head].exception);
 
   logic [2:0] rs_reason;
@@ -426,9 +413,6 @@ module rob #(
       robstall_info_q <= '0;
       disc_cnt_q      <= '0;
       disc_first_q    <= '0;
-`ifdef GENFLIP_INJECT
-      genflip_cnt_q   <= '0;
-`endif
     end else if (commit || !rs_occupied) begin
       robstall_cnt_q  <= '0;                       // forward progress (or empty ROB) => re-arm
     end else if (robstall_cnt_q >= ROBSTALL_LIMIT) begin
@@ -505,10 +489,10 @@ module rob #(
       num_entries <= '0;
       head <= '0;
       trap_flush_prev <= 1'b0;
-      `ifdef SIM_DEBUG
+`ifdef SIM_DEBUG
       dbg_cyc <= 0;
       ebreak_watch <= 0;
-      `endif
+`endif
 `ifdef ROB_GEN_TAG
       for (int g = 0; g < DEPTH; g++) slot_gen[g] <= 3'd0;
 `endif
@@ -546,9 +530,9 @@ module rob #(
         rob_entries[tail].exception <= 1'b0;
         rob_entries[tail].is_store  <= is_store_id;
         rob_entries[tail].is_atomic <= is_atomic_id;
-      `ifdef tracer
+`ifdef tracer
         rob_entries[tail].inst <= inst_id;
-      `endif
+`endif
         tail <= (tail + 1) % DEPTH;
       end
 
@@ -618,18 +602,6 @@ module rob #(
       end
 
       // Completion logic from writeback stage
-`ifdef WBSTALE_INJECT
-      // RED GATE (2026-08-05): model a STALE ALU writeback — a completion for an instruction that
-      // was flushed, arriving after its rob_id slot was recycled. rob.sv:463 has NO guard, so it
-      // marks the (now different) entry complete and overwrites rd_data with foreign data. That is
-      // precisely the silicon observation: a retired `add a5,s6,a4` left a5 = 0x20 instead of
-      // 0xffffffff824ea518, and the ROB head elsewhere never completes (classifier code 5).
-      if (complete_wb && (wbinj_cnt_q == 32'd200)) begin
-        rob_entries[rob_id_wb ^ 5'd4].complete <= 1'b1;
-        rob_entries[rob_id_wb ^ 5'd4].rd_data  <= 64'h20;
-        $display("[WBSTALE] injected stale completion into slot %0d (data 0x20)", rob_id_wb ^ 5'd4);
-      end
-`endif
       if (complete_wb) begin
 `ifdef COMPLETE_WB_GUARD
         // THE FIX: apply the SAME {in-range & valid & !complete} check that lsu_complete, mul and
@@ -640,6 +612,15 @@ module rob #(
                                         && !rob_entries[rob_id_wb].complete) begin
           rob_entries[rob_id_wb].complete      <= 1'b1;
           rob_entries[rob_id_wb].rd_data       <= rd_data_wb;
+        end
+`elsif STQ_ROBUST
+        // STQ_ROBUST: complete_wb was the ONLY completion source with no guard -- lsu (763),
+        // mul (775) and div (781) all carry {in-range, valid, !complete}. Measured on silicon:
+        // 819k out-of-range, 822k into INVALID entries, 1.23M into ALREADY-COMPLETE, of 2.5M.
+        if (({1'b0, wb_rob_dist} < num_entries) && rob_entries[rob_id_wb].valid
+                                                && !rob_entries[rob_id_wb].complete) begin
+            rob_entries[rob_id_wb].complete    <= 1'b1;
+            rob_entries[rob_id_wb].rd_data     <= rd_data_wb;
         end
 `else
         rob_entries[rob_id_wb].complete        <= 1'b1;
@@ -653,42 +634,6 @@ module rob #(
       // a flush and completing late into a flushed/recycled slot is dropped here. (Primary defense
       // is the LSU-side source-kill in lsu.sv; this is belt-and-suspenders + catches double/late
       // completions into an invalid or already-complete slot.)
-`ifdef ROB_DROP_INJECT
-      // SIM-ONLY RED-GATE INJECTION (2026-08-04): DROP exactly ONE otherwise-legitimate
-      // `lsu_complete` after N completions, to establish the causal link
-      //   "a discarded load completion" -> "ROB head sticks forever" -> "core stops retiring".
-      // If ONE dropped completion reproduces the silicon signature (silent freeze, no fault),
-      // then the rob.sv:329 guard is a SUFFICIENT cause and any path that trips it is fatal.
-      if(lsu_complete && (lsu_rob_dist < num_entries) &&
-         rob_entries[lsu_rob_id].valid && !rob_entries[lsu_rob_id].complete) begin
-`ifdef ROB_DROP_EARLY
-        // Short tests (mmu_stress retires <400 loads) never reach the stock threshold, so the
-        // injection silently no-ops. Fire early when validating the classifier itself.
-        if (rob_drop_cnt == 32'd50) begin
-`else
-        if (rob_drop_cnt == 32'd400) begin
-`endif
-          rob_drop_cnt <= rob_drop_cnt + 1;          // swallow this completion
-        end else begin
-          rob_drop_cnt <= rob_drop_cnt + 1;
-          rob_entries[lsu_rob_id].complete      <= 1'b1;
-          rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data;
-        end
-      end
-`else
-`ifdef GENFLIP_INJECT
-      // POSITIVE CONTROL for the discard witness: corrupt the generation tag of one completion so
-      // the production guard REJECTS it. The witness must then report a discard with bit[9]
-      // (gen mismatch) set. Without this control, a silicon reading of 0x7C5 == 0 is ambiguous
-      // between "no discards" and "the instrument is dead" -- which is exactly how two earlier
-      // debug taps wasted a silicon cycle each.
-      if (lsu_complete) begin
-        genflip_cnt_q <= genflip_cnt_q + 32'd1;
-        if (genflip_cnt_q == 32'd30)
-          $display("[%0t] GENFLIP: corrupting gen of completion #%0d rob_id=%0d",
-                   $time, genflip_cnt_q, lsu_rob_id);
-      end
-`endif
 `ifdef ROBSTALL_CLASS
       // ===== COMPLETION-DISCARD WITNESS =====
       // This guard SILENTLY discards a load completion on any of four conditions. My own
@@ -722,6 +667,22 @@ module rob #(
         end
       end
 `endif
+`ifdef ROBGEN_REJECT_PROBE
+      // SIM-ONLY. Names every LSU completion the generation gate rejects, so we can see
+      // whether ROB_GEN_TAG is discarding LEGITIMATE completions (the Zaamo regression)
+      // rather than only the stale ones it is meant to catch. Changes no behaviour.
+      if (lsu_complete && (lsu_rob_dist < num_entries)
+          && rob_entries[lsu_rob_id].valid && !rob_entries[lsu_rob_id].complete
+          && (lsu_rob_gen_eff != rob_entries[lsu_rob_id].gen)) begin
+        rejgen_cnt <= rejgen_cnt + 1;
+        if (rejgen_shown < 12) begin
+          rejgen_shown <= rejgen_shown + 1;
+          $display("[ROBGEN_REJECT] t=%0t rob_id=%0d pc=%h is_store=%b incoming_gen=%0d entry_gen=%0d head=%0d n=%0d",
+                   $time, lsu_rob_id, rob_entries[lsu_rob_id].pc, rob_entries[lsu_rob_id].is_store,
+                   lsu_rob_gen_eff, rob_entries[lsu_rob_id].gen, head, num_entries);
+        end
+      end
+`endif
       if(lsu_complete && (lsu_rob_dist < num_entries) &&
          rob_entries[lsu_rob_id].valid && !rob_entries[lsu_rob_id].complete
 `ifdef ROB_GEN_TAG
@@ -731,7 +692,7 @@ module rob #(
         rob_entries[lsu_rob_id].complete      <= 1'b1;
         rob_entries[lsu_rob_id].rd_data       <= lsu_rd_data;
       end
-`endif
+
 
       // Completion logic from multiply unit
       // Gate with valid-range check: mul/div are multi-cycle and may complete
@@ -774,9 +735,9 @@ module rob #(
       trap_flush_prev <= trap_flush;
 `endif
 
-      `ifdef SIM_DEBUG
+`ifdef SIM_DEBUG
       dbg_cyc <= dbg_cyc + 1;
-      `endif
+`endif
 
       // count logic (skip when flush or trap_flush sets num_entries directly)
       // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
@@ -825,23 +786,23 @@ end       // close always_ff
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid) ))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
         commit_rd             = rob_entries[head].rd;
         commit_rob_id         = head;
         commit_data           = rob_entries[head].rd_data;
-        `ifdef tracer
+`ifdef tracer
           commit_inst         = rob_entries[head].inst;
           commit_rdata1       = rob_entries[head].reg_rdata1;
           commit_rdata2       = rob_entries[head].reg_rdata2;
           commit_rs1          = rob_entries[head].rs1;
           commit_rs2          = rob_entries[head].rs2;
           commit_pc           = rob_entries[head].pc;
-        `elsif HIWORDPROBE
+`elsif HIWORDPROBE
           commit_pc           = rob_entries[head].pc;
-        `endif
+`endif
         // logic for branches, jumps, traps
         commit_pc_select      = rob_entries[head].pc_select;
         commit_trap_mret      = rob_entries[head].trap_mret;
@@ -851,7 +812,7 @@ end       // close always_ff
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_mtval          = rob_entries[head].mtval_value;
-        commit_store          = rob_entries[head].is_store && ((lsu_st_rob_id == head && lsu_st_comp_valid) | lsu_st_direct_valid);
+        commit_store          = rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid);
         commit_is_atomic      = rob_entries[head].is_atomic;
 `ifdef INT_BOUNDARY_GATE
         rob_head_commit_o     = 1'b1; // AUDIT-FIX INT1/INT2: instruction-commit boundary
@@ -862,16 +823,16 @@ end       // close always_ff
         commit_rd             = 'b0;
         commit_rob_id         = head;
         commit_data           = 'b0;
-        `ifdef tracer
+`ifdef tracer
           commit_inst         = 'b0;
           commit_rdata1       = 'b0;
           commit_rdata2       = 'b0;
           commit_rs1          = 'b0;
           commit_rs2          = 'b0;
           commit_pc           = 'b0;
-        `elsif HIWORDPROBE
+`elsif HIWORDPROBE
           commit_pc           = 'b0;
-        `endif
+`endif
         commit_pc_select      = 1'b0;
         commit_trap_mret      = 1'b0;
         commit_trap_sret      = 1'b0;
@@ -890,7 +851,7 @@ end       // close always_ff
   end
   
   // logic to dump the ROb enteries for waveform 
-  `ifdef tracer 
+`ifdef tracer
     genvar i;
     generate
       for (i = 0; i < DEPTH; i++) begin : rob_dump
@@ -935,9 +896,9 @@ end       // close always_ff
           assign rs2_           = rob_entries[i].rs2; 
       end
     endgenerate
-  `endif
+`endif
 
-  `ifdef LSU_STALE_ASSERT
+`ifdef LSU_STALE_ASSERT
   // ---- RED gate for the unguarded lsu_complete race (rob.sv:317) ----
   // mul/div completions (326-335) carry the guard {valid && !complete && dist<num_entries}
   // vs the flush+re-allocation race; lsu_complete (317) is UNGUARDED. This witness fires
@@ -957,7 +918,7 @@ end       // close always_ff
     end
   end
   final $display("[LSU_STALE_ASSERT] TOTAL stale lsu completions = %0d", lsu_stale_cnt);
-  `endif
+`endif
 `ifdef FORMAL
   // ---- num_entries <-> head/tail coherence (the interface invariant AEP pointed at) ----
   // If this can be violated, the completion guard misjudges liveness: it either accepts a STALE
@@ -999,75 +960,6 @@ end       // close always_ff
   );
 `endif
 
-`ifdef PCWITNESS
-  // ---------------------------------------------------------------------------------------
-  // PC-TRIGGERED COMMIT WITNESS — latch the RESULT VALUE of the first 3 commits at a named PC.
-  //
-  // WHY: the corruption is DETERMINISTIC PER IMAGE, which makes a watchpoint the ideal tool —
-  // but this DM has no trigger module, so GDB `watch` cannot arm. This is that watchpoint, in
-  // ~20 lines, driven by a WRITABLE CSR so one bitstream serves every future target PC.
-  //
-  // USE (both branches of the current hunt, no rebuild between them):
-  //   trigger 0x8017bd50 (`ld a5,-136(s0)`)  -> the LOADED LOOP BOUND each iteration
-  //                                             => catches a load delivering bad data
-  //   trigger 0x8017bd58 (`addiw s3,s11,-1`) -> s11 (`high`) each iteration
-  //                                             => catches a counter corrupted mid-loop
-  // Expected form is KNOWN: both are page ORDERS, legal range 0..~10 (sizeof(struct free_area)
-  // = 72 = MIGRATE_TYPES(4)*16 + 8, confirmed against .config). Anything outside 0..10 is the bug.
-  //
-  // POSITIVE CONTROL IS BUILT IN: pcwit_cnt_o[63:32] counts ALL commits. If it is 0 the witness
-  // never ran and any "no hit" reading is VOID -- the single most common failure mode in this
-  // project (7 silent no-ops in one day).
-  // ---------------------------------------------------------------------------------------
-  logic [63:0] pcwit_v_q [3];
-  logic [31:0] pcwit_hit_q;
-  logic [31:0] pcwit_all_q;
-  logic        pcwit_bad_v_q;      // sticky: an out-of-range value was seen at the trigger PC
-  logic [63:0] pcwit_bad_val_q;    // that value            -> CSR 0x7CD
-  logic [31:0] pcwit_bad_idx_q;    // which hit index it was -> CSR 0x7CE
-
-  always_ff @(posedge clk or negedge reset_n) begin
-    if (!reset_n) begin
-      pcwit_v_q[0] <= '0; pcwit_v_q[1] <= '0; pcwit_v_q[2] <= '0;
-      pcwit_hit_q  <= '0; pcwit_all_q <= '0;
-      pcwit_bad_v_q <= 1'b0; pcwit_bad_val_q <= '0; pcwit_bad_idx_q <= '0;
-    end else if (commit) begin
-      pcwit_all_q <= pcwit_all_q + 32'd1;                    // positive control
-      if (rob_entries[head].pc == pcwit_trig_pc_i && pcwit_trig_pc_i != 64'd0) begin
-        if (pcwit_hit_q < 32'd3) pcwit_v_q[pcwit_hit_q[1:0]] <= rob_entries[head].rd_data;
-        pcwit_hit_q <= pcwit_hit_q + 32'd1;
-        // VIOLATION LATCH — the reason this instrument is usable at all.
-        // Latching only the FIRST 3 hits is useless when the trigger PC executes thousands of
-        // times before the corrupt one: the first 3 are legal and the bad value is never seen.
-        // So ALSO latch, stickily, the first value OUTSIDE a plausible small-integer range, with
-        // the hit index at which it occurred. For this hunt the watched values are page ORDERS
-        // (legal 0..~10); the 4095 bound is loose enough to reuse for other small-int targets
-        // while still catching -1, wild pointers and upper-word garbage.
-        if (!pcwit_bad_v_q && (rob_entries[head].rd_data > 64'd4095)) begin
-          pcwit_bad_v_q   <= 1'b1;
-          pcwit_bad_val_q <= rob_entries[head].rd_data;
-          pcwit_bad_idx_q <= pcwit_hit_q;
-        end
-      end
-    end
-  end
-
-  assign pcwit_v0_o  = pcwit_v_q[0];
-  assign pcwit_v1_o  = pcwit_v_q[1];
-  assign pcwit_v2_o  = pcwit_v_q[2];
-  assign pcwit_cnt_o  = {pcwit_all_q, pcwit_hit_q};
-  assign pcwit_bad_o  = pcwit_bad_val_q;
-  assign pcwit_badi_o = {31'b0, pcwit_bad_v_q, pcwit_bad_idx_q};
-
-  // The gate: a witness that reports 0 hits is only meaningful if it actually RAN.
-  final begin
-    $display("[PCWITNESS] trig_pc=%h commits_total=%0d hits=%0d v0=%h v1=%h v2=%h",
-             pcwit_trig_pc_i, pcwit_all_q, pcwit_hit_q, pcwit_v_q[0], pcwit_v_q[1], pcwit_v_q[2]);
-    $display("[PCWITNESS] BAD valid=%0b val=%h at_hit=%0d", pcwit_bad_v_q, pcwit_bad_val_q, pcwit_bad_idx_q);
-    if (pcwit_all_q == 0)
-      $display("[PCWITNESS] *** commits_total=0 -- witness never ran; ANY reading is VOID ***");
-  end
-`endif
 
 `ifdef ROBEXC_CHECK
   // ---------------------------------------------------------------------------------------
@@ -1120,76 +1012,6 @@ end       // close always_ff
   end
 `endif
 
-`ifdef TRAPPREV_WITNESS
-  // ===================================================================================
-  // RED GATE (2026-08-06) -- does the stale-MEM flush block at ~line 509 actually FIRE
-  // on the cycle after a trap?
-  //
-  // `trap_flush_prev` is structurally stuck at 0 (see the DEFECT note at ~line 677), so
-  // the `&& !trap_flush_prev` guard there is PERMANENTLY TRUE and cannot suppress
-  // anything. If stale MEM-stage signals are still asserted one cycle after a trap, that
-  // block spuriously executes, one cycle after the ROB was fully reset to head=tail=0:
-  //     rob_entries[younger than stale rob_id_mem] <= '0
-  //     tail        <= stale_rob_id_mem + 1
-  //     num_entries <= flush_valid_count
-  // destroying freshly-allocated entries -- so an instruction (e.g. a store) never
-  // commits, and a store that never commits never lands. That is the silicon symptom.
-  //
-  // THIS GATE IS BUILT TO REFUTE: if tpw_fire_q stays 0 under trap-heavy stimulus, the
-  // stale signals are NOT live one cycle later and the hypothesis is dead. Observation
-  // only -- it drives nothing, so it cannot perturb what it measures.
-  // ===================================================================================
-  logic        tpw_trap_d;
-  logic [31:0] tpw_fire_q;       // spurious stale-MEM flushes 1 cycle after a trap
-  logic [31:0] tpw_killvalid_q;  // ... that zeroed at least one VALID entry
-  logic [31:0] tpw_killstore_q;  // ... that zeroed at least one valid STORE entry
-  logic [31:0] tpw_trapcnt_q;    // positive control: traps seen at all
-  int          tpw_nv, tpw_ns;
-
-  always_ff @(posedge clk or negedge reset_n) begin
-    if (!reset_n) begin
-      tpw_trap_d      <= 1'b0;
-      tpw_fire_q      <= '0;
-      tpw_killvalid_q <= '0;
-      tpw_killstore_q <= '0;
-      tpw_trapcnt_q   <= '0;
-    end else begin
-      tpw_trap_d <= trap_flush;
-      if (trap_flush) tpw_trapcnt_q <= tpw_trapcnt_q + 32'd1;
-
-      // the cycle AFTER a trap, with no new trap masking it
-      if (tpw_trap_d && !trap_flush &&
-          (pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)) begin
-        tpw_nv = 0;
-        tpw_ns = 0;
-        // exactly the victim set of the real block at ~line 519
-        for (int i = 0; i < DEPTH; i++) begin
-          if ((i[PTR_WIDTH-1:0] - head) > (rob_id_mem - head)) begin
-            if (rob_entries[i].valid) begin
-              tpw_nv = tpw_nv + 1;
-              if (rob_entries[i].is_store) tpw_ns = tpw_ns + 1;
-            end
-          end
-        end
-        tpw_fire_q <= tpw_fire_q + 32'd1;
-        if (tpw_nv > 0) tpw_killvalid_q <= tpw_killvalid_q + 32'd1;
-        if (tpw_ns > 0) tpw_killstore_q <= tpw_killstore_q + 32'd1;
-        $display("[TRAPPREV] t=%0t FIRE#%0d stale rob_id_mem=%0d head=%0d tail=%0d num=%0d -> zeroes %0d valid (%0d STORES), tail<=%0d",
-                 $time, tpw_fire_q + 32'd1, rob_id_mem, head, tail, num_entries,
-                 tpw_nv, tpw_ns, (rob_id_mem + 1) % DEPTH);
-      end
-    end
-  end
-
-  final begin
-    $display("[TRAPPREV_SUMMARY] traps=%0d spurious_fires=%0d killed_valid=%0d killed_store=%0d",
-             tpw_trapcnt_q, tpw_fire_q, tpw_killvalid_q, tpw_killstore_q);
-    if (tpw_trapcnt_q == 0)
-      $display("[TRAPPREV_SUMMARY] *** ZERO TRAPS -- stimulus never exercised the path; DISCARD this result ***");
-    else if (tpw_fire_q == 0)
-      $display("[TRAPPREV_SUMMARY] *** REFUTED here: traps occurred but stale MEM signals were never live 1 cycle later ***");
-  end
-`endif
 
 
 `ifdef ROBFULL_PROBE
@@ -1232,6 +1054,64 @@ end       // close always_ff
                      flush_valid_count, valid_id, rob_full, commit, rob_entries[head].valid);
         end
     end
+`endif
+
+
+`ifdef STDBG
+  // dispatch: one count per store instruction entering the ROB
+  wire rob_st_alloc  = valid_id && !rob_full && is_store_id;
+  // commit: one count per store instruction leaving the ROB normally
+  wire rob_st_commit = commit && (num_entries > 0) && rob_entries[head].valid
+                       && rob_entries[head].is_store;
+  logic [31:0] rob_stdisp_q, rob_stcmt_q;
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin rob_stdisp_q <= '0; rob_stcmt_q <= '0; end
+    else begin
+      if (rob_st_alloc)  rob_stdisp_q <= rob_stdisp_q + 32'd1;
+      if (rob_st_commit) rob_stcmt_q  <= rob_stcmt_q  + 32'd1;
+    end
+  end
+  assign rob_stcnt_o = {rob_stdisp_q, rob_stcmt_q};
+`ifdef STDBG_SIM
+  final $display("[STCHAIN] rob_stores_dispatched=%0d rob_stores_committed=%0d (difference = wrong-path stores killed by flush)",
+                 rob_stdisp_q, rob_stcmt_q);
+`endif
+`endif
+
+`ifdef STQ_ROBUST
+  // per-slot generation, incremented on every allocation of that slot
+  logic [`ROB_GEN_W-1:0] rb_gen [DEPTH];
+  logic [`ROB_GEN_W-1:0] rb_ent_gen [DEPTH];   // the gen of the instance currently in the slot
+  assign rb_next_gen_o = rb_gen[tail] + {{(`ROB_GEN_W-1){1'b0}}, 1'b1};
+  // A carried (id,gen) is live iff the slot still holds that instance AND the entry is valid.
+  assign rb_live_o = rob_entries[rb_live_id_i].valid && (rb_ent_gen[rb_live_id_i] == rb_live_gen_i);
+`ifdef ROBLIVEDBG
+  // Why is a store at MEM reported DEAD? Print the carried gen against the slot's gen.
+  integer rl_n = 0;
+  always @(posedge clk) if (reset_n && !rb_live_o && rob_entries[rb_live_id_i].valid && rl_n < 40) begin
+      rl_n <= rl_n + 1;
+      $display("[RBLIVE] t=%0t id=%0d carried_gen=%0d slot_gen=%0d valid=%b head=%0d tail=%0d n=%0d",
+               $time, rb_live_id_i, rb_live_gen_i, rb_ent_gen[rb_live_id_i],
+               rob_entries[rb_live_id_i].valid, head, tail, num_entries);
+  end
+  integer ra_n = 0;
+  always @(posedge clk) if (reset_n && valid_id && !rob_full && ra_n < 80) begin
+      ra_n <= ra_n + 1;
+      $display("[RBALLOC] t=%0t tail=%0d assigned_gen=%0d rb_next_gen_o=%0d",
+               $time, tail, rb_gen[tail] + 1, rb_next_gen_o);
+  end
+`endif
+  assign rb_head_gen_o = rb_ent_gen[head];
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      for (int g = 0; g < DEPTH; g++) begin rb_gen[g] <= '0; rb_ent_gen[g] <= '0; end
+    end else begin
+      if (valid_id && !rob_full) begin
+        rb_gen[tail]     <= rb_gen[tail] + {{(`ROB_GEN_W-1){1'b0}}, 1'b1};
+        rb_ent_gen[tail] <= rb_gen[tail] + {{(`ROB_GEN_W-1){1'b0}}, 1'b1};
+      end
+    end
+  end
 `endif
 
 endmodule

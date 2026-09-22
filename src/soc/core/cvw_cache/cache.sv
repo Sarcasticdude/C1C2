@@ -38,6 +38,9 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   input  logic [1:0]             CacheRW,           // [1] Read, [0] Write
   input  logic                   FlushCache,        // Flush all dirty lines back to memory
   input  logic                   InvalidateCache,   // Clear all valid bits
+`ifdef L2DBG
+  output logic [63:0]            cdbg_o,            // {duplicate allocations, total fills}
+`endif
   input  logic [3:0]             CMOpM,              // 1: cbo.inval; 2: cbo.flush; 4: cbo.clean; 8: cbo.zero
   input  logic [11:0]            NextSet,           // Virtual address, but we only use the lower 12 bits.
   input  logic [PA_BITS-1:0]     PAdr,              // Physical address
@@ -61,25 +64,6 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   input  logic [LINELEN-1:0]     FetchBuffer,       // Buffer long enough to hold entire cache line arriving from bus
   output logic [1:0]             CacheBusRW,        // [1] Read (cache line fetch) or [0] write bus (cache line writeback)
   output logic [PA_BITS-1:0]     CacheBusAdr        // Address for bus access
-`ifdef STWCAP
-  // RAMTEST (2026-08-02, DEBUG-ONLY — TEMPORARY_FPGA_CHANGES.md): expose the data-RAM
-  // WRITE port so the flight recorder can answer write-in vs read-out. The legacy
-  // STWCAP dbg_dw_* taps were written for l2_cache_core_vipt and are tied to 0 in
-  // cvw_cache_wrap.sv, so src_id 7 never emitted a record. These drive them for real.
-  // Write enable mirrors cacheway.sv:97 SelectedWriteWordEn = (SetValidWay|SetDirtyWay)
-  // & ~FlushStage, at line granularity (any-way) since the taps are per-cache.
-  ,output logic                  dbg_ramw_we_o      // data-RAM write this cycle
-  ,output logic [63:0]           dbg_ramw_data_o    // the 64-bit lane being written
-  ,output logic [15:0]           dbg_ramw_set_o     // set index (CacheSetData)
-  ,output logic [1:0]            dbg_ramw_lane_o    // lane within the line
-  // WAYCMP (2026-08-08, cycle 46): the existing taps are ANY-WAY (comment above), so the
-  // documented false-alias hazard -- a wrong-way write installs an alias and a later read
-  // hits the STALE way -- can be neither confirmed nor refuted. HitWay is the way selected
-  // on a HIT, and a store that hits writes THAT way, so sampling it at the store's write and
-  // again at the load's read is the direct test. Pure observation; no functional change.
-  ,output logic [NUMWAYS-1:0]    dbg_hitway_o       // one-hot way selected on a hit
-  ,output logic                  dbg_hit_o          // |HitWay
-`endif
 );
 
   // Cache parameters
@@ -116,6 +100,9 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   logic                          SelFetchBuffer;
   logic                          CacheEn;
   logic                          SelVictim;
+`ifdef L2DBG
+  logic [31:0]                   cdbg_dup_q, cdbg_fill_q;
+`endif
   logic [LINELEN/8-1:0]          LineByteMask;
   logic [$clog2(LINELEN/8) - $clog2(MUXINTERVAL/8) - 1:0] WordOffsetAddr;
   genvar                         index;
@@ -156,11 +143,17 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
     assign VictimWay = 1'b1; // one hot.
 
   assign Hit = |HitWay;
-`ifdef STWCAP
-  assign dbg_hitway_o = HitWay;
-  assign dbg_hit_o    = Hit;
-`endif
   assign LineDirty = |DirtyWay;
+`ifdef L2DBG
+  always_ff @(posedge clk) begin
+    if (reset) begin cdbg_dup_q <= '0; cdbg_fill_q <= '0; end
+    else begin
+      if (SetValid)            cdbg_fill_q <= cdbg_fill_q + 32'd1;
+      if (SetValid & (|HitWay)) cdbg_dup_q  <= cdbg_dup_q  + 32'd1;
+    end
+  end
+  assign cdbg_o = {cdbg_dup_q, cdbg_fill_q};
+`endif
   assign HitLineDirty = |HitDirtyWay;
 
   // ReadDataLineWay is a 2d array of cache line len by number of ways.
@@ -197,28 +190,6 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   wire [LINELEN-1:0] WbReadDataLine = ReadDataLine;
 `endif
 
-`ifdef STWCAP
-  // RAMTEST taps (DEBUG-ONLY, 2026-08-02). LineWriteData/LineByteMask/CacheSetData are the
-  // exact signals fed to CacheDataMem in cacheway.sv:136. WordOffsetAddr is the lane the
-  // store is demuxed into (see DemuxedByteMask above), so it selects the written lane.
-  // 2026-08-02 v2: ONE tap carries TWO event kinds, distinguished by set[15] ("kind"),
-  // so no new recorder source / no new plumbing through data_path/rv64imac_top/soc_top:
-  //   kind=0  WRITE-IN  : the lane written into the data RAM (LineWriteData)
-  //   kind=1  READ-OUT  : the lane the whole-line writeback read OUT of the data RAM
-  //                       (ReadDataLineCache), i.e. the RAM-side value of the very beat
-  //                       that soc_top's W2 tap records on the BUS side.
-  // Comparing kind=1 against W2 for the same beat localizes the corruption to either
-  // INSIDE/AT the RAM read (both replicated) or AFTER it (they differ).
-  // During writeback WordAdrrMux drives WordOffsetAddr = BeatCount, so the lane is the
-  // beat being emitted.
-  wire ramw_we_w = (SetValid | SetDirty) & ~FlushStage;
-  wire wb_rd_w   = SelBusBeat & ~SelFetchBuffer;
-  assign dbg_ramw_we_o   = ramw_we_w | wb_rd_w;
-  assign dbg_ramw_data_o = ramw_we_w ? LineWriteData    [64*WordOffsetAddr +: 64]
-                                     : ReadDataLineCache[64*WordOffsetAddr +: 64];
-  assign dbg_ramw_set_o  = {~ramw_we_w, {(15-SETLEN){1'b0}}, CacheSetData};
-  assign dbg_ramw_lane_o = WordOffsetAddr[1:0];
-`endif
 
   // Select word from cache line (writeback uses the frozen settled line; loads use live ReadDataLine)
   subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelineread(

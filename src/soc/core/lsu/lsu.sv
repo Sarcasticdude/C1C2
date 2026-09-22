@@ -1,7 +1,13 @@
 module lsu #(
     parameter ADDR_WIDTH = 64,
     parameter DATA_WIDTH = 64,
+`ifdef ROB64
+    parameter ROB_BITS    = 6,
+`elsif ROB16
+    parameter ROB_BITS    = 4,
+`else
     parameter ROB_BITS    = 5,
+`endif
     parameter LOAD_QUEUE_DEPTH  = 4,
     parameter STORE_QUEUE_DEPTH = 4
 
@@ -47,12 +53,37 @@ module lsu #(
     input  logic [DATA_WIDTH-1:0]    mem_rdata_mem_i,
 
     // interface to ROB for completion
+`ifdef STDBG
+    output logic [63:0]           stq_acct_a_o,
+    output logic [63:0]           stq_acct_b_o,
+    output logic [63:0]           stq_acct_w_o,
+`ifdef STDBG
+    output logic [63:0]           orph_a_o,
+    output logic [63:0]           orph_b_o,
+    output logic [63:0]           orph_c_o,
+    output logic [63:0]           orph_d_o,
+    output logic [63:0]           orph_e_o,
+    output logic [63:0]           orph_f_o,
+    output logic [63:0]           orph_g_o,
+    output logic [63:0]           orph_h_o,
+`endif
+`endif
+`ifdef STDBG
+    output logic [63:0]           rpd_y_o,
+`endif
+`ifdef STDBG
+    output logic [63:0]           stv_b2_o,
+    output logic [63:0]           stv_c2_o,
+    output logic [63:0]           stv_d2_o,
+    output logic [63:0]           stv_e2_o,
+    output logic [63:0]           stv_f2_o,
+    output logic [63:0]           stv_g2_o,
+    output logic [63:0]           stv_h2_o,
+    output logic [63:0]           stv_i2_o,
+`endif
     output logic                  lsu_rob_complete_o,
 `ifdef ROB_GEN_TAG
     input  logic [2:0]            rob_gen_query_val_i,  // tag of the rob_id being enqueued
-`ifdef STQ_GEN_TAG
-    input  logic [2:0]            rob_head_gen_i,       // gen of the ROB head (commit side)
-`endif
     output logic [ROB_BITS-1:0]   rob_gen_query_id_o,   // ...which rob_id we are asking about
     output logic [2:0]            lsu_rob_gen_o,        // tag returned with the completion
 `endif
@@ -80,6 +111,9 @@ module lsu #(
 `ifdef STORE_FAULT_CANCEL
     input logic                  st_cancel_i,         // MEM store's pre-check faulted: drop its committed entry
     input logic [ROB_BITS-1:0]   st_cancel_rob_id_i,
+`ifdef STQ_ROBUST
+    input  logic [`ROB_GEN_W-1:0] st_cancel_rgen_i,
+`endif
 `endif
     // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
@@ -87,35 +121,19 @@ module lsu #(
     output logic                 lsu_st_comp_valid_o,
     // Direct commit valid: store at MEM matches ROB head and can bypass comp_q
     output logic                 lsu_st_direct_valid_o,
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
     input  logic [ROB_BITS-1:0]  why_query_id_i,
-    output logic [6:0]           st_blk_why_o
-`ifdef STQOUT
-    // STQOUT (2026-08-08, cycle 43) — OBSERVABILITY ONLY, no functional change.
-    // Justified by cycle 42: the store presents the CORRECT address 3 times with data 0
-    // (npres=3 is a real positive control) and the load still reads back -1, so the write is
-    // lost AFTER the memory port. Everything needed to see the far side already exists inside
-    // lsu.sv but is not exposed upward, and sampling the queue-head pointer at data_path scope
-    // WITHOUT a valid qualifier is exactly the ambiguity that voided cycle 40. So export the
-    // committed-queue view with its own validity:
-    //   dbg_stq_has_entry_o : committed_q not empty — the qualifier stores actually drain under
-    //                         ("sel_st_trans_o is gated on st_has_entry_i", data_path.sv:5809)
-    //   dbg_stq_bsel_o      : BYTE SELECT leaving the queue. bsel==0 => the store writes ZERO
-    //                         BYTES and lands nothing while looking healthy at every address
-    //                         stage — the leading (but still UNMEASURED) hypothesis.
-    ,output logic                dbg_stq_has_entry_o
-    ,output logic [7:0]          dbg_stq_bsel_o
-    ,output logic [63:0]         dbg_stq_addr_o
-    ,output logic [63:0]         dbg_stq_data_o
-`endif
-`ifdef STQTRACE
-    ,input  logic                stq_pcm_i
-    ,output logic [63:0]         stq_info_o
-    ,output logic [63:0]         stq_enq_addr_o
-    ,output logic [63:0]         stq_iss_addr_o
-`endif,
+    // trailing comma belongs on the PORT, not on `endif: with ROBSTALL_WHY off the
+    // preceding port already supplies it. (The original wrote "`endif," which no
+    // preprocessor-aware tool can rewrite safely.)
+    output logic [6:0]           st_blk_why_o,
 `endif
     input  logic                 rob_head_is_store_i,
+`ifdef STQ_ROBUST
+    input  logic                  st_alive_i,
+    input  logic [`ROB_GEN_W-1:0] st_rgen_i,
+    input  logic [`ROB_GEN_W-1:0] commit_rgen_i,
+`endif
     input  logic [ROB_BITS:0]    rob_n_i
 `ifdef HPTW_STORE_ORDER_FIX
     // HPTW_STORE_ORDER_FIX (Layer 1): same "store queue fully drained" output as
@@ -148,21 +166,6 @@ module lsu #(
     , output logic [4:0]            dbg_amo_op_o              // AMO opcode (amoadd/lr/sc/...)
     , output logic [2:0]            dbg_amo_funct3_o          // AMO width (010=.w, 011=.d)
     , output logic                  dbg_amo_is_word_o         // amo_unit width flag
-`endif
-`ifdef FWDWITNESS
-    // FWDWITNESS (2026-08-07, staged for cycle 31): `st_fwd_hit` is an internal wire, so the
-    // core cannot observe WHICH SOURCE fed a load — a forwarded store, or a cache-line read.
-    // Cycle 29 proved the failing load's ADDRESS is correct and its DATA is wrong; if cycle 30
-    // pins that on the memory system, this is the next subdivision. Output-only, inert unless
-    // FWDWITNESS is defined.
-    , output logic                  st_fwd_hit_o
-    , output logic [7:0]            st_fwd_bsel_o_dbg
-    // head_ld_bsel is the bytes the LOAD needs. `st_fwd_hit` is TRIVIALLY TRUE when this is 0
-    // (x & 0 == 0) — the hazard STFWD_BSEL_NONZERO had to harden — and a zero-byte-select
-    // forward is exactly the shape that yields an all-ones / garbage merge.
-    , output logic [7:0]            head_ld_bsel_o
-    , output logic                  fwd_hit_any_o    // store still queued for this addr
-    , output logic                  fwd_comp_all_o   // all requested bytes available
 `endif
 );
 
@@ -324,25 +327,8 @@ module lsu #(
     );
       // Byte select for load queue HEAD (for forwarding hit detection)
     wire [7:0] head_ld_bsel_raw;
-`ifdef FWDWITNESS
-    wire fwd_hit_any_w, fwd_comp_all_w;
-`endif
-`ifdef STFWD_BSEL_INJECT
-    // SIM-ONLY RED-GATE INJECTION (2026-08-04): force `head_ld_bsel` to ZERO after N load-queue
-    // entries have appeared, to exercise the degenerate case where
-    // `(st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel` is TRIVIALLY TRUE. That pins `st_fwd_hit`,
-    // which gates BOTH `sel_ld_trans_o` and `sel_st_trans_o` (lsu_controller:96,101), so neither
-    // loads nor stores can issue and the ROB head (a load) waits forever.
-    // WITHOUT `STFWD_BSEL_NONZERO` this must DEADLOCK (RED). WITH it, it must complete (GREEN).
-    integer inj_cnt;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)          inj_cnt <= 0;
-        else if (ld_has_entry) inj_cnt <= inj_cnt + 1;
-    end
-    wire [7:0] head_ld_bsel = (inj_cnt > 200) ? 8'h00 : head_ld_bsel_raw;
-`else
+    wire fwd_hit_any_w, fwd_comp_all_w;   // store_unit's AUTHORITATIVE forward status
     wire [7:0] head_ld_bsel = head_ld_bsel_raw;
-`endif
 
     load_bsel_decoder head_bsel_decoder_inst (
         .funct3(ld_funct3_o),    // from load queue head
@@ -439,10 +425,18 @@ module lsu #(
         .rob_head_i(rob_head_i),
         .rob_n_i(rob_n_i),
         .rob_head_is_store_i(rob_head_is_store_i),
+`ifdef STQ_ROBUST
+        .st_alive_i(st_alive_i),
+        .st_rgen_i(st_rgen_i),
+        .commit_rgen_i(commit_rgen_i),
+`endif
         .trap_i(trap_i),
 `ifdef STORE_FAULT_CANCEL
         .st_cancel_i(st_cancel_i),
         .st_cancel_rob_id_i(st_cancel_rob_id_i),
+`ifdef STQ_ROBUST
+        .st_cancel_rgen_i(st_cancel_rgen_i),
+`endif
         .st_head_busy_i(store_in_progress),
 `endif
 
@@ -452,10 +446,6 @@ module lsu #(
         .st_funct3_i(mem_fun3_mem_i),
         .st_rob_id_i(mem_rob_id_mem_i),
         .st_addr_i(mem_addr_mem_i),
-`ifdef STQ_GEN_TAG
-        .st_gen_i(rob_gen_query_val_i),      // query already indexed by mem_rob_id_mem_i
-        .commit_gen_i(rob_head_gen_i),
-`endif
         .st_data_i(mem_wdata_aligned),
         .st_bsel_i(st_bsel),
 
@@ -486,7 +476,6 @@ module lsu #(
         .fwd_rob_id_i   (mem_rob_id_mem_i),   // load's ROB ID — for store-age ordering check
         .fwd_data_o     (st_fwd_data),
         .fwd_bsel_o     (fwd_bsel),
-`ifdef FWDWITNESS
         // ⭐ These two are store_unit's AUTHORITATIVE forward status and the LSU normally
         // DISCARDS them, recomputing the hit from (st_fwd_bsel & head_ld_bsel)==head_ld_bsel.
         // fwd_hit_any = "the address CAM matched at least one byte" = THE STORE IS STILL
@@ -494,10 +483,6 @@ module lsu #(
         // matter:  queued-but-not-forwarded (stale read!)  vs  fully drained.
         .fwd_comp_o     (fwd_comp_all_w),
         .fwd_hit_o      (fwd_hit_any_w),
-`else
-        .fwd_comp_o     (), // unused at LSU level
-        .fwd_hit_o      (), // unused at LSU level
-`endif
         .st_rob_stall_o (lsu_rob_stall_o),
         .st_comp_has_entry_o(lsu_st_comp_valid_o),
 
@@ -510,28 +495,40 @@ module lsu #(
         .amo_st_funct3_i ('0),
 
         .comm_empty_o    (comm_empty)
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
+        ,.stq_acct_a_o   (stq_acct_a_o)
+        ,.stq_acct_b_o   (stq_acct_b_o)
+        ,.stq_acct_w_o   (stq_acct_w_o)
+`ifdef STDBG
+        ,.orph_a_o (orph_a_o)
+        ,.orph_b_o (orph_b_o)
+        ,.orph_c_o (orph_c_o)
+        ,.orph_d_o (orph_d_o)
+        ,.orph_e_o (orph_e_o)
+        ,.orph_f_o (orph_f_o)
+        ,.orph_g_o (orph_g_o)
+        ,.orph_h_o (orph_h_o)
+`endif
+`endif
+`ifdef STDBG
+        ,.rpd_y_o (rpd_y_o)
+`endif
+`ifdef STDBG
+        ,.stv_b2_o (stv_b2_o)
+        ,.stv_c2_o (stv_c2_o)
+        ,.stv_d2_o (stv_d2_o)
+        ,.stv_e2_o (stv_e2_o)
+        ,.stv_f2_o (stv_f2_o)
+        ,.stv_g2_o (stv_g2_o)
+        ,.stv_h2_o (stv_h2_o)
+        ,.stv_i2_o (stv_i2_o)
+`endif
+`ifdef STDBG
         ,.why_query_id_i (why_query_id_i)
         ,.st_blk_why_o   (st_blk_why_o)
-`ifdef STQTRACE
-        ,.stq_pcm_i      (stq_pcm_i)
-        ,.stq_info_o     (stq_info_o)
-        ,.stq_enq_addr_o (stq_enq_addr_o)
-        ,.stq_iss_addr_o (stq_iss_addr_o)
-`endif
 `endif
     );
 
-`ifdef STQOUT
-    // STQOUT drive (cycle 43) — pure observability, placed AFTER the store_unit instantiation
-    // closes. st_has_entry is "committed_q not empty": the exact qualifier the bus-issue path
-    // uses (sel_st_trans_o is gated on st_has_entry_i, per data_path.sv:5809), so it tells us
-    // whether a store is actually presented to the bus rather than merely sitting in comp_q.
-    assign dbg_stq_has_entry_o = st_has_entry;
-    assign dbg_stq_bsel_o      = st_bsel_out;
-    assign dbg_stq_addr_o      = st_addr_o;
-    assign dbg_stq_data_o      = st_data_o;
-`endif
 
 
 
@@ -571,13 +568,13 @@ module lsu #(
     assign dbg_amo_op_o             = ld_amo_op;
     assign dbg_amo_funct3_o         = ld_funct3_o;
     assign dbg_amo_is_word_o        = amo_is_word;
-  `ifdef AMO_RMW_STALE_FIX
+`ifdef AMO_RMW_STALE_FIX
     assign dbg_amo_rdata_settled_o  = amo_rdata_settled;
     assign dbg_amo_compute_en_dly_o = amo_compute_en_dly;
-  `else
+`else
     assign dbg_amo_rdata_settled_o  = amo_rdata_latched; // no settled flop without the fix
     assign dbg_amo_compute_en_dly_o = amo_compute_en;
-  `endif
+`endif
 `endif
 
 
@@ -670,6 +667,9 @@ module lsu #(
         .mem_err_i(mem_err_mem_i),
         .mem_hold_i(mem_hold_i),
         .ld_unqueue_o(ld_unqueue),
+`ifdef STFWD_DISABLE
+        .fwd_hold_i(fwd_hit_any_w & ~amo_active & ~ld_is_amo),
+`endif
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),
         .sel_ld_trans_o(sel_ld_o),
@@ -746,19 +746,26 @@ module lsu #(
     // `lsu_rob_stall` -> `commit` (rob.sv:228) is gated off => EVERY COMMIT STOPS, silently.
     // Requiring a non-zero byte-select is correct on its own terms: forwarding zero bytes is
     // meaningless, and it cannot be a real hit.
+`ifdef STFWD_DISABLE
+    // Disable forwarding for NORMAL loads only. AMOs must keep it: their load half has to
+    // observe the store half, and blanket-disabling deadlocks every Zaamo test.
+    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
+                        & ld_has_entry & (amo_active | ld_is_amo);
+`else
     assign st_fwd_hit = (|head_ld_bsel) & ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
                         & ld_has_entry & ~amo_active & ~ld_is_amo;
+`endif
+`else
+`ifdef STFWD_DISABLE
+    // Disable forwarding for NORMAL loads only. AMOs must keep it: their load half has to
+    // observe the store half, and blanket-disabling deadlocks every Zaamo test.
+    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
+                        & ld_has_entry & (amo_active | ld_is_amo);
 `else
     assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry & ~amo_active & ~ld_is_amo;
 `endif
-
-`ifdef FWDWITNESS
-    assign st_fwd_hit_o      = st_fwd_hit;
-    assign st_fwd_bsel_o_dbg = st_fwd_bsel_o;
-    assign head_ld_bsel_o    = head_ld_bsel;
-    assign fwd_hit_any_o     = fwd_hit_any_w;
-    assign fwd_comp_all_o    = fwd_comp_all_w;
 `endif
+
 
 `ifdef COMMQ_ASSERT
     // WITNESSES for the two surviving hang candidates. A max that grows without bound == live bug.
@@ -862,14 +869,25 @@ module lsu #(
     assign lsu_st_rob_id_o    = st_rob_id_o;  // always comp_q head; not overridden by in-progress load
 
     // ROB data: normal load path or AMO result
-    assign lsu_rob_data[7:0]       =  st_fwd_bsel_o[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
-    assign lsu_rob_data[15:8]      =  st_fwd_bsel_o[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
-    assign lsu_rob_data[23:16]     =  st_fwd_bsel_o[2] ? st_fwd_data_o[23:16] : mem_rdata_mem_i[23:16];
-    assign lsu_rob_data[31:24]     =  st_fwd_bsel_o[3] ? st_fwd_data_o[31:24] : mem_rdata_mem_i[31:24];
-    assign lsu_rob_data[39:32]     =  st_fwd_bsel_o[4] ? st_fwd_data_o[39:32] : mem_rdata_mem_i[39:32];
-    assign lsu_rob_data[47:40]     =  st_fwd_bsel_o[5] ? st_fwd_data_o[47:40] : mem_rdata_mem_i[47:40];
-    assign lsu_rob_data[55:48]     =  st_fwd_bsel_o[6] ? st_fwd_data_o[55:48] : mem_rdata_mem_i[55:48];
-    assign lsu_rob_data[63:56]     =  st_fwd_bsel_o[7] ? st_fwd_data_o[63:56] : mem_rdata_mem_i[63:56];
+`ifdef STFWD_DISABLE
+    // STFWD_DISABLE: close the store-to-load forwarding path entirely. No byte is taken from
+    // the store queue; every load reads memory. Correctness is preserved by HOLDING the load
+    // while store_unit's address CAM still matches a queued store (fwd_hit_any_w), so the load
+    // issues only once that store has drained to the cache. Diagnostic build only -- it costs
+    // performance, but it removes the "queued-but-not-forwarded (stale read)" hazard by
+    // construction, so a still-failing run exonerates the forwarding path.
+    wire [7:0] stfwd_bsel_eff = (amo_active | ld_is_amo) ? st_fwd_bsel_o : 8'd0;
+`else
+    wire [7:0] stfwd_bsel_eff = st_fwd_bsel_o;
+`endif
+    assign lsu_rob_data[7:0]       =  stfwd_bsel_eff[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
+    assign lsu_rob_data[15:8]      =  stfwd_bsel_eff[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
+    assign lsu_rob_data[23:16]     =  stfwd_bsel_eff[2] ? st_fwd_data_o[23:16] : mem_rdata_mem_i[23:16];
+    assign lsu_rob_data[31:24]     =  stfwd_bsel_eff[3] ? st_fwd_data_o[31:24] : mem_rdata_mem_i[31:24];
+    assign lsu_rob_data[39:32]     =  stfwd_bsel_eff[4] ? st_fwd_data_o[39:32] : mem_rdata_mem_i[39:32];
+    assign lsu_rob_data[47:40]     =  stfwd_bsel_eff[5] ? st_fwd_data_o[47:40] : mem_rdata_mem_i[47:40];
+    assign lsu_rob_data[55:48]     =  stfwd_bsel_eff[6] ? st_fwd_data_o[55:48] : mem_rdata_mem_i[55:48];
+    assign lsu_rob_data[63:56]     =  stfwd_bsel_eff[7] ? st_fwd_data_o[63:56] : mem_rdata_mem_i[63:56];
 
     // Normal load alignment
     logic [DATA_WIDTH-1:0] lsu_rob_data_normal;

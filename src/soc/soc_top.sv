@@ -1,13 +1,13 @@
 `ifndef SOC
-    `ifndef PD_BUILD
-        `ifdef VCS_SIM
+`ifndef PD_BUILD
+`ifdef VCS_SIM
             `include "pads/tpz018nv_270a/tpz018nv.v"
             `include "soc/sram/tsmc_32k_rtl.v"
             `include "soc/sram/tsmc_8k_rtl.v"
             `include "soc/rom/tsmc_rom_1k_rtl.v"
             `include "S25fl128s/model/s25fl128s.v"
-        `endif
-    `endif
+`endif
+`endif
 `endif
 
 
@@ -228,9 +228,9 @@ module soc_top import cvw::*; #(
     logic [63:0] imem_addr;                     // changed to 64 bits
 
 `ifndef PD_BUILD
-    `ifndef USE_SRAM
+`ifndef USE_SRAM
         logic if_id_reg_en;
-    `endif
+`endif
 `endif
     logic timer_irq;
     // 64-bit CLINT mtime, driven by clint_top below, consumed by the core's
@@ -349,16 +349,6 @@ module soc_top import cvw::*; #(
     wire        dbg_hp_rd_accepted;
     wire        dbg_hp_own_ack;
     wire        dbg_hp_bus_stall;
-`endif
-`ifdef STWCAP
-    // STWCAP (2026-06-16): D-cache data-RAM write-port taps bound via .* from
-    // rv64imac_core_inst. Capture FFs + counters + DM window are below (~1520).
-    wire        dbg_dw_we;       // any-way any-byte data-RAM write THIS cycle
-    wire [31:0] dbg_dw_strb;     // OR of all ways' 32-bit write strobes
-    wire [15:0] dbg_dw_addr;     // data_addr_m_r (data-RAM write index)
-    wire [3:0]  dbg_dw_state;    // l2 FSM state_q
-    wire [1:0]  dbg_dw_lane;     // active 64-bit lane = addr[4:3]
-    wire [63:0] dbg_dw_data;     // store data (or refill data on REFILL)
 `endif
 
 `ifdef AMOCAP
@@ -972,24 +962,10 @@ module soc_top import cvw::*; #(
         ms_val[5] = dbg_w_imm_exe;        //  equals alu_op1_exe for every non-forwarded case)
         ms_aux[5] = 32'b0;
 `endif
-`ifdef STWCAP
- `ifdef CT_VALUEPATH
-        ms_en[6]  = dbg_w_exe_valid_t;    // R: ALU OUTPUT (final EXE result)
-        ms_pc[6]  = dbg_w_exe_pc;
-        ms_val[6] = dbg_w_alures;
-        ms_aux[6] = {27'b0, dbg_w_robid_exe};
- `else
-        ms_en[6]  = dbg_dw_we;
- `endif
-        ms_pc[6]  = {44'b0, dbg_dw_lane, dbg_dw_addr, 2'b0};  // RAM write index + 64b lane
-        ms_val[6] = dbg_dw_data;
-        ms_aux[6] = { 16'b0, dbg_dw_strb[13:0] };
-`else
         ms_en[6]  = 1'b0;
         ms_pc[6]  = 64'b0;
         ms_val[6] = 64'b0;
         ms_aux[6] = 32'b0;
-`endif
         // fix18 (2026-09-08): LAST statements of this always_comb — the W1b source (ms_en[6]) is assigned
         // above under STWCAP, so any mute/edge-gate placed earlier is overridden (last assignment wins).
 `ifdef CT_W1PCWIN
@@ -1099,7 +1075,7 @@ module soc_top import cvw::*; #(
     assign ctw_bvalid  = 1'b1;
     assign ctw_bresp   = 2'b00;
 `endif
-`endif // CT_TRACE_WRITER
+`endif
 `endif
 `endif
 
@@ -1695,12 +1671,12 @@ module soc_top import cvw::*; #(
         // a single binary can be re-parameterised per-run is NOT possible (params
         // are elaboration-time); instead build one binary per latency point with
         // -DSLOWDDR_RLAT=<n>. Defaults below if the macro is absent.
-  `ifndef SLOWDDR_RLAT
+`ifndef SLOWDDR_RLAT
     `define SLOWDDR_RLAT 200
-  `endif
-  `ifndef SLOWDDR_WLAT
+`endif
+`ifndef SLOWDDR_WLAT
     `define SLOWDDR_WLAT 100
-  `endif
+`endif
         .INIT_CALIB_CYCLES        (8192),
         .READ_LATENCY_CYC         (`SLOWDDR_RLAT),
         .WRITE_RESP_LATENCY_CYC   (`SLOWDDR_WLAT),
@@ -1845,7 +1821,7 @@ module soc_top import cvw::*; #(
         .clk_ref_i              (clk_ref_i),
         .sys_rst                (sys_rst)
     );
-`endif // BEHAVIORAL_DDR
+`endif
 
 `else
     // --- Behavioral memory mode (original axi_mem_slave) ---
@@ -2598,122 +2574,6 @@ module soc_top import cvw::*; #(
     end
 `endif
 
-`ifdef STWCAP
-    // ====================================================================
-    // STWCAP (2026-06-16) — SILICON STORE-CORRUPTION SHADOW CAPTURE
-    // --------------------------------------------------------------------
-    // Diagnoses the deterministic silicon store corruption: the last 2 bytes of
-    // each written record are DUPLICATED in DRAM ("SoC"->"SoCoC"). We instrument,
-    // ON SILICON, whether a store is REPLAYED at either of two stages:
-    //   (1) the D-cache DATA-RAM write port — does a single store write the data
-    //       RAM ONCE or TWICE (STATE_WRITE then a post-refill STATE_LOOKUP
-    //       re-write), and do the two writes' byte-strobe/data differ (a 2-byte
-    //       shift)?  -> dw_* counters + last-2 latches.
-    //   (2) the D-cache -> MIG AXI W-channel — are W-beats REPLAYED (more W
-    //       handshakes than AW, or duplicate {wdata,wstrb,wlast})?  -> aw/w/
-    //       wlast/b counters + last-2 W-beat latches.
-    // All taps are core_clk-domain (the data-RAM port is internal to the cache;
-    // the dcache_axi_* master is the CORE-side AXI, pre-CDC) => CDC-safe.
-    // FF-only, NO BRAM. Free-running; RE-ARM = a DM WRITE to the 0x87C window
-    // (resets all counters + latches). READ via DM at 0x87C0_00xx (dbg_am_ad[5:3]).
-    //
-    // -------- DM sel -> address -> signal map (read 64-bit at 0x87C0_00xx) --------
-    //  Each sel returns cap_st_word[63:0] @ 0x87C0_00(sel*8). RE-ARM: any DM WRITE to 0x87C_xxxx.
-    //
-    //  sel0  0x87C0_0000  {0x57C0, dwwr_cnt[15:0], dw_wr_cnt[15:0], dw_lk_cnt[15:0]}
-    //                       dwwr_cnt  = TOTAL data-RAM writes (any state, dbg_dw_we edges-not-
-    //                                   needed: counts every cycle dbg_dw_we=1)
-    //                       dw_wr_cnt = data-RAM writes while state_q==STATE_WRITE (5)
-    //                       dw_lk_cnt = data-RAM writes while state_q==STATE_LOOKUP (3)
-    //                       (a single store causing BOTH a WRITE and a LOOKUP data-RAM
-    //                        write => dw_wr_cnt AND dw_lk_cnt both increment = the
-    //                        DOUBLE-WRITE replay fingerprint.)
-    //  sel1  0x87C0_0008  LAST data-RAM write:  {0x71, dw_l_state[3:0], dw_l_lane[1:0], 2'b0,
-    //                                            dw_l_addr[15:0], dw_l_strb[31:0]}
-    //                       dw_l_strb = the 32-bit write strobe ({lane3..0}x8B); a 2-byte-
-    //                       shifted/duplicated tail shows as e.g. 0x0000_3F00 vs expected 0x0000_0F00.
-    //  sel2  0x87C0_0010  dw_l_data[63:0]  = data written by the LAST data-RAM write
-    //  sel3  0x87C0_0018  PREV data-RAM write: {0x73, dw_p_state[3:0], dw_p_lane[1:0], 2'b0,
-    //                                            dw_p_addr[15:0], dw_p_strb[31:0]}
-    //  sel4  0x87C0_0020  dw_p_data[63:0]  = data written by the PREV data-RAM write
-    //                       (compare sel1/sel3 + sel2/sel4: a replay = same addr, strobe
-    //                        shifted by 2 bytes, tail bytes duplicated.)
-    //  sel5  0x87C0_0028  AXI W-channel counters: {0x57A5, aw_cnt[15:0], w_cnt[15:0],
-    //                                              wlast_cnt[15:0]}  (b_cnt in sel7)
-    //                       w_cnt > aw_cnt*expected_beats  OR  w_cnt>wlast_cnt mismatch
-    //                       => a W-beat was REPLAYED on the wire.
-    //  sel6  0x87C0_0030  LAST W-beat: {wl_last(1), 7'b0, wl_strb[7:0], 16'b0, wl_data[31:0]}
-    //  sel7  0x87C0_0038  PREV W-beat + b_cnt: {wp_last(1),7'b0, wp_strb[7:0], b_cnt[15:0],
-    //                                           wp_data_lo16... } -> packed below; plus run_cnt
-    //                       (compare sel6/sel7: identical back-to-back {data,strb,last} = replay.)
-    // --------------------------------------------------------------------
-    wire st_win   = (dbg_am_ad[31:20] == 12'h87C);     // 0x87C0_0000 window
-    wire st_rearm = st_win & dbg_am_en & dbg_am_wr & core_halted;
-
-    // ---- item 1: D-cache data-RAM write-port capture ----
-    reg [15:0] dw_tot_cnt, dw_wr_cnt, dw_lk_cnt;
-    reg [3:0]  dw_l_state, dw_p_state;
-    reg [1:0]  dw_l_lane,  dw_p_lane;
-    reg [15:0] dw_l_addr,  dw_p_addr;
-    reg [31:0] dw_l_strb,  dw_p_strb;
-    reg [63:0] dw_l_data,  dw_p_data;
-    // ---- item 2: D-cache -> MIG AXI W-channel capture ----
-    reg [15:0] ax_aw_cnt, ax_w_cnt, ax_wlast_cnt, ax_b_cnt;
-    reg [31:0] wl_data, wp_data;
-    reg [7:0]  wl_strb, wp_strb;
-    reg        wl_last, wp_last;
-    reg [31:0] st_run_cnt;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n || st_rearm) begin
-            dw_tot_cnt<=0; dw_wr_cnt<=0; dw_lk_cnt<=0;
-            dw_l_state<=0; dw_p_state<=0; dw_l_lane<=0; dw_p_lane<=0;
-            dw_l_addr<=0;  dw_p_addr<=0;  dw_l_strb<=0; dw_p_strb<=0;
-            dw_l_data<=0;  dw_p_data<=0;
-            ax_aw_cnt<=0; ax_w_cnt<=0; ax_wlast_cnt<=0; ax_b_cnt<=0;
-            wl_data<=0; wp_data<=0; wl_strb<=0; wp_strb<=0; wl_last<=0; wp_last<=0;
-            st_run_cnt<=0;
-        end else begin
-            if (~core_halted) st_run_cnt <= st_run_cnt + 32'd1;
-            // ---- data-RAM write-port event (dbg_dw_we high = a write this cycle) ----
-            if (dbg_dw_we) begin
-                dw_tot_cnt <= dw_tot_cnt + 16'd1;
-                if (dbg_dw_state == 4'd5) dw_wr_cnt <= dw_wr_cnt + 16'd1;  // STATE_WRITE
-                if (dbg_dw_state == 4'd3) dw_lk_cnt <= dw_lk_cnt + 16'd1;  // STATE_LOOKUP
-                // shift last->prev, capture new as last
-                dw_p_state<=dw_l_state; dw_p_lane<=dw_l_lane; dw_p_addr<=dw_l_addr;
-                dw_p_strb <=dw_l_strb;  dw_p_data<=dw_l_data;
-                dw_l_state<=dbg_dw_state; dw_l_lane<=dbg_dw_lane; dw_l_addr<=dbg_dw_addr;
-                dw_l_strb <=dbg_dw_strb;  dw_l_data<=dbg_dw_data;
-            end
-            // ---- AXI W-channel handshakes (core-side dcache_axi_* master) ----
-            if (dcache_axi_awvalid_o & dcache_axi_awready_i) ax_aw_cnt <= ax_aw_cnt + 16'd1;
-            if (dcache_axi_bvalid_i  & dcache_axi_bready_o)  ax_b_cnt  <= ax_b_cnt  + 16'd1;
-            if (dcache_axi_wvalid_o & dcache_axi_wready_i) begin
-                ax_w_cnt <= ax_w_cnt + 16'd1;
-                if (dcache_axi_wlast_o) ax_wlast_cnt <= ax_wlast_cnt + 16'd1;
-                // shift last->prev, capture new W beat as last
-                wp_data<=wl_data; wp_strb<=wl_strb; wp_last<=wl_last;
-                wl_data<=dcache_axi_wdata_o[31:0]; wl_strb<=dcache_axi_wstrb_o; wl_last<=dcache_axi_wlast_o;
-            end
-        end
-    end
-
-    reg [63:0] cap_st_word;
-    always @(*) begin
-        case (dbg_am_ad[5:3])
-            3'd0: cap_st_word = {16'h57C0, dw_tot_cnt, dw_wr_cnt, dw_lk_cnt};
-            3'd1: cap_st_word = {8'h71, dw_l_state, dw_l_lane, 2'b0, dw_l_addr, dw_l_strb};
-            3'd2: cap_st_word = dw_l_data;
-            3'd3: cap_st_word = {8'h73, dw_p_state, dw_p_lane, 2'b0, dw_p_addr, dw_p_strb};
-            3'd4: cap_st_word = dw_p_data;
-            3'd5: cap_st_word = {16'h57A5, ax_aw_cnt, ax_w_cnt, ax_wlast_cnt};
-            3'd6: cap_st_word = {wl_last, 7'b0, wl_strb, 16'h0, wl_data};
-            3'd7: cap_st_word = {wp_last, 7'b0, wp_strb, ax_b_cnt, wp_data};
-            default: cap_st_word = 64'hDEAD_BEEF_57C0_F00D;
-        endcase
-    end
-`endif
 
     localparam [2:0] DBGA_IDLE=3'd0, DBGA_AW=3'd1, DBGA_W=3'd2, DBGA_B=3'd3,
                      DBGA_AR=3'd4, DBGA_R=3'd5, DBGA_WAIT=3'd6;
@@ -2748,15 +2608,6 @@ module soc_top import cvw::*; #(
                               // 0x87D0 window: read returns the HPTW shadow capture;
                               // write re-arms (hp_rearm pulse, combinational). No AXI txn.
                               if (!dbg_am_wr) dbg_sb_rdata_q <= cap_hp_word;
-                              dbg_am_done_r <= 1'b1;
-                              dbga_state    <= DBGA_WAIT;
-                          end else
-`endif
-`ifdef STWCAP
-                          if (st_win) begin
-                              // 0x87C0 window: read returns the store-corruption shadow
-                              // capture; write re-arms (st_rearm pulse). No AXI txn.
-                              if (!dbg_am_wr) dbg_sb_rdata_q <= cap_st_word;
                               dbg_am_done_r <= 1'b1;
                               dbga_state    <= DBGA_WAIT;
                           end else
@@ -3346,7 +3197,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     // ============================================
 
 	logic [31:0] rom_inst_ff;
-	`ifdef USE_SRAM
+`ifdef USE_SRAM
 	    tsmc_rom_1k #(
 		.PreloadFilename("/home/qamar/Desktop/RivRtos/src/tb/rom.hex")		
 		)tsmc_rom_inst (
@@ -3356,7 +3207,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 		.OE(reset_n),
 		.CLK(clk)
 		);
-	`elsif PD_BUILD
+`elsif PD_BUILD
 	    tsmc_rom_1k #(
 		.PreloadFilename("/home/qamar/Desktop/RivRtos/src/tb/rom.hex")		
 		)tsmc_rom_inst (
@@ -3366,7 +3217,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 		.OE(reset_n),
 		.CLK(clk)
 		);
-	`else
+`else
 	    logic [31:0] rom_inst;
 	    rom rom_instance(
 		.addr     (current_pc[11:0]),
@@ -3384,7 +3235,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 		.wen(if_id_reg_en)
 	    );
 
-	`endif
+`endif
 
     // needs to be changed? or no? [current_pc width?]
 
@@ -3437,13 +3288,13 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 
 		debug_top debug_top_inst
 			(
-            `ifndef USE_FPGA_JTAG
+`ifndef USE_FPGA_JTAG
 				.tms_i		(tms_i),
 				.tck_i		(tck_i),
 				.trstn_i	(dbg_rst_n_w),
 				.tdi_i		(tdi_i),
 				.tdo_o		(tdo_o),
-            `endif
+`endif
 
 				.rst_i		(~dbg_rst_n_w),
 				.clk_i		(clk),

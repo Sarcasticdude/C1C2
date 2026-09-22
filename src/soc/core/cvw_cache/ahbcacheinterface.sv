@@ -62,6 +62,11 @@ module ahbcacheinterface #(
   output logic [LINELEN-1:0]  FetchBuffer,            // Register to hold beats of cache line as the arrive from bus
   output logic [AHBWLOGBWPL-1:0] BeatCount,           // Beat position within the cache line in the Address Phase
   output logic                SelBusBeat,             // Tells the cache to select the word from ReadData or WriteData from BeatCount rather than PAdr
+`ifdef L2DBG
+  output logic [63:0]         l2dbg_a_o,              // {beat0 captures, beat1 captures}
+  output logic [63:0]         l2dbg_b_o,              // {beat2 captures, beat3 captures}
+  output logic [63:0]         l2dbg_c_o,              // {CacheBusAck, CaptureEn}
+`endif
 
   // uncached interface
   input logic [PA_BITS-1:0]   PAdr,                    // Physical address of uncached memory operation
@@ -97,6 +102,37 @@ module ahbcacheinterface #(
 
   assign PAdrZero = BusCMOZero ? {PAdr[PA_BITS-1:$clog2(LINELEN/8)], {$clog2(LINELEN/8){1'b0}}} : PAdr;
   mux2 #(PA_BITS) localadrmux(PAdrZero, CacheBusAdr, Cacheable, LocalHADDR);
+`ifdef L2DBG
+  // ==========================================================================
+  // L2DBG: per-BEAT capture counters for the cache line fill.
+  // Measured on silicon: the store unit is innocent (orphans=0, every gate 0) while Linux
+  // corrupts ~8000 bytes. The corruption is bytes 0x28-0x3f of a 32B line: on a store miss
+  // cache.sv merges ONE 8-byte word from the store with 24 bytes from FetchBuffer -- and it
+  // is exactly those 24 FetchBuffer bytes that are wrong. FetchBuffer is assembled here, one
+  // beat per slot: CaptureBeat[index] = CaptureEn & (index == BeatCountDelayed). That signal is
+  // declared inside the generate loop, so count the same condition from CaptureEn/BeatCountDelayed.
+  // If beat 0 is captured but beats 1..3 are not, the merged line keeps stale data.
+  // Expect cap0 == cap1 == cap2 == cap3 == lines.
+  // ==========================================================================
+  logic [31:0] l2d_cap0_q, l2d_cap1_q, l2d_cap2_q, l2d_cap3_q, l2d_ack_q, l2d_capen_q;
+  always_ff @(posedge HCLK) begin
+    if (~HRESETn) begin
+      l2d_cap0_q <= '0; l2d_cap1_q <= '0; l2d_cap2_q <= '0; l2d_cap3_q <= '0;
+      l2d_ack_q  <= '0; l2d_capen_q <= '0;
+    end else begin
+      if (CaptureEn && BeatCountDelayed==2'd0) l2d_cap0_q <= l2d_cap0_q + 32'd1;
+      if (CaptureEn && BeatCountDelayed==2'd1) l2d_cap1_q <= l2d_cap1_q + 32'd1;
+      if (CaptureEn && BeatCountDelayed==2'd2) l2d_cap2_q <= l2d_cap2_q + 32'd1;
+      if (CaptureEn && BeatCountDelayed==2'd3) l2d_cap3_q <= l2d_cap3_q + 32'd1;
+      if (CacheBusAck)    l2d_ack_q  <= l2d_ack_q  + 32'd1;
+      if (CaptureEn)      l2d_capen_q<= l2d_capen_q+ 32'd1;
+    end
+  end
+  assign l2dbg_a_o = {l2d_cap0_q, l2d_cap1_q};
+  assign l2dbg_b_o = {l2d_cap2_q, l2d_cap3_q};
+  assign l2dbg_c_o = {l2d_ack_q,  l2d_capen_q};
+`endif
+
   assign HADDR = ({{PA_BITS-AHBWLOGBWPL{1'b0}}, BeatCount} << $clog2(AHBW/8)) + LocalHADDR;
 
   mux2 #(3) sizemux(.d0(Funct3), .d1(AHBW == 32 ? 3'b010 : 3'b011), .s(Cacheable | BusCMOZero), .y(HSIZE));

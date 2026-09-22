@@ -169,6 +169,10 @@ if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
 if {$HALTREQ_FORCE}   { lappend DEFINES HALTREQ_FORCE=1 }
 if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
 if {$SBEAT_FILL}      { lappend DEFINES SBEAT_FILL=1 }
+# SBEAT_RID_MATCH (2026-09-22): qualify the single-beat fill's R acceptance on the
+# AXI ID + rlast. Guarded by info-exists so ONLY a wrap that opts in gets it; every
+# other build is byte-identical. See l2_cache_outport.sv sbeat_r_ok.
+if {[info exists ::SBEAT_RID_MATCH] && $::SBEAT_RID_MATCH} { lappend DEFINES SBEAT_RID_MATCH=1 }
 # ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
 # run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
 # NOTE: only when ILA_TARGET is "icache" (default) or unset; the dbg_sb ILA
@@ -488,6 +492,26 @@ if {[info exists ::CVW_ICACHE] && $::CVW_ICACHE} { lappend DEFINES CVW_ICACHE=1 
 # untouched). Set via ::CVW_DATA_DOREG. Verify [Synth 8-4480] DISAPPEARS for both
 # CacheDataMem instances in the synth log, else the merge failed and the skew survives.
 if {[info exists ::CVW_DATA_DOREG] && $::CVW_DATA_DOREG} { lappend DEFINES CVW_DATA_DOREG=1 }
+# CVW_COMB_READ (2026-09-17): restore UPSTREAM CVW's exact cache-RAM read structure --
+# register the ADDRESS and read out combinationally (`flopen adrreg; assign dout =
+# RAM[addrd]`) instead of our registered-DATA read (`dout <= RAM[addr]`). This is the
+# ONLY material divergence from upstream in the whole cache, and it is why the D$ data
+# RAM infers as a DUAL-PORT (SDP) RAMB36E1 whose read and write ports carry the SAME
+# address on the SAME clock -- i.e. a same-address read/write collision on EVERY store.
+# A/B test for the silicon lost-store defect. Note the combinational BRAM output feeds
+# the hit path, so this build may not close timing.
+if {[info exists ::CVW_COMB_READ] && $::CVW_COMB_READ} { lappend DEFINES CVW_COMB_READ=1 }
+# CVW_RW_EXCL (2026-09-17): gate the cache-RAM read with ~we so the read and write are
+# MUTUALLY EXCLUSIVE. ram1p1rwbe is named "1 PORT" but its read and write live in
+# separate always blocks with no mutual exclusion, so Vivado gives each its own port and
+# infers a DUAL-PORT RAMB36E1 (RAM_MODE=SDP -- verified on the routed checkpoint). Both
+# ports then carry the SAME address on the SAME clock, making every store a same-address
+# read/write collision: benign in zero-delay simulation, real on silicon. This lets the
+# tool infer the single-port RAM the module always intended.
+if {[info exists ::CVW_RW_EXCL] && $::CVW_RW_EXCL} { lappend DEFINES CVW_RW_EXCL=1 }
+# CVW_SRAMLEN (2026-09-22): narrow each D-cache data sub-RAM so it fits ONE BRAM tile,
+# removing the 4-tile combinational read-out assembly that is the proven tear source.
+if {[info exists ::CVW_SRAMLEN]} { lappend DEFINES CVW_SRAMLEN=$::CVW_SRAMLEN }
 if {[info exists ::CVW_WBLINE_LATCH] && $::CVW_WBLINE_LATCH} { lappend DEFINES CVW_WBLINE_LATCH=1 }
 # CORE_CLK_MMCM_DIV16: 2026-06-26 Track B slow-clock discriminator — ui_clk/16 = 5.078 MHz
 # (MMCM CLKOUT0_DIVIDE_F 64->128). ifdef-gated byte-identical to /8 when off. Set via ::CORE_CLK_MMCM_DIV16.
@@ -953,12 +977,14 @@ if {[info exists ::MRET_PRIV_FETCH_FIX] && $::MRET_PRIV_FETCH_FIX} { lappend DEF
 # silicon-only sv39 DTLB-fill/re-lookup LIVELOCK (no BRAM; counters + state words).
 # Gated; OFF for production. Set via ::HPTWPROBE (see src/out_hptwprobe/wrap.tcl).
 if {[info exists ::HPTWPROBE] && $::HPTWPROBE} { lappend DEFINES HPTWPROBE=1 }
-# STWCAP: FF-based shadow capture of the D-cache data-RAM write port + the
 # D-cache->MIG AXI W-channel, read via the debug bridge at 0x87C0_00xx.
 # Diagnostic for the silicon store-corruption (last-2-bytes-duplicated). No BRAM;
 # last-2 write/beat latches + free-running counters. Gated; OFF for production.
-# Set via ::STWCAP (see src/out_stwcap/wrap.tcl).
-if {[info exists ::STWCAP] && $::STWCAP} { lappend DEFINES STWCAP=1 }
+# DCWCNT (2026-09-16): count the D-cache write port on BOTH sides -- LSU-side accepted/
+# acked store requests, and the cache's own data-RAM writes split into store-hit
+# (SetDirty) vs line-fill (SetValid). Read via CSR 0xdcc/0xdcd/0xdce. Localizes the
+# which supplies the dbg_dw_* taps the cache-side half counts -- set both here so the
+# combination can never be half-enabled. Diagnostic only; OFF for production.
 if {[info exists ::CT_VALUEPATH] && $::CT_VALUEPATH} { lappend DEFINES CT_VALUEPATH=1 }
 if {[info exists ::CT_COMMITONLY] && $::CT_COMMITONLY} { lappend DEFINES CT_COMMITONLY=1 }
 if {[info exists ::EPC_INT_NEXT] && $::EPC_INT_NEXT} { lappend DEFINES EPC_INT_NEXT=1 }
@@ -997,6 +1023,7 @@ if {[info exists ::MEDELEG_18_19] && $::MEDELEG_18_19} { lappend DEFINES MEDELEG
 if {[info exists ::ZICNTR_M] && $::ZICNTR_M} { lappend DEFINES ZICNTR_M=1 }
 if {[info exists ::SRET_PRIV_FETCH] && $::SRET_PRIV_FETCH} { lappend DEFINES SRET_PRIV_FETCH=1 }
 if {[info exists ::XRET_STALL_HOLD] && $::XRET_STALL_HOLD} { lappend DEFINES XRET_STALL_HOLD=1 }
+if {[info exists ::AXI_WAIT_NO_FORCE] && $::AXI_WAIT_NO_FORCE} { lappend DEFINES AXI_WAIT_NO_FORCE=1 }
 if {[info exists ::IFAULT_DELIVER_FIX] && $::IFAULT_DELIVER_FIX} { lappend DEFINES IFAULT_DELIVER_FIX=1 }
 if {[info exists ::SATP_WRITE_REFETCH] && $::SATP_WRITE_REFETCH} { lappend DEFINES SATP_WRITE_REFETCH=1 }
 if {[info exists ::DFAULT_ROB_DELIVER] && $::DFAULT_ROB_DELIVER} { lappend DEFINES DFAULT_ROB_DELIVER=1 }
@@ -1159,6 +1186,24 @@ if {[info exists ::ROBHEAD_WDOG] && $::ROBHEAD_WDOG} { lappend DEFINES ROBHEAD_W
 # Distinguishes a STALE completion (flushed load, slot since reallocated) from a LEGITIMATE one,
 # so stale is rejected AND legitimate is ALWAYS accepted -- closing BOTH the corruption and the
 # silent-hang failure modes.
+# ROB64: 6-bit rob_id (ROB_DEPTH=64) -- ids recycle every 64 instead of 32
+# STDBG: the SINGLE store/ROB debug-counter flag. Replaces STQ_ACCT, STQ_ORPHDBG,
+# STALEDBG and ROBSTALL_WHY, which were independently settable and therefore nestable --
+# four ifdef-nesting faults came from exactly that, the last of which silently dropped the
+# STQ_ROBUST liveness interface and lost every store. One flag cannot be half-on.
+if {[info exists ::STDBG] && $::STDBG} { lappend DEFINES STDBG=1 }
+# L2DBG: cache fill-path counters (CSR 0xdcc-0xdce). Measured 2026-09-21: the store unit is
+# innocent for the Linux copy_to_user corruption (orphans=0, all gates 0), so count the L2
+# refill path instead -- refills started / beats acked / RAM writes / short refills.
+# IMPLIES STDBG: the csr_file ports sit inside the STDBG block, so L2DBG without STDBG would
+# leave data_path driving connections to ports that do not exist.
+if {[info exists ::L2DBG] && $::L2DBG} {
+    lappend DEFINES L2DBG=1
+    if {[lsearch -exact $DEFINES STDBG=1] < 0} { lappend DEFINES STDBG=1 }
+}
+# STQ_DUP_ADDR: comp_q duplicate CAM qualified with addr+bsel (recycled rob_id false-duplicate drop)
+# STQ_BYPASS_ANY: bypass_direct without the comp_full term: a committing store not in comp_q is never dropped
+if {[info exists ::ROB64] && $::ROB64} { lappend DEFINES ROB64=1 }
 if {[info exists ::ROB_GEN_TAG] && $::ROB_GEN_TAG} { lappend DEFINES ROB_GEN_TAG=1 }
 # LDROBID_TAP: carry the completion's rob_id + the ROB head in the E-source aux, to determine
 # whether a CORRECT completion is being aimed at the WRONG ROB entry.
@@ -1174,10 +1219,64 @@ if {[info exists ::ROBSTALL_CLASS] && $::ROBSTALL_CLASS} { lappend DEFINES ROBST
 # ROBSTALL_WHY: companion table in store_unit.sv, direct-mapped by rob_id, recording WHICH
 # `do_enq` gate refused each store. Read at CSR 0x7C1. Turns "code 2 = store orphan" into
 # "orphaned because gate G", i.e. straight to the fix.
-if {[info exists ::ROBSTALL_WHY] && $::ROBSTALL_WHY} { lappend DEFINES ROBSTALL_WHY=1 }
+# STQ_ORPHDBG (2026-09-17): ORPHAN-QUALIFIED gate attribution. STQ_DUP_ADDR did NOT fix the
+# defect on silicon (290 -> 290), and CSR 0xdca (WHY) cannot identify the gate because it
+# latches the last refusal of ANY kind (it reads 0x4 even in ZERO-orphan runs). These counters
+# increment only on the orphan event (acct_gone && !acct_seen_q), using the existing per-rob_id
+# blk_why_q table, plus a FALSE-DUPLICATE counter that tests the mechanism on the unfixed
+# design. Requires ROBSTALL_WHY (for blk_why_q) and STQ_ACCT (for the orphan event).
+# STQ_COMPVALID_FIX (2026-09-17): THE FIX. store_unit.sv drove
+#   st_comp_has_entry_o = !comp_empty
+# which says only "the queue is non-empty", carrying NO information about WHICH store. The
+# "which store" job fell to st_rob_id_o, which uses {ROB_BITS{1'b1}} as a "non-matching"
+# sentinel -- but with ROB64 unset that is 31, a VALID rob_id and a head value the ROB hits
+# once every 32 commits. Head==31 + head store not in comp_q + queue non-empty => the ROB
+# commits a store that never enqueued; it is then refused at MEM as a ghost (g6) and lost
+# silently. Also builds the evidence counter on CSR 0xdf9.
+if {[info exists ::STQ_COMPVALID_FIX] && $::STQ_COMPVALID_FIX} {
+    lappend DEFINES STQ_COMPVALID_FIX=1
+}
+# ROB_STENQ (Option A, 2026-09-17): the DURABLE fix. Adds a 1-bit `st_enqueued` to each ROB
+# entry, set when the LSU actually gives THAT store a comp_q slot, and uses it as the
+# store-commit condition instead of (lsu_st_rob_id == head && lsu_st_comp_valid). That test
+# identified a store by a 5-bit recycling rob_id plus a sentinel ({ROB_BITS{1'b1}} = 31) that
+# is itself a valid id -- so the ROB could commit a store that never entered comp_q. A tag of
+# any width eventually aliases; a per-entry bit cannot. Cost: 32 FFs, no comparators.
+# ROB16 (2026-09-18): 16-entry ROB, 4-bit rob_id -> ids recycle every 16 instructions
+# instead of 32. DIAGNOSTIC, not a fix: if the store loss is driven by a stale COPY of a
+# rob_id outliving its entry, halving the recycle period should make it markedly worse.
+# Unchanged error counts would mean recycling is not the driver. (ROB64 was tried and
+# failed PLACEMENT: 69,245 LUTs vs 63,400 available; 16 shrinks the design instead.)
+if {[info exists ::ROB16] && $::ROB16} {
+    lappend DEFINES ROB16=1
+}
+# STVALDBG (2026-09-18): counts (a) st_valid_i && !do_enq, and (b) WHICH st_valid_i
+# qualifier suppressed a store. st_valid_i has SEVEN qualifiers upstream of do_enq's seven
+# gates; a store killed at stage 1 never reaches do_enq, so blk_why_q cannot see it and
+# "g6 accounts for 100% of orphans" may be an artifact of probe placement. CSR 0xdf9-0xdfc.
+# STQ8: store-queue depth 8 (independent of ROB depth). Tests whether the period-4 alignment
+# nulls are set by STORE_QUEUE_DEPTH -- if so, depth 8 should change the spacing to 8.
+# STALEDBG (2026-09-18): the counters that test the stale-comp_q-entry theory directly.
+#  - stale entry cycles: an entry valid but OUTSIDE the live ROB window
+#  - commit-CAM address mismatch: the ROB commits on an entry whose ADDRESS differs from the
+#    store at MEM sharing its rob_id -> that entry provably is not that store's
+#  - RAW rob_id match with/without the liveness term: `already_in_comp_q` (hence dup_all_q)
+#    requires liveness, so a match against a stale entry has been invisible until now
+#  - commit-CAM hit count (commit_slot_found) -- previously uncounted
+# STALEDBG MUST imply STQ_ACCT: it reads acct_vd_q / acct_id_q / acct_gone / acct_seen_q,
+# which only exist under STQ_ACCT. Without this the block compiles to undefined variables.
+# STQ_ROBUST (2026-09-18): the ROB<->comp_q handshake redesign.
+#  1. ROB-slot generation CAPTURED AT DISPATCH and carried id->exe->mem (lib.sv), so
+#     (rob_id,gen) is a unique instance identity. STQ_GEN_TAG queries it at MEM instead,
+#     which re-reads the thing it must detect a change in -- why that tag never worked.
+#  2. EXACT liveness: st_in_rob becomes "does the slot still hold THIS instance?"
+#  3. HONEST backpressure: st_ready_o releases MEM only on capture, legitimate discard, or
+#     provable death. Previously it reported only comp_full -- 13 of 14 conditions dropped
+#     the store while telling MEM "accepted".
+#  4. complete_wb gains the {in-range, valid, !complete} guard the other sources all have.
+if {[info exists ::STQ_ROBUST] && $::STQ_ROBUST} { lappend DEFINES STQ_ROBUST=1 }
 # FAULTWITNESS: CSR 0x7C6 store-page-fault vs sfence counters (data_path.sv). Splits
 # "kernel never flushes" from "flush happens but the retry still faults" in one silicon reading.
-if {[info exists ::FAULTWITNESS] && $::FAULTWITNESS} { lappend DEFINES FAULTWITNESS=1 }
 
 # PCWITNESS: the PC-TRIGGERED COMMIT WITNESS (rob.sv + csr_file.sv). This DM implements NO debug
 # trigger module (no tselect/tdata1/mcontrol), so GDB `watch` cannot arm -- which is why a
@@ -1187,55 +1286,44 @@ if {[info exists ::FAULTWITNESS] && $::FAULTWITNESS} { lappend DEFINES FAULTWITN
 #   CSR 0x7CC       {commits_total[63:32], hits[31:0]}  <- POSITIVE CONTROL: total==0 => VOID
 # Verified to FIRE in sim before synthesis (commits_total=5288 hits=1) per the red-before-green rule.
 # NEVER set PCWITNESS_SIMTRIG here -- that is the sim-only preset of the watched PC.
-if {[info exists ::PCWITNESS] && $::PCWITNESS} { lappend DEFINES PCWITNESS=1 }
 
 # STWATCH: store-address watchpoint (CSR 0x7D0-0x7D3). See wrap_stwatch_20260806.tcl.
-if {[info exists ::STWATCH] && $::STWATCH} { lappend DEFINES STWATCH=1 }
 # STWATCH_LAST (2026-08-06): ATTRIBUTION MODE -- latch the LAST matching store instead of the FIRST.
 # Sticky-first is useless on a STACK SLOT, which is reused by many frames: measured 604 matches at
 # one slot, the latched PC being an unrelated function that touched it earliest in the boot. Keeping
 # the LAST match names the final writer before the core stopped retiring, which is the only way to
 # ask "who put THIS value here". Requires STWATCH. 70/70 PASSED with it on.
-if {[info exists ::STWATCH_LAST] && $::STWATCH_LAST} { lappend DEFINES STWATCH_LAST=1 }
 # STWATCH_PCMODE (2026-08-06): ADDRESS-BY-PC mode. Arming 0x7D0 with a sign-extended kernel PC
 # (bit63=1) matches on current_pc_mem and captures mem_addr_mem into 0x7D1 -- i.e. "what address did
 # THIS instruction actually store to". Arming a physical address (bit63=0) keeps the original
 # behaviour, so the mode bit is free and unambiguous. Requires STWATCH. 70/70 PASSED with it on.
-if {[info exists ::STWATCH_PCMODE] && $::STWATCH_PCMODE} { lappend DEFINES STWATCH_PCMODE=1 }
 # STWATCH_CADDR (2026-08-06): CSR 0x7C7 = the address of the LAST COMMITTED execution of the armed
 # PC (promote-at-commit of the PCMODE staged address). Splits committed-wrong-address / committed-
 # right-address-then-lost / never-presented in ONE boot. Requires STWATCH_PCMODE. 70/70 PASSED.
-if {[info exists ::STWATCH_CADDR] && $::STWATCH_CADDR} { lappend DEFINES STWATCH_CADDR=1 }
 # FWD_GEN_FIX (2026-08-06): generation-compare on the ROB operand forward-read (rob.sv/rst.sv/
 # data_path.sv). Fixes the silicon-proven stale-base-register store (0x7C7 caught an OLDER frame's
 # s0-136 at the committed store, 4 reproductions). 70/70 PASSED with fix on. Requires ROB_GEN_TAG.
 if {[info exists ::FWD_GEN_FIX] && $::FWD_GEN_FIX} { lappend DEFINES FWD_GEN_FIX=1 }
 # FWDSEL_WITNESS (2026-08-06): CSR 0x7CF = {forward_rd1_id, rst_rs1_valid, value[55:0]} staged
 # when the armed PC (0x7D0) is in ID, promoted at its commit. Names the path serving the operand.
-if {[info exists ::FWDSEL_WITNESS] && $::FWDSEL_WITNESS} { lappend DEFINES FWDSEL_WITNESS=1 }
 # EXEFWD_VALID_FIX (2026-08-06): stage-validity qualifiers on ALL 5 EXE/MEM forward match terms
 # (forwarding_unit.sv:101-106). FWDSEL proved ID serves the correct base while committed MEM addr
 # is stale -- the unqualified EXE bypass is the measured hole. 70/70 PASSED.
 if {[info exists ::EXEFWD_VALID_FIX] && $::EXEFWD_VALID_FIX} { lappend DEFINES EXEFWD_VALID_FIX=1 }
 # FWDSEL2_WITNESS (2026-08-06): EXE-side promote-at-commit witness, REPURPOSES CSR 0x7D6 =
 # {fwd_rd1_exe, inst_valid_mem, inst_valid_wb, rd_mem, rd_wb, rdata1_frw_exe[49:0]}. 70/70 PASSED.
-if {[info exists ::FWDSEL2_WITNESS] && $::FWDSEL2_WITNESS} { lappend DEFINES FWDSEL2_WITNESS=1 }
 # STQTRACE (2026-08-06): alias-free store-queue lifecycle tracker for the armed PC. Repurposes
 # 0x7D4=last enq addr, 0x7D5=last issued addr, 0x7D6={enq,mov,iss} counts. 70/70 PASSED.
-if {[info exists ::STQTRACE] && $::STQTRACE} { lappend DEFINES STQTRACE=1 }
 # STQ_DUP_OVERWRITE (2026-08-06): THE FIX for the proven traversal mechanism (dup=82/82 on
 # silicon): a duplicate-CAM hit OVERWRITES the surviving comp_q entry's payload with the latest
 # traversal's EA/data instead of refusing. store_unit.sv main always_ff. 70/70 PASSED.
-if {[info exists ::STQ_DUP_OVERWRITE] && $::STQ_DUP_OVERWRITE} { lappend DEFINES STQ_DUP_OVERWRITE=1 }
 # STQ_GEN_TAG (2026-08-06): THE FIX for the complete measured mechanism (OW=0/dup=124: the ROB
 # commits straight off a FLUSHED traversal's stale comp_q entry before the re-execution reaches
 # MEM). Gen-tags comp_q entries; both the duplicate CAM and the commit CAM require gen equality,
 # so a recycled-rob_id stale entry never matches: the ROB waits, the live re-execution enqueues
 # fresh with the correct EA. rob.sv exports rob_head_gen_o. 70/70 PASSED.
-if {[info exists ::STQ_GEN_TAG] && $::STQ_GEN_TAG} { lappend DEFINES STQ_GEN_TAG=1 }
 # EAWITNESS (2026-08-07): names WHICH EA ingredient is stale at the armed store's MEM cycle.
 # Repurposes 0x7D1=reg_rdata1_mem, 0x7D2=alu_result_mem, 0x7C7=imm_mem (promote-at-commit).
-if {[info exists ::EAWITNESS] && $::EAWITNESS} { lappend DEFINES EAWITNESS=1 }
 # EAW2 (2026-08-07): FRAME-INDEPENDENT store-vs-load EA comparison. Second PC armed via 0x7D7 (RW).
 # 0x7D1 = store EA, 0x7D2 = load EA (each promote-at-commit), 0x7C7 = {store_hits, load_hits}.
 if {[info exists ::EAW2] && $::EAW2} { lappend DEFINES EAW2=1 }
@@ -1248,7 +1336,6 @@ if {[info exists ::BADCTX] && $::BADCTX} { lappend DEFINES BADCTX=1 }
 # MEMCTX (2026-08-07): capture at the TRUE corrupting instant — the failing store's MEM cycle where
 # its computed base != the known-good store's base (already latched this invocation). Freezes the
 # forwarding selects (forward_rd1_id/exe), rst_rs1_valid, pipeline enables and stall/wrap state.
-if {[info exists ::MEMCTX] && $::MEMCTX} { lappend DEFINES MEMCTX=1 }
 # RST_FLUSH_INSERT_GUARD (2026-08-07): THE ROOT-CAUSE FIX. rst.sv's flush branch had no insert_exe
 # guard (the commit branch above it does) and ranks the STALE rob_id under NBA; being last in the
 # always_ff its `valid<=1` overrode a live insert's `valid<=0`, marking an IN-FLIGHT register as
@@ -1278,7 +1365,6 @@ if {[info exists ::LDSLOT] && $::LDSLOT} { lappend DEFINES LDSLOT=1 }
 if {[info exists ::LDDATA] && $::LDDATA} { lappend DEFINES LDDATA=1 }
 # FWDWITNESS (staged for cycle 31): exposes lsu.st_fwd_hit so the core can tell whether a load
 # was fed by store-to-load FORWARDING or by a cache-line read. Inert unless enabled.
-if {[info exists ::FWDWITNESS] && $::FWDWITNESS} { lappend DEFINES FWDWITNESS=1 }
 # LSUACC (staged for cycle 31): exports the ROB's ACCEPT decision for the load-completion port so
 # a witness can mirror the guard instead of recording completions the ROB rejected.
 if {[info exists ::LSUACC] && $::LSUACC} { lappend DEFINES LSUACC=1 }
@@ -1328,7 +1414,6 @@ if {[info exists ::STPRES] && $::STPRES} { lappend DEFINES STPRES=1 }
 # pure observability, no functional change — so data_path can answer "did this rob_id leave the
 # queue, and with what BYTE SELECT?". Justified by cycle 42 (address correct 3/3 presentations,
 # data 0, load still read -1 => the write is lost AFTER the port).
-if {[info exists ::STQOUT] && $::STQOUT} { lappend DEFINES STQOUT=1 }
 
 # BASECMP2 (cycle 44): the failing STORE's base vs the faulting LOAD's base, SAME boot, SAME loop
 # iteration (paired by in-order commit). Adjudicates c33/c35 vs c40/c42, which disagree and were
@@ -1336,14 +1421,12 @@ if {[info exists ::STQOUT] && $::STQOUT} { lappend DEFINES STQOUT=1 }
 if {[info exists ::BASECMP2] && $::BASECMP2} { lappend DEFINES BASECMP2=1 }
 
 # L1WCAP (cycle 45): the FIRST L1 D-cache data-RAM write after the armed store presents at MEM.
-# Requires STWCAP, which drives dbg_dw_* for real from the cache write port. The
 # black-box claim about that cache is STALE for this path.
 if {[info exists ::L1WCAP] && $::L1WCAP} { lappend DEFINES L1WCAP=1 }
 
 # WAYCMP (cycle 46): STORE-write way vs LOAD-read way for the same set, instance-bound. Tests the
 # documented false-alias hazard (a wrong-way write installs an alias; a later read hits the stale
 # way), which every existing tap was too coarse to see -- they are ANY-WAY. Needs no new ports:
-# the dead dbg_dw_state channel now carries the one-hot HitWay. Requires STWCAP.
 if {[info exists ::WAYCMP] && $::WAYCMP} { lappend DEFINES WAYCMP=1 }
 # CT_TRIG_NONCANON: freeze the commit-trace ring on a fault with a NON-CANONICAL address, so the
 # ring holds the PRE-trigger run-up containing the corrupting instruction. A free-running ring

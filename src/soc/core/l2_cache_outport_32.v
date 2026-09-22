@@ -259,14 +259,21 @@ reg         ic_read_giveup_q;
 // SystemVerilog size-cast syntax that Verilator tolerates but Vivado's Verilog-2001
 // parser rejects ([Synth 8-2715]). The macros are plain decimals (512 / 3), so the
 // cast is unnecessary; bare comparison auto-extends the reg. Semantically identical.
-wire ic_rd_wdog_to_w  = read_active_q && (ic_rd_wdog_q == `ICACHE_WDOG_TIMEOUT);
+wire ic_rd_wdog_raw_w = read_active_q && (ic_rd_wdog_q == `ICACHE_WDOG_TIMEOUT);
+`ifdef AXI_WAIT_NO_FORCE
+// AXI_WAIT_NO_FORCE (2026-09-15): never re-issue an AR while an R is outstanding (a late R would
+// tear the instruction line) and never force a give-up; wait for the real R. Timer kept for diag.
+wire ic_rd_wdog_to_w  = 1'b0;
+`else
+wire ic_rd_wdog_to_w  = ic_rd_wdog_raw_w;
+`endif
 wire ic_rd_retry_ok_w = (ic_read_retry_cnt_q < `ICACHE_WDOG_RETRIES);
 
 always @ (posedge clk_i)              // no-progress timer (reset on any rvalid)
 if (rst_i)                                  ic_rd_wdog_q <= 16'b0;
 else if (!read_active_q)                    ic_rd_wdog_q <= 16'b0;
 else if (read_active_q && outport_rvalid_i) ic_rd_wdog_q <= 16'b0;
-else if (ic_rd_wdog_to_w)                   ic_rd_wdog_q <= 16'b0;
+else if (ic_rd_wdog_raw_w)                  ic_rd_wdog_q <= 16'b0;
 else                                        ic_rd_wdog_q <= ic_rd_wdog_q + 16'b1;
 
 always @ (posedge clk_i)              // per-beat retry budget

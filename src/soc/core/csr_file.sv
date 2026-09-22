@@ -17,42 +17,48 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic [11:0]  dbg_csr_addr_i,     // DM abstract-access CSR number (2026-09-07)
     output logic [63:0]  dbg_csr_rdata_o,    // instrument CSRs readable over JTAG (the abstract path was undriven)
 `endif
-`ifdef FAULTWITNESS
-    input  logic [31:0]  fault_witness_i,    // {sfence_count[15:0], store_page_fault_count[15:0]}
+`ifdef STDBG
+    input  logic [63:0]  stq_acct_a_i,       // CSR 0xdc8 {stores presented, enqueued}
+    input  logic [63:0]  stq_acct_b_i,       // CSR 0xdc9 {issued, ORPHANS}
+    input  logic [63:0]  stq_acct_w_i,       // CSR 0xdca last do_enq refusal reason
+`ifdef STDBG
+    // ORPHAN-QUALIFIED gate attribution + false-duplicate forensics (2026-09-17).
+    input  logic [63:0]  orph_a_i,           // 0xde0 {gate0 comp_full, gate1 cemove}
+    input  logic [63:0]  orph_b_i,           // 0xde1 {gate2 is_duplicate, gate3 flush_no_trap}
+    input  logic [63:0]  orph_c_i,           // 0xde2 {gate4 trap_i, gate5 bypass_direct}
+    input  logic [63:0]  orph_d_i,           // 0xde3 {gate6 !st_in_rob, no-reason}
+    input  logic [63:0]  orph_e_i,           // 0xde4 {dup_all, dupFALSE}
+    input  logic [63:0]  orph_f_i,           // 0xde5 last false-dup incoming addr
+    input  logic [63:0]  orph_g_i,           // 0xde6 last false-dup matched addr
+    input  logic [63:0]  orph_h_i,           // 0xde7 meta + last orphan why/rid
+    input  logic [63:0]  rpd_y_i,   // 0xdf9 {sentinel-alias, alias w/ live store at MEM}
+`ifdef L2DBG
+    // L2DBG cache fill-path counters (guarded by L2DBG ONLY -- never nested)
+    input  logic [63:0]  l2dbg_a_i,   // 0xdcc {refills started, beats acked}
+    input  logic [63:0]  l2dbg_b_i,   // 0xdcd {RAM writes during refill, short refills}
+    input  logic [63:0]  l2dbg_c_i,   // 0xdce {store-lane commits, --}
+`endif
+`endif
+`endif
+`ifdef STDBG
+    input  logic [63:0]  rob_stcnt_i,  // 0xdb0 {ROB stores dispatched, ROB stores committed}
+    input  logic [63:0]  stv_h2_i,  // 0xdb4 {enq via AMO, DOUBLE enqueue}
+    input  logic [63:0]  stv_i2_i,  // 0xdb5 {comp_q killed by flush, --}
+    input  logic [63:0]  stv_e2_i,  // 0xdb1 {orphan age0, age1}
+    input  logic [63:0]  stv_f2_i,  // 0xdb2 {orphan age>=2, --}
+    input  logic [63:0]  stv_g2_i,  // 0xdb3 ORPHAN-qualified snapshot
+    input  logic [63:0]  stv_b2_i,  // 0xdfd {stale entry cycles, commit-CAM addr mismatch}
+    input  logic [63:0]  stv_c2_i,  // 0xdfe {raw rob_id match, raw match vs STALE entry}
+    input  logic [63:0]  stv_d2_i,  // 0xdff {commit-CAM hits, --}
 `endif
 `ifdef ROBSTALL_CLASS
-`ifdef PCWITNESS
-    // PC-triggered commit witness (the watchpoint dm.sv does not implement — no trigger module).
-    // 0x7C8 is WRITABLE so the watched PC is set over JTAG with no rebuild per target.
-    output logic [63:0]  pcwit_trig_o,       // CSR 0x7C8 (RW) — PC to watch
-    input  logic [63:0]  pcwit_v0_i,         // CSR 0x7C9 (RO) — 1st result value committed at it
-    input  logic [63:0]  pcwit_v1_i,         // CSR 0x7CA (RO) — 2nd
-    input  logic [63:0]  pcwit_v2_i,         // CSR 0x7CB (RO) — 3rd
-    input  logic [63:0]  pcwit_cnt_i,
-    input  logic [63:0]  pcwit_bad_i,        // CSR 0x7CD (RO) - FIRST out-of-range value seen
-    input  logic [63:0]  pcwit_badi_i,       // CSR 0x7CE (RO) - {valid, hit index}
-    output logic [63:0]  stw_addr_o,         // CSR 0x7D0 (RW) - store-watch ADDRESS
-    input  logic [63:0]  stw_pc_i,           // CSR 0x7D1 (RO) - PC of the first matching store
-    input  logic [63:0]  stw_data_i,         // CSR 0x7D2 (RO) - the data it wrote
-    input  logic [63:0]  stw_cnt_i,
-`ifdef FWDSEL_WITNESS
-    input  logic [63:0]  fwdsel_i,      // 0x7CF: {sel[2:0], rst_valid, 0000, value[55:0]} at commit
-`endif
-`ifdef STWATCH_CADDR
-    input  logic [63:0]  stw_caddr_i,   // 0x7C7: addr of the LAST COMMITTED execution of the armed PC
-`endif          // CSR 0x7D3 (RO) - {stores_total, matches}
-    input  logic [63:0]  bp_pc_i,            // CSR 0x7D4 (RO) - PC of first bad-pointer store
-    input  logic [63:0]  bp_data_i,          // CSR 0x7D5 (RO) - the misaligned pointer it wrote
-    input  logic [63:0]  bp_info_i,          // CSR 0x7D6 (RO) - {addr[31:0], count[15:0], .., valid}
-    output logic [63:0]  bp_val_o,           // CSR 0x7D7 (RW) - EXACT store data to watch for        // CSR 0x7CC (RO) — {commits_total[63:32], hits[31:0]}
-`endif
     input  logic [7:0]   rob_stall_code_i,   // sticky ROB-head stall diagnosis (rob.sv)
     input  logic [63:0]  rob_stall_pc_i,     // PC of the never-completing instruction
     input  logic [31:0]  rob_stall_info_i,   // head rd / rob_id / occupancy / flags
     input  logic [31:0]  rob_stall_lsu_i,    // LSU snapshot at arm (waiting-on-mem vs idle)
     input  logic [31:0]  rob_disc_i,         // discarded-completion witness
 `endif
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
     input  logic [6:0]   st_blk_why_i,       // which do_enq gate refused the head store
 `endif
     input  logic [63:0]  csr_wdata,
@@ -243,16 +249,6 @@ end
     wire int_glb_MIE   = mstatus_x[3];
     wire int_glb_SIE   = mstatus_x[1];
 `endif
-`ifdef PCWITNESS
-    logic [63:0] pcwit_trig_reg;
-    assign pcwit_trig_o = pcwit_trig_reg;
-`endif
-`ifdef STWATCH
-    logic [63:0] stw_addr_reg;
-    assign stw_addr_o = stw_addr_reg;
-    logic [63:0] bp_val_reg;
-    assign bp_val_o = bp_val_reg;
-`endif
     logic [63:0] menvcfg_reg;
     logic [63:0] stval_reg, stvec_reg,  sepc_reg, scause_reg;
     logic [63:0] satp_reg , sscratch_reg;
@@ -347,25 +343,6 @@ end
     localparam ADDR_RSLSU     = 12'h7c4;
     localparam ADDR_RSDISC    = 12'h7c5;
     localparam ADDR_FAULTW    = 12'h7c6;
-`ifdef PCWITNESS
-    localparam ADDR_PCWTRIG   = 12'h7c8;   // RW  — watched PC
-    localparam ADDR_PCWV0     = 12'h7c9;   // RO  — 1st value
-    localparam ADDR_PCWV1     = 12'h7ca;   // RO  — 2nd
-    localparam ADDR_PCWV2     = 12'h7cb;   // RO  — 3rd
-    localparam ADDR_PCWCNT    = 12'h7cc;
-    localparam ADDR_PCWBAD    = 12'h7cd;   // RO - first out-of-range value (THE catch)
-    localparam ADDR_PCWBADI   = 12'h7ce;   // RO - {valid, hit index}
-    localparam ADDR_STWCADDR  = 12'h7c7;
-    localparam ADDR_FWDSEL    = 12'h7cf;   // RO - FWDSEL witness   // RO - STWATCH_CADDR: last COMMITTED occurrence's address
-    localparam ADDR_STWADDR   = 12'h7d0;   // RW - store-watch address
-    localparam ADDR_STWPC     = 12'h7d1;   // RO
-    localparam ADDR_STWDATA   = 12'h7d2;   // RO
-    localparam ADDR_STWCNT    = 12'h7d3;   // RO {stores_total, matches} POSITIVE CONTROL
-    localparam ADDR_BPPC      = 12'h7d4;   // RO - bad-pointer store PC
-    localparam ADDR_BPDATA    = 12'h7d5;   // RO - the misaligned pointer value
-    localparam ADDR_BPINFO    = 12'h7d6;   // RO - {addr[31:0], count[15:0], valid}
-    localparam ADDR_BPVAL     = 12'h7d7;   // RW - exact store DATA to watch for   // RO  — {commits_total, hits}  (POSITIVE CONTROL)
-`endif
     localparam ADDR_MCONFIGPTR= 12'hf15;
 `ifdef GIVEUP_DETECT
     localparam ADDR_GIVEUP_STAT = 12'hFC0;  // custom M-mode READ-ONLY give-up detector (0xFC0 free)
@@ -406,7 +383,47 @@ end
 `else
     localparam MSTATUS_WR_MASK  = 64'hFFFFFFFF_FFFFFFFF;   // 32'hFFFFFFFF;
 `endif
-    localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA; 
+// STQ_ACCT CSRs: UN-NESTED 2026-09-18. These sat inside MSTATUS_WARL > LDWATCH, so
+// turning LDWATCH off (unrelated load-watch instrumentation) silently deleted CSR
+// 0xdc8-0xdca and they trapped ILLEGAL on silicon. Debug groups must be SIBLINGS.
+`ifdef STDBG
+    localparam ADDR_STQA      = 12'hdc8;
+    localparam ADDR_STQB      = 12'hdc9;
+    localparam ADDR_STQW      = 12'hdca;
+`endif
+         // inside DCWCNT. Removing DCWCNT deleted the whole 0xde0-0xdf8 read path
+         // and every one of those CSRs trapped illegal on silicon (mcause=2 at
+         // csrr a0,0xde0). Keep these three blocks SIBLINGS, never nested.
+`ifdef STDBG
+    localparam ADDR_ORPHA     = 12'hde0;
+    localparam ADDR_ORPHB     = 12'hde1;
+    localparam ADDR_ORPHC     = 12'hde2;
+    localparam ADDR_ORPHD     = 12'hde3;
+    localparam ADDR_ORPHE     = 12'hde4;
+    localparam ADDR_ORPHF     = 12'hde5;
+    localparam ADDR_ORPHG     = 12'hde6;
+    localparam ADDR_ORPHH     = 12'hde7;
+`endif
+`ifdef STDBG
+    localparam ADDR_STCNT     = 12'hdb0;
+    localparam ADDR_SVQH      = 12'hdb1;
+    localparam ADDR_SVQI      = 12'hdb2;
+    localparam ADDR_SVQJ      = 12'hdb3;
+    localparam ADDR_SVQK      = 12'hdb4;
+    localparam ADDR_SVQL      = 12'hdb5;
+    localparam ADDR_SVQE      = 12'hdfd;
+    localparam ADDR_SVQF      = 12'hdfe;
+    localparam ADDR_SVQG      = 12'hdff;
+`endif
+`ifdef STDBG
+    localparam ADDR_RPDY      = 12'hdf9;
+`ifdef L2DBG
+    localparam ADDR_L2DA      = 12'hdcc;
+    localparam ADDR_L2DB      = 12'hdcd;
+    localparam ADDR_L2DC      = 12'hdce;
+`endif
+`endif
+    localparam MIE_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA;
     localparam MTVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
     localparam MSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam MCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h9000003F;
@@ -579,6 +596,7 @@ end
     end
 
     // MSTATUS and SSTATUS
+    logic [63:0] mstatus_wr_new;
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin mstatus_reg <= 64'h0; priv_lvl <= PRIV_M; end
         else if (trap) begin
@@ -796,72 +814,7 @@ end
         if (!reset_n) begin 
             mscratch_reg <= 64'h0;
             sscratch_reg <= 64'h0;
-`ifdef STWATCH
-`ifdef BAKED_TRIGGERS
-            stw_addr_reg <= 64'hffffffff80016828;    // 2026-09-07: PCMODE arm = the LOST store `sd a3,376(a5)` in copy_process (p->signal->pids[SID])
-`else
-            stw_addr_reg <= 64'h0;
-`endif
-`ifdef BADPTR_SIMVAL
-            // SIM-ONLY: preset the watched value to one the ebreak test is known to store, so the
-            // exact-match latch can be exercised. NEVER for silicon (there 0x7D7 is set over JTAG).
-            bp_val_reg   <= 64'hfffffffffffffff2;
-`else
-`ifdef BAKED_TRIGGERS
-            bp_val_reg   <= 64'hffffffff8260fee8;    // 2026-09-07: the value that vanished = &init_struct_pid
-`else
-            bp_val_reg   <= 64'h0;
-`endif
-`endif
-`endif
-`ifdef PCWITNESS
-`ifdef PCWITNESS_SIMTRIG
-            // SIM-ONLY POSITIVE CONTROL: preset the watched PC to the riscv-dv reset vector, which
-            // every test executes. Proves compare+latch+counter all work end to end. MUST NEVER be
-            // set for silicon (there the PC is written over JTAG into CSR 0x7C8).
-            pcwit_trig_reg <= 64'h0000000080000000;
-`elsif BAKED_TRIGGERS
-            // BAKED_TRIGGERS (2026-08-08): the trimmed cycle-36 bitstream stopped accepting JTAG
-            // CSR writes (A/B-proven against the previous bitstream: same board, same OpenOCD,
-            // triaddr accepts all three, trimmed rejects all three). Rather than binary-search
-            // 24 dropped defines at ~45 min per build, remove the dependency: preset the three
-            // watched PCs at RESET so no JTAG CSR write is needed to arm.
-            pcwit_trig_reg <= 64'hffffffff80016820;   // 2026-09-07: the PRODUCER load `ld a3,376(a5)` (current->signal->pids[SID])
-`else
-            pcwit_trig_reg <= 64'h0;
-`endif
-`endif
         end
-`ifdef STWATCH
-        else if (csr_en && csr_addr == ADDR_BPVAL) begin
-            case (csr_cmd)
-                2'b01: bp_val_reg <= csr_wdata;
-                2'b10: bp_val_reg <= bp_val_reg | csr_wdata;
-                2'b11: bp_val_reg <= bp_val_reg & ~csr_wdata;
-                default: ;
-            endcase
-        end
-        else if (csr_en && csr_addr == ADDR_STWADDR) begin
-            case (csr_cmd)
-                2'b01: stw_addr_reg <= csr_wdata;
-                2'b10: stw_addr_reg <= stw_addr_reg | csr_wdata;
-                2'b11: stw_addr_reg <= stw_addr_reg & ~csr_wdata;
-                default: ;
-            endcase
-        end
-`endif
-`ifdef PCWITNESS
-        else if (csr_en && csr_addr == ADDR_PCWTRIG) begin
-            // No privilege gate: this is a debug instrument and is written over JTAG (which drives
-            // csr writes at whatever priv the core happens to be in). 0 disables the witness.
-            case (csr_cmd)
-                2'b01: pcwit_trig_reg <= csr_wdata;
-                2'b10: pcwit_trig_reg <= pcwit_trig_reg | csr_wdata;
-                2'b11: pcwit_trig_reg <= pcwit_trig_reg & ~csr_wdata;
-                default: ;
-            endcase
-        end
-`endif
         else if (csr_en && csr_addr == ADDR_MSCRATCH) begin
             if (priv_lvl == PRIV_M) begin
                 case (csr_cmd)
@@ -882,7 +835,6 @@ end
     end
 
 `ifdef MSTATUS_WARL
-    logic [63:0] mstatus_wr_new;
     always_comb begin
         case (csr_cmd)
             2'b10:   mstatus_wr_new = mstatus_reg | (csr_wdata & MSTATUS_WR_MASK);
@@ -1499,6 +1451,35 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     assign non_existent = ~((csr_addr == ADDR_MSTATUS)
                             |(csr_addr == ADDR_MIE)
                             |(csr_addr == ADDR_MTVEC)
+`ifdef STDBG
+                            |(csr_addr == ADDR_STQA)
+                            |(csr_addr == ADDR_STQB)
+                            |(csr_addr == ADDR_STQW)
+`endif
+         // inside DCWCNT. Removing DCWCNT deleted the whole 0xde0-0xdf8 read path
+         // and every one of those CSRs trapped illegal on silicon (mcause=2 at
+         // csrr a0,0xde0). Keep these three blocks SIBLINGS, never nested.
+`ifdef STDBG
+                            |(csr_addr == ADDR_ORPHA) |(csr_addr == ADDR_ORPHB)
+                            |(csr_addr == ADDR_ORPHC) |(csr_addr == ADDR_ORPHD)
+                            |(csr_addr == ADDR_ORPHE) |(csr_addr == ADDR_ORPHF)
+                            |(csr_addr == ADDR_ORPHG) |(csr_addr == ADDR_ORPHH)
+`endif
+`ifdef STDBG
+                            |(csr_addr == ADDR_STCNT)
+                            |(csr_addr == ADDR_SVQH) |(csr_addr == ADDR_SVQI)
+                            |(csr_addr == ADDR_SVQJ)
+                            |(csr_addr == ADDR_SVQK) |(csr_addr == ADDR_SVQL)
+                            |(csr_addr == ADDR_SVQE) |(csr_addr == ADDR_SVQF)
+                            |(csr_addr == ADDR_SVQG)
+`endif
+`ifdef STDBG
+                            |(csr_addr == ADDR_RPDY)
+`ifdef L2DBG
+                            |(csr_addr == ADDR_L2DA) |(csr_addr == ADDR_L2DB)
+                            |(csr_addr == ADDR_L2DC)
+`endif
+`endif
                             |(csr_addr == ADDR_MSCRATCH)
                             |(csr_addr == ADDR_MEPC)
                             |(csr_addr == ADDR_MCAUSE)
@@ -1534,37 +1515,9 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             |(csr_addr == ADDR_RSINFO)
                             |(csr_addr == ADDR_RSLSU)
                             |(csr_addr == ADDR_RSDISC)
-`ifdef FAULTWITNESS
-                            |(csr_addr == ADDR_FAULTW)
 `endif
-`ifdef PCWITNESS
-                            |(csr_addr == ADDR_PCWTRIG)
-                            |(csr_addr == ADDR_PCWV0)
-                            |(csr_addr == ADDR_PCWV1)
-                            |(csr_addr == ADDR_PCWV2)
-                            |(csr_addr == ADDR_PCWCNT)
-                            |(csr_addr == ADDR_PCWBAD)
-                            |(csr_addr == ADDR_PCWBADI)
-`endif
-`ifdef STWATCH
-                            |(csr_addr == ADDR_STWADDR)
-                            |(csr_addr == ADDR_STWPC)
-                            |(csr_addr == ADDR_STWDATA)
-                            |(csr_addr == ADDR_STWCNT)
-                            |(csr_addr == ADDR_BPPC)
-                            |(csr_addr == ADDR_BPDATA)
-                            |(csr_addr == ADDR_BPINFO)
-                            |(csr_addr == ADDR_BPVAL)
-`endif
-`endif
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
                             |(csr_addr == ADDR_STBLKWHY)
-`ifdef STWATCH_CADDR
-                            |(csr_addr == ADDR_STWCADDR)
-`endif
-`ifdef FWDSEL_WITNESS
-                            |(csr_addr == ADDR_FWDSEL)
-`endif
 `endif
 
                             |(csr_addr == ADDR_PMPCFG0)
@@ -1706,6 +1659,47 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             ADDR_MSTATUS:  csrdata = mstatus_reg | 64'h0000_000a_0000_0000;
             ADDR_MIE:      csrdata = mie_reg;
             ADDR_MTVEC:    csrdata = mtvec_reg;
+`ifdef STDBG
+            ADDR_STQA:     begin csrdata = stq_acct_a_i;
+`ifdef STDBG_SIM
+                             $display("[CSRDBG] read 0xdc8 -> stq_acct_a_i=%h", stq_acct_a_i);
+`endif
+                           end
+            ADDR_STQB:     csrdata = stq_acct_b_i;
+            ADDR_STQW:     csrdata = stq_acct_w_i;
+`endif
+         // inside DCWCNT. Removing DCWCNT deleted the whole 0xde0-0xdf8 read path
+         // and every one of those CSRs trapped illegal on silicon (mcause=2 at
+         // csrr a0,0xde0). Keep these three blocks SIBLINGS, never nested.
+`ifdef STDBG
+            ADDR_ORPHA:    csrdata = orph_a_i;
+            ADDR_ORPHB:    csrdata = orph_b_i;
+            ADDR_ORPHC:    csrdata = orph_c_i;
+            ADDR_ORPHD:    csrdata = orph_d_i;
+            ADDR_ORPHE:    csrdata = orph_e_i;
+            ADDR_ORPHF:    csrdata = orph_f_i;
+            ADDR_ORPHG:    csrdata = orph_g_i;
+            ADDR_ORPHH:    csrdata = orph_h_i;
+`endif
+`ifdef STDBG
+            ADDR_STCNT:   csrdata = rob_stcnt_i;
+            ADDR_SVQH:    csrdata = stv_e2_i;
+            ADDR_SVQI:    csrdata = stv_f2_i;
+            ADDR_SVQJ:    csrdata = stv_g2_i;
+            ADDR_SVQK:    csrdata = stv_h2_i;
+            ADDR_SVQL:    csrdata = stv_i2_i;
+            ADDR_SVQE:    csrdata = stv_b2_i;
+            ADDR_SVQF:    csrdata = stv_c2_i;
+            ADDR_SVQG:    csrdata = stv_d2_i;
+`endif
+`ifdef STDBG
+            ADDR_RPDY:    csrdata = rpd_y_i;
+`ifdef L2DBG
+            ADDR_L2DA:    csrdata = l2dbg_a_i;
+            ADDR_L2DB:    csrdata = l2dbg_b_i;
+            ADDR_L2DC:    csrdata = l2dbg_c_i;
+`endif
+`endif
             ADDR_MSCRATCH: csrdata = mscratch_reg;
             ADDR_MEPC:     csrdata = mepc_reg;
             ADDR_MCAUSE:   csrdata = mcause_reg;
@@ -1718,37 +1712,9 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             ADDR_RSINFO:   csrdata = {32'b0, rob_stall_info_i};
             ADDR_RSLSU:    csrdata = {32'b0, rob_stall_lsu_i};
             ADDR_RSDISC:   csrdata = {32'b0, rob_disc_i};
-`ifdef FAULTWITNESS
-            ADDR_FAULTW:   csrdata = {32'b0, fault_witness_i};
 `endif
-`ifdef PCWITNESS
-            ADDR_PCWTRIG:  csrdata = pcwit_trig_reg;
-            ADDR_PCWV0:    csrdata = pcwit_v0_i;
-            ADDR_PCWV1:    csrdata = pcwit_v1_i;
-            ADDR_PCWV2:    csrdata = pcwit_v2_i;
-            ADDR_PCWCNT:   csrdata = pcwit_cnt_i;
-            ADDR_PCWBAD:   csrdata = pcwit_bad_i;
-            ADDR_PCWBADI:  csrdata = pcwit_badi_i;
-`endif
-`ifdef STWATCH
-            ADDR_STWADDR:  csrdata = stw_addr_reg;
-            ADDR_STWPC:    csrdata = stw_pc_i;
-            ADDR_STWDATA:  csrdata = stw_data_i;
-            ADDR_STWCNT:   csrdata = stw_cnt_i;
-            ADDR_BPPC:     csrdata = bp_pc_i;
-            ADDR_BPDATA:   csrdata = bp_data_i;
-            ADDR_BPINFO:   csrdata = bp_info_i;
-            ADDR_BPVAL:    csrdata = bp_val_reg;
-`endif
-`endif
-`ifdef ROBSTALL_WHY
+`ifdef STDBG
             ADDR_STBLKWHY: csrdata = {57'b0, st_blk_why_i};
-`ifdef STWATCH_CADDR
-            ADDR_STWCADDR: csrdata = stw_caddr_i;
-`endif
-`ifdef FWDSEL_WITNESS
-            ADDR_FWDSEL: csrdata = fwdsel_i;
-`endif
 `endif
             // AUDIT-FIX CSR#1 (cvw csrsr.sv:64-68): widen sstatus read view + UXL=2.
             ADDR_SSTATUS:  csrdata = (mstatus_reg & SSTATUS_RD_MASK) | 64'h0000_0002_0000_0000;
@@ -1826,7 +1792,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // logic [63:0] pmpcfg_wr_mask [0:7]; // Each mask is 64 bits representing 8 config bytes
 
     // dump rst enteries 
-    `ifdef tracer
+`ifdef tracer
         // genvar i already declared above in module scope
         generate
           for (i = 0; i < 16; i++) begin : pmp16_dump
@@ -1845,7 +1811,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                 assign pmpcfg_wr_mask_ = pmpcfg_wr_mask[j];
             end
         endgenerate
-    `endif
+`endif
     
    
 
@@ -1860,6 +1826,38 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             ADDR_STWPC:    dbg_csr_rdata_o = stw_pc_i;
             ADDR_STWDATA:  dbg_csr_rdata_o = stw_data_i;
             ADDR_STWCNT:   dbg_csr_rdata_o = stw_cnt_i;
+`ifdef STDBG
+            ADDR_STQA:     dbg_csr_rdata_o = stq_acct_a_i;
+            ADDR_STQB:     dbg_csr_rdata_o = stq_acct_b_i;
+            ADDR_STQW:     dbg_csr_rdata_o = stq_acct_w_i;
+`endif
+         // inside DCWCNT. Removing DCWCNT deleted the whole 0xde0-0xdf8 read path
+         // and every one of those CSRs trapped illegal on silicon (mcause=2 at
+         // csrr a0,0xde0). Keep these three blocks SIBLINGS, never nested.
+`ifdef STDBG
+            ADDR_ORPHA:    dbg_csr_rdata_o = orph_a_i;
+            ADDR_ORPHB:    dbg_csr_rdata_o = orph_b_i;
+            ADDR_ORPHC:    dbg_csr_rdata_o = orph_c_i;
+            ADDR_ORPHD:    dbg_csr_rdata_o = orph_d_i;
+            ADDR_ORPHE:    dbg_csr_rdata_o = orph_e_i;
+            ADDR_ORPHF:    dbg_csr_rdata_o = orph_f_i;
+            ADDR_ORPHG:    dbg_csr_rdata_o = orph_g_i;
+            ADDR_ORPHH:    dbg_csr_rdata_o = orph_h_i;
+`endif
+`ifdef STDBG
+            ADDR_STCNT:   dbg_csr_rdata_o = rob_stcnt_i;
+            ADDR_SVQH:    dbg_csr_rdata_o = stv_e2_i;
+            ADDR_SVQI:    dbg_csr_rdata_o = stv_f2_i;
+            ADDR_SVQJ:    dbg_csr_rdata_o = stv_g2_i;
+            ADDR_SVQK:    dbg_csr_rdata_o = stv_h2_i;
+            ADDR_SVQL:    dbg_csr_rdata_o = stv_i2_i;
+            ADDR_SVQE:    dbg_csr_rdata_o = stv_b2_i;
+            ADDR_SVQF:    dbg_csr_rdata_o = stv_c2_i;
+            ADDR_SVQG:    dbg_csr_rdata_o = stv_d2_i;
+`endif
+`ifdef STDBG
+            ADDR_RPDY:    dbg_csr_rdata_o = rpd_y_i;
+`endif
             ADDR_STWCADDR: dbg_csr_rdata_o = stw_caddr_i;
             ADDR_BPPC:     dbg_csr_rdata_o = bp_pc_i;
             ADDR_BPDATA:   dbg_csr_rdata_o = bp_data_i;

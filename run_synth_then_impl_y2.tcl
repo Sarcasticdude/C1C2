@@ -126,9 +126,21 @@ if {[llength $rptr_src] > 0 && [llength $rptr_dst] > 0} {
 } else { error "CDC GATE: rptr pointer crossing NOT constrained (rptr_src=[llength $rptr_src] rptr_dst=[llength $rptr_dst]) — check cdc_fifo_gray cell names. ABORTING." }
 ## async_data AW/W/AR: src FIFO data_q (core_clk) -> mig-domain capture (clk_pll_i).
 if {[llength $data_src_awwar] > 0 && [llength $data_dst] > 0} {
+    ## ISO_HOLD_WR (2026-09-16): the STORE-side crossing (core_clk -> clk_pll_i) has never had
+    ## the isochronous treatment that CDC_FIX_B_ISOCHRONOUS gave the read side. core_clk is
+    ## ui_clk/8 from ONE MMCM, so this crossing is isochronous, not asynchronous: the
+    ## `set_false_path -hold` below tells STA not to check hold on the wide async_data bus --
+    ## exactly the treatment this file records as having HIDDEN the read-side doubleword tear.
+    ## With the flag on, constrain it as a slow->fast isochronous hop with HOLD ANALYSED.
+    if {[info exists ::ISO_HOLD_WR] && $::ISO_HOLD_WR} {
+        set_multicycle_path 1 -setup -end -from $data_src_awwar -to $data_dst
+        set_multicycle_path 0 -hold  -end -from $data_src_awwar -to $data_dst
+        puts "INFO: async_data AW/W/AR ISOCHRONOUS MCP APPLIED (hold ANALYZED, no false_path)."
+    } else {
     set_max_delay -datapath_only $min_period_ns -from $data_src_awwar -to $data_dst
     set_false_path -hold              -from $data_src_awwar -to $data_dst
     puts "INFO: async_data AW/W/AR CDC constraint APPLIED ([llength $data_src_awwar] src cells -> clk_pll_i)."
+    }
 } else { error "CDC GATE: AW/AR async_data crossing NOT constrained (data_src_awwar=[llength $data_src_awwar]) — check cell names. ABORTING." }
 ## async_data B/R: src FIFO data_q (mig_clk) -> core-domain capture (core_clk). This
 ## is the read-data crossing whose UNCONSTRAINED state was the systematic load-data

@@ -1,3 +1,12 @@
+`ifndef ROB_ID_W
+  `ifdef ROB64
+    `define ROB_ID_W 6
+  `elsif ROB16
+    `define ROB_ID_W 4
+  `else
+    `define ROB_ID_W 5
+  `endif
+`endif
 `default_nettype wire
 module control_unit(
     input logic [6:0] opcode_id,
@@ -55,9 +64,9 @@ module control_unit(
     input wire rst_rs2_valid,
 
     // ROB ID signals for WB forwarding guard
-    input wire [4:0] rob_id_wb,
-    input wire [4:0] rs1_rob_id,
-    input wire [4:0] rs2_rob_id,
+    input wire [`ROB_ID_W-1:0] rob_id_wb,
+    input wire [`ROB_ID_W-1:0] rs1_rob_id,
+    input wire [`ROB_ID_W-1:0] rs2_rob_id,
 
     output wire [2:0] forward_rd1_id,
     output wire [2:0] forward_rd2_id,

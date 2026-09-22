@@ -271,7 +271,34 @@ module axi_behavioral_mem #(
     assign wready  = (wr_state == WR_BURST);
 
     // Pending write-response delay counter (for WRITE_RESP_LATENCY_CYC).
-    logic [15:0] wr_resp_delay_cnt;
+    logic [31:0] wr_resp_delay_cnt;
+    // DDR_FAULTINJ (2026-09-15, sim-only plusargs; all default 0 => original behaviour):
+    //   +ddr_commit_at_b      hold W beats, commit to mem only on the B handshake
+    //   +ddr_bstall_every=N   every N-th write response delayed by +ddr_bstall_cyc=M extra cycles
+    //   +ddr_rstall_every=N   every N-th read delayed by +ddr_rstall_cyc=M extra cycles
+    //   +ddr_rsample_at_ar    latch the first read beat's data at AR acceptance (MIG-like snapshot)
+    int fi_commit_at_b, fi_bstall_every, fi_bstall_cyc, fi_rstall_every, fi_rstall_cyc, fi_rsample_at_ar;
+    int fi_wr_count, fi_rd_count;
+    initial begin
+        fi_commit_at_b   = $test$plusargs("ddr_commit_at_b");
+        fi_rsample_at_ar = $test$plusargs("ddr_rsample_at_ar");
+        if (!$value$plusargs("ddr_bstall_every=%d", fi_bstall_every)) fi_bstall_every = 0;
+        if (!$value$plusargs("ddr_bstall_cyc=%d",   fi_bstall_cyc))   fi_bstall_cyc   = 0;
+        if (!$value$plusargs("ddr_rstall_every=%d", fi_rstall_every)) fi_rstall_every = 0;
+        if (!$value$plusargs("ddr_rstall_cyc=%d",   fi_rstall_cyc))   fi_rstall_cyc   = 0;
+        if (fi_commit_at_b || fi_bstall_every || fi_rstall_every || fi_rsample_at_ar)
+            $display("[DDR_FI] commit_at_b=%0d bstall_every=%0d bstall_cyc=%0d rstall_every=%0d rstall_cyc=%0d rsample_at_ar=%0d",
+                     fi_commit_at_b, fi_bstall_every, fi_bstall_cyc, fi_rstall_every, fi_rstall_cyc, fi_rsample_at_ar);
+    end
+    logic [31:0] fi_pend_addr [0:15];
+    logic [63:0] fi_pend_data [0:15];
+    logic [7:0]  fi_pend_strb [0:15];
+    int          fi_pend_n;
+    function automatic int fi_wr_lat(input int cnt);
+        int l; l = WRITE_RESP_LATENCY_CYC;
+        if (fi_bstall_every > 0 && (cnt % fi_bstall_every) == (fi_bstall_every - 1)) l = l + fi_bstall_cyc;
+        return l;
+    endfunction
     typedef enum logic [1:0] { WR_IDLE2 = 2'b00, WR_BURST2 = 2'b01, WR_RESP_WAIT2 = 2'b10, WR_RESP2 = 2'b11 } wr_state_ext_t;
     // (Note: keeping the original wr_state_t/wr_state for compatibility — we
     // add a separate response-delay phase by latching WR_RESP only after the
@@ -288,6 +315,8 @@ module axi_behavioral_mem #(
             bresp             <= 2'b00;
             bid               <= '0;
             wr_resp_delay_cnt <= '0;
+            fi_pend_n         = 0;
+            fi_wr_count       = 0;
         end else begin
             case (wr_state)
                 WR_IDLE: begin
@@ -304,13 +333,19 @@ module axi_behavioral_mem #(
                 end
                 WR_BURST: begin
                     if (wvalid && wready) begin
-                        for (int b = 0; b < 8; b++) begin
-                            if (wstrb[b]) mem[wr_addr + b] = wdata[b*8 +: 8];
+                        if (fi_commit_at_b && fi_pend_n < 16) begin
+                            fi_pend_addr[fi_pend_n] = wr_addr; fi_pend_data[fi_pend_n] = wdata; fi_pend_strb[fi_pend_n] = wstrb;
+                            fi_pend_n = fi_pend_n + 1;
+                        end else begin
+                            for (int b = 0; b < 8; b++) begin
+                                if (wstrb[b]) mem[wr_addr + b] = wdata[b*8 +: 8];
+                            end
                         end
                         wr_addr     <= wr_addr + 8;
                         wr_beat_cnt <= wr_beat_cnt + 1;
                         if (wlast) begin
-                            if (WRITE_RESP_LATENCY_CYC == 0) begin
+                            fi_wr_count = fi_wr_count + 1;
+                            if (fi_wr_lat(fi_wr_count - 1) == 0) begin
                                 wr_state <= WR_RESP;
                                 bvalid   <= 1'b1;
                                 bresp    <= 2'b00;
@@ -322,7 +357,7 @@ module axi_behavioral_mem #(
                                 // wr_beat_cnt as the countdown sentinel by
                                 // dropping back into WR_IDLE only when delay done.
                                 wr_state          <= WR_RESP;
-                                wr_resp_delay_cnt <= WRITE_RESP_LATENCY_CYC;
+                                wr_resp_delay_cnt <= fi_wr_lat(fi_wr_count - 1);
                                 bvalid            <= 1'b0;
                                 bresp             <= 2'b00;
                                 bid               <= wr_id;
@@ -336,6 +371,12 @@ module axi_behavioral_mem #(
                         if (wr_resp_delay_cnt == 1)
                             bvalid <= 1'b1;
                     end else if (bvalid && bready) begin
+                        if (fi_commit_at_b) begin
+                            for (int k = 0; k < fi_pend_n; k++)
+                                for (int b = 0; b < 8; b++)
+                                    if (fi_pend_strb[k][b]) mem[fi_pend_addr[k] + b] = fi_pend_data[k][b*8 +: 8];
+                            fi_pend_n = 0;
+                        end
                         bvalid   <= 1'b0;
                         wr_state <= WR_IDLE;
                     end
@@ -353,7 +394,12 @@ module axi_behavioral_mem #(
     logic [7:0]  rd_beat_cnt;
     logic [7:0]  rd_len;
 
-    assign arready = (rd_state == RD_IDLE) && init_calib_complete && !refresh_stall;
+    typedef enum logic [1:0] { RD_IDLE_S = 2'b00, RD_LAT_S = 2'b01, RD_BURST_S = 2'b10 } rd_state_ext_t;
+    rd_state_ext_t rd_state2;
+    // 2026-09-15: gate on rd_state2 (the true FSM state). rd_state stays RD_IDLE during the
+    // READ_LATENCY/stall phase (RD_LAT_S), so arready was high there and a second AR was
+    // accepted and silently DROPPED (its R never returned) -> false L2ACK/access-fault "bugs".
+    assign arready = (rd_state2 == RD_IDLE_S) && init_calib_complete && !refresh_stall;
 
     // Read data: gather 8 bytes from sparse mem (default 0 for unwritten).
     function automatic [63:0] read_qword(input longint base);
@@ -366,10 +412,14 @@ module axi_behavioral_mem #(
 
     // Read-latency delay counter (READ_LATENCY_CYC > 0). When non-zero, the
     // first beat's rvalid asserts that many cycles after arvalid acceptance.
-    logic [15:0] rd_lat_cnt;
-    typedef enum logic [1:0] { RD_IDLE_S = 2'b00, RD_LAT_S = 2'b01, RD_BURST_S = 2'b10 } rd_state_ext_t;
+    logic [31:0] rd_lat_cnt;
+    logic [63:0] fi_rsnap;
+    function automatic int fi_rd_lat(input int cnt);
+        int l; l = READ_LATENCY_CYC;
+        if (fi_rstall_every > 0 && (cnt % fi_rstall_every) == (fi_rstall_every - 1)) l = l + fi_rstall_cyc;
+        return l;
+    endfunction
     // We extend rd_state with a latency state via a second rd_state variable.
-    rd_state_ext_t rd_state2;
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -384,6 +434,7 @@ module axi_behavioral_mem #(
             rresp       <= 2'b00;
             rdata       <= '0;
             rd_lat_cnt  <= '0;
+            fi_rd_count  = 0;
         end else begin
             unique case (rd_state2)
                 RD_IDLE_S: begin
@@ -393,15 +444,19 @@ module axi_behavioral_mem #(
                         rd_beat_cnt <= '0;
                         rid         <= arid;
                         rresp       <= 2'b00;
-                        if (READ_LATENCY_CYC == 0) begin
+                        fi_rsnap     = read_qword(araddr);
+                        fi_rd_count  = fi_rd_count + 1;
+                        if (fi_rd_lat(fi_rd_count - 1) == 0) begin
                             rdata    <= read_qword(araddr);
                             rlast    <= (arlen == 8'd0);
                             rvalid   <= 1'b1;
                             rd_state <= RD_BURST;
                             rd_state2 <= RD_BURST_S;
                         end else begin
-                            rd_lat_cnt <= READ_LATENCY_CYC;
+                            rd_lat_cnt <= fi_rd_lat(fi_rd_count - 1);
                             rd_state2  <= RD_LAT_S;
+                            if (fi_rd_lat(fi_rd_count - 1) > READ_LATENCY_CYC)
+                                $display("[%0t] [DDR_FI] RSTALL start #%0d araddr=%08h arid=%0d arlen=%0d lat=%0d", $time, fi_rd_count, araddr, arid, arlen, fi_rd_lat(fi_rd_count - 1));
                         end
                     end
                 end
@@ -409,7 +464,9 @@ module axi_behavioral_mem #(
                     if (rd_lat_cnt > 1) begin
                         rd_lat_cnt <= rd_lat_cnt - 1;
                     end else begin
-                        rdata     <= read_qword(rd_addr);
+                        if (fi_rstall_every > 0 && ((fi_rd_count - 1) % fi_rstall_every) == (fi_rstall_every - 1))
+                            $display("[%0t] [DDR_FI] RSTALL deliver #%0d addr=%08h rid=%0d", $time, fi_rd_count, rd_addr, rid);
+                        rdata     <= fi_rsample_at_ar ? fi_rsnap : read_qword(rd_addr);
                         rlast     <= (rd_len == 8'd0);
                         rvalid    <= 1'b1;
                         rd_state  <= RD_BURST;

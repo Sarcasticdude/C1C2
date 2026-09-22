@@ -48,18 +48,6 @@ module l2_cache_core_vipt
     // byte-identical. See SILICON_STOREFAULT_REPRO_2026_06_22.md.
     ,output          inport_ack_internal_o
 `endif
-`ifdef STWCAP
-    // STWCAP (2026-06-16): D-cache data-RAM WRITE-PORT shadow taps. Pure
-    // combinational views of the data0..3 RAM write port; captured (last-2 +
-    // counters) in soc_top. All macro-off paths byte-identical. See soc_top.sv
-    // STWCAP block for the DM sel map.
-    ,output          dbg_dw_we_o      // any-way any-byte data-RAM write THIS cycle
-    ,output [31:0]   dbg_dw_strb_o    // OR of all ways' 32-bit write strobes ({lane3,lane2,lane1,lane0} x 8B); the corruption tell
-    ,output [15:0]   dbg_dw_addr_o    // data_addr_m_r (data-RAM write index)
-    ,output [ 3:0]   dbg_dw_state_o   // state_q (5=STATE_WRITE,3=STATE_LOOKUP,6=STATE_REFILL...)
-    ,output [ 1:0]   dbg_dw_lane_o    // active 64-bit lane = (SelHPTW?paddr:addr)[4:3]
-    ,output [63:0]   dbg_dw_data_o    // store data being written (inport_data_m_q; line-fill data on REFILL)
-`endif
 `ifdef L2LKDBG
     // L2LKDBG (2026-06-21): STATE_LOOKUP accept/escape root-cause taps for the
     // SECOND silicon freeze ILA. The FIRST ILA proved state_q stuck at LOOKUP with
@@ -3197,25 +3185,6 @@ u_data3_3
 assign data3_data_out_m_w = '0;  // DCACHE_2WAY: way3 data RAM removed
 `endif
 
-`ifdef STWCAP
-    // STWCAP data-RAM write-port taps (pure combinational; capture in soc_top).
-    // OR the 32-bit per-way write strobes so a write in ANY way is visible.
-    // For a store hit, exactly one way's strobe is non-zero; for a refill the
-    // replace-way's strobe is 0xFFFFFFFF. The byte-strobe pattern (which 2/4
-    // bytes within the active 64-bit lane are enabled) is the silicon
-    // store-corruption fingerprint: a duplicated/2-byte-shifted tail shows here.
-    wire [31:0] stwcap_strb_or = data0_write_m_r | data1_write_m_r
-                               | data2_write_m_r | data3_write_m_r;
-    assign dbg_dw_we_o    = |stwcap_strb_or;
-    assign dbg_dw_strb_o  = stwcap_strb_or;
-    assign dbg_dw_addr_o  = {{(16-CACHE_DATA_ADDR_W){1'b0}}, data_addr_m_r};
-    assign dbg_dw_state_o = state_q;
-    assign dbg_dw_lane_o  = SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3];
-    // Store data (low 64b lane). On a store this is inport_data_m_q replicated;
-    // on a refill it is the line-fill data — distinguish via dbg_dw_state_o.
-    assign dbg_dw_data_o  = (state_q == STATE_REFILL) ? pmem_read_data_w[63:0]
-                                                      : inport_data_m_q;
-`endif
 
 `ifdef L2LKDBG
     // L2LKDBG (2026-06-21): pack the STATE_LOOKUP accept/escape root-cause taps.

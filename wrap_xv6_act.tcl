@@ -117,6 +117,7 @@ set ::MEDELEG_18_19 1
 set ::ZICNTR_M 1
 set ::SRET_PRIV_FETCH 1
 set ::XRET_STALL_HOLD 1
+set ::AXI_WAIT_NO_FORCE 1
 
 set ::OUT_DIR /home/ali/yocto_ACT/Concordia-2/src/out_xv6_act
 file mkdir $::OUT_DIR
