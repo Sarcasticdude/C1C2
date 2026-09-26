@@ -6,6 +6,17 @@
         PRIV_M = 2'b11   // Machine mode
     } priv_lvl_t;
     
+`ifdef STATE_RESTORE
+  // STATE_RESTORE (sim-only, never defined in any production wrap/filelist):
+  // the TB injects captured silicon CSR values into these registers. VCS's ICPD
+  // rule forbids ANY second writer of an always_ff variable -- including $deposit
+  // and force -- so under this macro only, use plain `always`. Semantics of the
+  // block are unchanged; only the single-driver check is lifted.
+  `define CSR_FF always
+`else
+  `define CSR_FF always_ff
+`endif
+
 module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         clk,
     input  logic         reset_n,
@@ -79,7 +90,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 `ifdef EPC_INT_NEXT
     // ⭐ v3 (2026-08-03). epc on an INTERRUPT = the retiring instruction's TRUE next PC:
     //   * redirecting instr (taken branch/jump/fence/trap-ret) -> commit_next_pc_i
-    //   * ordinary sequential instr                            -> cinst_pc + 4
+    //   * ordinary sequential instr  -> commit_seq_next_pc_i (pc+2 if RVC, else pc+4)
     // v2 used commit_next_pc unconditionally and CRASHED: rob.sv:293 writes
     // `rob_entries[].next_pc` ONLY when (pc_sel_mem|sfencevmaM|fenceiM|exception_mem|
     // trap_mret_mem|trap_sret_mem). For a plain `add` it is NEVER written and holds a STALE
@@ -87,6 +98,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     // 0x200000e4). v1 used +4 unconditionally: ZERO crashes but hung on taken branches.
     input  logic [63:0]  commit_next_pc_i,
     input  logic         commit_pc_select_i,   // 1 => the retiring instr redirected the PC
+    // v4 (2026-09-25): the sequential arm must be RVC-correct.  `cinst_pc + 4` is 2 bytes
+    // too far whenever the retiring instruction was compressed, so an interrupt taken after
+    // any RVC instruction set epc past the next instruction and xRET SKIPPED it.  The ROB
+    // now carries pc+2/pc+4 per entry (rob.sv seq_next_pc), written for every entry --
+    // unlike `next_pc`, which is written only on a redirect and is why v2 read garbage.
+    input  logic [63:0]  commit_seq_next_pc_i,
 `endif
     input  logic         exception_i,
     input  logic [5:0]   e_code,
@@ -103,6 +120,14 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  wire  [63:0]  mtime_i,        // CLINT mtime — backs the time CSR (0xC01 / rdtime)
 `ifdef GIVEUP_DETECT
     input  logic [7:0]   giveup_ever_i,  // RO CSR 0xFC0: [7:4]=D max-retry,[2]=D wdog-fired,[1]=I giveup,[0]=D giveup
+`endif
+`ifdef C2_IAF_WITNESS
+    // RO CSR 0xFC1 = {charged_pc[31:0], erroring_line_addr[31:0]}
+    // RO CSR 0xFC2 = {.., seen, term_hptw, term_buserr, term_pmapmp}  (first delivered IAF)
+    input  logic [63:0]  iafw_addrs_i,
+    input  logic [63:0]  iafw_terms_i,
+    input  logic [63:0]  iafw_lterm_i,
+    input  logic [63:0]  iafw_xterm_i,
 `endif
     input  logic         m_external_irq, // PLIC M-context (drives MEIP)
     input  logic         s_external_irq, // PLIC S-context (drives SEIP)
@@ -347,6 +372,12 @@ end
 `ifdef GIVEUP_DETECT
     localparam ADDR_GIVEUP_STAT = 12'hFC0;  // custom M-mode READ-ONLY give-up detector (0xFC0 free)
 `endif
+`ifdef C2_IAF_WITNESS
+    localparam ADDR_IAFW_ADDRS  = 12'hFC1;  // custom M-mode READ-ONLY IAF witness: addresses
+    localparam ADDR_IAFW_TERMS  = 12'hFC2;  // {blocked_cnt, delivered_cnt}
+    localparam ADDR_IAFW_LTERM  = 12'hFC3;  // {low_err_cnt, dram_err_cnt}
+    localparam ADDR_IAFW_XTERM  = 12'hFC4;  // {dfirst_seen,dfirst_terms, last_terms}
+`endif
 
     // S mode CSR 
     localparam ADDR_SSTATUS   = 12'h100;
@@ -428,8 +459,17 @@ end
     localparam MSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam MCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h9000003F;
     localparam MTVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
-    // IALIGN=32 (no C): mepc[1:0] hardwired to 0 on write (Priv 1.12 §3.1.16).
-    localparam MEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFC;
+    // xepc alignment follows IALIGN, which follows misa.C (Priv 1.12 §3.1.15/§3.1.16):
+    // bit[0] is always hardwired 0; bit[1] is hardwired 0 only when IALIGN=32, i.e.
+    // when C is NOT implemented.  Reference form, cvw src/privileged/csr.sv:204:
+    //   NextEPCM = P.ZCA_SUPPORTED ? {Unaligned[XLEN-1:1],1'b0} : {Unaligned[XLEN-1:2],2'b00};
+    // Concordia implements C, so IALIGN=16 and xepc MUST keep bit[1].  Masking it off
+    // returned every trap taken at a 2-mod-4 PC two bytes early -- with RVC code that
+    // lands mid-instruction, which no Linux kernel survives.
+    localparam logic [63:0] MISA_VAL = 64'h8000_0000_0014_1105; // MXL=2 (RV64), I+M+A+C + S(18) + U(20)
+    localparam              IALIGN16 = MISA_VAL[2];             // misa.C
+    localparam MEPC_WR_MASK     = IALIGN16 ? 64'hFFFF_FFFF_FFFF_FFFE
+                                           : 64'hFFFF_FFFF_FFFF_FFFC;
     localparam MIP_WR_MASK      = 64'h00000000_00000AAA;   // 32'h00000AAA;
 
     // S-Mode CSR addresses and masks
@@ -448,7 +488,7 @@ end
     localparam SIE_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222; 
     localparam STVEC_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFD; // 32'hFFFFFFFD;
     localparam SSCRATCH_WR_MASK = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
-    localparam SEPC_WR_MASK     = 64'hFFFF_FFFF_FFFF_FFFC;
+    localparam SEPC_WR_MASK     = MEPC_WR_MASK;   // same IALIGN rule as mepc
     localparam SCAUSE_WR_MASK   = 64'h8000_0000_0000_003F; // 32'h8000003F;
     localparam STVAL_WR_MASK    = 64'hFFFF_FFFF_FFFF_FFFF; // 32'hFFFFFFFF;
     localparam SIP_WR_MASK      = 64'h0000_0000_0000_0222; // 32'h00000222;
@@ -456,10 +496,19 @@ end
     // AUDIT-FIX CSR#5 (cvw csrm.sv:105 MEDELEG_MASK=16'hB3FF): clear reserved
     // bits 10 and 14 (and keep ECALL-from-M bit 11 clear, already so). Allowing SW
     // to set reserved medeleg bits is a WARL violation; Linux never sets them.
+    // medeleg[0] (instruction-address-misaligned) stays WRITABLE even though C is
+    // implemented and that exception can never be raised.
+    // cvw src/privileged/csrm.sv:105 masks it off (MEDELEG_MASK = ZCA_SUPPORTED ? 16'hB3FE
+    // : 16'hB3FF), and an earlier comment here claimed Sail agreed (0xcb3fe).  MEASURED
+    // 2026-09-25 with scratchpad/dtest2/medeleg_warl.S -- write -1, read back:
+    //     Sail (concordia2-rv64ima, Zca supported:true):  medeleg = 0x000CB3FF   bit0 SET
+    // So Sail keeps it writable and the old comment was simply wrong.  ACT signatures are
+    // generated from Sail, so Sail is the binding reference here, not cvw.
+    localparam [15:0] MEDELEG_BASE = 16'hB3FF;
 `ifdef MEDELEG_18_19
-    localparam MEDELEG_WR_MASK  = 64'h0000_0000_000C_B3FF; // + software-check(18)/hardware-error(19): Sail 0xcb3fe (ACT Sm_mcsr_access)
+    localparam MEDELEG_WR_MASK  = 64'h0000_0000_000C_0000 | {48'h0, MEDELEG_BASE}; // + software-check(18)/hardware-error(19)
 `else
-    localparam MEDELEG_WR_MASK  = 64'h0000_0000_0000_B3FF; // match Wally (clear reserved 10/14 + ECALL-M 11)
+    localparam MEDELEG_WR_MASK  = {48'h0, MEDELEG_BASE};   // match Wally (clear reserved 10/14 + ECALL-M 11)
 `endif
     localparam MIDELEG_WR_MASK  = 64'h0000_0000_0000_0222; // 32'h00000222;
 `ifdef MENVCFG_FIOM
@@ -597,7 +646,7 @@ end
 
     // MSTATUS and SSTATUS
     logic [63:0] mstatus_wr_new;
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin mstatus_reg <= 64'h0; priv_lvl <= PRIV_M; end
         else if (trap) begin
 `ifdef XRET_INT_POSTSTATE
@@ -688,7 +737,7 @@ end
     end 
 
     // MIE SIE  //which interrupts are enabled
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) mie_reg <= 64'h0;
         else if ((csr_en && csr_addr == ADDR_MIE)) begin
             if (priv_lvl == PRIV_M) begin
@@ -709,25 +758,13 @@ end
         end
     end
 
-`ifdef MRET_PRIV_DBG
-    // mret-priv-vs-fetch race probe (2026-06-20): observe the cycle on which the
-    // COMMIT-stage mret updates priv_lvl, alongside the MEM-stage mret (which
-    // drives the PC redirect one or more cycles earlier). This pins the lag
-    // between fetch-redirect (trap_mret_mem) and priv-update (trap_mret/commit).
-    always @(posedge clk) begin
-        if (trap_mret_mem || (trap_mret && priv_lvl == PRIV_M)) begin
-            $display("CSR_RACE @t=%0t trap_mret_mem=%b trap_mret_commit=%b priv_lvl(pre)=%b mepc=%h MPP=%b",
-                     $time, trap_mret_mem, (trap_mret && priv_lvl == PRIV_M), priv_lvl, mepc_reg, mstatus_reg[12:11]);
-        end
-    end
-`endif
 
      // MIP SIP Write logic
     logic mip_SEIP;
     logic mip_SSIP;
     logic mip_STIP;
 
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mip_SEIP <= 1'b0;
             mip_SSIP <= 1'b0;
@@ -770,7 +807,7 @@ end
     logic irq_m_ext_ff, irq_m_timer_ff;
     logic irq_s_ext_ff, irq_s_timer_ff;
     
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             irq_m_ext_ff      <= 'b0;
             irq_s_ext_ff      <= 'b0;
@@ -810,7 +847,7 @@ end
    
     // MSCRATCH SCRATCH// Scratch register for M-mode, can be used by the trap handler
     // This register is often used to save the context of the interrupted program.
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mscratch_reg <= 64'h0;
             sscratch_reg <= 64'h0;
@@ -858,7 +895,7 @@ end
                                  (csr_cmd == 2'b11) ? (minstret_reg & ~csr_wdata) : csr_wdata;
     wire [63:0]  cntr_wdata_ih = (csr_cmd == 2'b10) ? ({61'd0, mcountinhibit_reg} |  csr_wdata) :
                                  (csr_cmd == 2'b11) ? ({61'd0, mcountinhibit_reg} & ~csr_wdata) : csr_wdata;
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             mcycle_reg <= 64'd0; minstret_reg <= 64'd0; mcountinhibit_reg <= 3'd0; cy_skip <= 1'b0; ir_skip <= 1'b0;
         end else begin
@@ -883,7 +920,7 @@ end
 
      // MEDELEG // Machine Exception Delegation Register
     // This register indicates which exceptions are delegated to S-mode.
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) medeleg_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_MEDELEG) begin
             if (priv_lvl == PRIV_M) begin
@@ -898,7 +935,7 @@ end
 
     // MIDELEG //   Machine Interrupt Delegation Register
     // This register indicates which interrupts are delegated to S-mode.
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) mideleg_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_MIDELEG) begin
             if (priv_lvl == PRIV_M) begin
@@ -920,7 +957,7 @@ end
     // CBZE, PMM, LPE, SSE stay read-only zero. FIOM has no hardware effect here (no H, no I/O
     // trapping of U-mode CSRs), which the spec permits for a storage-only bit.
     logic senvcfg_fiom;
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) senvcfg_fiom <= 1'b0;
         else if (csr_en && csr_addr == ADDR_SENVCFG && priv_lvl >= PRIV_S) begin
             case (csr_cmd)
@@ -933,7 +970,7 @@ end
     end
 `endif
     // MENVCFG 
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) menvcfg_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_MENVCFG) begin
             if (priv_lvl == PRIV_M) begin
@@ -953,7 +990,7 @@ end
     // (sbi_emulate_csr.c hpm_allowed) and native S-mode rdtime depend on the bit sticking.
     // Linux later writes scounteren=0x2 so user-mode rdtime (vDSO) works.
     logic mcounteren_tm, scounteren_tm;
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) mcounteren_tm <= 1'b0;
         else if (csr_en && csr_addr == 12'h306 && priv_lvl == PRIV_M) begin
             case (csr_cmd)
@@ -963,7 +1000,7 @@ end
             endcase
         end
     end
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) scounteren_tm <= 1'b0;
         else if (csr_en && csr_addr == 12'h106 && priv_lvl >= PRIV_S) begin
             case (csr_cmd)
@@ -990,7 +1027,7 @@ end
         next_satp_mode = next_satp_pre[63:60];
     end
 
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) satp_reg <= 64'h0;
         else if (csr_en && csr_addr == ADDR_SATP && priv_lvl >= PRIV_S) begin
             if (next_satp_mode == 4'd0 || next_satp_mode == 4'd8)
@@ -1039,7 +1076,7 @@ end
 
     // RV64: only even-numbered pmpcfg registers exist
     // PMP Configuration Registers (pmpcfg0, pmpcfg2, ..., pmpcfg14)
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             for (int i = 0; i < 8; i++) begin
                 pmpcfg_reg[i] <= 64'h0;
@@ -1068,7 +1105,7 @@ end
     end
 
     // PMP Address Registers (pmpaddr0-15 in this 16-entry build)
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             for (int i = 0; i < 16; i++) begin
                 pmpaddr_reg[i] <= 64'h0;
@@ -1090,8 +1127,18 @@ end
 `endif
                 case (csr_cmd)
                     2'b01: pmpaddr_reg[pmpaddr_n[3:0]] <= csr_wdata & PMPADDR_WR_MASK;
-                    2'b10: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] | (csr_wdata & PMPADDR_WR_MASK);
-                    2'b11: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_reg[pmpaddr_n[3:0]] & ~(csr_wdata & PMPADDR_WR_MASK);
+                    // CSRRS/CSRRC are read-modify-write, and the value they modify is the
+                    // READ-AS value, not the raw stored one. pmpaddr's low G bits read as zero
+                    // in OFF/TOR (and the low G-1 as ones in NAPOT), so a csrs/csrc must fold
+                    // those read-as values back into the register. A direct CSRRW still writes
+                    // the raw value, which is how the bits "remain writable and retain state".
+                    // riscv-tests rv64mi-p-pmpaddr states the rule explicitly:
+                    //   "Since csrs and csrc are read-modify-write their read-as value will be
+                    //    written to the underlying value."
+                    // Using pmpaddr_reg as the base left pmpaddr0[G-1] set where the test
+                    // requires it cleared (measured: t6 = 0x4, TESTNUM 45).
+                    2'b10: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_read_view[pmpaddr_n[3:0]] | (csr_wdata & PMPADDR_WR_MASK);
+                    2'b11: pmpaddr_reg[pmpaddr_n[3:0]] <= pmpaddr_read_view[pmpaddr_n[3:0]] & ~(csr_wdata & PMPADDR_WR_MASK);
                 endcase
             end
         end
@@ -1102,7 +1149,7 @@ end
     // MTVEC // Machine Trap Vector Base Address Register
     // This register holds the base address of the trap handler.
    
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mtvec_reg <= 64'h0;
             stvec_reg <= 64'h0;
@@ -1128,7 +1175,7 @@ end
     
     // This register holds additional information about the trap, such as the address that caused it
     // MTVAL STVAL // Trap Value Register
-    always_ff @(posedge clk or negedge reset_n) begin
+    `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mtval_reg <= 64'h0;
             stval_reg <= 64'h0;
@@ -1165,7 +1212,7 @@ end
     // `logic` declaration lives near the trap assigns ~140 lines down. Hoist a
     // single declaration; the per-branch declarations are demoted to `assign`.
     logic take_interrupt;
-     always_ff @(posedge clk or negedge reset_n) begin
+     `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mcause_reg <= 64'h0;
             scause_reg <= 64'h0;
@@ -1255,9 +1302,9 @@ end
             // InterruptsU-00: mepc 0x80001d14, Sail 0x800025dc).
             epc_on_trap = xret_m_now ? mepc_reg :
                           xret_s_now ? sepc_reg :
-                          (commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4));
+                          (commit_pc_select_i ? commit_next_pc_i : commit_seq_next_pc_i);
 `else
-            epc_on_trap = commit_pc_select_i ? commit_next_pc_i : (cinst_pc + 64'd4);
+            epc_on_trap = commit_pc_select_i ? commit_next_pc_i : commit_seq_next_pc_i;
 `endif
         else
             epc_on_trap = sync_epc_on_trap;
@@ -1269,7 +1316,7 @@ end
     // MEPC
     // SEPC // S-Mode Exception Program Counter
     // This register holds the address of the instruction that caused the last exception in S-mode.
-     always_ff @(posedge clk or negedge reset_n) begin
+     `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin 
             mepc_reg <= 64'h0;
             sepc_reg <= 64'h0;
@@ -1564,6 +1611,12 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
 `ifdef GIVEUP_DETECT
                             |(csr_addr == ADDR_GIVEUP_STAT)   // legal in-band read (no illegal-inst trap)
 `endif
+`ifdef C2_IAF_WITNESS
+                            |(csr_addr == ADDR_IAFW_ADDRS)
+                            |(csr_addr == ADDR_IAFW_TERMS)
+                            |(csr_addr == ADDR_IAFW_LTERM)
+                            |(csr_addr == ADDR_IAFW_XTERM)
+`endif
     );
 
     always_comb begin
@@ -1648,7 +1701,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
 
     assign illegal_access = (csr_inst) ? (illegal_decode | illegal_exec) : 1'b0;
 
-    assign misa = 64'h8000_0000_0014_1105; // MXL=2 (RV64), I+M+A+C + S(bit18) + U(bit20) — Fix Issue 10 (2026-06-06)
+    assign misa = MISA_VAL; // MXL=2 (RV64), I+M+A+C + S(bit18) + U(bit20); MISA_VAL also drives IALIGN16 above
     assign misa_reg = misa;
 
     // CSR read
@@ -1753,6 +1806,12 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
 `endif
 `ifdef GIVEUP_DETECT
             ADDR_GIVEUP_STAT: csrdata = {56'd0, giveup_ever_i};  // 0xFC0: [2]=D wdog-fired(#1 armed?), [7:4]=D max-retry, [1]=I giveup, [0]=D giveup
+`endif
+`ifdef C2_IAF_WITNESS
+            ADDR_IAFW_ADDRS:  csrdata = iafw_addrs_i;   // {charged_pc, erroring_line_addr}
+            ADDR_IAFW_TERMS:  csrdata = iafw_terms_i;   // {blocked_cnt[31:0], delivered_cnt[31:0]}
+            ADDR_IAFW_LTERM:  csrdata = iafw_lterm_i;   // {low_err_cnt[31:0], dram_err_cnt[31:0]}
+            ADDR_IAFW_XTERM:  csrdata = iafw_xterm_i;   // first-DRAM-fault terms + last terms
 `endif
 
             ADDR_PMPCFG0:  csrdata = pmpcfg_reg[0];

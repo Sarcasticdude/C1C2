@@ -131,7 +131,11 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   // Replace segments of the virtual page number with segments of the physical
   // page number. For 4 KB pages, the entire virtual page number is replaced.
   // For superpages, some segments are considered offsets into a larger page.
+`ifdef MMU_CVW_PARITY
+  tlbmixer #(P) Mixer(.VPN, .PPN, .HitPageType, .SV39Mode, .Offset(VAdr[11:0]), .TLBHit, .PTE_N, .TLBPAdr);
+`else
   tlbmixer #(P) Mixer(.VPN, .PPN, .HitPageType, .Offset(VAdr[11:0]), .TLBHit, .PTE_N, .TLBPAdr);
+`endif
 
 `ifdef UCPDBG
   // UCP4: drive the CAM-internal match state out for the silicon DTLB-multimatch ILA.
@@ -141,18 +145,5 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   assign dbg_HitPageType = HitPageType;
 `endif
 
-`ifdef HPTW_TLB_PROBE
-  // HPTW-livelock diagnostic probe (gated; off in production). DTLB only.
-  if (ITLB == 0) begin : dtlb_probe
-    always @(posedge clk) begin
-      if (TLBWrite)
-        $display("[DTLB_WR] @t=%0t VPN(key)=%h VAdr=%h PageTypeWr=%b WE=%b PTE=%h TLBFlush=%b SATP_ASID=%h",
-                 $time, VPN, VAdr, PageTypeWriteVal, WriteEnables, PTE, TLBFlush, SATP_ASID);
-      if (TLBMiss && !TLBFlush)
-        $display("[DTLB_LK] @t=%0t MISS VAdr=%h VPN=%h CAMHit=%b Matches=%b HitPT=%b Translate=%b DisXlate=%b",
-                 $time, VAdr, VPN, CAMHit, Matches, HitPageType, Translate, DisableTranslation);
-    end
-  end
-`endif
 
 endmodule

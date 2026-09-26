@@ -60,6 +60,34 @@ module rst #(
     wire [PTR_W-1:0] flush_dist = flush_rob_id - rob_head;
     
     // RST logic 
+`ifdef TRAPRST_PROBE
+    // TRAPRST_PROBE (2026-09-24): trap_flush unconditionally marks all 31 RST entries valid
+    // ("available from the register file"). That is safe ONLY if no in-flight producer still
+    // owes a register write. Count trap_flush events, and how many of them occur while at
+    // least one entry is still pending (valid==0) -- i.e. where live producer state is LOST.
+    // Standalone always_ff: must NOT sit inside the reset branch (first attempt did, and
+    // reported a false 0).
+    integer trp_flushes = 0, trp_lossy = 0;
+    wire [31:0] trp_pending;
+    genvar gk;
+    generate for (gk = 1; gk < 32; gk++) begin : trp_pm
+        assign trp_pending[gk] = ~rst_entries[gk].valid;
+    end endgenerate
+    assign trp_pending[0] = 1'b0;
+    always_ff @(posedge clk) begin
+        if (reset_n && trap_flush) begin
+            trp_flushes <= trp_flushes + 1;
+            if (|trp_pending) begin
+                trp_lossy <= trp_lossy + 1;
+                if (trp_lossy < 8)
+                    $display("[TRAPRST] trap_flush with %0d PENDING producer(s) mask=%08x",
+                             $countones(trp_pending), trp_pending);
+            end
+        end
+    end
+    final $display("[TRAPRST] trap_flush events=%0d  WITH-PENDING-PRODUCER=%0d", trp_flushes, trp_lossy);
+`endif
+
     always_ff @(negedge reset_n or posedge clk) begin
         if (!reset_n) begin
             for (i = 1; i < 32; i = i + 1) begin

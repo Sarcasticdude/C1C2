@@ -169,10 +169,6 @@ if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
 if {$HALTREQ_FORCE}   { lappend DEFINES HALTREQ_FORCE=1 }
 if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
 if {$SBEAT_FILL}      { lappend DEFINES SBEAT_FILL=1 }
-# SBEAT_RID_MATCH (2026-09-22): qualify the single-beat fill's R acceptance on the
-# AXI ID + rlast. Guarded by info-exists so ONLY a wrap that opts in gets it; every
-# other build is byte-identical. See l2_cache_outport.sv sbeat_r_ok.
-if {[info exists ::SBEAT_RID_MATCH] && $::SBEAT_RID_MATCH} { lappend DEFINES SBEAT_RID_MATCH=1 }
 # ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
 # run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
 # NOTE: only when ILA_TARGET is "icache" (default) or unset; the dbg_sb ILA
@@ -478,6 +474,27 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} { lappend DEFINES CORE_CL
 # stays ON; mmu misalignment/atomic fault logic unchanged (uses is_dcacheable_pma). ifdef-gated
 # byte-identical when off. Set via ::DCACHE_BYPASS_ALL. Revert per TEMPORARY_FPGA_CHANGES.md.
 if {[info exists ::DCACHE_BYPASS_ALL] && $::DCACHE_BYPASS_ALL} { lappend DEFINES DCACHE_BYPASS_ALL=1 }
+# LSU_TXN_BUSY_FIX (2026-09-22): lsu_txn_busy_o's assign was trapped inside the SUPERSEDED
+# `ifdef ROB_GEN_TAG, leaving it UNDRIVEN in the shipped build. data_path uses it as
+# dmmu_serve_mem = ... & ~lsu_txn_busy, so the DPRECHECK_FIX guard against lending the DMMU
+# while the LSU has a transaction in flight is currently INERT -> an access can be issued
+# with a FOREIGN PA (see DPRECHECK_FIX part 3's own comment). Set via ::LSU_TXN_BUSY_FIX.
+if {[info exists ::LSU_TXN_BUSY_FIX] && $::LSU_TXN_BUSY_FIX} { lappend DEFINES LSU_TXN_BUSY_FIX=1 }
+# LSU_QUEUELESS (2026-09-23): select lsu_ql.sv (queueless, MEM-blocking LSU) instead of
+# lsu.sv. See docs/LSU_QUEUE_REMOVAL_PLAN.md. Verified in sim: ACT 243/243 pass, xv6 boots
+# to [10] scheduler. Both modules are read_verilog'd; data_path.sv:3270 picks one.
+if {[info exists ::LSU_QUEUELESS] && $::LSU_QUEUELESS} { lappend DEFINES LSU_QUEUELESS=1 }
+# CT_B_SET1_ONLY (2026-09-22): restrict the CT_MULTISRC B (refill-line) source to cache
+# set 1 (PAdr[11:5]==1) -- the set holding every corrupt line -- so the flight recorder
+# captures the failing fills at 1/128th the DRAM traffic.
+if {[info exists ::CT_B_SET1_ONLY] && $::CT_B_SET1_ONLY} { lappend DEFINES CT_B_SET1_ONLY=1 }
+# CT_B_ONLY (2026-09-22): record ONLY the B (D-cache refill) source. The recorder arbiter
+# gives the commit stream absolute priority and serves extras lowest-index-first, so with
+# everything enabled B got zero records and drops hit 3.1e9.
+if {[info exists ::CT_B_ONLY] && $::CT_B_ONLY} { lappend DEFINES CT_B_ONLY=1 }
+# HPTW_UC_RDATA_FIX (2026-09-22): qualify the HPTW/DMMU read-data mux with ~sel_hptw so a
+# one-cycle uc_ack_q pulse can never hand the page-table walker an uncached load's data.
+if {[info exists ::HPTW_UC_RDATA_FIX] && $::HPTW_UC_RDATA_FIX} { lappend DEFINES HPTW_UC_RDATA_FIX=1 }
 # CVW_ICACHE: 2026-07-28 select the CVW read-only I-cache (cvw_icache_wrap) instead of the
 # original l2_cache_32 I$ (rv64imac_top.sv:1018 ifdef). Complete-CVW config (D$+I$ both CVW).
 # a538 MUXINTERVAL=32 cross-line-fetch fix; gate-green 70/70 + VM 9/9 on Verilator + VCS.
@@ -509,9 +526,6 @@ if {[info exists ::CVW_COMB_READ] && $::CVW_COMB_READ} { lappend DEFINES CVW_COM
 # read/write collision: benign in zero-delay simulation, real on silicon. This lets the
 # tool infer the single-port RAM the module always intended.
 if {[info exists ::CVW_RW_EXCL] && $::CVW_RW_EXCL} { lappend DEFINES CVW_RW_EXCL=1 }
-# CVW_SRAMLEN (2026-09-22): narrow each D-cache data sub-RAM so it fits ONE BRAM tile,
-# removing the 4-tile combinational read-out assembly that is the proven tear source.
-if {[info exists ::CVW_SRAMLEN]} { lappend DEFINES CVW_SRAMLEN=$::CVW_SRAMLEN }
 if {[info exists ::CVW_WBLINE_LATCH] && $::CVW_WBLINE_LATCH} { lappend DEFINES CVW_WBLINE_LATCH=1 }
 # CORE_CLK_MMCM_DIV16: 2026-06-26 Track B slow-clock discriminator — ui_clk/16 = 5.078 MHz
 # (MMCM CLKOUT0_DIVIDE_F 64->128). ifdef-gated byte-identical to /8 when off. Set via ::CORE_CLK_MMCM_DIV16.
@@ -703,6 +717,33 @@ if {[info exists ::FENCEI_ICACHE_INVAL] && $::FENCEI_ICACHE_INVAL} { lappend DEF
 if {[info exists ::SYS_TW_TVM_TRAP] && $::SYS_TW_TVM_TRAP} { lappend DEFINES SYS_TW_TVM_TRAP=1 }
 if {[info exists ::UC_AXSIZE_REAL] && $::UC_AXSIZE_REAL} { lappend DEFINES UC_AXSIZE_REAL=1 }
 if {[info exists ::PMP_DATA_FAULT_ENFORCE] && $::PMP_DATA_FAULT_ENFORCE} { lappend DEFINES PMP_DATA_FAULT_ENFORCE=1 }
+# IMMU_PMP_TLBMISS_Q (2026-09-24): ROOT CAUSE of the Linux instruction-access-fault.
+# mmu.sv:260 gates InstrAccessFaultF with the CURRENT-cycle ~TLBMiss, but the I-side
+# PMP verdict is computed from PhysicalAddress_q / EffectivePrivilegeModeW_q, registered
+# one cycle by PmpInputReg. During an ITLB miss the PA is invalid, PMP flags a fault on
+# that garbage PA and ~TLBMiss correctly suppresses it; ONE CYCLE LATER the TLB hits,
+# TLBMiss=0, and the STALE verdict is delivered against a fetch whose translation is
+# perfectly valid -> spurious mcause=1 on a VA whose PTE is correct (Linux dies this way
+# at handle_exception+0x0). Fix: gate each term with the TLBMiss coherent with the address
+# it was computed from -- PMA with the live TLBMiss, the I-side PMP with TLBMiss_q. Costs
+# the csr_file PMP CARRY4 cascade back in the fetch path). Reproduced + fixed in Verilator:
+# mret_pmp LO/HI (TOR PMP + Sv39) FAULT without it, PASS with it. Macro-off byte-identical.
+if {[info exists ::IMMU_PMP_TLBMISS_Q] && $::IMMU_PMP_TLBMISS_Q} { lappend DEFINES IMMU_PMP_TLBMISS_Q=1 }
+# NO_FWD / NO_FWD_EXE (2026-09-24, BISECTION -- docs/NO_FWD_BISECTION_PLAN.md): disable the
+# operand-bypass network and route every in-flight dependency through the ROB (3'b100),
+# relying on the pre-existing rob_read_stall. Purpose: determine whether the ld.so l_addr
+# corruption (CONFIRMED: l_addr = aligned_base + 0x60C, the addi immediate) lives in the
+# forwarding network. Verilator: ACT 243/0/2 with NO_FWD, identical to reference.
+if {[info exists ::NO_FWD] && $::NO_FWD} { lappend DEFINES NO_FWD=1 }
+# xtvec at MEM but current_priv_mode only rises at COMMIT, so the handler's FIRST fetch is
+# access-checked with the stale (lower) privilege -> scause=1 at handle_exception+0x0 with
+# epc==badaddr==xtvec, SPP=1, ra in userspace. That is the out_dfafix silicon signature (5/5).
+#   The sibling window SRET_PRIV_FETCH (44 wraps) is still live; see docs/FETCH_MMU_REWORK_PLAN.md.
+#                           masks only the handler's OWN stale-privilege access fault, scoped by
+#                           the latched trap target and bounded by commit_exception. PASSES both.
+# Enable all three together; v2/v3 are refinements layered on v1's plumbing.
+if {[info exists ::NO_FWD_EXE] && $::NO_FWD_EXE} { lappend DEFINES NO_FWD_EXE=1 }
+# but re-inserts the PMP CARRY4 back-edge into the fetch path. Prefer TLBMISS_Q.
 # DCACHE_WB2B_STALL: 2026-06-19 the WRITE-PORT mirror of DCACHE_B2B_STALL / L2RD_
 # SETTLE_STALL for the silicon cached-store WRITE drop under a back-to-back store
 # burst (kernel get_page 32-store prologue loses one store -> stale data -> Linux
@@ -960,7 +1001,6 @@ if {[info exists ::UC_RSKID] && $::UC_RSKID} { lappend DEFINES UC_RSKID=1 }
 # unaffected (B always lands the same; NEVER changes behaviour on real traffic). Set
 # via ::UC_BSKID (silicon bitstream).
 if {[info exists ::UC_BSKID] && $::UC_BSKID} { lappend DEFINES UC_BSKID=1 }
-# MRET_PRIV_FETCH_FIX: 2026-06-20 trap-return privilege-vs-instruction-fetch race.
 # The PC redirect to mepc on `mret` fires at the MEM stage (trap_mret_mem) but
 # current_priv_mode updates at COMMIT (commit_trap_mret), >=1 cycle later, so the
 # first mepc fetch is translated by the I-MMU while PrivilegeModeW still reads M(3).
@@ -970,8 +1010,6 @@ if {[info exists ::UC_BSKID] && $::UC_BSKID} { lappend DEFINES UC_BSKID=1 }
 # RTL in a Verilator kernel boot (2026-06-20, mretdbg probes). Fix = feed the I-MMU
 # the restored (post-mret) privilege (mstatus.MPP, latched at redirect) during the
 # redirect->commit settle window. data_path.sv I-MMU PrivilegeModeW. ifdef-gated
-# (macro-off byte-identical). Set via ::MRET_PRIV_FETCH_FIX.
-if {[info exists ::MRET_PRIV_FETCH_FIX] && $::MRET_PRIV_FETCH_FIX} { lappend DEFINES MRET_PRIV_FETCH_FIX=1 }
 # HPTWPROBE: FF-based shadow capture of the DTLB-fill / HPTW-re-lookup / dcache
 # memory-system path, read via the debug bridge at 0x87D0_00xx. Diagnostic for the
 # silicon-only sv39 DTLB-fill/re-lookup LIVELOCK (no BRAM; counters + state words).
@@ -1029,6 +1067,55 @@ if {[info exists ::SATP_WRITE_REFETCH] && $::SATP_WRITE_REFETCH} { lappend DEFIN
 if {[info exists ::DFAULT_ROB_DELIVER] && $::DFAULT_ROB_DELIVER} { lappend DEFINES DFAULT_ROB_DELIVER=1 }
 if {[info exists ::DPRECHECK_FIX] && $::DPRECHECK_FIX} { lappend DEFINES DPRECHECK_FIX=1 }
 if {[info exists ::DFAULT_DEFER_EPC] && $::DFAULT_DEFER_EPC} { lappend DEFINES DFAULT_DEFER_EPC=1 }
+# DFAULT_ATTRIB_FIX (2026-09-22): stamp a DEFERRED store page fault on the FAULTING STORE's
+# own ROB entry instead of on rob_head. Blaming the head flushed OLDER in-flight loads whose
+# writebacks were then lost (epc jumps past them, so they never re-execute) -> page copies
+# came out displaced by one unrolled block. Sim A/B: stale lsu completions 12 -> 0.
+if {[info exists ::DFAULT_ATTRIB_FIX] && $::DFAULT_ATTRIB_FIX} { lappend DEFINES DFAULT_ATTRIB_FIX=1 }
+## ---- 2026-09-26 C2FIX8: four VERIFIED flags that had NO pass-through here ----
+## Each is present in src/filelist_ver.f (the Verilator-verified config) but had no
+## `lappend` line, so setting it in a wrap tcl was SILENTLY DROPPED from the netlist.
+## Verified together by: ACT 310/312, riscv-tests 109/114, riscv-dv 13/13 MATCH,
+## xv6 -> `init: starting sh` @6.3M commits, CoreMark 3/3 reference CRCs, Dhrystone 18/18.
+## RVC_RESERVED_TRAP: reserved RVC encodings trap illegal instead of mis-expanding
+##   (without it 0x0000 expands to `addi s0,sp,0`). The 2026-06-22 comment above claiming a
+##   "known latent C.OR/C.AND mis-decode" is STALE: the guard only suppresses funct6=100111
+##   with [6:5]=10/11, which the RVC spec reserves; C.SUBW/C.ADDW are separate arms and
+##   untouched. Confirmed by xv6/CoreMark/Dhrystone, all RVC-compiled, all passing with it on.
+## ROB_NO_RETIRE_EXC: do not retire an excepting entry (CVA6 commit_stage.sv:170-190).
+##   Root cause of the Linux ld.so register loss - the entry POPPED with its result dropped.
+## DFAULT_PRECISE2: release the head-hold on fault DELIVERY, not detection.
+## IWALK_EXACT: exact-PC staleness check on walker fetch faults (was page-granular, so a
+##   fault for PC X was charged to any other PC in X's page).
+if {[info exists ::RVC_RESERVED_TRAP] && $::RVC_RESERVED_TRAP} { lappend DEFINES RVC_RESERVED_TRAP=1 }
+if {[info exists ::ROB_NO_RETIRE_EXC] && $::ROB_NO_RETIRE_EXC} { lappend DEFINES ROB_NO_RETIRE_EXC=1 }
+if {[info exists ::DFAULT_PRECISE2]   && $::DFAULT_PRECISE2}   { lappend DEFINES DFAULT_PRECISE2=1 }
+if {[info exists ::IWALK_EXACT]       && $::IWALK_EXACT}       { lappend DEFINES IWALK_EXACT=1 }
+## C2_BUSERR_QUAL (2026-09-26): address-qualify the I$ bus-error delivery. ROOT-CAUSE fix for
+## the last Linux instruction access fault, measured via GIVEUP_DETECT (CSR 0xFC0 bit[1]=1).
+## cvw_icache_wrap.sv `mo_err_hold_q` is sticky with no line association, so a wrong-path
+## fetch's error was delivered on the next legitimate fetch's ack. Macro-off byte-identical.
+if {[info exists ::C2_BUSERR_QUAL]    && $::C2_BUSERR_QUAL}    { lappend DEFINES C2_BUSERR_QUAL=1 }
+## C2_BUSERR_ADDR now gates ONLY the erroring-address PORT (the sim-only counters/$display/final
+## moved to C2_BUSERR_COUNT on 2026-09-26), so it is safe to synthesise and is REQUIRED by
+## C2_IAF_WITNESS. C2_IAF_WITNESS is observation-only: sticky capture of the first delivered
+## instruction-access fault -- which of the three af_if1_raw terms won, the erroring line address
+## and the PC it was charged to -- exposed as read-only CSRs 0xFC1/0xFC2. Off byte-identical.
+if {[info exists ::C2_BUSERR_ADDR]    && $::C2_BUSERR_ADDR}    { lappend DEFINES C2_BUSERR_ADDR=1 }
+if {[info exists ::C2_IAF_WITNESS]    && $::C2_IAF_WITNESS}    { lappend DEFINES C2_IAF_WITNESS=1 }
+## C2_BUSERR_PCQUAL (2026-09-26): second stage of the bus-error attribution fix -- gate
+## icache_fetch_err_i against current_pc_if at 32-BYTE line granularity. Requires C2_BUSERR_ADDR.
+if {[info exists ::C2_BUSERR_PCQUAL]  && $::C2_BUSERR_PCQUAL}  { lappend DEFINES C2_BUSERR_PCQUAL=1 }
+## C2_BUSERR_DRAMONLY (2026-09-26): drop I$ bus errors whose erroring address is outside DRAM.
+## Such a fetch is already faulted by PMA synchronously; the bus error only adds a LATE fault
+## after the wrong path is squashed (~4836/boot, measured via CSR 0xFC2). Errors on valid DRAM
+## lines are still delivered. Requires C2_BUSERR_QUAL (uses its latched erroring address).
+if {[info exists ::C2_BUSERR_DRAMONLY] && $::C2_BUSERR_DRAMONLY} { lappend DEFINES C2_BUSERR_DRAMONLY=1 }
+# DFAULT_PRECISE (2026-09-23): hold a STORE's ROB entry at the head until its MEM-stage
+# translation pre-check resolves (BOOM's unsafe-until-safe invariant). Without it the store
+# retires early, a late page fault has no live entry, and the design blames rob_head --
+# flushing OLDER in-flight loads whose register writebacks are then lost.
+if {[info exists ::DFAULT_PRECISE] && $::DFAULT_PRECISE} { lappend DEFINES DFAULT_PRECISE=1 }
 # AMOCAP: 2026-06-23 — expose the AMO RMW datapath (amo_rdata_latched/settled,
 # compute_en/_dly, RMW result/wdata/addr/op/width) as dbg_amo_* output ports threaded
 # lsu -> data_path -> rv64imac_top -> soc_top (mark_debug there). PROD14 Candidate #1
@@ -1214,7 +1301,8 @@ if {[info exists ::LDROBID_TAP] && $::LDROBID_TAP} { lappend DEFINES LDROBID_TAP
 # Proven RED-before-GREEN in Verilator: silent on a healthy core, reports code=2 on an injected
 # store orphan. Entirely self-contained in rob.sv (no cross-module plumbing that can silently
 # fail to connect -- the failure mode of the LDROBID_TAP / ms_aux taps).
-# NOTE: ROBSTALL_FAST and the ROBSTALL_INJECT_* defines are SIM-ONLY -- never add them here.
+# NOTE: ROBSTALL_LIMIT is a fixed localparam in rob.sv (the ROBSTALL_FAST / ROBSTALL_INJECT_*
+# sim-only overrides were removed 2026-09-23 -- nothing set them). Never add sim knobs here.
 if {[info exists ::ROBSTALL_CLASS] && $::ROBSTALL_CLASS} { lappend DEFINES ROBSTALL_CLASS=1 }
 # ROBSTALL_WHY: companion table in store_unit.sv, direct-mapped by rob_id, recording WHICH
 # `do_enq` gate refused each store. Read at CSR 0x7C1. Turns "code 2 = store orphan" into
@@ -1632,6 +1720,7 @@ read_verilog -sv $SOC_DIR/core/lsu/load_bsel_decoder.sv
 read_verilog -sv $SOC_DIR/core/lsu/load_unit.sv
 read_verilog -sv $SOC_DIR/core/lsu/store_unit.sv
 read_verilog -sv $SOC_DIR/core/lsu/lsu_controller.sv
+read_verilog -sv $SOC_DIR/core/lsu/lsu_ql.sv
 read_verilog -sv $SOC_DIR/core/lsu/lsu.sv
 
 ## ---------- ROB ----------

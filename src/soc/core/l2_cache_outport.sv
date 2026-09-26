@@ -816,25 +816,6 @@ SBEAT_RDWDOG_requires_L2_OUTPORT_WDOG non_existent_module();
 `endif
 // =====================================================================
 
-// =====================================================================
-// SBEAT_RID_MATCH (2026-09-22): qualify the R acceptance on the single-beat
-// fill path. Every consumer below keyed off BARE outport_rvalid_i, with no
-// check that the beat belongs to THIS master's outstanding AR. One spurious,
-// duplicated or mis-routed R clears read_active_q early, advances read_beat_q
-// and captures that beat's data -- and because the FSM then issues the next AR
-// while the real R is still in flight, request<->response stay slipped from
-// then on. Each fill is 4 single-beat reads, so a slip of 16 transactions is
-// 16*8 = 128 bytes: exactly the -128 B offset DIAG11 measured on 385/409 and
-// 364/410 corrupt lines. Qualify on the AXI ID and on rlast (every arlen=0
-// beat is its own last), so a foreign or extra R can no longer advance us.
-// Macro-off is byte-identical to the original.
-// =====================================================================
-`ifdef SBEAT_RID_MATCH
-wire sbeat_r_ok = outport_rvalid_i && outport_rlast_i && (outport_rid_i == 4'(AXI_ID));
-`else
-wire sbeat_r_ok = outport_rvalid_i;
-`endif
-
 // AR outstanding: set on accept, clear on its single R beat.
 always @ (posedge clk_i)
 if (rst_i)
@@ -850,7 +831,7 @@ else if (outport_arvalid_o && outport_arready_i)
 else if (read_active_q && rd_wdog_to_w)
     read_active_q <= 1'b0;
 `endif
-else if (read_active_q && sbeat_r_ok)
+else if (read_active_q && outport_rvalid_i)
     read_active_q <= 1'b0;
 
 // Beat index 0-3, persists across the 4 single-beat ARs of one line fill.
@@ -859,7 +840,7 @@ if (rst_i)
     read_beat_q <= 2'b0;
 else if (read_done_q || !req_valid_w || !request_rd_w)
     read_beat_q <= 2'b0;
-else if (read_active_q && sbeat_r_ok)
+else if (read_active_q && outport_rvalid_i)
     read_beat_q <= read_beat_q + 2'b1;
 
 // Collect each single beat into its 64-bit slot (base+0/8/16/24).
@@ -877,7 +858,7 @@ if (rst_i)
 else if (outport_arvalid_o && outport_arready_i && (read_beat_q == 2'd0))
     read_data_q <= 256'b0;
 `endif
-else if (read_active_q && sbeat_r_ok && outport_rready_o) begin
+else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
     case (read_beat_q)
         2'd0: read_data_q[63:0]    <= outport_rdata_i;
         2'd1: read_data_q[127:64]  <= outport_rdata_i;
@@ -899,7 +880,7 @@ else if (read_giveup_q)
     read_done_q <= 1'b1;
 `endif
 else
-    read_done_q <= (read_active_q && sbeat_r_ok && (read_beat_q == 2'd3));
+    read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
 
 // Error tracking: sticky across the 4 beats of one fill, cleared at idle.
 always @ (posedge clk_i)
@@ -915,7 +896,7 @@ else if (read_done_q)
 `endif
 else if (!req_valid_w || !request_rd_w)
     read_error_q <= 1'b0;
-else if (read_active_q && sbeat_r_ok && (|outport_rresp_i))
+else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
     read_error_q <= 1'b1;
 
 // AR for the NEXT beat: re-issue when not active and the line isn't done.
@@ -1263,24 +1244,6 @@ begin
 end
 `endif
 
-`ifdef WBRACE_COV
-`ifndef SYNTHESIS
-// WBRACE_COV (2026-09-15, sim-only): report every watchdog / give-up escape hatch that can break
-// write-then-read ordering or complete a refill without real data.
-int cov_wwdog, cov_wgiveup, cov_rwdog, cov_rgiveup;
-initial begin cov_wwdog = 0; cov_wgiveup = 0; cov_rwdog = 0; cov_rgiveup = 0; end
-always @(posedge clk_i) if (!rst_i) begin
-`ifdef L2_OUTPORT_WDOG
-    if (wr_wdog_raw_w) begin cov_wwdog++;   if (cov_wwdog   <= 20) $display("[%0t] [WBRACE_COV] WR_B_OVERDUE(raw) #%0d write_addr=%08h beat=%0d", $time, cov_wwdog, write_addr_q, write_beat_q); end
-    if (rd_wdog_raw_w) begin cov_rwdog++;   if (cov_rwdog   <= 20) $display("[%0t] [WBRACE_COV] RD_R_OVERDUE(raw) #%0d araddr=%08h", $time, cov_rwdog, outport_araddr_o); end
-    if (read_giveup_q) begin cov_rgiveup++; if (cov_rgiveup <= 20) $display("[%0t] [WBRACE_COV] RD_GIVEUP(forced completion) #%0d araddr=%08h", $time, cov_rgiveup, outport_araddr_o); end
-`endif
-    if (wr_giveup_raw_w) begin cov_wgiveup++; if (cov_wgiveup <= 20) $display("[%0t] [WBRACE_COV] WR_STALL_GIVEUP(raw) #%0d write_addr=%08h", $time, cov_wgiveup, write_addr_q); end
-end
-final $display("[WBRACE_COV] (force=%0s) totals:", `ifdef AXI_WAIT_NO_FORCE "OFF" `else "ON" `endif);
-final $display("[WBRACE_COV] totals: wr_wdog=%0d wr_giveup=%0d rd_wdog=%0d rd_giveup=%0d", cov_wwdog, cov_wgiveup, cov_rwdog, cov_rgiveup);
-`endif
-`endif
 endmodule
 
 //-----------------------------------------------------------------

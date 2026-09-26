@@ -57,6 +57,38 @@ module forwarding_unit #(
 //  from being forwarded when a newer load to the same register is pending.
 
     // Forwarding for rs1 at ID stage
+`ifdef NO_FWD
+    // NO_FWD (2026-09-24, BISECTION): disable every bypass path and route all in-flight
+    // dependencies through the ROB (3'b100). data_path.sv:1943 rob_read_stall already
+    // holds the consumer until rob_rsX_ready, so this converts the machine from
+    // bypass-forwarding to stall-on-dependency using only pre-existing, correct logic.
+    // Purpose: bisect whether the ld.so corruption lives in the forwarding network.
+    // See docs/NO_FWD_BISECTION_PLAN.md.
+    always_comb begin
+        if (!exe_use_rs1_id)
+            forward_rd1_id = 3'b000;
+        else if ((reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0))
+              |  (reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 0))
+              |  (reg_write_wb  & (rs1_id == rd_wb ) & (rd_wb  != 0)))
+            forward_rd1_id = 3'b100;
+        else if (!rst_rs1_valid & (rs1_id != 0))
+            forward_rd1_id = 3'b100;
+        else
+            forward_rd1_id = 3'b000;
+    end
+    always_comb begin
+        if (!exe_use_rs2_id)
+            forward_rd2_id = 3'b000;
+        else if ((reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0))
+              |  (reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 0))
+              |  (reg_write_wb  & (rs2_id == rd_wb ) & (rd_wb  != 0)))
+            forward_rd2_id = 3'b100;
+        else if (!rst_rs2_valid & (rs2_id != 0))
+            forward_rd2_id = 3'b100;
+        else
+            forward_rd2_id = 3'b000;
+    end
+`else
     always_comb begin
         if (!exe_use_rs1_id) begin
             forward_rd1_id = 3'b000;  // Instruction doesn't use rs1 (LUI, AUIPC)
@@ -106,7 +138,17 @@ module forwarding_unit #(
             forward_rd2_id = 3'b000;  // Use register file (no forwarding needed)
         end
     end
+`endif
 //  Forwarding to exe stage
+`ifdef NO_FWD_EXE
+    // NO_FWD_EXE: escalation of NO_FWD -- also remove the EXE/MEM-stage bypasses that
+    // catch producers completing AFTER the consumer left ID. RISKIER than NO_FWD alone
+    // (correctness then relies entirely on rob_read_stall having held the ID capture),
+    // so it is a SEPARATE flag: run NO_FWD first, escalate only if needed.
+    assign forward_rd1_exe = 2'b00;
+    assign forward_rd2_exe = 2'b00;
+    assign forward_rd2_mem = 1'b0;
+`else
 `ifdef EXEFWD_VALID_FIX
     assign forward_rd1_exe[0] = reg_write_mem & inst_valid_mem & (rs1_exe == rd_mem) & (rd_mem!=0);
     assign forward_rd1_exe[1] = reg_write_wb  & inst_valid_wb  & (rs1_exe == rd_wb ) & (rd_wb!=0 ) & ~forward_rd1_exe[0];
@@ -123,6 +165,7 @@ module forwarding_unit #(
     assign forward_rd2_mem    = reg_write_wb  & inst_valid_wb  & (rs2_mem == rd_wb ) & (rd_wb!=0 );
 `else
     assign forward_rd2_mem    = reg_write_wb  & (rs2_mem == rd_wb ) & (rd_wb!=0 );
+`endif
 `endif
 
 

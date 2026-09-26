@@ -29,9 +29,6 @@ module lsu_controller (
 
     // control signals to load/store units & pipeline controller
     output logic ld_unqueue_o,
-`ifdef STFWD_DISABLE
-    input  logic fwd_hold_i,     // a queued store still matches this load's address
-`endif
     output logic st_unqueue_o,
     output logic lsu_stall_o,
 
@@ -100,9 +97,6 @@ module lsu_controller (
     // Exception: during AMO_DRAIN, allow committed stores to drain to memory
     always_comb begin
         sel_ld_trans_o = (ld_has_entry_i & ~st_fwd_hit & ~amo_active_o & ~amo_at_head_i) & !store_in_progress
-`ifdef STFWD_DISABLE
-                         & ~fwd_hold_i        // wait for the matching store to drain
-`endif
 `ifdef STLD_SAMELINE_STALL
                          & ~stld_load_hold_i
 `endif

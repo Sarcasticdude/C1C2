@@ -42,6 +42,9 @@ module cvw_icache_wrap #(
     ,output          inport_accept_o
     ,output          inport_ack_o
     ,output          inport_error_o
+`ifdef C2_BUSERR_ADDR
+    ,output [ 31:0]  inport_error_addr_o   // C-2: address of the line that errored
+`endif
 
     // ---- 64-bit AXI master (l2_cache_32-compatible) ----
     ,output          outport_awvalid_o
@@ -363,7 +366,85 @@ module cvw_icache_wrap #(
     else if (w_mo_ack & w_mo_error) mo_err_hold_q <= 1'b1;  // capture give-up/rresp
     else if (w_inport_ack)          mo_err_hold_q <= 1'b0;  // consumed by fetch ack
   end
+`ifdef C2_BUSERR_QUAL
+  // ============================================================================
+  // C2_BUSERR_QUAL (2026-09-26) — ROOT-CAUSE FIX for the last Linux instruction access fault.
+  // MEASURED on silicon: GIVEUP_DETECT bitstream ba2211f7, CSR 0xFC0 = 0x2, i.e. bit[1]
+  // "I give-up ever" SET (D-side give-up, D watchdog and D retry count all zero).
+  //
+  // The defect: `mo_err_hold_q` above is a STICKY bus-error flag with NO association to the
+  // line that errored. It is set by ANY mem_out error and cleared by ANY fetch ack, so an
+  // error on a wrong-path / run-ahead line X survives and is then delivered on the next
+  // DIFFERENT, perfectly legitimate fetch of line Y. data_path.sv:1451 ORs inport_error_o
+  // into af_if1_raw with neither a `~sel_hptw` gate nor an address compare -- the only one of
+  // the three fetch-fault terms with neither -- so it lands as cause=1 on whatever PC IF1
+  // holds. Observed as a deterministic Oops at special_mapping_fault+0x84 (epc==badaddr) and,
+  // one iteration earlier, as an unbreakable trap loop at handle_exception (no PC progress).
+  //
+  // The fix: deliver the error ONLY when the line that errored is the line being acked.
+  // `w_PAdr` is the correct comparand -- cvw_core_adapter.sv:125 drives it from `addr_q`, the
+  // address LATCHED at request acceptance, and holds it through the whole fill, with
+  // inport_ack_o = (st_q==C_ACTIVE) & ~CacheStall. PA_BITS=32 so both sides are 32 bits.
+  // LINELEN=256 bits = 32 BYTES, so the line index is [31:5]. (Note the C2_BUSERR_ADDR probe
+  // used [31:6], a coarser mask than the real line, which made its WRONG-LINE=0 measurement
+  // weaker than it looked.) Same-cycle errors must compare against w_mo_addr directly,
+  // because the latch below only updates on this edge.
+  //
+  // Why gating is safe, contra the C2_BUSERR_ADDR note above ("dropping a bus error would
+  // leave the core executing whatever the I$ returned"): that hazard is PRE-EXISTING and
+  // orthogonal. On a mismatch today, line X is installed AND an unrelated fetch is poisoned.
+  // Gating removes the second harm and does not add the first. If line X is ever genuinely
+  // fetched it either hits the installed line (unchanged from today) or re-requests and
+  // re-errors WITH a matching address, and the fault is then delivered correctly.
+  // Macro-off is byte-identical to the original expression.
+  // ============================================================================
+  reg [31:0] c2_qual_addr_q;
+  always @(posedge clk_i)
+    if (rst_i)                       c2_qual_addr_q <= 32'b0;
+    else if (w_mo_ack & w_mo_error)  c2_qual_addr_q <= w_mo_addr;
+  wire [31:0] c2_qual_addr_now = (w_mo_ack & w_mo_error) ? w_mo_addr : c2_qual_addr_q;
+  wire        c2_qual_match    = (c2_qual_addr_now[31:5] == w_PAdr[31:5]);
+`ifdef C2_BUSERR_DRAMONLY
+  // ======================================================================================
+  // C2_BUSERR_DRAMONLY (2026-09-26) — suppress I$ bus errors for erroring addresses OUTSIDE
+  // DRAM. Measured on silicon (CSR 0xFC2): ~4836 I$ bus errors per Linux boot, essentially
+  // all with the PC matching the erroring line, at low addresses such as 0x800. Those are
+  // wrong-path / pre-boot fetches to addresses the AXI fabric does not decode (its ONLY rule
+  // is DRAM 0x80000000-0x87FFFFFF; everything else goes to the IO/wishbone default port,
+  // which is enabled for the ifu and answers with an error).
+  //
+  // Such a fetch is ALREADY faulted architecturally by PMA -- synchronously, on the right PC,
+  // and squashable with its wrong path. The *bus* error for the same fetch therefore adds no
+  // information; all it adds is a LATE, asynchronous fault arriving after the squash, ~4836
+  // opportunities per boot for one to escape and land on a committing instruction. Dropping
+  // them removes the entire class at source. A bus error on a VALID DRAM line is still
+  // delivered, because that one is real (DDR/fabric) and must not be hidden.
+  // DRAM is 0x80000000-0x87FFFFFF => address[31:27] == 5'b10000.
+  // Macro-off byte-identical.
+  // ======================================================================================
+  wire c2_err_in_dram = (c2_qual_addr_now[31:27] == 5'b10000);
+  assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error))
+                                       & c2_qual_match & c2_err_in_dram;
+`else
+  assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error))
+                                       & c2_qual_match;
+`endif
+`else
   assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error));
+`endif
+`ifdef C2_BUSERR_ADDR
+  // C-2 (2026-09-25): `inport_error_o` tells the core THAT a fetch errored but not WHICH line, so
+  // data_path.sv ORs it into af_if1_raw unqualified and it is charged to whatever PC IF1 holds.
+  // CVA6 cannot have this bug: the fault is a field of the fetch response carrying its own vaddr
+  // (cva6_mmu.sv:409 fetch_exception.tval = fetch_vaddr). `w_mo_addr` is the mem_out request
+  // address the egress outport was servicing, i.e. exactly the line that errored. Latched on the
+  // same condition that sets mo_err_hold_q. Observation only; no behavioural change here.
+  reg [31:0] mo_err_addr_q;
+  always @(posedge clk_i)
+    if (rst_i)                       mo_err_addr_q <= 32'b0;
+    else if (w_mo_ack & w_mo_error)  mo_err_addr_q <= w_mo_addr;
+  assign inport_error_addr_o = mo_err_addr_q;
+`endif
 `else
   assign inport_error_o = 1'b0;
 `endif
@@ -394,77 +475,8 @@ module cvw_icache_wrap #(
   //   dbg_ic_arvalid_q / dbg_ic_arready_q : AXI read-address handshake
   //   dbg_ic_moline_q  : w_mo_rdata[63:0]     (low doubleword of the egress-assembled 256b line)
   // (read_active_q / read_beat_q live inside u_egress and are mark_debug'd in l2_cache_outport.sv.)
-`ifdef ILA_AUIPC
-  (* mark_debug = "true" *) reg [31:0] dbg_ic_pc_q;
-  (* mark_debug = "true" *) reg        dbg_ic_rd_q;
-  (* mark_debug = "true" *) reg        dbg_ic_ack_q;
-  (* mark_debug = "true" *) reg        dbg_ic_accept_q;
-  (* mark_debug = "true" *) reg [31:0] dbg_ic_word_q;
-  (* mark_debug = "true" *) reg [31:0] dbg_ic_hold_q;
-  (* mark_debug = "true" *) reg [63:0] dbg_ic_axrdata_q;
-  (* mark_debug = "true" *) reg        dbg_ic_rvalid_q;
-  (* mark_debug = "true" *) reg        dbg_ic_rlast_q;
-  (* mark_debug = "true" *) reg        dbg_ic_arvalid_q;
-  (* mark_debug = "true" *) reg        dbg_ic_arready_q;
-  (* mark_debug = "true" *) reg [63:0] dbg_ic_moline_q;
-  always_ff @(posedge clk_i) begin
-    if (rst_i) begin
-      dbg_ic_pc_q      <= 32'd0;
-      dbg_ic_rd_q      <= 1'b0;
-      dbg_ic_ack_q     <= 1'b0;
-      dbg_ic_accept_q  <= 1'b0;
-      dbg_ic_word_q    <= 32'd0;
-      dbg_ic_hold_q    <= 32'd0;
-      dbg_ic_axrdata_q <= 64'd0;
-      dbg_ic_rvalid_q  <= 1'b0;
-      dbg_ic_rlast_q   <= 1'b0;
-      dbg_ic_arvalid_q <= 1'b0;
-      dbg_ic_arready_q <= 1'b0;
-      dbg_ic_moline_q  <= 64'd0;
-    end else begin
-      dbg_ic_pc_q      <= inport_addr_i;
-      dbg_ic_rd_q      <= inport_rd_i;
-      dbg_ic_ack_q     <= w_inport_ack;
-      dbg_ic_accept_q  <= inport_accept_o;
-      dbg_ic_word_q    <= w_inport_rdata[31:0];
-      dbg_ic_hold_q    <= rd_hold_q;
-      dbg_ic_axrdata_q <= outport_rdata_i;
-      dbg_ic_rvalid_q  <= outport_rvalid_i;
-      dbg_ic_rlast_q   <= outport_rlast_i;
-      dbg_ic_arvalid_q <= outport_arvalid_o;
-      dbg_ic_arready_q <= outport_arready_i;
-      dbg_ic_moline_q  <= w_mo_rdata[63:0];
-    end
-  end
-`endif
   // ============================================================================
 
 
-`ifdef ICWRAP_PROBE
-    // Additive, ifdef-gated, default-OFF. COUNTS events over the run instead of
-    // sampling single cycles, so 1-cycle ack pulses cannot be missed.
-    integer c_rd, c_acc, c_ack, c_mord, c_moack, c_cycles, iwp_rep;
-    always_ff @(posedge clk_i) begin
-        if (reset) begin
-            c_rd<=0; c_acc<=0; c_ack<=0; c_mord<=0; c_moack<=0; c_cycles<=0; iwp_rep<=0;
-        end else begin
-            c_cycles <= c_cycles + 1;
-            if (inport_rd_i)      c_rd    <= c_rd + 1;
-            if (inport_accept_o)  c_acc   <= c_acc + 1;
-            if (w_inport_ack)     c_ack   <= c_ack + 1;
-            if (w_mo_rd)          c_mord  <= c_mord + 1;
-            if (w_mo_ack)         c_moack <= c_moack + 1;
-            if ((c_cycles % 200000) == 199999 && iwp_rep < 8) begin
-                iwp_rep <= iwp_rep + 1;
-                $display("[ICWRAP] cyc=%0d | CORE rd=%0d accept=%0d ack=%0d | MEMOUT rd=%0d ack=%0d | now: rd=%b acc=%b ack=%b CacheRW=%b CacheStall=%b mo_rd=%b addr=%h",
-                         c_cycles, c_rd, c_acc, c_ack, c_mord, c_moack,
-                         inport_rd_i, inport_accept_o, w_inport_ack, w_CacheRW,
-                         w_CacheStall, w_mo_rd, inport_addr_i);
-            end
-        end
-    end
-    final $display("[ICWRAP-FINAL] cycles=%0d core_rd=%0d core_accept=%0d core_ack=%0d memout_rd=%0d memout_ack=%0d",
-                   c_cycles, c_rd, c_acc, c_ack, c_mord, c_moack);
-`endif
 
 endmodule

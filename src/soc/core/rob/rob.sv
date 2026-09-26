@@ -11,6 +11,11 @@ module rob #(
     input logic        valid_id, 
     input logic [4:0]  rd_id,
     input logic [63:0] pc_id,
+    // Compression-aware SEQUENTIAL next PC of the dispatching instruction
+    // (pc_plus_4_id = pc+2 for an RVC instruction, pc+4 otherwise).  Needed because
+    // `next_pc` below is written ONLY for redirecting instructions, so it is stale for
+    // a plain `add`, and `pc_id + 4` is wrong by 2 bytes for every compressed one.
+    input logic [63:0] seq_next_pc_id,
     input logic        reg_write_id, 
     input logic        is_store_id,
     input logic        is_atomic_id,
@@ -108,6 +113,7 @@ module rob #(
     output logic                      commit_trap_mret,
     output logic                      commit_trap_sret,
     output logic [63:0]               commit_next_pc,
+    output logic [63:0]               commit_seq_next_pc,   // pc+2/pc+4 of the retiring instr
     output logic                      commit_exception,
     output logic [5:0]                commit_exception_code,
     output logic [63:0]               commit_exception_pc,
@@ -135,6 +141,24 @@ module rob #(
     output logic                      flush_rst,
 
     // ROB head pointer — exposed for LSU selective comp_q flush
+`ifdef DFAULT_PRECISE
+    // DFAULT_PRECISE (2026-09-23): BOOM's "unsafe until proven safe" invariant
+    // (v4 rob.scala:441 asserts an instruction marked safe can never later fault).
+    // Concordia retires a STORE before its MEM-stage translation pre-check resolves, so a late
+    // page fault has no live entry to attach to -- hence the rob_head hack and everything that
+    // went wrong with it. Hold that store's OWN entry at the head until the pre-check resolves.
+    input logic                      precise_block,
+    input logic [PTR_WIDTH-1:0]      precise_block_id,
+`endif
+`ifdef DFAULT_ATTRIB_FIX
+    // DFAULT_ATTRIB_FIX (2026-09-22): liveness query for the deferred store page fault.
+    // data_path asks "is the FAULTING store's ROB entry still live?" before deciding whether
+    // to stamp the late fault on that entry (precise: older instructions still drain and
+    // retire) or to fall back to rob_head (the original behaviour, required when the store
+    // has ALREADY retired -- which is exactly why the deferred scheme exists at all).
+    input  logic [PTR_WIDTH-1:0]      dfault_q_id,
+    output logic                      dfault_q_live,
+`endif
     output logic [PTR_WIDTH-1:0]      rob_head_o,
     // ROB current occupancy — exposed so LSU can validate store rob_ids are live
     output logic [$clog2(DEPTH):0]    rob_n_o,
@@ -207,7 +231,8 @@ module rob #(
     logic [63:0]   pc;
 
     logic          pc_select;         // 1 => needs redirect
-    logic [63:0]   next_pc;           // target if branch/exception
+    logic [63:0]   next_pc;           // target if branch/exception (written ONLY on a redirect)
+    logic [63:0]   seq_next_pc;       // sequential next PC, pc+2 or pc+4 (written for EVERY entry)
 
     logic          exception;         // 1 => exception occurred
     logic          trap_mret;
@@ -236,17 +261,11 @@ module rob #(
   integer ebreak_watch; // countdown for ebreak-triggered debug window
 `endif
   // ---------------- ROB Storage ----------------
-`ifdef ILA_COMMIT
-  (* mark_debug = "true" *)
-`endif
 `ifdef ROB_GEN_TAG
   // Per-slot generation counter: bumped on every allocation of that slot.
   logic [2:0] slot_gen [DEPTH];
 `endif
   rob_entry_t rob_entries [DEPTH];
-`ifdef ILA_COMMIT
-  (* mark_debug = "true" *)
-`endif
   logic [PTR_WIDTH-1:0] head, tail;
   logic [$clog2(DEPTH):0] num_entries; // number of valid entries in the ROB
   assign rob_full        = (num_entries == DEPTH);
@@ -274,6 +293,27 @@ module rob #(
   assign flush_rst       = pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM;
 `endif
   assign rob_head_o           = head;
+`ifdef DFAULT_ATTRIB_FIX
+  // Same in-window test the lsu_complete guard uses (rob.sv lsu_accept_o): an entry is live
+  // iff it is valid AND its circular distance from head is inside the occupied window.
+  wire [PTR_WIDTH-1:0] dfault_q_dist = dfault_q_id - head;
+  assign dfault_q_live = rob_entries[dfault_q_id].valid && (dfault_q_dist < num_entries);
+`ifdef DFAULT_ATTRIB_DBG
+  // Measure the ATTRIBUTION DECISION: is the faulting store's entry live, and is the head
+  // older or younger than it? head-older + fallback is the lossy case we are hunting.
+  integer dfa_live_n, dfa_dead_n;
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin dfa_live_n<=0; dfa_dead_n<=0; end
+    else if (exception_mem) begin
+      if (dfault_q_live) dfa_live_n <= dfa_live_n + 1; else dfa_dead_n <= dfa_dead_n + 1;
+      $display("[DFA] t=%0t exc_mem live=%b tgt=%0d head=%0d num=%0d tgt_valid=%b tgt_dist=%0d",
+        $time, dfault_q_live, dfault_q_id, head, num_entries,
+        rob_entries[dfault_q_id].valid, dfault_q_dist);
+    end
+  end
+  final $display("[DFA] TOTAL exc_mem with live target=%0d, with DEAD target=%0d", dfa_live_n, dfa_dead_n);
+`endif
+`endif
   assign rob_n_o              = num_entries;
   assign rob_head_is_store_o  = (num_entries > 0) && rob_entries[head].valid && rob_entries[head].is_store;
 
@@ -336,22 +376,83 @@ module rob #(
   final $display("[ROBHEAD_WDOG] tripped=%b stuck_pc=%h", robhead_stuck_q, robhead_stuck_pc);
 `endif
 
-`ifdef ROBGEN_REJECT_PROBE
-  integer rejgen_cnt, rejgen_shown;
-  initial begin rejgen_cnt = 0; rejgen_shown = 0; end
-  final $display("[ROBGEN_REJECT_TOTAL] %0d", rejgen_cnt);
-`endif
 `ifdef ROB_GEN_TAG
   assign gen_query_val = rob_entries[gen_query_id].gen;
 `ifdef FWD_GEN_FIX
   assign gen_query2_val = rob_entries[gen_query2_id].gen;
 `endif
 `endif
+`ifdef DFAULT_PRECISE
+  // Block ONLY that store's own entry. Everything older retires normally; the store itself is
+  // still held in MEM by dprecheck_hold, so dmmu_serve_mem persists and the walker keeps its
+  // address (data_path.sv:2628) -- the walk cannot starve, which is what defeated the earlier
+  // attempt at gating commit.
+  wire head_blocked = precise_block && (head == precise_block_id) && rob_entries[head].valid;
+`ifdef DFAULT_PRECISE_DBG
+  // Deadlock / throughput probe: how long is the head ever held? A large max means the fix
+  // risks stalling or wedging the machine, which is the main danger of gating retirement.
+  integer hb_total, hb_run, hb_max;
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin hb_total<=0; hb_run<=0; hb_max<=0; end
+    else if (head_blocked) begin
+      hb_total <= hb_total + 1; hb_run <= hb_run + 1;
+      if (hb_run + 1 > hb_max) hb_max <= hb_run + 1;
+    end else hb_run <= 0;
+  end
+  final $display("[HB] head_blocked cycles total=%0d  MAX CONSECUTIVE=%0d", hb_total, hb_max);
+`endif
+`else
+  wire head_blocked = 1'b0;
+`endif
+`ifdef TRAPDROP_PROBE
+  integer td_traps = 0, td_multi = 0, td_notathead = 0;
+  final $display("[TRAPDROP] traps=%0d  with>1entry=%0d  TRAP-NOT-AT-HEAD=%0d", td_traps, td_multi, td_notathead);
+`endif
+
+`ifdef WBGUARD_PROBE
+  integer wbg_total=0, wbg_oor=0, wbg_inval=0, wbg_dup=0, wbg_clobber=0;
+  final $display("[WBGUARD] complete_wb=%0d out-of-range=%0d into-INVALID=%0d into-ALREADY-COMPLETE=%0d DATA-CLOBBER=%0d",
+                 wbg_total, wbg_oor, wbg_inval, wbg_dup, wbg_clobber);
+`endif
+`ifdef SUPPRESS_PROBE
+  // commit_reg = reg_write & ~exception => an entry carrying .exception commits with its
+  // REGISTER WRITE THROWN AWAY; the register keeps its PREVIOUS COMMITTED value. Shipped pair
+  // DFAULT_DEFER_EPC=1 / DFAULT_ATTRIB_FIX=0 forces rob_id_mem to rob_head on a deferred store
+  // fault, stamping .exception on WHATEVER is at the head.
+  integer sup_commits=0, sup_suppressed=0, sup_nonstore=0;
+  final $display("[SUPPRESS] commits=%0d reg-write-SUPPRESSED=%0d of-which-NON-STORE=%0d",
+                 sup_commits, sup_suppressed, sup_nonstore);
+`endif
+
   logic commit;
+`ifdef ROB_NO_RETIRE_EXC
+  // A2 (2026-09-25): do NOT retire an excepting entry.
+  // CVA6 commit_stage.sv:170-190 is an if/else -- `ex.valid` withholds BOTH commit_ack_o and
+  // we_gpr_o; the instruction stays at the head until the controller takes the trap. BOOM
+  // likewise throws at commit (rob.scala:587) and flushes. Concordia instead used
+  // `commit_reg = reg_write & ~exception` on a commit that happened ANYWAY, so the entry POPPED
+  // with its result silently dropped -- which is why a misattributed stamp destroyed state
+  // instead of merely trapping (measured: auipc_pf.S, 2999 lost writes).
+  //
+  // Withholding `commit` is safe: the trap is driven by commit_exception, NOT by commit
+  // (csr_file.sv:1386  trap = (take_interrupt | exception_i) & ~dont_trap, with
+  // exception_i = commit_exception), and commit_exception is produced by the separate
+  // commit-outputs block whose guard already includes `| rob_entries[head].exception`.
+  // The entry is then removed by the existing whole-ROB trap flush (rob.sv trap_flush), not by
+  // a commit. `dont_trap` is an external debug-halt input and does not depend on commit.
+  assign commit = num_entries > 0
+                  && rob_entries[head].valid
+                  && ~rob_entries[head].exception
+                  && (rob_entries[head].complete | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))
+                  && ~lsu_rob_stall
+                  && ~head_blocked;
+`else
   assign commit = num_entries > 0
                   && rob_entries[head].valid
                   && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))
-                  && ~lsu_rob_stall;
+                  && ~lsu_rob_stall
+                  && ~head_blocked;
+`endif
 
 `ifdef ROBSTALL_CLASS
   // ==================== ROB STALL CLASSIFIER ====================
@@ -374,13 +475,9 @@ module rob #(
   //
   // Sticky: latches the FIRST diagnosis and holds it, so a halted core can be interrogated
   // long after the event.
-`ifdef ROBSTALL_FAST
-  localparam int unsigned ROBSTALL_LIMIT = 32'd1024;      // sim-only: fire quickly in directed tests
-`else
   localparam int unsigned ROBSTALL_LIMIT = 32'd1048576;   // ~100 ms @ 10 MHz — far beyond any
                                                           // legitimate stall (worst real case is
                                                           // a DDR miss, O(100) cycles)
-`endif
   logic [31:0] robstall_cnt_q;
   logic [7:0]  robstall_code_q;
   logic [63:0] robstall_pc_q;
@@ -471,17 +568,6 @@ module rob #(
                              : flush_valid_count_base;
 
   // ---------------- ROB Logic ----------------
-`ifdef ROBSTALE_COUNT
-  logic [31:0] robstale_n, robstale_n_pcsel, robstale_n_exc,
-               robstale_n_sfence, robstale_n_fencei, robstale_n_mret, robstale_n_sret;
-  initial begin
-    robstale_n = 0; robstale_n_pcsel = 0; robstale_n_exc = 0;
-    robstale_n_sfence = 0; robstale_n_fencei = 0; robstale_n_mret = 0; robstale_n_sret = 0;
-  end
-  final $display("[ROBSTALE_SUMMARY] total=%0d | pcsel=%0d exc=%0d sfence=%0d fencei=%0d mret=%0d sret=%0d",
-                 robstale_n, robstale_n_pcsel, robstale_n_exc,
-                 robstale_n_sfence, robstale_n_fencei, robstale_n_mret, robstale_n_sret);
-`endif
 
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
@@ -500,6 +586,23 @@ module rob #(
         rob_entries[i] <= '0;
       end
     end else if (trap_flush) begin
+`ifdef TRAPDROP_PROBE
+      // TRAPDROP_PROBE (2026-09-25): a trap CLEARS THE WHOLE ROB (code below). That is only
+      // safe if every instruction OLDER than the trapping one has already committed, i.e. the
+      // trapping instruction is AT THE HEAD. If not, older instructions are discarded with
+      // their register writes unperformed -> that register reverts to its PREVIOUS COMMITTED
+      // value. Measure it: how many entries are discarded, and is the trap at the head?
+      td_traps <= td_traps + 1;
+      if (num_entries > 1) begin
+        td_multi <= td_multi + 1;
+        if (rob_id_mem != head) begin
+          td_notathead <= td_notathead + 1;
+          if (td_notathead < 8)
+            $display("[TRAPDROP] trap NOT at head: rob_id_mem=%0d head=%0d num_entries=%0d -> %0d older/other entries DISCARDED",
+                     rob_id_mem, head, num_entries, num_entries-1);
+        end
+      end
+`endif
       // Full ROB reset on trap — clear all entries, reset pointers
       tail <= '0;
       num_entries <= '0;
@@ -525,6 +628,7 @@ module rob #(
 `endif
         rob_entries[tail].rd <= rd_id;
         rob_entries[tail].pc <= pc_id;
+        rob_entries[tail].seq_next_pc <= seq_next_pc_id;
         rob_entries[tail].reg_write <= reg_write_id;
         rob_entries[tail].pc_select <= 1'b0;
         rob_entries[tail].exception <= 1'b0;
@@ -538,26 +642,6 @@ module rob #(
 
       // Update ROB entry from memory stage (record flags for all cases)
       // Gate with !trap_flush_prev to suppress stale MEM signals one cycle after trap
-`ifdef ROBSTALE_COUNT
-      // POSITIVE CONTROL (default-off, no functional effect): count every cycle on which
-      // the ORIGINAL condition fires while the referenced ROB entry is already dead.
-      // These are exactly the events ROB_STALE_EXC_FIX suppresses. Broken down by trigger
-      // so a suppressed branch-redirect (pc_sel_mem) is distinguishable from an exception.
-      if ((pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
-          && !trap_flush_prev && !rob_entries[rob_id_mem].valid) begin
-        robstale_n        <= robstale_n + 32'd1;
-        robstale_n_pcsel  <= robstale_n_pcsel  + (pc_sel_mem     ? 32'd1 : 32'd0);
-        robstale_n_exc    <= robstale_n_exc    + (exception_mem  ? 32'd1 : 32'd0);
-        robstale_n_sfence <= robstale_n_sfence + (sfencevmaM     ? 32'd1 : 32'd0);
-        robstale_n_fencei <= robstale_n_fencei + (fenceiM        ? 32'd1 : 32'd0);
-        robstale_n_mret   <= robstale_n_mret   + (trap_mret_mem  ? 32'd1 : 32'd0);
-        robstale_n_sret   <= robstale_n_sret   + (trap_sret_mem  ? 32'd1 : 32'd0);
-        if (robstale_n < 32'd20)
-          $display("[ROBSTALE] #%0d rob_id=%0d head=%0d tail=%0d num=%0d commit=%b | pcsel=%b exc=%b sfence=%b fencei=%b mret=%b sret=%b",
-                   robstale_n, rob_id_mem, head, tail, num_entries, commit,
-                   pc_sel_mem, exception_mem, sfencevmaM, fenceiM, trap_mret_mem, trap_sret_mem);
-      end
-`endif
 `ifdef ROB_STALE_EXC_FIX
       // ⭐ STALE MEM-SIGNAL FIX (2026-09-05, additive, default-off).
       // `trap_flush_prev` already suppresses stale MEM signals for ONE cycle after a
@@ -603,17 +687,7 @@ module rob #(
 
       // Completion logic from writeback stage
       if (complete_wb) begin
-`ifdef COMPLETE_WB_GUARD
-        // THE FIX: apply the SAME {in-range & valid & !complete} check that lsu_complete, mul and
-        // div all carry — and that rob.sv:247 already CLAIMED complete_wb carried. Without it a
-        // stale/mis-targeted ALU writeback both (a) marks a live entry complete with foreign data
-        // => corrupted register, and (b) leaves the real entry never completing => silent wedge.
-        if (({1'b0, wb_rob_dist} < num_entries) && rob_entries[rob_id_wb].valid
-                                        && !rob_entries[rob_id_wb].complete) begin
-          rob_entries[rob_id_wb].complete      <= 1'b1;
-          rob_entries[rob_id_wb].rd_data       <= rd_data_wb;
-        end
-`elsif STQ_ROBUST
+`ifdef STQ_ROBUST
         // STQ_ROBUST: complete_wb was the ONLY completion source with no guard -- lsu (763),
         // mul (775) and div (781) all carry {in-range, valid, !complete}. Measured on silicon:
         // 819k out-of-range, 822k into INVALID entries, 1.23M into ALREADY-COMPLETE, of 2.5M.
@@ -623,6 +697,16 @@ module rob #(
             rob_entries[rob_id_wb].rd_data     <= rd_data_wb;
         end
 `else
+`ifdef WBGUARD_PROBE
+        wbg_total <= wbg_total + 1;
+        if (!({1'b0, wb_rob_dist} < num_entries))  wbg_oor   <= wbg_oor + 1;
+        else if (!rob_entries[rob_id_wb].valid)    wbg_inval <= wbg_inval + 1;
+        else if (rob_entries[rob_id_wb].complete)  wbg_dup   <= wbg_dup + 1;
+        if (rob_entries[rob_id_wb].valid && rob_entries[rob_id_wb].complete
+            && ({1'b0, wb_rob_dist} < num_entries)
+            && (rob_entries[rob_id_wb].rd_data != rd_data_wb))
+          wbg_clobber <= wbg_clobber + 1;
+`endif
         rob_entries[rob_id_wb].complete        <= 1'b1;
         rob_entries[rob_id_wb].rd_data         <= rd_data_wb;
 `endif
@@ -664,22 +748,6 @@ module rob #(
           $display("[%0t] LSUDISCARD rob_id=%0d head=%0d dist=%0d n=%0d valid=%b complete=%b",
                    $time, lsu_rob_id, head, lsu_rob_dist, num_entries,
                    rob_entries[lsu_rob_id].valid, rob_entries[lsu_rob_id].complete);
-        end
-      end
-`endif
-`ifdef ROBGEN_REJECT_PROBE
-      // SIM-ONLY. Names every LSU completion the generation gate rejects, so we can see
-      // whether ROB_GEN_TAG is discarding LEGITIMATE completions (the Zaamo regression)
-      // rather than only the stale ones it is meant to catch. Changes no behaviour.
-      if (lsu_complete && (lsu_rob_dist < num_entries)
-          && rob_entries[lsu_rob_id].valid && !rob_entries[lsu_rob_id].complete
-          && (lsu_rob_gen_eff != rob_entries[lsu_rob_id].gen)) begin
-        rejgen_cnt <= rejgen_cnt + 1;
-        if (rejgen_shown < 12) begin
-          rejgen_shown <= rejgen_shown + 1;
-          $display("[ROBGEN_REJECT] t=%0t rob_id=%0d pc=%h is_store=%b incoming_gen=%0d entry_gen=%0d head=%0d n=%0d",
-                   $time, lsu_rob_id, rob_entries[lsu_rob_id].pc, rob_entries[lsu_rob_id].is_store,
-                   lsu_rob_gen_eff, rob_entries[lsu_rob_id].gen, head, num_entries);
         end
       end
 `endif
@@ -783,10 +851,28 @@ end       // close always_ff
   end 
 
 
+`ifdef SUPPRESS_PROBE
+  always_ff @(posedge clk) begin
+    if (reset_n && commit) begin
+      sup_commits <= sup_commits + 1;
+      if (rob_entries[head].reg_write && rob_entries[head].exception) begin
+        sup_suppressed <= sup_suppressed + 1;
+        if (!rob_entries[head].is_store) begin
+          sup_nonstore <= sup_nonstore + 1;
+          if (sup_nonstore < 10)
+            $display("[SUPPRESS] reg write THROWN AWAY: head=%0d rd=x%0d pc=%h complete=%b rd_data=%h",
+                     head, rob_entries[head].rd, rob_entries[head].pc,
+                     rob_entries[head].complete, rob_entries[head].rd_data);
+        end
+      end
+    end
+  end
+`endif
+
   // Combinational logic for commit outputs
   always_comb begin
       // Commit logic
-      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))) begin
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) )) && !head_blocked) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
@@ -808,6 +894,7 @@ end       // close always_ff
         commit_trap_mret      = rob_entries[head].trap_mret;
         commit_trap_sret      = rob_entries[head].trap_sret;
         commit_next_pc        = rob_entries[head].next_pc;
+        commit_seq_next_pc    = rob_entries[head].seq_next_pc;
         commit_exception      = rob_entries[head].exception;
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
@@ -837,6 +924,7 @@ end       // close always_ff
         commit_trap_mret      = 1'b0;
         commit_trap_sret      = 1'b0;
         commit_next_pc        = 64'b0;
+        commit_seq_next_pc    = 64'b0;
         commit_exception      = 1'b0;
         commit_exception_code = 6'b0;
         commit_exception_pc   = 64'b0;
@@ -919,7 +1007,9 @@ end       // close always_ff
   end
   final $display("[LSU_STALE_ASSERT] TOTAL stale lsu completions = %0d", lsu_stale_cnt);
 `endif
-`ifdef FORMAL
+`ifdef ROB_ASSERT   // was `FORMAL: that macro is ALSO used by soc/axi2wb_bridge/*.v,
+                    // whose formal harness does not compile under Verilator, so these
+                    // four ROB invariants could never be enabled. Own macro now.
   // ---- num_entries <-> head/tail coherence (the interface invariant AEP pointed at) ----
   // If this can be violated, the completion guard misjudges liveness: it either accepts a STALE
   // completion (corruption) or discards a LEGITIMATE one (the silent wedge).
@@ -958,103 +1048,42 @@ end       // close always_ff
       (num_entries > 0 && rob_entries[head].valid && rob_entries[head].complete && !commit)
       |=> (rob_entries[$past(head)].complete || !rob_entries[$past(head)].valid)
   );
-`endif
 
-
-`ifdef ROBEXC_CHECK
-  // ---------------------------------------------------------------------------------------
-  // ROBEXC_CHECK (SIM-ONLY) — is `rob_id_mem` a LEGAL index when the MEM-stage update fires?
+  // ================= A1: EXCEPTION-STAMP ATTRIBUTION (2026-09-25) =================
+  // The four properties above cover occupancy, the valid window and completion. NONE of them
+  // covers WHICH entry an exception is stamped on -- measured: auipc_pf.S destroys 2999 register
+  // writes with all four satisfied. These two close that gap.
   //
-  // WHY: the block at ~line 485 does not merely record the exception. It also (a) flushes every
-  // entry younger than `rob_id_mem` and (b) sets `tail <= rob_id_mem + 1`. So `rob_id_mem` is the
-  // FLUSH BOUNDARY. If it is ever outside the live window [head, head+num_entries), that flush
-  // wipes live entries and/or spares wrong-path ones, and `tail` lands on a bogus slot.
-  //
-  // This cannot be settled by FPV on rob.sv alone: at the module interface `rob_id_mem` is a free
-  // input, so FPV reports a vacuous counterexample. Checking it under REAL stimulus is the
-  // meaningful test. (Recorded limit: "rob.sv internals are formally clean; the bug is at its
-  // INTERFACES.")
-  //
-  // POSITIVE CONTROL IS MANDATORY: `robexc_fire_cnt` must be > 0 or the check never ran and a
-  // "0 violations" result is meaningless. Silent no-ops have been this session's dominant failure
-  // mode -- a green result with a zero firing count is to be DISCARDED, not believed.
-  // ---------------------------------------------------------------------------------------
-  integer robexc_fire_cnt = 0;   // how many times the MEM-stage update block fired  (control)
-  integer robexc_viol_cnt = 0;   // of those, how many had an out-of-window rob_id_mem (verdict)
-  integer robexc_inval_cnt = 0;  // of those, how many targeted a !valid entry          (verdict)
+  // Reference: BOOM v4 rob.scala:436-440 stamps GetRowIdx(io.lxcpt.bits.uop.rob_idx) -- the
+  // faulting uop's OWN index -- and asserts rob_unsafe on it. CVA6 scoreboard.sv:219 does the
+  // same with trans_id. Concordia's data_path.sv drives .rob_id_mem(dfault_fire ? rob_head : ...)
+  // for a DEFERRED memory fault, so the stamp can land on an unrelated older instruction whose
+  // result is then discarded by rob.sv `commit_reg = reg_write & ~exception`.
 
-  wire robexc_fires_w = (pc_sel_mem | sfencevmaM | fenceiM | exception_mem
-                         | trap_mret_mem | trap_sret_mem) && !trap_flush_prev;
-  wire [$clog2(DEPTH):0] robexc_dist_w = {1'b0, (rob_id_mem - head)};
+  // A1a REMOVED 2026-09-25: false positive. It asserted `exception_mem |-> valid`, but the
+  // stamp block at :653 is ALREADY guarded by `&& rob_entries[rob_id_mem].valid`
+  // (LDORPHAN_ROBID_SCOPE, live in the baseline), so a stamp aimed at a dead entry is
+  // deliberately IGNORED, not lost. The assertion fired in 5 ACT tests
+  // (priv_ExceptionsS-00, priv_PMPSm_priority-00, priv_S_S-00, priv_SvPMP_sv39_pmp_on_pte_{S,U}mode)
+  // on a D-side PMP load access fault -- all legitimate. Do not re-add it without the same guard.
 
-  always_ff @(posedge clk) begin
-    if (reset_n && robexc_fires_w) begin
-      robexc_fire_cnt <= robexc_fire_cnt + 1;
-      if (robexc_dist_w >= num_entries) begin
-        robexc_viol_cnt <= robexc_viol_cnt + 1;
-        $display("[ROBEXC_VIOL] t=%0t OUT-OF-WINDOW rob_id_mem=%0d head=%0d num_entries=%0d dist=%0d exc=%0b code=%0d pc_sel=%0b",
-                 $time, rob_id_mem, head, num_entries, robexc_dist_w,
-                 exception_mem, exception_code_mem, pc_sel_mem);
-      end
-      if (!rob_entries[rob_id_mem].valid) begin
-        robexc_inval_cnt <= robexc_inval_cnt + 1;
-        $display("[ROBEXC_INVAL] t=%0t target NOT VALID rob_id_mem=%0d head=%0d num_entries=%0d exc=%0b code=%0d",
-                 $time, rob_id_mem, head, num_entries, exception_mem, exception_code_mem);
-      end
-    end
-  end
-
-  final begin
-    $display("[ROBEXC_SUMMARY] fires=%0d out_of_window=%0d invalid_target=%0d",
-             robexc_fire_cnt, robexc_viol_cnt, robexc_inval_cnt);
-    if (robexc_fire_cnt == 0)
-      $display("[ROBEXC_SUMMARY] *** ZERO FIRINGS -- check did not run; DISCARD this result ***");
-  end
+  // A1b: BOOM's rob_unsafe invariant. A non-store entry that has already produced its result
+  // cannot legitimately fault afterwards -- if it is complete, the fault belongs to some OTHER
+  // instruction and stamping it here destroys a correct result. Stores are excluded: a store
+  // legitimately completes its address phase and can still raise a deferred translation fault.
+  a_exc_entry_unsafe: assert property (
+      @(posedge clk) disable iff (!reset_n)
+      (exception_mem && !rob_entries[rob_id_mem].is_store)
+      |-> !rob_entries[rob_id_mem].complete
+  );
 `endif
 
 
 
-`ifdef ROBFULL_PROBE
-    // Additive, ifdef-gated, default-OFF. Is the ROB really full, or is
-    // num_entries desynced from the actual valid entries?
-    integer rf_cyc, rf_rep, rf_validcnt, k2;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin rf_cyc <= 0; rf_rep <= 0; end
-        else begin
-            rf_cyc <= rf_cyc + 1;
-            if ((rf_cyc % 250000) == 249999 && rf_rep < 6) begin
-                rf_rep <= rf_rep + 1;
-                rf_validcnt = 0;
-                for (k2 = 0; k2 < DEPTH; k2 = k2 + 1)
-                    if (rob_entries[k2].valid) rf_validcnt = rf_validcnt + 1;
-                $display("[ROBFULL] cyc=%0d | num_entries=%0d DEPTH=%0d rob_full=%b | head=%0d tail=%0d | ACTUAL valid entries=%0d | head.valid=%b head.complete=%b",
-                         rf_cyc, num_entries, DEPTH, rob_full, head, tail,
-                         rf_validcnt, rob_entries[head].valid, rob_entries[head].complete);
-            end
-        end
-    end
-`endif
 
 
-`ifdef ROBFLUSH_TRACE
-    // Additive, ifdef-gated, default-OFF. Logs the FLUSH CYCLE ITSELF: every input
-    // to the num_entries write, sampled in the cycle the flush fires.
-    wire rft_any = pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem
-                 | sfencevmaM | fenceiM | trap_flush;
-    integer rft_n;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) rft_n <= 0;
-        else if (rft_any && rft_n < 4000) begin
-            rft_n <= rft_n + 1;
-            $display("[ROBFLUSH#%0d] t=%0t | trig: pc_sel=%b exc=%b mret=%b sret=%b sfence=%b fencei=%b tflush=%b tflush_prev=%b",
-                     rft_n, $time, pc_sel_mem, exception_mem, trap_mret_mem, trap_sret_mem,
-                     sfencevmaM, fenceiM, trap_flush, trap_flush_prev);
-            $display("            head=%0d tail=%0d rob_id_mem=%0d | num_entries(before)=%0d base=%0d flush_cnt=%0d | valid_id=%b rob_full=%b commit=%b head.valid=%b",
-                     head, tail, rob_id_mem, num_entries, flush_valid_count_base,
-                     flush_valid_count, valid_id, rob_full, commit, rob_entries[head].valid);
-        end
-    end
-`endif
+
+
 
 
 `ifdef STDBG

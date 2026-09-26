@@ -127,8 +127,21 @@ always_comb begin
       7'b0001111: begin // MISC-MEM
         misc_mem      = 1'b1;
       end
-      7'b0000000: begin // flushed instruction
-      end
+      // opcode 0 (a fully zero instruction) is ILLEGAL, not a silent no-op.
+      // It used to be swallowed here as a "flushed instruction", which meant a genuine
+      // all-zero instruction never trapped: measured with dtest2/cillegal_epc.S, a
+      // c.illegal (0x0000) at 2-mod-4 AND at 4-mod-4 both executed straight through, and
+      // the 4-mod-4 one also consumed the instruction after it. That is what broke ACT
+      // ExceptionsS / ExceptionsU / Sstvala / ExceptionsZc, which reported XEPC two bytes
+      // high because the illegal instruction was skipped and a later one trapped instead.
+      //
+      // Safe to fault here because illegal_inst is consumed as
+      //   illegal_inst_mem = (...illegal_inst | csr_illegal_access) & inst_valid_mem
+      // and a real IADU bubble carries inst_valid = 0: inst_valid_if2 is
+      //   (|inst_if2_uncomp) | fetch_fault_deliver | zero_inst_real_if2
+      // where zero_inst_real_if2 requires the IADU's o_inst_real, which every placeholder
+      // path in iadu.sv clears. So only a GENUINE zero instruction reaches this with
+      // inst_valid set.
       default: begin
         illegal_inst = 1'b1;
       end

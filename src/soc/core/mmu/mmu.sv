@@ -149,6 +149,18 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // All PMP inputs must be registered together to keep PA and access-type
   // coherent — registering PA alone would let pmpchecker compare stale PA
   // against current access type.
+  // IMMU_PMP_TLBMISS_Q (2026-09-24): keep the I-side register and delay the GATE to match,
+  // so the stale PMP verdict is gated by the equally-stale TLBMiss. Making the I-side
+  // pmpchecker combinational was tried and abandoned: it re-inserts the csr_file PMP CARRY4
+  // cascade into the fetch path, the very back-edge the registered cut was added to break.
+  // NOTE: this gate does NOT check that the registered PA/privilege still belong to the PC the
+  // verdict is charged to. See docs/FETCH_MMU_REWORK_PLAN.md (D4/P4) -- still open.
+  logic                   TLBMiss_q;
+`ifdef IMMU_PMP_TLBMISS_Q
+  flopr #(1) TlbMissReg(.clk, .reset, .d(TLBMiss), .q(TLBMiss_q));
+`else
+  assign TLBMiss_q = TLBMiss;
+`endif
   logic [P.PA_BITS-1:0]   PhysicalAddress_q;
   logic                   ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q;
   logic [1:0]             Size_q;
@@ -171,7 +183,13 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // spec-legal). The I-side MMU keeps the registered cut (its fetch-fault timing is
   // out of P1 scope). Macro-off path is byte-identical to the registered design.
 `ifdef PMP_DATA_FAULT_ENFORCE
-  if (IMMU == 0) begin : pmp_comb
+  // DATA side only (IMMU==0): run pmpchecker COMBINATIONALLY on the live MEM-stage PA and
+  // access type, so the verdict is coherent with the access it is charged to -- matching CVW
+  // (mmu.sv:124) and CVA6 (pmp/src/pmp.sv, zero always_ff). The I-side keeps the registered
+  // cut for fetch-path timing; its staleness is tracked as D4 in
+  // docs/FETCH_MMU_REWORK_PLAN.md.
+  if ((IMMU == 0)
+     ) begin : pmp_comb
     if (P.PMP_ENTRIES > 0) begin : pmp
       pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress), .EffectivePrivilegeModeW(EffectivePrivilegeModeW),
         .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
@@ -257,54 +275,18 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // instead of 12/13/15 (page fault); on silicon this stopped the kernel oops
   // from being delegated to S-mode (OpenSBI medeleg has the page-fault bits but
   // not the access-fault bits). Reproduced by hptw_invalid_pte_fault.S.
+`ifdef IMMU_PMP_TLBMISS_Q
+  // PMA is combinational on the live PA -> gate with the live TLBMiss.
+  // The I-side PMP verdict is one cycle late -> gate with the registered TLBMiss,
+  // so a fault computed on an invalid miss-cycle PA can never be delivered after
+  // the TLB fills. (TLBMiss_q == TLBMiss when the macro is off: byte-identical.)
+  assign InstrAccessFaultF    = ((PMAInstrAccessFaultF & ~TLBMiss)
+                               | (PMPInstrAccessFaultF & ~TLBMiss_q)) & ~TLBPageFault;
+`else
   assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss & ~TLBPageFault;
-
-`ifdef MRET_PRIV_DBG
-  // mret-priv-vs-fetch race probe (2026-06-20): every cycle the I-MMU sees a
-  // fetch VA in the faulting kernel page (0x...9100-0x...91ff) OR raises an
-  // access fault, dump the translate gate inputs so the cycle relationship of
-  // PrivilegeModeW / Translate vs the redirected fetch can be read off the log.
-  if (IMMU) begin : mret_priv_probe
-    // Catch the exact faulting kernel-VA window (0xffffffff80009xxx) AND any
-    // I-side access fault. Dump the FULL satp word + every translate-gate input
-    // so we can read off whether Translate=0 is due to priv (EffPriv==M) or satp
-    // (SATP_MODE==0/Bare) at the redirected post-mret fetch cycle.
-    always @(posedge clk) begin
-      if ( (VAdr[31:12] == 20'hff809) || (VAdr[15:0] == 16'h9158) || InstrAccessFaultF ) begin
-        $display("IMMU_RACE @t=%0t VAdr=%h PA=%h Translate=%b satp=%h SATPmode=%h EffPriv=%b CurPriv=%b MPRV=%b MPP=%b IAF=%b PMAIAF=%b PMPIAF=%b TLBMiss=%b TLBPF=%b",
-                 $time, VAdr, PhysicalAddress, Translate, SATP_REGW,
-                 SATP_REGW[P.XLEN-1:P.XLEN-P.SVMODE_BITS], EffectivePrivilegeModeW,
-                 PrivilegeModeW, STATUS_MPRV, STATUS_MPP, InstrAccessFaultF,
-                 PMAInstrAccessFaultF, PMPInstrAccessFaultF, TLBMiss, TLBPageFault);
-      end
-    end
-  end
 `endif
 
-`ifdef MRET_PRIV_DATA_DBG
-  // OBSERVATIONAL PROBE (2026-06-26): D-MMU post-mret priv-settle race hunt.
-  // For the DATA MMU (IMMU==0): every cycle a data access targets a high
-  // canonical kernel VA (VAdr[63:39] all 1s), dump the translate-gate inputs.
-  // Smoking gun = a high kernel VA with Translate=0 / EffPriv=M while paging is
-  // on (SATP_MODE!=0) -> the VA is being sent to PMA un-translated (Bare). Pure
-  // observation; macro-off byte-identical.
-  if (IMMU == 0) begin : dmmu_priv_probe
-    always @(posedge clk) begin
-      // Fire on a high-canonical kernel VA (bits 63:39 all 1) OR the directed
-      // silent-variant test data page (VA 0x80400xxx — a LOW canonical VA whose
-      // Bare-mode truncation lands in-DRAM at PA 0x80400xxx, NOT the mapped PA
-      // 0x80600xxx, so the unfixed race reads a WRONG value with NO fault).
-      if ( ( (&VAdr[P.XLEN-1:39]) || (VAdr[31:12] == 20'h80400) )
-           && (ReadAccessM | WriteAccessM) && ~DisableTranslation ) begin
-        $display("DMMU_RACE @t=%0t VA=%h PA=%h Translate=%b satp=%h SATPmode=%h EffPriv=%b CurPriv=%b MPRV=%b MPP=%b Rd=%b Wr=%b TLBMiss=%b LAF=%b SAF=%b",
-                 $time, VAdr, PhysicalAddress, Translate, SATP_REGW,
-                 SATP_REGW[P.XLEN-1:P.XLEN-P.SVMODE_BITS], EffectivePrivilegeModeW,
-                 PrivilegeModeW, STATUS_MPRV, STATUS_MPP, ReadAccessM, WriteAccessM,
-                 TLBMiss, LoadAccessFaultM, StoreAmoAccessFaultM);
-      end
-    end
-  end
-`endif
+
 
   // hw_013/hw_014 diag (2026-06-06): show I-side, D-side load, and D-side store fault paths
   always @(posedge clk) if (InstrAccessFaultF) begin

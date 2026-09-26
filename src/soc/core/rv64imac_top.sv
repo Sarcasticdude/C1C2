@@ -177,6 +177,20 @@ module rv64imac_top import cvw::*; #(
     //   [0]   = icache_accept
     ,output logic [31:0] dbg_fetchst         // packed fetch-FSM state, see layout above
 `endif
+`ifdef IAFPROBE
+    // IAFPROBE pass-through to soc_top. See data_path.sv. Expose the three InstrAccessFault source terms plus the
+    // I-MMU's VA and the PA it produced, so a single boot says WHICH term fired and
+    // whether translation happened. stale-ITLB => Translate=1 with a wrong PA;
+    // Translate-goes-0 (mmu.sv:125) => PA == the raw VA truncated to PA_BITS.
+    ,output logic        dbg_iaf_term_pmapmp   // instr_access_fault_if & ~sel_hptw
+    ,output logic        dbg_iaf_term_buserr   // icache_fetch_err_i
+    ,output logic        dbg_iaf_term_hptw     // hptw_instr_access_fault & iwalk_pc_match
+    ,output logic        dbg_iaf_fire          // af_if1_raw (the OR, post ifault_settle)
+    ,output logic        dbg_iaf_itlbmiss      // ITLBMissF at the fault
+    ,output logic [1:0]  dbg_iaf_priv          // I-MMU effective privilege
+    ,output logic [63:0] dbg_iaf_va            // fetch VA presented to the I-MMU
+    ,output logic [63:0] dbg_iaf_pa            // PA the I-MMU produced
+`endif
 `ifdef HPTWPROBE
     // HPTWPROBE (2026-06-16): pass-through of the data_path DTLB/HPTW/handshake
     // probe nets up to soc_top (bound via .* from data_path_inst to these wires).
@@ -725,6 +739,9 @@ module rv64imac_top import cvw::*; #(
     logic        icache_req;     // Read request to cache
     logic        icache_stall;   // Stall signal to pipeline
     logic        icache_fetch_err_i; // I$ fetch/bus error -> instr access fault (data_path.sv:1121, .* connected). Restored with CVW I$ swap (2026-07-29).
+`ifdef C2_BUSERR_ADDR
+    logic [31:0] icache_fetch_err_addr_i; // C-2: address of the erroring fetch (.* connected)
+`endif
     logic        imem_addr2_ff; //for selecting the 32 bits out of 64 bits instruction
     logic        icache_stall_pc;   //Stall signal for the PC
     logic branch_hazard;
@@ -1152,6 +1169,9 @@ module rv64imac_top import cvw::*; #(
         .inport_accept_o(icache_accept),    // Goes to FSM
         .inport_ack_o(icache_ack),          // Goes to FSM
         .inport_error_o(icache_fetch_err_i),   // CVW I$ fetch-error -> instr access fault (restored 2026-07-29)
+`ifdef C2_BUSERR_ADDR
+        .inport_error_addr_o(icache_fetch_err_addr_i),   // C-2: WHICH line errored
+`endif
 
         // AXI master out — Read Address Channel
         .outport_arvalid_o(icache_axi_arvalid_o),
@@ -1309,19 +1329,6 @@ module rv64imac_top import cvw::*; #(
     end
 `endif
 
-`ifdef SPANPROBE
-    // Stale-ack-pairing probe: report every icache_ack whose outstanding fetch
-    // address differs from the live fetch PC (current_pc). This is the window in
-    // which inst_if_hold captures data for an OLD address while the IADU is at a
-    // NEW PC -> spanning-instruction upper/lower parcel mismatch on silicon.
-    always_ff @(posedge clk) begin
-        if (icache_ack && !redirect_active) begin
-            if (outstanding_addr_q != current_pc[31:0])
-                $display("[SPANPROBE] t=%0t STALE-ACK ic_state=%0d ack_addr(outstanding)=%08x current_pc=%08x rdata=%08x captured_into_inst_if_hold",
-                         $time, ic_state_q, outstanding_addr_q, current_pc[31:0], icache_rdata);
-        end
-    end
-`endif
 
 `ifdef ICACHE_CAP
     assign dbg_icache_rdata = icache_rdata;  // cache OUTPUT (post addr[4:2] extraction)
@@ -1386,34 +1393,5 @@ module rv64imac_top import cvw::*; #(
     assign trap_ret = trap_ret_mem;
 
 
-`ifdef ICACHE_STUCK_PROBE
-    // Additive, ifdef-gated, default-OFF. Counts fetch-loop events and redirect
-    // sources to find what pins the PC.
-    integer p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei, p_rep;
-    logic [63:0] p_lastpc;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            p_cyc<=0; p_pcchg<=0; p_ack<=0; p_bh<=0; p_trap<=0; p_tret<=0;
-            p_sfence<=0; p_fencei<=0; p_rep<=0; p_lastpc<=64'hFFFF_FFFF;
-        end else begin
-            p_cyc <= p_cyc + 1;
-            if (current_pc_if != p_lastpc) begin p_pcchg <= p_pcchg + 1; p_lastpc <= current_pc_if; end
-            if (icache_ack)  p_ack     <= p_ack + 1;
-            if (branch_hazard) p_bh    <= p_bh + 1;
-            if (trap)        p_trap    <= p_trap + 1;
-            if (trap_ret)    p_tret    <= p_tret + 1;
-            if (sfencevmaM)  p_sfence  <= p_sfence + 1;
-            if (fenceiM)     p_fencei  <= p_fencei + 1;
-            if ((p_cyc % 250000) == 249999 && p_rep < 6) begin
-                p_rep <= p_rep + 1;
-                $display("[FETCHLOOP] cyc=%0d pc_changes=%0d icache_ack=%0d | REDIRECTS: branch=%0d trap=%0d trap_ret=%0d sfence=%0d fencei=%0d | pc_if=%h ic_state=%0d",
-                         p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei,
-                         current_pc_if, ic_state_q);
-            end
-        end
-    end
-    final $display("[FETCHLOOP-FINAL] cyc=%0d pc_changes=%0d ack=%0d branch=%0d trap=%0d trap_ret=%0d sfence=%0d fencei=%0d",
-                   p_cyc, p_pcchg, p_ack, p_bh, p_trap, p_tret, p_sfence, p_fencei);
-`endif
 
 endmodule   

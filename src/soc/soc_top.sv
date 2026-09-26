@@ -328,6 +328,56 @@ module soc_top import cvw::*; #(
     wire [31:0] dbg_outstanding;    // outstanding_addr_q (issued fetch addr)
     wire [31:0] dbg_fetchst;        // packed: [6:5]ic_state_q [4]redir_pend [3]redir_active [2]redir_now [1]ic_ack [0]ic_accept
 `endif
+`ifdef IAFPROBE
+    // IAFPROBE (2026-09-24): instruction-access-fault source capture. Bound via .*
+    // from rv64imac_top. Read over the DM at 0x87C0_00xx (sel = dbg_am_ad[5:3]);
+    // RE-ARM = any DM write in the 0x87C0 window.
+    wire        dbg_iaf_term_pmapmp, dbg_iaf_term_buserr, dbg_iaf_term_hptw;
+    wire        dbg_iaf_fire, dbg_iaf_itlbmiss;
+    wire [1:0]  dbg_iaf_priv;
+    wire [63:0] dbg_iaf_va, dbg_iaf_pa;
+`endif
+`ifdef IAFPROBE
+    // ---- IAFPROBE capture: latch the FIRST instruction-access-fault after re-arm ----
+    //  sel0 0x87C0_0000 {0xIA, 40'h0, itlbmiss, priv[1:0], term_hptw, term_buserr,
+    //                    term_pmapmp} | count[15:0]<<8
+    //  sel1 0x87C0_0008 faulting VA
+    //  sel2 0x87C0_0010 PA the I-MMU produced
+    //       -> PA == VA truncated to PA_BITS  => Translate was 0 (mmu.sv:125 path)
+    //       -> PA a valid but WRONG address   => stale ITLB entry (sfence path)
+    wire iaf_win   = (dbg_am_ad[31:20] == 12'h87C);
+    wire iaf_rearm = iaf_win & dbg_am_en & dbg_am_wr & core_halted;
+    reg         iaf_done;
+    reg  [15:0] iaf_count;
+    reg  [4:0]  iaf_bits;            // {itlbmiss, priv[1:0], term_hptw|buserr|pmapmp}
+    reg  [63:0] iaf_va_q, iaf_pa_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n || iaf_rearm) begin
+            iaf_done <= 1'b0; iaf_count <= 16'h0; iaf_bits <= 5'h0;
+            iaf_va_q <= 64'h0; iaf_pa_q <= 64'h0;
+        end else if (dbg_iaf_fire) begin
+            if (~&iaf_count) iaf_count <= iaf_count + 16'd1;
+            if (!iaf_done) begin                       // keep only the FIRST
+                iaf_done <= 1'b1;
+                iaf_bits <= {dbg_iaf_itlbmiss, dbg_iaf_priv,
+                             dbg_iaf_term_hptw | dbg_iaf_term_buserr, dbg_iaf_term_pmapmp};
+                iaf_va_q <= dbg_iaf_va;
+                iaf_pa_q <= dbg_iaf_pa;
+            end
+        end
+    end
+    reg [63:0] cap_iaf_word;
+    always_comb begin
+        case (dbg_am_ad[5:3])
+            3'd0:    cap_iaf_word = {8'hAF, 3'b0, dbg_iaf_term_hptw, dbg_iaf_term_buserr,
+                                     dbg_iaf_term_pmapmp, 28'h0, iaf_done, iaf_bits,
+                                     iaf_count};   // 8+3+1+1+1+28+1+5+16 = 64
+            3'd1:    cap_iaf_word = iaf_va_q;
+            3'd2:    cap_iaf_word = iaf_pa_q;
+            default: cap_iaf_word = 64'h0;
+        endcase
+    end
+`endif
 `ifdef HPTWPROBE
     // HPTWPROBE (2026-06-16): DTLB-fill/HPTW/handshake raw nets bound via .* from
     // rv64imac_core_inst. Capture FFs + counters + DM window are below (~line 1500).
@@ -776,7 +826,16 @@ module soc_top import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin b_busy_q<=1'b0; b_idx_q<=2'd0; b_line_q<='0; b_base_q<='0; end
         else if (!b_busy_q) begin
+`ifdef CT_B_SET1_ONLY
+            // CT_B_SET1_ONLY (2026-09-22): every corrupt line measured by DIAG9/10/11 sits at
+            // page offset 0x20 -> PAdr[11:5]==1 (cache set 1), one per page, 408-410 per boot.
+            // Recording ONLY that set captures exactly the failing fills while cutting recorder
+            // DRAM traffic 128x -- the every-record rate is what perturbed the earlier Heisenbug
+            // (see the CT_TRACE_WRITER comment on ~37% DRAM saturation).
+            if (dbg_w_bridge_valid && (dbg_w_bridge_addr[11:5] == 7'd1)) begin
+`else
             if (dbg_w_bridge_valid) begin
+`endif
                 b_busy_q <= 1'b1; b_idx_q <= 2'd0;
                 b_line_q <= dbg_w_bridge_data; b_base_q <= dbg_w_bridge_addr;
             end
@@ -983,6 +1042,17 @@ module soc_top import cvw::*; #(
     end
 `endif
 
+`ifdef CT_B_ONLY
+    // Keep ONLY source idx 2 (B = D-cache refill line); zero the rest so B always wins the
+    // arbiter. With CT_B_SET1_ONLY (cache set 1) this is ~33k lines x 4 records ~= 4 MB per
+    // boot: the FIFO never fills, drops go to zero, and the 32 MB ring cannot wrap, so the
+    // dump window is unambiguous.
+    logic [CT_NSRC-1:0] ms_en_bonly;
+    always_comb begin
+        ms_en_bonly = '0;
+        ms_en_bonly[2] = ms_en[2];
+    end
+`endif
     commit_trace_writer #(
 `ifdef CT_MULTISRC
         .NSRC              (CT_NSRC),
@@ -1026,7 +1096,15 @@ module soc_top import cvw::*; #(
     ) u_commit_trace_writer (
         .clk        (clk),
         .reset_n    (reset_n),
+`ifdef CT_B_ONLY
+        // CT_B_ONLY (2026-09-22): the commit stream G has ABSOLUTE priority in the recorder
+        // arbiter (if (g_want) serve_g ...), and the extra sources are served by a fixed
+        // low-index-first loop. With all sources enabled, B (idx 2) received ZERO records
+        // and drops reached 3.1e9. Silence G so only B competes for the FIFO.
+        .ct_valid   (1'b0),
+`else
         .ct_valid   (dbg_ct_valid),
+`endif
         .ct_pc      (dbg_ct_pc),
         .ct_data    (dbg_ct_data),
         .ct_ldcache (dbg_ct_ldcache),
@@ -1061,7 +1139,11 @@ module soc_top import cvw::*; #(
         .o_drop_count      (ctw_drops),
         .o_frozen          (ctw_frozen)
 `ifdef CT_MULTISRC
+`ifdef CT_B_ONLY
+        ,.s_en  (ms_en_bonly)
+`else
         ,.s_en  (ms_en)
+`endif
         ,.s_pc  (ms_pc)
         ,.s_val (ms_val)
         ,.s_aux (ms_aux)
@@ -2603,6 +2685,15 @@ module soc_top import cvw::*; #(
                               dbga_state    <= DBGA_WAIT;
                           end else
 `endif
+`ifdef IAFPROBE
+                          if (iaf_win) begin
+                              // 0x87C0 window: read returns the instruction-access-fault
+                              // capture; write re-arms. No AXI txn.
+                              if (!dbg_am_wr) dbg_sb_rdata_q <= cap_iaf_word;
+                              dbg_am_done_r <= 1'b1;
+                              dbga_state    <= DBGA_WAIT;
+                          end else
+`endif
 `ifdef HPTWPROBE
                           if (hp_win) begin
                               // 0x87D0 window: read returns the HPTW shadow capture;
@@ -3275,16 +3366,7 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     //   if DDR isn't up. Issue #32-safe: this changes ONLY the debug reset; the
     //   core reset (reset_n & ~dbg_ndmreset, above) is untouched.
     // ------------------------------------------------------------------
-`ifdef DM_RST_DECOUPLE
-    wire dbg_por_n = sys_rst & mmcm_locked;      // power-on done + clock locked
-    (* ASYNC_REG = "TRUE" *) reg [3:0] dbg_rst_sync_q;
-    always_ff @(posedge clk or negedge dbg_por_n)
-        if (!dbg_por_n) dbg_rst_sync_q <= 4'b0;
-        else            dbg_rst_sync_q <= {dbg_rst_sync_q[2:0], 1'b1};
-    wire dbg_rst_n_w = dbg_rst_sync_q[3];        // active-low, released ~4 clk after por
-`else
     wire dbg_rst_n_w = reset_n;
-`endif
 
 		debug_top debug_top_inst
 			(

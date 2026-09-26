@@ -204,17 +204,8 @@ assign outport_wlast_o   = (write_beat_q == 2'd3);
 // read-return boundary (physical root-cause class). Both I$ (u_icache/u_egress) and D$ egress
 // instances get the attribute; insert_ila_auipc.tcl filters to *u_icache*u_egress* (I$ only).
 // Removed by the preprocessor when ILA_AUIPC is undefined => fix-only / production is byte-identical.
-`ifdef ILA_AUIPC
-(* mark_debug = "true" *)
-`endif
 reg        read_active_q;       // Read burst in progress
-`ifdef ILA_AUIPC
-(* mark_debug = "true" *)
-`endif
 reg [1:0]  read_beat_q;         // Current read beat (0-3)
-`ifdef ILA_AUIPC
-(* mark_debug = "true" *)
-`endif
 reg [255:0] read_data_q;        // Collected read data
 reg        read_done_q;         // Read complete, data ready
 reg        read_error_q;        // Read error occurred
@@ -422,20 +413,6 @@ assign inport_error_o     = read_done_q ? read_error_q : 1'b0;
 assign inport_read_data_o = read_data_q;
 
 // synthesis translate_off
-`ifdef ICACHE_OUTPORT_DBG
-always @(posedge clk_i) begin
-    if (!rst_i) begin
-        if (read_done_q) begin
-            $display("[ICACHE_OUTPORT] t=%0t READ_DONE data=%h",
-                $time, read_data_q);
-        end
-        if (read_active_q && outport_rvalid_i) begin
-            $display("[ICACHE_OUTPORT] t=%0t BEAT=%0d rdata=%h rlast=%b rready=%b",
-                $time, read_beat_q, outport_rdata_i, outport_rlast_i, outport_rready_o);
-        end
-    end
-end
-`endif
 // synthesis translate_on
 
 endmodule

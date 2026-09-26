@@ -171,9 +171,6 @@ module lsu #(
 
 `ifdef ROB_GEN_TAG
     assign rob_gen_query_id_o = mem_rob_id_mem_i;   // the load being enqueued this cycle
-`ifdef DPRECHECK_FIX
-    assign lsu_txn_busy_o = load_in_progress | store_in_progress | amo_active;
-`endif
     logic [2:0] ld_gen_head;                        // tag of the load-queue head
 `endif
     logic ld_has_entry;
@@ -215,6 +212,26 @@ module lsu #(
 
     // AMO controller signals
     logic amo_active;
+
+`ifdef DPRECHECK_FIX
+`ifdef LSU_TXN_BUSY_FIX
+    // LSU_TXN_BUSY_FIX (2026-09-22): this assign lived inside `ifdef ROB_GEN_TAG -- a
+    // SUPERSEDED flag (replaced by STQ_ROBUST) that is NOT in the shipped build. So
+    // lsu_txn_busy_o was an UNDRIVEN output: verified by preprocessing with the shipped
+    // define set, where only the port declaration survives. data_path uses it as
+    //   dmmu_serve_mem = ... & ~dsettle & ~lsu_txn_busy;
+    // so with it stuck at 0 the DPRECHECK_FIX guard "do not lend the DMMU to the MEM-stage
+    // pre-check while the LSU has a transaction in progress" is INERT. Per DPRECHECK_FIX's
+    // own comment, while the DMMU is lent, is_dcacheable and the D$ PA come from the
+    // PRE-CHECKED instruction rather than the LSU's pending transaction -- i.e. an access
+    // can be issued with a FOREIGN PA. load_in_progress / store_in_progress / amo_active
+    // are all declared unconditionally, so the signal is available here.
+    assign lsu_txn_busy_o = load_in_progress | store_in_progress | amo_active;
+`else
+    // Historical (broken) behaviour: output left undriven when ROB_GEN_TAG is off.
+    assign lsu_txn_busy_o = 1'b0;
+`endif
+`endif
     logic amo_load_issue;
     logic amo_compute_en;
     logic amo_store_issue;
@@ -667,9 +684,6 @@ module lsu #(
         .mem_err_i(mem_err_mem_i),
         .mem_hold_i(mem_hold_i),
         .ld_unqueue_o(ld_unqueue),
-`ifdef STFWD_DISABLE
-        .fwd_hold_i(fwd_hit_any_w & ~amo_active & ~ld_is_amo),
-`endif
         .st_unqueue_o(st_unqueue),
         .lsu_stall_o(lsu_stall_o),
         .sel_ld_trans_o(sel_ld_o),
@@ -746,24 +760,10 @@ module lsu #(
     // `lsu_rob_stall` -> `commit` (rob.sv:228) is gated off => EVERY COMMIT STOPS, silently.
     // Requiring a non-zero byte-select is correct on its own terms: forwarding zero bytes is
     // meaningless, and it cannot be a real hit.
-`ifdef STFWD_DISABLE
-    // Disable forwarding for NORMAL loads only. AMOs must keep it: their load half has to
-    // observe the store half, and blanket-disabling deadlocks every Zaamo test.
-    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
-                        & ld_has_entry & (amo_active | ld_is_amo);
-`else
     assign st_fwd_hit = (|head_ld_bsel) & ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
                         & ld_has_entry & ~amo_active & ~ld_is_amo;
-`endif
-`else
-`ifdef STFWD_DISABLE
-    // Disable forwarding for NORMAL loads only. AMOs must keep it: their load half has to
-    // observe the store half, and blanket-disabling deadlocks every Zaamo test.
-    assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
-                        & ld_has_entry & (amo_active | ld_is_amo);
 `else
     assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry & ~amo_active & ~ld_is_amo;
-`endif
 `endif
 
 
@@ -869,17 +869,7 @@ module lsu #(
     assign lsu_st_rob_id_o    = st_rob_id_o;  // always comp_q head; not overridden by in-progress load
 
     // ROB data: normal load path or AMO result
-`ifdef STFWD_DISABLE
-    // STFWD_DISABLE: close the store-to-load forwarding path entirely. No byte is taken from
-    // the store queue; every load reads memory. Correctness is preserved by HOLDING the load
-    // while store_unit's address CAM still matches a queued store (fwd_hit_any_w), so the load
-    // issues only once that store has drained to the cache. Diagnostic build only -- it costs
-    // performance, but it removes the "queued-but-not-forwarded (stale read)" hazard by
-    // construction, so a still-failing run exonerates the forwarding path.
-    wire [7:0] stfwd_bsel_eff = (amo_active | ld_is_amo) ? st_fwd_bsel_o : 8'd0;
-`else
     wire [7:0] stfwd_bsel_eff = st_fwd_bsel_o;
-`endif
     assign lsu_rob_data[7:0]       =  stfwd_bsel_eff[0] ? st_fwd_data_o[7:0]   : mem_rdata_mem_i[7:0]  ;
     assign lsu_rob_data[15:8]      =  stfwd_bsel_eff[1] ? st_fwd_data_o[15:8]  : mem_rdata_mem_i[15:8] ;
     assign lsu_rob_data[23:16]     =  stfwd_bsel_eff[2] ? st_fwd_data_o[23:16] : mem_rdata_mem_i[23:16];
@@ -1013,23 +1003,5 @@ module lsu #(
 `endif
 
 
-`ifdef LSU_STUCK_PROBE
-    // Additive, ifdef-gated, default-OFF: report the LSU handshake when a load has
-    // been in progress far longer than any legitimate miss, i.e. the wedge.
-    integer lsp_cnt;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) lsp_cnt <= 0;
-        else if (load_in_progress) begin
-            lsp_cnt <= lsp_cnt + 1;
-            if (lsp_cnt == 300 || lsp_cnt == 20000)
-                $display("[LSUSTUCK] t=%0t cnt=%0d ld_rob_id=%0d orphaned=%b | req: rd=%b wr=%b addr=%h | rsp: ack=%b err=%b | flush=%b flush_id=%0d rob_head=%0d | fwd_hit=%b amo=%b",
-                         $time, lsp_cnt, ld_rob_id_o, load_orphaned_q,
-                         mem_read_mem_o, mem_write_mem_o, mem_addr_mem_o,
-                         mem_ack_mem_i, mem_err_mem_i,
-                         rob_flush_i, rob_flush_rob_id_i, rob_head_i,
-                         st_fwd_hit, amo_active);
-        end else lsp_cnt <= 0;
-    end
-`endif
 
 endmodule

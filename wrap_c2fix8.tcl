@@ -1,0 +1,175 @@
+## =============================================================================
+## wrap_lsu_pmpfix.tcl — queueless LSU + IMMU_PMP_TLBMISS_Q (instr-access-fault root-cause fix, 2026-09-24).
+## Base: /home/ali/yocto_new/c2-fixes-sim/wrap_tlbfix.tcl (last built bitstream, 2026-09-11,
+##       routed WNS +0.833 ns): same functional define stack, clocks (CORE_CLK_MMCM /8) and
+##       implementation directives.
+## Changes vs base:
+##   - all DEBUG-INSTRUMENT defines removed (STWATCH*, PCWITNESS, CT_* flight recorder,
+##     HIWORDPROBE, ROBSTALL_CLASS, ...) so the netlist matches the Verilator-verified design
+##     (src/filelist.f) and nothing writes the DRAM ring at 0x84000000.
+##   - L2WR_GIVEUP / CDC_RDATA_SYNC_FIX set explicitly (PRODUCTION-REQUIRED, auto-on anyway).
+##   - + the 30 ACT/xv6 fixes of 2026-09-14/15 (docs/ACT_TEST_STATUS.md): verified in sim by
+##     ACT 243/243 and xv6 booting to `init: starting sh`.
+##   - SIM_INT_GEN (simulation-only MEIP/SEIP register) is NOT set.
+## Every `set` line must stay ABOVE the `source` line.
+## =============================================================================
+set ::IDX_FIX             1
+set ::SPANFIX            1
+set ::STDATFWFIX         1
+set ::STFWD_HIWORD_FIX   1
+set ::STFWD_STALL        1
+set ::LDALIGN_HIWORD_FIX 1
+set ::LDALIGN_LATCH      1
+set ::BRAMCOLFIX         1
+set ::LDRET_ACKLATCH     1
+set ::DCACHE_B2B_STALL   1
+set ::L2RD_SETTLE_STALL  1
+set ::L2RD_SETTLE_STALL2 1
+set ::ICACHE_B2B_STALL   1
+set ::HPTWFIX            1
+set ::HPTW_FSMEDGE_FIX   1
+set ::SFENCE_DRAIN_FIX   1
+set ::HPTW_STORE_ORDER_FIX 1
+set ::HPTW_STALE_ACK_FIX 1
+set ::L2_OUTPORT_WDOG    1
+set ::ICWAIT_REDIRECT_FIX 1
+set ::MMIO_HPTW_WDOG    1
+set ::SBEAT_RDWDOG      1
+set ::UC_RSKID          1
+set ::UC_BSKID          1
+set ::HPTW_NATIVE_ACK    1
+set ::HPTW_NATIVE_INTACK 1
+set ::WB_SEL_WIDTH_FIX   1
+set ::L2LOOKUP_ESCAPE 0
+set ::HPTW_UC_SETTLE 1
+set ::UC_FLUSH_AXI_SAFE 1
+set ::UC_SPEC_GUARD 0
+set ::UC_AXSIZE_REAL 0
+set ::INT_BOUNDARY_GATE 1
+set ::INST_AF_ENABLE 1
+set ::FENCEI_ICACHE_INVAL 1
+set ::SYS_TW_TVM_TRAP 1
+set ::PMP_DATA_FAULT_ENFORCE 1
+set ::AMO_RMW_STALE_FIX 1
+set ::RDBLK_WPEND_TO 1
+set ::FENCEI_DCACHE_DRAIN 1
+set ::UC_FLUSH_COMMITSTORE_FIX 1
+set ::CORE_CLK_MMCM 1
+set ::CORE_CLK_MMCM_FBBUF_OFF 1
+set ::HOLD_CLEAN_GATE 1
+set ::HOLD_UNCERTAINTY 0.30
+set ::SBEAT_LINECLR 1
+set ::L2_GIVEUP_FAULT 1
+set ::L2_OUTPORT_WDOG_RETRIES 63
+set ::L2_POISON_NOINSTALL 1
+set ::L2ACK_WDOG 1
+set ::GIVEUP_FAULT_ALLPATHS 1
+set ::L2RD_SETTLE_ROWHOLD 1
+set ::L2RD_SWAP_DEFER 1
+set ::STFWD_LD_SETTLE 1
+set ::DCACHE_WB2B_STALL 1
+set ::SBEAT_WRITE 1
+set ::ICLDRET_ACKLATCH 1
+set ::CVW_ICACHE 1
+set ::OPT_DIRECTIVE       NoBramPowerOpt
+set ::PLACE_DIRECTIVE     ExtraTimingOpt
+set ::PHYSOPT_DIRECTIVE   AggressiveExplore
+set ::ROUTE_DIRECTIVE     Explore
+set ::EXTRA_PLACE_PHYSOPT 1
+set ::EPC_INT_NEXT 1
+set ::ROB_STALE_EXC_FIX 1
+set ::FENCEI_L1_DRAIN 1
+set ::IFAULT_DELIVER_FIX 1
+set ::SATP_WRITE_REFETCH 1
+set ::DPRECHECK_FIX 1
+set ::DFAULT_DEFER_EPC 1
+set ::DFAULT_ATTRIB_FIX 1
+set ::L2WR_GIVEUP 1
+set ::CDC_RDATA_SYNC_FIX 1
+
+## ---- 2026-09-14/15 ACT + xv6 fixes ----
+set ::FENCEI_ICACHE_POSTDRAIN 1
+set ::COUNTEREN_TM 1
+set ::CSR_NONEXIST_READ_TRAP 1
+set ::ZERO_INST_ILLEGAL 1
+set ::DPRECHECK_AF_LATCH 1
+set ::ATOMIC_MISALIGN_AF 1
+set ::ATOMIC_ACCESS_TYPE 1
+set ::AMO_TRAP_KILL 1
+set ::IMMU_MMODE_LIVE_PC 1
+set ::PMP_BARE_DATA_CHECK 1
+set ::STORE_FAULT_CANCEL 1
+set ::TVM_SATP_READ_TRAP 1
+set ::IFAULT_HOLD_REDIRECT_CLR 1
+set ::PMPADDR_WARL_54 1
+set ::PMP_LOCK_RULES 1
+set ::PTW_AF_ACCESS_TYPE 1
+set ::SENVCFG_CSR 1
+set ::UC_WADDR_8B_FIX 1
+set ::CLINT_WB64 1
+set ::XRET_INT_POSTSTATE 1
+set ::WFI_U_ILLEGAL 1
+set ::WFI_WAIT 1
+set ::XRET_PRIV_ILLEGAL 1
+set ::MSTATUS_WARL 1
+set ::MENVCFG_FIOM 1
+set ::SRET_MPRV_CLR 1
+set ::MEDELEG_18_19 1
+set ::ZICNTR_M 1
+set ::SRET_PRIV_FETCH 1
+set ::XRET_STALL_HOLD 1
+set ::AXI_WAIT_NO_FORCE 1
+
+## ---- 2026-09-23 QUEUELESS LSU ----
+## Selects soc/core/lsu/lsu_ql.sv over lsu.sv at data_path.sv:3270. The load and
+## store queues are removed; MEM blocks until the access acks.
+## Sim-verified on this define stack: ACT 243/243 pass (0 fail), xv6 boots to
+## [10] scheduler — identical to the queued baseline.
+## Fixes carried in lsu_ql vs the first cut (all validity-window bugs):
+##   1. lsu_stall_o must cover the request-ACCEPTANCE cycle, not just T_BUSY
+##   2. amo_unit.wdata_o latched on the done edge (it is '0 by the store phase)
+##   3. AMO suppressed on STORE-side faults via mem_read_i (an AMO is a store
+##      for fault purposes; gating is_amo_mem_i instead would reclassify it as a
+##      plain load and issue it anyway)
+set ::LSU_QUEUELESS 1
+
+set ::IMMU_PMP_TLBMISS_Q 1
+
+
+## =============================================================================
+## 2026-09-26 — C2FIX8: the eight defects fixed and verified in Verilator today.
+## Sim evidence for THIS exact define stack (src/filelist_ver.f):
+##   ACT 310/312 PASS, 0 TIMEOUT (was 278/32/2)   riscv-tests 109/114 (5 N/A)
+##   riscv-dv 13/13 MATCH                          directed 62/70 lock-step, 7.8M retires
+##   xv6 -> `init: starting sh` @ COMMIT #6,300,000, 0 panics, 0 assertions
+##   CoreMark 3/3 reference CRCs                   Dhrystone 18/18 self-checks
+##   ISA coverage 100.0% (98/98), 13/13 implementable trap causes
+## Five of the eight are SOURCE-level (data_path.sv, csr_file.sv, rob.sv,
+## decode_control.sv, iadu.sv) and carry into the netlist with no define.
+## The flags below are the define-gated remainder. All four of the first group had NO
+## pass-through in run_synthesis_y2.tcl until today's patch -- setting them in a wrap
+## before that patch would have been silently dropped.
+set ::RVC_RESERVED_TRAP  1
+set ::ROB_NO_RETIRE_EXC  1
+set ::DFAULT_PRECISE2    1
+set ::IWALK_EXACT        1
+## DFAULT_PRECISE is the companion head-hold that DFAULT_PRECISE2 releases correctly;
+## the sim config carries both. LDORPHAN_ROBID_SCOPE is the lsu.sv orphan-latch hang fix
+## (a no-op under LSU_QUEUELESS, set for exactness with the verified filelist).
+set ::DFAULT_PRECISE         1
+set ::LDORPHAN_ROBID_SCOPE   1
+
+## Deliberately NOT set (present in filelist_ver.f, sim-measurement only):
+##   C2_BUSERR_ADDR LSU_STALE_ASSERT LDORPHAN_ASSERT FWDPROBE RVFI_RETIRE_FIX
+##   DFAULT_PRECISE_DBG ROB_ASSERT and the *_PROBE set.
+## ROB_STENQ / STQ_DUP_ADDR guard ZERO RTL sites (dead flags) -- not set.
+## Board flags DBG_AXI_MEM HALTREQ_FORCE SBEAT_FILL Y2_DUAL_CLOCK L2_RDSEL_TXNALIGN are
+## already defaulted ON inside run_synthesis_y2.tcl.
+## L2LOOKUP_ESCAPE / UC_AXSIZE_REAL / UC_SPEC_GUARD are inherited from wrap_dfafix and are
+## board-only (MIG/AXI uncached behaviour the behavioural-DDR sim does not model) -- kept.
+## =============================================================================
+
+set ::OUT_DIR /home/ali/yocto_ACT/Concordia-2/src/out_c2fix8
+file mkdir $::OUT_DIR
+
+source /home/ali/yocto_ACT/Concordia-2/run_synth_then_impl_y2.tcl

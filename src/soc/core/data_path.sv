@@ -157,6 +157,9 @@ module data_path import cvw::*; #(
     // fault so a give-up (zeroed/stale instruction, 45.png) faults cleanly instead
     // of derailing on corrupt opcode. Bound via .* from rv64imac_top.
     input logic        icache_fetch_err_i,
+`ifdef C2_BUSERR_ADDR
+    input logic [31:0] icache_fetch_err_addr_i,   // C-2: address of the line that errored
+`endif
 `endif
 
     // timer interrupt from the clint
@@ -294,6 +297,20 @@ module data_path import cvw::*; #(
     input  logic [3:0]   uncached_axi_rid_i,
     input  logic         uncached_axi_rlast_i
 
+`ifdef IAFPROBE
+    // IAFPROBE (2026-09-24): expose the three InstrAccessFault source terms plus the
+    // I-MMU's VA and the PA it produced, so a single boot says WHICH term fired and
+    // whether translation happened. stale-ITLB => Translate=1 with a wrong PA;
+    // Translate-goes-0 (mmu.sv:125) => PA == the raw VA truncated to PA_BITS.
+    ,output logic        dbg_iaf_term_pmapmp   // instr_access_fault_if & ~sel_hptw
+    ,output logic        dbg_iaf_term_buserr   // icache_fetch_err_i
+    ,output logic        dbg_iaf_term_hptw     // hptw_instr_access_fault & iwalk_pc_match
+    ,output logic        dbg_iaf_fire          // af_if1_raw (the OR, post ifault_settle)
+    ,output logic        dbg_iaf_itlbmiss      // ITLBMissF at the fault
+    ,output logic [1:0]  dbg_iaf_priv          // I-MMU effective privilege
+    ,output logic [63:0] dbg_iaf_va            // fetch VA presented to the I-MMU
+    ,output logic [63:0] dbg_iaf_pa            // PA the I-MMU produced
+`endif
 `ifdef HPTWPROBE
     // ===================================================================
     // HPTWPROBE (2026-06-16): raw DTLB-fill / HPTW / handshake nets exposed
@@ -878,6 +895,7 @@ module data_path import cvw::*; #(
         logic commit_exception;
         logic [5:0] commit_exception_code;
         logic [63:0] commit_exception_pc;
+        logic [63:0] commit_seq_next_pc;   // retiring instr's pc+2/pc+4 (compression-aware)
         logic [63:0] commit_mtval;
 `ifdef INT_BOUNDARY_GATE
         // AUDIT-FIX INT1/INT2: ROB instruction-commit boundary (head valid & retiring).
@@ -970,69 +988,6 @@ module data_path import cvw::*; #(
 
         assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
 
-`ifdef REFIRE_ASSERT
-        // TB-only RED gate (2026-07-30): the flush_rst re-fire hypothesis. pc_sel_mem/
-        // trap_mret_mem/trap_sret_mem are UNGATED by inst_valid_mem (unlike sfencevmaM/
-        // fenceiM), so a wrong-path branch/mret frozen in exe_mem drives flush_rst
-        // (rob.sv:186) while the MEM instr is INVALID -> spurious RST revalidate ->
-        // stale reg_file read. This counts how often the redirect fires on an invalid
-        // MEM instr (the NECESSARY condition). If 0 over a boot, the mechanism is inert.
-        // CORRECTED (2026-07-30): the re-fire is flush_rst-drivers HELD HIGH for MANY
-        // consecutive cycles during a stall (frozen exe_mem holds pc_sel_mem/traps high),
-        // NOT a "redirect with inst_valid low" (inst_valid_mem is ALSO held high while
-        // frozen). A legit redirect is a 1-cycle pulse; a re-fire is a long run. We count
-        // the longest consecutive run of the ungated flush_rst drivers, and how many runs
-        // exceed 2 cycles (the re-fire), plus whether inst_valid_mem is held high through them.
-        integer rf_run, rf_maxrun, rf_longruns, rf_ivhigh_runs;
-        initial begin rf_run = 0; rf_maxrun = 0; rf_longruns = 0; rf_ivhigh_runs = 0; end
-        always @(posedge clk) begin
-            if (pc_sel_mem | trap_mret_mem | trap_sret_mem) begin
-                rf_run <= rf_run + 1;
-                if (rf_run + 1 > rf_maxrun) rf_maxrun <= rf_run + 1;
-            end else begin
-                if (rf_run > 2) begin
-                    rf_longruns <= rf_longruns + 1;
-                    if (inst_valid_mem_run_high) rf_ivhigh_runs <= rf_ivhigh_runs + 1;
-                    if (rf_longruns < 20)
-                        $display("[REFIRE] t=%0t flush_rst-driver held HIGH for %0d cycles (re-fire), rob_id_mem=%0d",
-                                 $time, rf_run, rob_id_mem);
-                end
-                rf_run <= 0;
-            end
-        end
-        // track if inst_valid_mem stayed high through the current run (informational)
-        logic inst_valid_mem_run_high;
-        always @(posedge clk) begin
-            if (!(pc_sel_mem | trap_mret_mem | trap_sret_mem)) inst_valid_mem_run_high <= 1'b1;
-            else if (~inst_valid_mem) inst_valid_mem_run_high <= 1'b0;
-        end
-        // EXACT re-fire condition: exe_mem FROZEN (reg_en=0) while a branch/mret redirect
-        // is pending in MEM. This is what makes flush_rst re-fire (the held branch). If 0
-        // over a run, the branch is NEVER frozen in MEM in functional sim (=> silicon-only,
-        // the clear path clears it in sim but silicon timing holds it).
-        integer freeze_redir_cnt, freeze_redir_maxrun, freeze_redir_run;
-        integer freeze_sf_cnt, freeze_sf_maxrun, freeze_sf_run;   // sfence-frozen (positive control)
-        initial begin freeze_redir_cnt=0; freeze_redir_maxrun=0; freeze_redir_run=0; freeze_sf_cnt=0; freeze_sf_maxrun=0; freeze_sf_run=0; end
-        // CORRECTED 2026-07-31: the exe_mem clear is `(exe_mem_reg_clr & mem_wb_reg_en) | ...`
-        // (data_path.sv:2516) -> a redirect is BLOCKED from clearing when mem_wb_reg_en=0, NOT
-        // exe_mem_reg_en. The earlier gate (~exe_mem_reg_en) measured the WRONG signal and
-        // wrongly reported FROZEN-branch=0 (the audit flagged this refutation as CONFIRMED-FALSE).
-        always @(posedge clk) begin
-            if (~mem_wb_reg_en & (pc_sel_mem | trap_mret_mem | trap_sret_mem)) begin
-                freeze_redir_cnt <= freeze_redir_cnt + 1;
-                freeze_redir_run <= freeze_redir_run + 1;
-                if (freeze_redir_run + 1 > freeze_redir_maxrun) freeze_redir_maxrun <= freeze_redir_run + 1;
-            end else freeze_redir_run <= 0;
-            // parallel: sfence held in MEM during a stall (the KNOWN livelock class)
-            if (~mem_wb_reg_en & sfencevmaM) begin
-                freeze_sf_cnt <= freeze_sf_cnt + 1;
-                freeze_sf_run <= freeze_sf_run + 1;
-                if (freeze_sf_run + 1 > freeze_sf_maxrun) freeze_sf_maxrun <= freeze_sf_run + 1;
-            end else freeze_sf_run <= 0;
-        end
-        final $display("[REFIRE] driver-run=%0d refires=%0d iv-held=%0d ; FROZEN-branch/mret=%0d(max %0d) ; FROZEN-sfence=%0d(max %0d)",
-                       rf_maxrun, rf_longruns, rf_ivhigh_runs, freeze_redir_cnt, freeze_redir_maxrun, freeze_sf_cnt, freeze_sf_maxrun);
-`endif
 
         always_comb begin
             if      (dbg_ret)          next_pc_if1 = dpc;
@@ -1181,139 +1136,48 @@ module data_path import cvw::*; #(
             else if (~sfencevmaM)    sfencevma_seen_q <= 1'b0; // re-arm when sfence leaves MEM
 `endif
             else if (TLBFlush)       sfencevma_seen_q <= 1'b1; // latch: pulse consumed
-`ifdef SFENCE_BUGGY
-        // POSITIVE CONTROL (2026-07-31, TB-only): re-enable the ORIGINAL BUGGY sfence form
-        // to validate the RED-gate methodology on the KNOWN held-high re-fire (the sfence
-        // livelock). hptw_megapage_tlbflush_test should LIVELOCK/fail with this; the fixed
-        // one-shot below flips it GREEN. Confirms the sim CAN expose this bug class.
 `ifdef SATP_WRITE_REFETCH
-        assign TLBFlush = sfencevmaM_pure & ~Exec_to_mem_prev;
+  `define SFENCE_REQ sfencevmaM_pure
 `else
-        assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;
+  `define SFENCE_REQ sfencevmaM
 `endif
+`ifdef SFENCE_FLUSH_RETRY
+        // SFENCE_FLUSH_RETRY (2026-09-24, docs/SFENCE_TLBFLUSH_CVW_PARITY_PLAN.md):
+        // the `& ~DTLBWriteM & ~ITLBWriteF` suppression has NO CVW counterpart (CVW
+        // drives the DTLB with raw sfencevmaM and gates only the ITLB with a one-shot;
+        // tlbcamline.sv:105 already resolves write-vs-flush with the flush winning).
+        // Because sfencevma_seen_q latches ONLY when TLBFlush actually fires, an sfence
+        // whose single cycle in MEM coincides with a TLB fill is SILENTLY LOST and a
+        // stale TLB entry survives. Rather than remove the suppression (which would
+        // risk the 2026-06-14 silicon livelock, and lose the useful property of
+        // flushing an entry a pre-sfence walk just installed), REMEMBER a suppressed
+        // flush and re-issue it on the next cycle with no TLB write in flight. The
+        // flush therefore stays a one-shot, is never high during a TLB write, and can
+        // never be dropped.
+        logic sfence_pending_q;
+        wire  sfence_flush_blocked = `SFENCE_REQ & ~sfencevma_seen_q
+                                   & (DTLBWriteM | ITLBWriteF);
+        always_ff @(posedge clk or negedge reset_n)
+            if (!reset_n)                  sfence_pending_q <= 1'b0;
+            else if (TLBFlush)             sfence_pending_q <= 1'b0;   // satisfied
+            else if (sfence_flush_blocked) sfence_pending_q <= 1'b1;   // remember it
+        assign TLBFlush = ((`SFENCE_REQ & ~sfencevma_seen_q) | sfence_pending_q)
+                        & ~DTLBWriteM & ~ITLBWriteF;
 `else
-`ifdef SATP_WRITE_REFETCH
-        assign TLBFlush = sfencevmaM_pure & ~sfencevma_seen_q & ~DTLBWriteM & ~ITLBWriteF; // FIXED one-shot (restored 2026-06-14 after a subagent's before/after test left the buggy form active)
-`else
-        assign TLBFlush = sfencevmaM & ~sfencevma_seen_q & ~DTLBWriteM & ~ITLBWriteF; // FIXED one-shot (restored 2026-06-14 after a subagent's before/after test left the buggy form active)
+        assign TLBFlush = `SFENCE_REQ & ~sfencevma_seen_q & ~DTLBWriteM & ~ITLBWriteF; // FIXED one-shot (restored 2026-06-14 after a subagent's before/after test left the buggy form active)
 `endif
         // ORIGINAL BUGGY form (DO NOT use): assign TLBFlush = sfencevmaM & ~Exec_to_mem_prev;
-`endif
-
-`ifdef HPTW_TLB_PROBE
-        always @(posedge clk) if (DTLBWriteM || (sfencevmaM && sel_hptw))
-            $display("[FLUSHPROBE] @t=%0t sfencevmaM=%b Exec_to_mem_prev=%b TLBFlush=%b DTLBWriteM=%b sel_hptw=%b inst_valid_mem=%b mem_wb_reg_clr=%b",
-                     $time, sfencevmaM, Exec_to_mem_prev, TLBFlush, DTLBWriteM, sel_hptw, inst_valid_mem, mem_wb_reg_clr);
-`endif
 
 
-        // ============================================================
-        // MRET_PRIV_FETCH_FIX (2026-06-20): trap-return privilege-vs-fetch race.
-        //
-        // The PC redirect to mepc on `mret` fires at the MEM stage
-        // (trap_mret_mem, data_path.sv:728) but `current_priv_mode` is only
-        // updated by the COMMIT-stage mret (commit_trap_mret -> csr_file.sv:349),
-        // which is >=1 cycle LATER (in-order commit; the mret may wait at the ROB
-        // head). So the FIRST fetch of mepc after an mret is translated by the
-        // I-MMU while PrivilegeModeW still reads M(3). With priv==M the I-TLB's
-        // `Translate` gate (tlbcontrol.sv:67) is forced 0, so the raw high kernel
-        // VA is sent untranslated to the PMA checker -> InstrAccessFault ->
-        // re-trap -> livelock. PROVEN in Verilator boot (mretdbg probes, 2026-06-20):
-        //   MEM-stage mret @T:   trap_mret_mem=1, CurPriv=M, mepc=0xffffffff80009158, MPP=S
-        //   fetch @T+1 (I-MMU):  CurPriv=M -> Translate=0 -> IAF (sv39 satp, MPP=S)
-        //   commit mret @T+2:    trap_mret_commit=1 -> priv_lvl<=S (one cycle too late)
-        // Masked for M-mode returns (Translate=0 is correct) and for returns to a
-        // VA==PA identity region (e.g. OpenSBI->kernel @0x80200000); only bites the
-        // first mret returning to a translated high kernel VA (the SBI ecall return).
-        //
-        // Fix (CVA6-aligned: the trap-return instruction-fetch translation must use
-        // the RESTORED privilege): for the settle window between the MEM-stage mret
-        // redirect and the commit-stage priv update, drive the I-MMU privilege with
-        // the about-to-be-committed return privilege (mstatus.MPP, latched at the
-        // redirect because csr_file clears MPP at commit). Only the M->{S,U} mret
-        // case needs this; sret never has stale-M (the core is already in S during
-        // sret). Off by default => baseline byte-identical.
+
+        // I-MMU privilege. Baseline: the committed privilege, unmodified.
+        // The mret M->{S,U} trap-return privilege-vs-fetch race (measured 2026-06-20) and the
+        // look-ahead that used to mask it are recorded in docs/FETCH_MMU_REWORK_PLAN.md (D2/I2).
+        // That look-ahead was removed 2026-09-25: it never shipped and did not fix the boot.
         logic [1:0] immu_priv_eff;
+        logic [1:0] immu_priv_pretrap;
         logic [1:0] immu_priv_base;
-`ifdef MRET_PRIV_FETCH_FIX
-        logic       mret_priv_settle_q;
-        logic [1:0] mret_ret_priv_q;
-        wire        mret_to_translate = trap_mret_mem & (current_priv_mode == 2'b11) & (STATUS_MPP != 2'b11);
-`ifdef MRET_PRIV_FETCH_FIX2
-        // ----------------------------------------------------------------------
-        // MRET_PRIV_FETCH_FIX2 (2026-06-20): the v1 settle window above wedged the
-        // Linux boot at sbi_ecall's post-mret return fetch (PC=0x...9158): the
-        // redirected mepc fetch raised an InstrAccessFault (Translate=0 because
-        // current_priv_mode was still M while priv_lvl had not yet committed), and
-        // that re-trap asserted `trap`, which the v1 logic used to DISARM the
-        // window (old line 887) -> next mepc fetch again sees CurPriv=M -> faults
-        // again -> self-sustaining livelock. v1 also disarmed on
-        // `current_priv_mode!=M`, a FIXED-latency assumption that breaks when the
-        // mret waits multiple cycles at the in-order ROB head before committing.
-        //
-        // FIX: hold the restored-privilege window from the MEM-stage mret redirect
-        // until the ACTUAL commit-stage priv update (commit_trap_mret) lands —
-        // bounded by the real commit event, not a fixed cycle count, and IMMUNE to
-        // the access-fault re-trap. The latched return priv (mret_ret_priv_q) is the
-        // architecturally-correct post-mret privilege regardless of an intervening
-        // re-trap of the same mret's own fetch. A genuinely NEW trap that supersedes
-        // this mret will produce its own commit_trap (M-entry) and its own later
-        // mret; the latch is cleared by THIS mret's commit_trap_mret, and a new
-        // M-entry trap forces current_priv_mode=M anyway, so the mux fallback is
-        // also M -> no window can wrongly feed S to an M-mode fetch.
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n) begin
-                mret_priv_settle_q <= 1'b0;
-                mret_ret_priv_q    <= 2'b00;
-            end else if (mret_to_translate) begin
-                mret_priv_settle_q <= 1'b1;        // arm: MEM-stage mret redirecting to a translating priv
-                mret_ret_priv_q    <= STATUS_MPP;  // latch return priv (MPP cleared at commit)
-            end else if (commit_trap_mret) begin
-                mret_priv_settle_q <= 1'b0;        // normal disarm: the ACTUAL priv-commit event
-            end else if (trap) begin
-                // SQUASH-LEAK GUARD (lower priority than commit_trap_mret): if an
-                // OLDER in-flight instruction commits a `trap` (a delayed load/store
-                // access-fault or a now-deliverable interrupt) AFTER this mret armed
-                // the latch but BEFORE it reaches the ROB head, the full-ROB squash
-                // (rob.sv trap_flush) flushes the mret too, so commit_trap_mret never
-                // fires and the latch would leak ARMED -> the M-mode trap handler's
-                // fetch would be wrongly translated under stale S. Disarm here.
-                // SAFE vs the v1 self-retrap livelock: the mret's OWN re-fetch-fault
-                // is YOUNGER than the mret, so in-order commit fires commit_trap_mret
-                // (the branch above, higher priority) BEFORE that fetch's trap can
-                // reach the head -> this branch only catches the older-trap squash.
-                mret_priv_settle_q <= 1'b0;
-            end
-        end
-`else
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n) begin
-                mret_priv_settle_q <= 1'b0;
-                mret_ret_priv_q    <= 2'b00;
-            end else if (trap) begin
-                // A new trap (re-)enters M and SUPERSEDES the pending mret-return:
-                // disarm so a flushed/aborted mret can never leave the window stuck
-                // armed (which would wrongly feed S to the I-MMU for M-mode fetches).
-                mret_priv_settle_q <= 1'b0;
-            end else if (mret_to_translate) begin
-                mret_priv_settle_q <= 1'b1;        // arm: MEM-stage mret redirecting to a translating priv
-                mret_ret_priv_q    <= STATUS_MPP;  // latch return priv (MPP cleared at commit)
-            end else if (current_priv_mode != 2'b11) begin
-                mret_priv_settle_q <= 1'b0;        // disarm: priv has settled out of M (commit landed)
-            end
-        end
-`endif
-        // During the settle window present the restored privilege to the I-MMU so
-        // the redirected mepc fetch translates under the correct (post-mret) priv.
-        // On the redirect cycle itself use the LIVE STATUS_MPP (the flop has not
-        // latched yet); on the following window cycles use the latched copy (MPP
-        // has since been cleared at commit).
-        assign immu_priv_base = mret_to_translate   ? STATUS_MPP      :
-                               mret_priv_settle_q  ? mret_ret_priv_q :
-                                                     current_priv_mode;
-`else
         assign immu_priv_base = current_priv_mode;
-`endif
 
 `ifdef SRET_PRIV_FETCH
         // SRET_PRIV_FETCH (2026-09-14): sret redirects at MEM, but priv changes only when the sret
@@ -1321,7 +1185,6 @@ module data_path import cvw::*; #(
         // U pages -> ITLB page fault on the user entry point. xv6 livelocked there: after
         // prepare_return/userret `sret` to initcode VA 0xe4, MMU_DBG showed endless instruction page
         // faults at VA 0xe4.., the sret never committed (no PRIV 1->0), commits stopped at ~3.2M.
-        // (The MRET_PRIV_FETCH_FIX comment assumed sret has no stale-priv case; S->U does.)
         // Present the return privilege U to the I-MMU from the MEM-stage redirect until the sret
         // commits, or until any trap supersedes it. ACT U-mode tests enter U via mret, so this
         // path was not covered.
@@ -1332,10 +1195,29 @@ module data_path import cvw::*; #(
             else if (trap | commit_trap_sret)      sret_priv_settle_q <= 1'b0;
             else if (sret_to_user)                 sret_priv_settle_q <= 1'b1;
         end
-        assign immu_priv_eff = (sret_to_user | sret_priv_settle_q) ? 2'b00 : immu_priv_base;
+`ifdef MMU_PRIV_UNIFIED
+        // P2 (2026-09-25): ONE privilege source for both MMUs, as all three references do.
+        //   CVA6 csr_regfile.sv:2371  ld_st_priv_lvl_o = mprv ? mstatus_q.mpp : priv_lvl_o
+        //   CVW  ifu.sv:191           immu(... .PrivilegeModeW ...)   -- the COMMITTED privilege
+        //   BOOM core.scala:438       eret redirect DELAYED to meet the privilege change
+        // The sret S->U look-ahead below is a timing patch with no counterpart in any of them: it
+        // makes the I-MMU report U while the D-MMU still reports S. Removing it is only safe if
+        // the redirect and the privilege update are ONE event (P2b / XRET_COMMIT_REDIRECT), which
+        // is NOT implemented -- see the sizing note in FETCH_MMU_REWORK_SPEC.md.
+        //
+        // So this flag is a MEASUREMENT: if sret_to_user.S fails with it on, the look-ahead is
+        // load-bearing and P2b is genuinely required (the xv6 initcode 0xe4 livelock recorded
+        // above says it should be). If sret_to_user.S passes, the look-ahead is dead weight and
+        // P2 can ship alone. Do not enable in a shipping config until that is answered.
+        assign immu_priv_pretrap = immu_priv_base;
 `else
-        assign immu_priv_eff = immu_priv_base;
+        assign immu_priv_pretrap = (sret_to_user | sret_priv_settle_q) ? 2'b00 : immu_priv_base;
 `endif
+`else
+        assign immu_priv_pretrap = immu_priv_base;
+`endif
+
+        assign immu_priv_eff = immu_priv_pretrap;
 
         mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
     //These are defined inside CSR
@@ -1515,7 +1397,50 @@ module data_path import cvw::*; #(
         // must not be pinned on whatever PC IF1 holds now (measured: u_fetch C faulted at
         // s_after right after the ecall's sret). TLB-hit permission faults
         // (instr_page_fault_if) are combinational on the live PC and need no check.
+`ifdef IWALK_EXACT
+        // IWALK_EXACT (2026-09-25, plan item P3/P1): the walk VA is latched as the FULL PC
+        // (`iptw_vaddr_stable <= corrected_pc_if1`, :2407), not a page base, so the staleness
+        // check can and should be exact. At page granularity a walker fault raised for PC X is
+        // still delivered when IF1 has moved to any other address in X's page -- the fault is
+        // then charged to the wrong instruction, which is the defect class this rework targets
+        // (see docs/FETCH_MMU_REWORK_PLAN.md I1). Bit 0 is always 0.
+        //
+        // Dropping rather than misattributing is the correct failure mode here: the walk belonged
+        // to a fetch that is no longer current, and if that fetch is re-attempted the walk redoes
+        // and the fault re-raises. This is what the page-granular comment at :1374 already argues.
+        //
+        // NOTE: ownership (I-walk vs D-walk) is NOT what this checks -- hptw.sv:135/138 already
+        // qualify HPTWInstr*Fault with `~DTLBWalk`, exactly as CVA6 does with `walking_instr`.
+        wire iwalk_pc_match = (iptw_vaddr_stable[63:1] == corrected_pc_if1[63:1]);
+`else
         wire iwalk_pc_match = (iptw_vaddr_stable[63:12] == corrected_pc_if1[63:12]);
+`endif
+`ifdef IWALK_EXACT_PROBE
+        // Count EXACTLY the cases IWALK_EXACT would change: the page compare passes (so the
+        // baseline delivers the fault) but the address is not the one the walk was for (so the
+        // baseline charges it to the wrong instruction). A zero count means the tightening is a
+        // no-op on this workload; a nonzero count is a measured misattribution.
+        wire iwalk_page_only = (iptw_vaddr_stable[63:12] == corrected_pc_if1[63:12])
+                             & (iptw_vaddr_stable[63:1] != corrected_pc_if1[63:1]);
+        integer iwe_n, iwe_with_af, iwe_with_pf;
+        logic   iwe_seen;
+        always_ff @(posedge clk or negedge reset_n) begin
+          if (!reset_n) begin iwe_n<=0; iwe_with_af<=0; iwe_with_pf<=0; iwe_seen<=1'b0; end
+          else if (iwalk_page_only) begin
+            iwe_n <= iwe_n + 1;
+            if (hptw_instr_access_fault) iwe_with_af <= iwe_with_af + 1;
+            if (hptw_instr_page_fault)   iwe_with_pf <= iwe_with_pf + 1;
+            if (!iwe_seen && (hptw_instr_access_fault | hptw_instr_page_fault)) begin
+              iwe_seen <= 1'b1;
+              $display("[IWALK] FIRST misattribution t=%0t walkVA=%h pc_if1=%h af=%b pf=%b",
+                       $time, iptw_vaddr_stable, corrected_pc_if1,
+                       hptw_instr_access_fault, hptw_instr_page_fault);
+            end
+          end
+        end
+        final $display("[IWALK] page-match-but-wrong-address cycles=%0d  with-walker-AF=%0d  with-walker-PF=%0d",
+                       iwe_n, iwe_with_af, iwe_with_pf);
+`endif
         // While ANY walk is active the IMMU is fed the walker's latched VA (hptw_pcspill =
         // sel_hptw ? iptw_vaddr_stable : pc_if1), not the live PC — so a TLB-hit permission
         // fault raised then belongs to a stale VA (measured: D-walk for a user store while
@@ -1523,7 +1448,77 @@ module data_path import cvw::*; #(
         // 0x80000258). Only trust the TLB-hit fault when the walker is idle.
         wire pf_if1_raw = ((instr_page_fault_if & ~sel_hptw) | (hptw_instr_page_fault & iwalk_pc_match)) & ~ifault_settle;
 `ifdef L2_GIVEUP_FAULT
+`ifdef C2_BUSERR_PCQUAL
+        // ====================================================================================
+        // C2_BUSERR_PCQUAL (2026-09-26) — SECOND STAGE of the bus-error attribution fix.
+        //
+        // C2_BUSERR_QUAL (cvw_icache_wrap.sv) made the wrapper report an error only when the
+        // erroring line is the line the I$ adapter is ACKING. That is necessary but NOT
+        // sufficient: the adapter acks the line the I$ FSM requested, which can belong to a
+        // WRONG-PATH fetch, while IF1 holds a different PC. So the wrapper compare can match
+        // (CSR 0xFC0 bit[1] is POST-gate and still read 1 on silicon) and the fault can STILL be
+        // charged to an unrelated, committing instruction -- which is what Linux showed at
+        // __queue_work+0x34.
+        //
+        // This gate is the compare `data_path.sv` already computes for measurement at
+        // c2_buserr_line_match, whose comment says it was "Deliberately NOT gated on the match".
+        // Two changes to it: granularity [31:5] (LINELEN=256 bits = 32 BYTES, not 64), and the
+        // gate is now applied. Dropping a mismatched error is correct: it belonged to a fetch
+        // that is not the one being retired, and if that line is ever genuinely executed the
+        // fetch re-issues and re-errors WITH a matching address. CVA6 has no equivalent bug
+        // because its fetch exception carries its own vaddr (cva6_mmu.sv:409).
+        // Macro-off is byte-identical.
+        // ====================================================================================
+        wire c2_pc_line_match = (icache_fetch_err_addr_i[31:5] == current_pc_if[31:5]);
+        wire af_if1_raw = ((instr_access_fault_if & ~sel_hptw)
+                          | (icache_fetch_err_i & c2_pc_line_match)
+                          | (hptw_instr_access_fault & iwalk_pc_match)) & ~ifault_settle;
+`else
         wire af_if1_raw = ((instr_access_fault_if & ~sel_hptw) | icache_fetch_err_i | (hptw_instr_access_fault & iwalk_pc_match)) & ~ifault_settle;
+`endif
+`ifdef C2_BUSERR_COUNT
+        // C-2 MEASUREMENT (2026-09-25), no behavioural change. Guard split from C2_BUSERR_ADDR
+        // on 2026-09-26: C2_BUSERR_ADDR now only gates the address PORT (needed in the netlist
+        // for the C2_IAF_WITNESS capture below), while the integer counters, $display and the
+        // `final` block -- none of which belong in synthesis -- stay sim-only under this flag.
+        // `icache_fetch_err_i` is the only one of the three af_if1_raw terms with NO address
+        // qualification: the I$ errors on the line IT was fetching, possibly a run-ahead fetch,
+        // and the fault is charged to whatever PC IF1 holds. Count how often the erroring line is
+        // NOT the line being blamed. That number is the size of the hole.
+        //
+        // Deliberately NOT gated on the match: dropping a bus error would leave the core
+        // executing whatever the I$ returned, which is worse than a misattributed trap. The fix
+        // is to SOURCE tval/epc from this address (CVA6 cva6_mmu.sv:409), which is a separate
+        // change gated on this measurement.
+        wire c2_buserr_line_match = (icache_fetch_err_addr_i[31:6] == current_pc_if[31:6]);
+        integer c2_err_n, c2_err_mismatch;
+        logic   c2_seen;
+        always_ff @(posedge clk or negedge reset_n) begin
+          if (!reset_n) begin c2_err_n<=0; c2_err_mismatch<=0; c2_seen<=1'b0; end
+          else if (icache_fetch_err_i & ~ifault_settle) begin
+            c2_err_n <= c2_err_n + 1;
+            if (!c2_buserr_line_match) begin
+              c2_err_mismatch <= c2_err_mismatch + 1;
+              if (!c2_seen) begin
+                c2_seen <= 1'b1;
+                $display("[C2] FIRST buserr misattribution t=%0t errline=%h pc_if=%h pc_if1=%h",
+                         $time, icache_fetch_err_addr_i, current_pc_if, corrected_pc_if1);
+              end
+            end
+          end
+        end
+        final $display("[C2] icache_fetch_err deliveries=%0d  WRONG-LINE=%0d", c2_err_n, c2_err_mismatch);
+`endif
+        `ifdef IAFPROBE
+        assign dbg_iaf_term_pmapmp = instr_access_fault_if & ~sel_hptw;
+        assign dbg_iaf_term_buserr = icache_fetch_err_i;
+        assign dbg_iaf_term_hptw   = hptw_instr_access_fault & iwalk_pc_match;
+        assign dbg_iaf_fire        = af_if1_raw;
+        assign dbg_iaf_itlbmiss    = ITLBMissF;
+        assign dbg_iaf_priv        = immu_priv_eff;
+        assign dbg_iaf_va          = {2'b00, hptw_pcspill};
+        assign dbg_iaf_pa          = {{(64-P.PA_BITS){1'b0}}, current_pc_if};
+        `endif
 `else
         wire af_if1_raw = ((instr_access_fault_if & ~sel_hptw) | (hptw_instr_access_fault & iwalk_pc_match)) & ~ifault_settle;
 `endif
@@ -1548,6 +1543,81 @@ module data_path import cvw::*; #(
         end
         wire pf_if1_now = pf_if1_raw | pf_if1_hold_q;
         wire af_if1_now = af_if1_raw | af_if1_hold_q;
+
+`ifdef C2_IAF_WITNESS
+    // ========================================================================================
+    // C2_IAF_WITNESS v2 (2026-09-26). v1 was sticky on the FIRST af_if1_raw EVER and therefore
+    // latched a reset/JTAG-halt-window artifact: it read charged_pc=0xfffff000, err_addr=0 on
+    // BOTH a bare-metal probe and the Linux failure -- identical values, matching nothing in
+    // either workload. Lesson: a first-ever-event latch on a core that is halted and resumed by
+    // a debugger captures the debugger, not the workload.
+    //
+    // v2 measures the thing that actually decides the bug: for every I$ bus error delivered by
+    // the wrapper, does the erroring line MATCH the PC the fault would be charged to?
+    //   blocked_cnt = errors whose line != current_pc_if  -> MISATTRIBUTIONS (the defect)
+    //   deliv_cnt   = errors whose line == current_pc_if  -> genuine faults for this fetch
+    // A nonzero blocked_cnt is direct proof of the mechanism AND proof the new gate does work.
+    // last_{err,pc} track the most recent bus error, so a panic leaves the relevant pair behind
+    // instead of a startup artifact. Observation only; off byte-identical.
+    //   CSR 0xFC1 = {last_charged_pc[31:0], last_erroring_line[31:0]}
+    //   CSR 0xFC2 = {blocked_cnt[31:0], delivered_cnt[31:0]}
+    //   CSR 0xFC3 = {.., seen, term_hptw, term_buserr, term_pma_pmp}  of the LAST af_if1_raw
+    // ========================================================================================
+    wire         c2w_pc_match = (icache_fetch_err_addr_i[31:5] == current_pc_if[31:5]);
+    logic [31:0] iafw_blocked_cnt_q, iafw_deliv_cnt_q;
+    logic [31:0] iafw_last_err_q, iafw_last_pc_q;
+    logic [3:0]  iafw_last_terms_q;
+    logic [31:0] iafw_low_err_q, iafw_dram_err_q;            // v3: error address class
+    logic [31:0] iafw_dfirst_pc_q, iafw_dfirst_err_q;        // v3: first fault charged to DRAM
+    logic [3:0]  iafw_dfirst_terms_q;
+    logic        iafw_dfirst_seen_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            iafw_blocked_cnt_q <= 32'b0; iafw_deliv_cnt_q <= 32'b0;
+            iafw_last_err_q    <= 32'b0; iafw_last_pc_q   <= 32'b0;
+            iafw_last_terms_q  <= 4'b0;
+            iafw_low_err_q     <= 32'b0; iafw_dram_err_q   <= 32'b0;
+            iafw_dfirst_pc_q   <= 32'b0; iafw_dfirst_err_q <= 32'b0;
+            iafw_dfirst_terms_q<= 4'b0;  iafw_dfirst_seen_q<= 1'b0;
+        end else begin
+            if (icache_fetch_err_i & ~ifault_settle) begin
+                if (c2w_pc_match) iafw_deliv_cnt_q   <= iafw_deliv_cnt_q   + 32'd1;
+                else              iafw_blocked_cnt_q <= iafw_blocked_cnt_q + 32'd1;
+                iafw_last_err_q <= icache_fetch_err_addr_i;
+                iafw_last_pc_q  <= current_pc_if[31:0];
+            end
+            if (af_if1_raw)
+                iafw_last_terms_q <= {1'b1,
+                                      hptw_instr_access_fault & iwalk_pc_match,
+                                      icache_fetch_err_i,
+                                      instr_access_fault_if & ~sel_hptw};
+            // v3: WHERE do the bus errors come from -- low/undecoded vs valid DRAM?
+            if (icache_fetch_err_i & ~ifault_settle) begin
+                if (icache_fetch_err_addr_i[31:27] == 5'b10000) iafw_dram_err_q <= iafw_dram_err_q + 32'd1;
+                else                                            iafw_low_err_q  <= iafw_low_err_q  + 32'd1;
+            end
+            // v3: the fault that actually COMMITS is the one charged to a PC in DRAM. Latch the
+            // FIRST of those. v2 kept only the LAST event and thousands of post-panic low-address
+            // wrong-path errors overwrote whatever killed the kernel.
+            if (af_if1_raw & ~iafw_dfirst_seen_q & (current_pc_if[31:27] == 5'b10000)) begin
+                iafw_dfirst_seen_q  <= 1'b1;
+                iafw_dfirst_pc_q    <= current_pc_if[31:0];
+                iafw_dfirst_err_q   <= icache_fetch_err_addr_i;
+                iafw_dfirst_terms_q <= {1'b1,
+                                        hptw_instr_access_fault & iwalk_pc_match,
+                                        icache_fetch_err_i,
+                                        instr_access_fault_if & ~sel_hptw};
+            end
+        end
+    end
+    // 0xFC1 = the COMMITTING fault's pair (first af_if1 charged to a DRAM PC)
+    wire [63:0] iafw_addrs_w = {iafw_dfirst_pc_q,   iafw_dfirst_err_q};
+    wire [63:0] iafw_terms_w = {iafw_blocked_cnt_q, iafw_deliv_cnt_q};
+    // 0xFC3 = where the bus errors come from; 0xFC4 = that fault's term attribution + last terms
+    wire [63:0] iafw_lterm_w = {iafw_low_err_q,     iafw_dram_err_q};
+    wire [63:0] iafw_xterm_w = {52'b0, iafw_dfirst_seen_q, iafw_dfirst_terms_q,
+                                3'b0,  iafw_last_terms_q};
+`endif
         logic [1:0] fault_if2_q;
         n_bit_reg_wclr #(.n(2)) if1_if2_fault_reg (
             .clk(clk), .reset_n(reset_n), .clear(if1_if2_clr), .wen(if_id_reg_en),
@@ -1934,94 +2004,7 @@ module data_path import cvw::*; #(
         assign rob_read_stall = (forward_rd1_id == 3'b100 && !rob_rs1_ready) |
                                 (forward_rd2_id == 3'b100 && !rob_rs2_ready);
 
-`ifdef IDMOVE_CHECK
-        // =============================================================================
-        // IDMOVE_CHECK (2026-08-08) — SIM-ONLY CALIBRATION. Never synthesise.
-        //
-        // Cycle 39 (IDSTAB) reports "the ID operand differed between the instruction's FIRST
-        // and LAST ID cycle". Before flying that on silicon I must know the BASELINE RATE in
-        // sim, because an operand legitimately changes at ID as forwarding becomes available:
-        // a producer marches EXE->MEM->WB->regfile and forward_rd1_id is recomputed every
-        // cycle. If movement is common and benign here, then `bad>0` on silicon is NOT by
-        // itself evidence of a defect, and IDSTAB must be read on the VALUE/source, not the
-        // count. Measuring the null distribution is part of building the instrument.
-        //
-        // Counts cycles where the instruction is HELD at ID (id_exe_reg_en==0) and the
-        // operand changes from the previous cycle. Reports how often the *select* changed
-        // too, which separates "a forward arrived" (expected) from "the same source produced
-        // a different value" (not expected).
-        // =============================================================================
-        logic [63:0] idm_prev_val;
-        logic [2:0]  idm_prev_sel;
-        logic        idm_prev_vld;
-        integer      idm_moves, idm_moves_selsame, idm_shown;
-        always_ff @(posedge clk or negedge reset_n) begin
-          if (!reset_n) begin
-            idm_prev_val <= 64'd0; idm_prev_sel <= 3'd0; idm_prev_vld <= 1'b0;
-            idm_moves <= 0; idm_moves_selsame <= 0; idm_shown <= 0;
-          end else begin
-            if (inst_valid_id && !id_exe_reg_en && !id_exe_reg_clr) begin
-              if (idm_prev_vld && (reg_rdata1_id != idm_prev_val)) begin
-                idm_moves <= idm_moves + 1;
-                if (forward_rd1_id == idm_prev_sel) begin
-                  idm_moves_selsame <= idm_moves_selsame + 1;
-                  if (idm_shown < 8) begin
-                    idm_shown <= idm_shown + 1;
-                    $display("[IDMOVE_SAMESEL] pc=%h sel=%0d %h -> %h (value changed under a FIXED select)",
-                             current_pc_id, forward_rd1_id, idm_prev_val, reg_rdata1_id);
-                  end
-                end
-              end
-              idm_prev_val <= reg_rdata1_id; idm_prev_sel <= forward_rd1_id; idm_prev_vld <= 1'b1;
-            end else begin
-              idm_prev_vld <= 1'b0;   // instruction advanced; next hold starts a fresh compare
-            end
-          end
-        end
-        final $display("[IDMOVE_TOTAL] moves=%0d same_sel=%0d", idm_moves, idm_moves_selsame);
-`endif
 
-`ifdef ROBRD_UNSAFE_CHECK
-        // =============================================================================
-        // ROBRD_UNSAFE_CHECK (2026-08-08) — SIM-ONLY REACHABILITY PROBE. Never synthesise.
-        //
-        // THE WINDOW BEING TESTED. `reg_rdata1` (line ~2880) is
-        //     rst_rs1_valid ? rf_rdata1 : rob_rs1_data
-        // and forwarding case 3'b000 ("no forwarding") feeds straight off it. So with
-        // rst_rs1_valid==0 the operand comes from rob_rs1_data — and NOTHING checks
-        // rob_rs1_ready on that route: rob_read_stall consults it ONLY for sel==3'b100.
-        //
-        // Why the data is not merely "not ready" but ACTIVELY WRONG: ROB allocation
-        // (rob.sv:523-538) writes .valid/.complete/.gen/.rd/.pc/.inst but NEVER clears
-        // .rd_data. An allocated-but-incomplete entry therefore still holds the PREVIOUS
-        // OCCUPANT's result — a real architectural value from ~ROB_DEPTH instructions ago.
-        // That is precisely the shape of the silicon symptom (a plausible foreign frame
-        // pointer, 0x603AE0), and it explains why a committed-slot story could not: a
-        // COMMITTED slot is zeroed (rob.sv:703), so it would read 0, not a pointer.
-        //
-        // THIS PROBE ONLY ASKS: does the window ever occur? It changes NO behaviour.
-        //   count == 0 => the window is unreachable, the whole hypothesis is DEAD, and no
-        //                 RTL edit is justified (same discipline that killed WBSTALE).
-        //   count > 0  => the hazard is LIVE and a red gate can be built on it.
-        // Report the RATE too: rare-but-nonzero is exactly the profile of a ~1-in-2-boot
-        // silicon fault, whereas a huge count would mean it is benign by construction.
-        // =============================================================================
-        integer robrd_unsafe_cnt, robrd_shown;
-        always_ff @(posedge clk or negedge reset_n) begin
-          if (!reset_n) begin
-            robrd_unsafe_cnt <= 0; robrd_shown <= 0;
-          end else if (inst_valid_id && (forward_rd1_id == 3'b000)
-                       && !rst_rs1_valid && !rob_rs1_ready) begin
-            robrd_unsafe_cnt <= robrd_unsafe_cnt + 1;
-            if (robrd_shown < 8) begin
-              robrd_shown <= robrd_shown + 1;
-              $display("[ROBRD_UNSAFE] pc=%h rs1_rob_id=%0d stale_rd_data=%h (entry allocated, NOT complete)",
-                       current_pc_id, rs1_rob_id, rob_rs1_data);
-            end
-          end
-        end
-        final $display("[ROBRD_UNSAFE_TOTAL] %0d", robrd_unsafe_cnt);
-`endif
     
 `ifdef STFWD_STALL
         // ====================================================================
@@ -2083,19 +2066,8 @@ module data_path import cvw::*; #(
         // cycle, mirroring the working 4-nop-gap / li cases. Value-exact, sim-verifiable.
         logic stfwd_ld_base_hazard;
         assign stfwd_ld_base_hazard = mem_to_reg_id & (forward_rd1_id == 3'b001);
-`ifdef RED_NO_LDBASE
-        // RED_NO_LDBASE (2026-07-29, gate-SDF auipc-drop repro ONLY): disable JUST
-        // the load-base settle-stall while keeping STFWD_LD_SETTLE (load_unit store-
-        // forward fix) and everything else identical. Reproduces the buggy pre-fix
-        // design (matches the cvw_iadufix dcp, which was built before this stall
-        // existed). Inert in every normal build — never define RED_NO_LDBASE except
-        // for the isolated RED gate-level synth. GREEN = do not define it.
-        assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard;
-`else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard;
-`endif
 `else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard;
@@ -2525,6 +2497,13 @@ module data_path import cvw::*; #(
     wire  dprecheck_hold;
     wire  dprecheck_st_pending;
     wire  lpf_mem_eff, spf_mem_eff;
+    // HPTW data-side fault outputs (previously unconnected). Each is the HPTW's internal mux
+    // `TakeHPTWFault ? <delayed HPTW fault> : <LSU fault>`, so qualifying with sel_hptw
+    // isolates the walker-originated half and leaves the existing LSU path untouched.
+    wire  hptw_load_page_fault_mux, hptw_store_page_fault_mux;
+    wire  hptw_load_access_fault_mux, hptw_store_access_fault_mux;
+    wire  hptw_lpf_own = hptw_load_page_fault_mux   & sel_hptw;
+    wire  hptw_spf_own = hptw_store_page_fault_mux  & sel_hptw;
     logic precheck_done_q, precheck_clean_q, precheck_lpf_q, precheck_spf_q, precheck_fault_q;
 `ifdef DPRECHECK_AF_LATCH
     logic precheck_laf_q, precheck_saf_q;
@@ -2739,13 +2718,8 @@ module data_path import cvw::*; #(
     // walk-start timing so the VIPT cache-core SelHPTW 0->1 index residual (the
     // accept=1/ack=0 + data->0 wedge) is unmasked. ifdef-gated, OFF by default
     // (macro-off == current Plan-A-cut behaviour, byte-identical). Isolated, reversible.
-`ifdef HPTW_NOCUT
-    wire [1:0]  hptw_memrw_in  = {core_mem_read,   core_mem_write};
-    wire [63:0] hptw_idle_addr = mem_addr_mem_virt;
-`else
     wire [1:0]  hptw_memrw_in  = {core_mem_read_q, core_mem_write_q};
     wire [63:0] hptw_idle_addr = mem_addr_mem_virt_q;
-`endif
 
 `ifdef DPRECHECK_FIX
 `ifdef ATOMIC_ACCESS_TYPE
@@ -2786,8 +2760,16 @@ module data_path import cvw::*; #(
 `endif
       .IHAdrM(hptw_muxed_addr_raw), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
-      .LoadAccessFaultM(), .StoreAmoAccessFaultM(), .HPTWInstrAccessFaultF(hptw_instr_access_fault),
-      .LoadPageFaultM(), .StoreAmoPageFaultM(), .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
+      // HPTW_DATA_FAULT_WIRED: these four were left DANGLING, so every HPTW-originated
+      // DATA-side fault was silently discarded -- only the instruction-side pair was wired.
+      // Measured on sv39_nleaf_pte_DAU_Smode (reserved non-leaf PTE with D/A/U set):
+      // the walker restarted 51373 times and asserted a fault for 102742 of 375000 cycles,
+      // yet only 29 traps reached the core (those being instruction-side). The data access
+      // simply retried forever.
+      .LoadAccessFaultM(hptw_load_access_fault_mux), .StoreAmoAccessFaultM(hptw_store_access_fault_mux),
+      .HPTWInstrAccessFaultF(hptw_instr_access_fault),
+      .LoadPageFaultM(hptw_load_page_fault_mux), .StoreAmoPageFaultM(hptw_store_page_fault_mux),
+      .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
 `ifdef HPTWPROBE
       ,.WalkerStateProbe(hptw_walker_state), .PageTypeProbe(hptw_page_type),
        .DTLBWalkProbe(hptw_dtlb_walk), .HPTWRWProbe(hptw_rw_probe)
@@ -2907,48 +2889,43 @@ module data_path import cvw::*; #(
     end
 `endif
 
-    // ============================================================================
-    // MRET_PRIV_DATA_FIX (2026-06-26): D-MMU analog of MRET_PRIV_FETCH_FIX.
-    //
-    // The D-MMU translate gate (tlbcontrol.sv:67) forces Translate=0 (Bare) when
-    // EffectivePrivilegeModeW==M. For data accesses, EffPriv = MPRV ? MPP :
-    // PrivilegeModeW (mmu.sv:89). The dmmu instance below drives .PrivilegeModeW
-    // with `current_priv_mode` DIRECTLY, which (unlike the I-MMU) is NOT settled
-    // across the post-mret M->S window: `current_priv_mode` only updates at the
-    // COMMIT-stage mret (commit_trap_mret -> csr_file priv_lvl), >=1 cycle after
-    // the MEM-stage mret redirect (trap_mret_mem). A DATA load that reaches the
-    // D-MMU translate during that window (MPRV=0) sees stale CurPriv=M ->
-    // EffPriv=M -> Translate=0 -> the high kernel VA is sent un-translated to
-    // PMA -> truncated PA -> LoadAccessFault (or, if the truncated PA lands in
-    // DRAM, a silent wrong/zeroed load = the dentry/whole-pointer-zero corruption).
-    //
-    // REPRODUCED in functional Verilator (scratchpad/dmmu_repro/dmmu_postmret.S,
-    // 2026-06-26): a load of VA 0xffffffff80200000 issued as the first S-mode
-    // instruction after `mret` showed Translate=0 / EffPriv=M / satp.MODE=8 /
-    // MPP=S / LAF=1 (DMMU_RACE probe), livelocking exactly like the I-MMU case.
-    //
-    // Fix (mirror of immu_priv_eff): during the settle window present the
-    // about-to-commit return privilege (mstatus.MPP, latched as mret_ret_priv_q)
-    // to the D-MMU instead of the stale current_priv_mode. MPRV interaction is
-    // preserved: mmu.sv still computes EffPriv = MPRV ? MPP : dmmu_priv_eff, so
-    // an MPRV-active access is unaffected. The settle machinery
-    // (mret_to_translate / mret_priv_settle_q / mret_ret_priv_q) is shared with
-    // MRET_PRIV_FETCH_FIX. Off by default => macro-off path byte-identical.
-    // ============================================================================
+    // D-MMU privilege. Baseline: the committed privilege; mmu.sv still applies the
+    // architectural MPRV override (EffPriv = MPRV ? MPP : this). The post-mret D-side race
+    // (reproduced 2026-06-26, scratchpad/dmmu_repro/dmmu_postmret.S) and the look-ahead that
+    // masked it are recorded in docs/FETCH_MMU_REWORK_PLAN.md (D2/I2). Look-ahead removed
+    // 2026-09-25: never shipped.
     logic [1:0] dmmu_priv_eff;
-`ifdef MRET_PRIV_DATA_FIX
-`ifdef MRET_PRIV_FETCH_FIX
-    assign dmmu_priv_eff = mret_to_translate   ? STATUS_MPP      :
-                           mret_priv_settle_q  ? mret_ret_priv_q :
-                                                 current_priv_mode;
-`else
-    // The post-mret settle latch lives under MRET_PRIV_FETCH_FIX; without it
-    // there is no settled-priv source, so fall back to the baseline behavior.
-    assign dmmu_priv_eff = current_priv_mode;
+`ifdef MMUPRIV_PROBE
+    // MMUPRIV_PROBE (2026-09-25): do the I-MMU and D-MMU agree on privilege?
+    // CVW feeds ONE PrivilegeModeW to both (ifu.sv:191 / lsu). Concordia derives them
+    // separately: immu_priv_eff carries an sret-to-user LOOK-AHEAD (SRET_PRIV_FETCH, active in
+    // the baseline) that forces 2'b00 before the privilege commits, while dmmu_priv_eff is the
+    // committed current_priv_mode. Measure the divergence and whether faults land inside it.
+    integer mp_div, mp_run, mp_max, mp_div_u, mp_div_s, mp_fault_in_div, mp_ifault_in_div;
+    logic   mp_seen;
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin
+        mp_div<=0; mp_run<=0; mp_max<=0; mp_div_u<=0; mp_div_s<=0;
+        mp_fault_in_div<=0; mp_ifault_in_div<=0; mp_seen<=1'b0;
+      end else if (immu_priv_eff != dmmu_priv_eff) begin
+        mp_div <= mp_div + 1;
+        mp_run <= mp_run + 1;
+        if (mp_run + 1 > mp_max) mp_max <= mp_run + 1;
+        if (immu_priv_eff == 2'b00) mp_div_u <= mp_div_u + 1;
+        if (dmmu_priv_eff == 2'b01) mp_div_s <= mp_div_s + 1;
+        if (instr_page_fault_if)    mp_fault_in_div  <= mp_fault_in_div + 1;
+        if (instr_access_fault_if)  mp_ifault_in_div <= mp_ifault_in_div + 1;
+        if (!mp_seen) begin
+          mp_seen <= 1'b1;
+          $display("[MMUPRIV] FIRST divergence t=%0t immu=%0d dmmu=%0d cur=%0d pc_if1=%h",
+                   $time, immu_priv_eff, dmmu_priv_eff, current_priv_mode, corrected_pc_if1);
+        end
+      end else mp_run <= 0;
+    end
+    final $display("[MMUPRIV] divergent cycles=%0d MAXRUN=%0d (immu=U:%0d dmmu=S:%0d) instrPF-in-div=%0d instrAF-in-div=%0d",
+                   mp_div, mp_max, mp_div_u, mp_div_s, mp_fault_in_div, mp_ifault_in_div);
 `endif
-`else
     assign dmmu_priv_eff = current_priv_mode;
-`endif
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
@@ -2991,19 +2968,6 @@ module data_path import cvw::*; #(
 
     assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
 
-`ifdef MRET_PRIV_WEDGE_DBG
-    // OBSERVATIONAL (2026-06-26): why does the post-mret window not commit?
-    // Dump the commit/HPTW/stall state every cycle the mret settle window is
-    // armed (or the redirect cycle), to locate the wedge mechanism.
-    always @(posedge clk) begin
-      if (mret_to_translate || mret_priv_settle_q) begin
-        $display("WEDGE @t=%0t mtt=%b settle=%b cmtMret=%b curPriv=%b dmmuPriv=%b selHPTW=%b hptwStall=%b ITLBmiss=%b DTLBmiss=%b excMem=%b trap=%b trapMretMem=%b",
-                 $time, mret_to_translate, mret_priv_settle_q, commit_trap_mret,
-                 current_priv_mode, dmmu_priv_eff, sel_hptw, hptw_stall,
-                 ITLBMissF, DTLBMissM, exception_mem, trap, trap_mret_mem);
-      end
-    end
-`endif
 
 
 
@@ -3463,7 +3427,13 @@ module data_path import cvw::*; #(
 `else
     wire         giveup_lsu_suppress = 1'b0;
 `endif
+`ifdef LSU_QUEUELESS
+    // Queueless LSU (docs/LSU_QUEUE_REMOVAL_PLAN.md). Port-identical to `lsu`,
+    // so the connection list below is shared verbatim between both variants.
+    lsu_ql lsu_inst (
+`else
     lsu lsu_inst (
+`endif
 `ifdef STORE_FAULT_CANCEL
 `ifdef STDBG
         .stq_acct_a_o(stq_acct_a_w),
@@ -3497,7 +3467,18 @@ module data_path import cvw::*; #(
         // late (wrong mepc/mtval). Gating on LSULoad/StoreAmoPageFaultM mirrors the
         // access-fault gating so a faulting access neither performs the memory op
         // nor advances the pipeline before the trap. Verified by exc_fault_matrix.S.
-`ifdef DPRECHECK_FIX
+`ifdef LSU_QUEUELESS
+        // LSU_QUEUELESS: an AMO is a STORE for fault purposes, but the load
+        // gating below carries only the LOAD terms. lsu_ql starts its AMO FSM on
+        // (is_amo & mem_read_i), so an AMO that must raise StoreAmoPageFault
+        // (e.g. write to a read-only page) would otherwise run its full RMW.
+        // Suppress via mem_read_i, NOT via is_amo_mem_i: zeroing is_amo_mem_i
+        // reclassifies the op as a plain load (req_ld_raw = mem_read & ~is_amo)
+        // and it issues anyway — measured as FAIL -> TIMEOUT on
+        // priv_ExceptionsSvZaamo_sv39_exceptions_Zaamo_{S,U}mode.
+        .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~lpf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress & ~atomic_malign_mem
+                    & ~(is_atomic_mem & (store_amo_access_fault_mem | spf_mem_eff))),
+`elsif DPRECHECK_FIX
 `ifdef ATOMIC_MISALIGN_AF
         .mem_read_i(mem_to_reg_req_mem   & ~load_addr_malign_mem & ~store_amo_addr_malign_mem & ~load_access_fault_mem & ~lpf_mem_eff & ~flush_stale_mem & ~giveup_lsu_suppress & ~atomic_malign_mem),
 `else
@@ -3534,11 +3515,7 @@ module data_path import cvw::*; #(
         .mem_err_mem_i      (mem_err_mem),
 `ifdef DPRECHECK_FIX
         .lsu_txn_busy_o     (lsu_txn_busy),
-`ifdef DPRECHECK_NOHOLD
-        .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall),
-`else
         .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall | dmmu_serve_mem),
-`endif
 `else
         .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall),  // Block LSU transaction start during DTLB miss/HPTW walk/uncached txn
 `endif
@@ -3867,6 +3844,55 @@ module data_path import cvw::*; #(
     // 50k commits). Wait for the LSU to be idle. Safe: an in-flight op finishes on the cache
     // ack, not on retirement, so the hold cannot deadlock it (the EXE-stage variant's
     // circular wait does not apply at MEM).
+`ifdef DFAULT_PRECISE
+    // The STORE currently in MEM whose translation pre-check has not resolved. Its ROB entry
+    // must NOT retire yet: if it does, a late page fault has no live entry to attach to and the
+    // design falls back to blaming rob_head, flushing older in-flight loads whose register
+    // writebacks are then lost (the -128/-64 displacement). Holding it makes rob_head == the
+    // store when the fault reports, so the ORIGINAL attribution is correct and no redirect or
+    // epc override change is needed.
+    // Hold ONLY a store that can still raise the DEFERRED fault, i.e. one that is actually a
+    // DMMU pre-check candidate. Modelled on BOOM (v4 rob.scala): an entry starts `unsafe` and
+    // the LSU explicitly CLEARS it via `lsu_clr_unsafe` when it can no longer except -- a
+    // clear that always eventually arrives. BOOM never waits on a condition that may never
+    // occur, and needs no timeout.
+    //
+    // MEASURED: gating release on `precheck_done_q|precheck_fault_q` alone deadlocks. The
+    // pre-check only advances while `dmmu_serve_mem` holds, and that is suppressed by
+    // `uncached_stall`; an UNCACHED (MMIO) store therefore NEVER resolves its pre-check, so
+    // holding it at the head is a circular wait. Linux does MMIO constantly and stalled dead
+    // at "Btrfs loaded" (177 lines vs the control's 206) -- twice, with and without a counter
+    // bound, because a timer on this signal never saturates (it re-arms on MEM-stage glitches).
+    //
+    // `is_dcacheable` is the real discriminator: an uncached store is not a pre-check
+    // candidate at all, so it must never be held. That removes the circular wait at its
+    // source rather than escaping it with a timer.
+`ifdef DFAULT_PRECISE2
+    // B-3 (2026-09-25): the ORIGINAL hold released on ~precheck_fault_q, i.e. the instant the
+    // fault was DETECTED -- so the memop was no longer at the head when the fault was
+    // DELIVERED, and DFAULT_PRECISE standalone left auipc_pf.S at 2999/3000 (measured).
+    //
+    // Release on DELIVERY instead, via an explicit flag rather than a negated pending bit --
+    // BOOM's lsu_clr_unsafe model, "a clear that always eventually arrives" (see the note
+    // above). Termination: for a cacheable memop in MEM exactly one of three things happens and
+    // each releases the hold --
+    //   (1) pre-check resolves clean -> precheck_done_q
+    //   (2) pre-check faults and is stamped -> dfault_delivered_q
+    //   (3) the memop is flushed out of MEM -> mem_wb_reg_clr clears both and memop_in_mem drops
+    // No path waits on dmmu_serve_mem continuing to advance, which is what deadlocked the
+    // earlier attempt; and `is_dcacheable` still excludes the uncached/MMIO store that caused
+    // that circular wait (Linux stalled dead at "Btrfs loaded" twice).
+    logic dfault_delivered_q;   // assigned below, after dfault_fire is declared
+    wire precise_block_w = memop_in_mem & mem_write_req_mem
+                         & is_dcacheable
+                         & ~precheck_done_q
+                         & ~dfault_delivered_q;
+`else
+    wire precise_block_w = memop_in_mem & mem_write_req_mem
+                         & ~precheck_done_q & ~precheck_fault_q
+                         & is_dcacheable;
+`endif
+`endif
     assign dmmu_serve_mem = memop_in_mem & ~precheck_done_q & ~precheck_fault_q
                           & ~uncached_stall & ~dsettle & ~lsu_txn_busy;
     wire  dfault_any_now = LSULoadPageFaultM | LSUStoreAmoPageFaultM
@@ -3920,6 +3946,19 @@ module data_path import cvw::*; #(
     // own PC (captured here while it is still the MEM instruction) so sret re-executes it.
     logic [63:0] dfault_pc_q;
     logic        dfault_armed_q;
+`ifdef DFAULT_ATTRIB_FIX
+    // DFAULT_ATTRIB_FIX (2026-09-22): the deferred store page fault must be stamped on the
+    // FAULTING STORE's own ROB entry, never on whatever happens to sit at the head.
+    // Forcing rob_id_mem to rob_head (see the ROB instantiation) attributes the exception to
+    // an OLDER, still-in-flight instruction: the ROB's selective flush then uses distance 0
+    // and wipes everything younger (the remaining loads AND the store), the head "commits"
+    // an exception it never caused, and epc is overridden to the store's PC -- so every
+    // instruction between the head and the store is flushed and NEVER re-executed. Their
+    // register writebacks are lost, later stores write the stale registers, and a page copy
+    // comes out displaced by one unrolled block (PFDISP: loadside=365, storeside=0).
+    logic [$clog2(ROB_DEPTH)-1:0] dfault_rob_id_q;
+    logic                         dfault_live_q;
+`endif
     // PAGE FAULTS ONLY. Redirecting every DMMU-flagged fault to the ROB head corrupted the
     // tval of ordinary MEM-stage exceptions: a misaligned load reported mtval=0 (base: the
     // address). Misaligned loads are NOT delegated (medeleg bit 4 clear) — OpenSBI emulates
@@ -3943,15 +3982,139 @@ module data_path import cvw::*; #(
         else if (mem_wb_reg_en | mem_wb_reg_clr) pf_q <= 1'b0;
         else if (pf_now)                         pf_q <= 1'b1;
     wire         dfault_fire = pf_now | pf_q;
+`ifdef DFAULT_PRECISE2
+    // B-3: set when the deferred fault is actually STAMPED into the ROB; cleared when the memop
+    // leaves MEM. Declared earlier (near precise_block_w) so the hold can reference it.
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                            dfault_delivered_q <= 1'b0;
+        else if (mem_wb_reg_en | mem_wb_reg_clr) dfault_delivered_q <= 1'b0;
+        else if (exception_mem & dfault_fire)    dfault_delivered_q <= 1'b1;
+`endif
+`ifdef DFAULT_ATTRIB_FIX
+    // MEASURED (DFA probe, 2026-09-22): exception_mem stays asserted ~10 cycles and pf_now
+    // re-fires for LATER MEM instructions, so re-deriving the target each cycle made it drift
+    // 12 -> 13, go dead, and fall back to rob_head -- stamping the innocent OLDER load again
+    // and reintroducing the very bug this fix exists to remove.
+    // BOOM's discipline (v4 rob.scala:437 `rob_exception(GetRowIdx(io.lxcpt.bits.uop.rob_idx))`)
+    // is that a late LSU fault carries ONE fixed rob_idx, decided once. Freeze both the target
+    // and its liveness at the ARMING cycle and never re-evaluate them while armed.
+    wire arming_w = pf_now & ~dfault_armed_q;
+    wire [$clog2(ROB_DEPTH)-1:0] dfault_tgt_id_w   = arming_w ? rob_id_mem : dfault_rob_id_q;
+    wire                         dfault_tgt_live_w;                       // liveness of candidate
+    wire                         dfault_use_tgt_w  = arming_w ? dfault_tgt_live_w : dfault_live_q;
+`endif
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)                            begin dfault_pc_q <= '0; dfault_armed_q <= 1'b0; end
         else if (trap)                           begin                    dfault_armed_q <= 1'b0; end
+`ifdef DFAULT_ATTRIB_FIX
+        // The armed entry was flushed/recycled without ever trapping: disarm, or the epc
+        // override would linger and hijack a later unrelated trap.
+        else if (dfault_armed_q & dfault_live_q & ~dfault_tgt_live_w)
+                                                 begin                    dfault_armed_q <= 1'b0; end
+`endif
         else if (pf_now & ~dfault_armed_q) begin
             dfault_pc_q    <= current_pc_mem;    // still the faulting load/store
             dfault_armed_q <= 1'b1;
+`ifdef DFAULT_ATTRIB_FIX
+            dfault_rob_id_q <= rob_id_mem;       // ...and ITS rob entry, not the head's
+            dfault_live_q   <= dfault_tgt_live_w; // ...and whether that entry was LIVE then
+`endif
         end
     end
+`ifdef DFAULT_ATTRIB_FIX
+    // Candidate entry for the deferred fault. On the ARMING cycle the faulting store is
+    // still the MEM instruction (same instant dfault_pc_q is captured from current_pc_mem),
+    // so rob_id_mem is its id; on later cycles use the captured id. Liveness of THIS
+    // candidate is queried combinationally from the ROB (registers only -> no comb loop).
+`endif
+`ifdef DFC_BASE
+    // Standalone copy of the DFAULT_COINCIDE_DBG counter, placed OUTSIDE `DFAULT_ATTRIB_FIX`
+    // so the BASELINE hardware (the shipped configuration) can be measured. `dfault_fire` is
+    // declared above at the `DFAULT_DEFER_EPC` level, so it is in scope here.
+    // Counts MEM-stage ROB events that arrive while `.rob_id_mem` is forced to `rob_head`:
+    // each one is applied to the head's entry instead of its own (rob.sv:632-650).
+    integer dfcb_n, dfcb_br, dfcb_fence, dfcb_exc;
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin dfcb_n<=0; dfcb_br<=0; dfcb_fence<=0; dfcb_exc<=0; end
+      else if (dfault_fire) begin
+        if (pc_sel_mem | trap_mret_mem | trap_sret_mem)  dfcb_br    <= dfcb_br + 1;
+        if (sfencevmaM | fenceiM)                        dfcb_fence <= dfcb_fence + 1;
+        if (exception_mem)                               dfcb_exc   <= dfcb_exc + 1;
+        if (pc_sel_mem|trap_mret_mem|trap_sret_mem|sfencevmaM|fenceiM|exception_mem)
+                                                         dfcb_n     <= dfcb_n + 1;
+      end
+    end
+    final $display("[DFCB] events applied to rob_head while dfault_fire: branch/xret=%0d  fence/sfence=%0d  exception=%0d  total=%0d",
+                   dfcb_br, dfcb_fence, dfcb_exc, dfcb_n);
+`endif
+`ifdef DFAULT_ATTRIB_FIX
+    // MEASURED (silicon, 2026-09-23): v3 broke the Linux boot 2/2 with an instruction access
+    // fault at handle_exception. Cause: `dfault_armed_q` clears only on `trap`, and v3 DELAYS
+    // delivery until the store reaches the head, so the armed window became long. During it the
+    // epc override forced dfault_pc_q onto WHATEVER trap was taken next -- an unrelated
+    // exception returned via sret to the wrong PC and the next fetch faulted.
+    // Qualify it: when we stamped the store's OWN entry (dfault_live_q), the override is valid
+    // only for that entry's own trap. On the rob_head fallback the window is short, exactly as
+    // before, so keep the original unqualified behaviour there.
+`ifdef DFAULT_COINCIDE_DBG
+    // Is the redirect hazard REAL? `.rob_id_mem` drives every MEM-stage ROB event, not just the
+    // exception stamp: pc_select/next_pc/trap_mret/trap_sret, the selective-FLUSH RANGE, tail
+    // and num_entries. While dfault_fire is high, a CONCURRENT branch redirect or sfence/fence.i
+    // is applied to the wrong entry. rob_head is conservatively wrong (flushes everything
+    // younger than head); redirecting to the STORE's younger entry sets tail=store+1 and leaves
+    // wrong-path instructions ALIVE between head and store -- which could write garbage PTEs.
+    integer dfc_n, dfc_br, dfc_fence;
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin dfc_n<=0; dfc_br<=0; dfc_fence<=0; end
+      else if (dfault_fire) begin
+        if (pc_sel_mem | trap_mret_mem | trap_sret_mem) dfc_br <= dfc_br + 1;
+        if (sfencevmaM | fenceiM)                       dfc_fence <= dfc_fence + 1;
+        if (pc_sel_mem|trap_mret_mem|trap_sret_mem|sfencevmaM|fenceiM) dfc_n <= dfc_n + 1;
+      end
+    end
+    final $display("[DFC] dfault_fire coincident with: branch/xret=%0d  fence/sfence=%0d  total=%0d",
+                   dfc_br, dfc_fence, dfc_n);
+`endif
+`ifdef DFALLBACK_DBG
+    // DFAULT_ATTRIB_FIX is CONDITIONAL: it stamps the faulting memop's own entry only while
+    // that entry is still live (`dfault_use_tgt_w`); otherwise it falls back to `rob_head`,
+    // where the original defect is still live. Count how often that fallback is taken, so we
+    // know whether the fix is complete or partial on a given workload.
+    integer dfb_fire, dfb_fallback, dfb_tgt;
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin dfb_fire<=0; dfb_fallback<=0; dfb_tgt<=0; end
+      else if (dfault_fire) begin
+        dfb_fire <= dfb_fire + 1;
+        if (dfault_use_tgt_w) dfb_tgt      <= dfb_tgt + 1;
+        else                  dfb_fallback <= dfb_fallback + 1;
+      end
+    end
+    final $display("[DFALLBACK] dfault_fire=%0d  stamped-own-entry=%0d  FELL-BACK-to-rob_head=%0d",
+                   dfb_fire, dfb_tgt, dfb_fallback);
+`endif
+    wire  dfault_epc_valid_w = dfault_armed_q
+                             & (dfault_live_q ? (commit_rob_id == dfault_rob_id_q) : 1'b1);
+`ifdef DFAULT_HIJACK_DBG
+    // Directly test the v3 failure hypothesis: while armed, does a trap get taken that is NOT
+    // the deferred fault's own? Each such trap has its epc overridden to the old store's PC ->
+    // sret to the wrong address -> instruction access fault. v3 should show >0, v4 should be 0.
+    integer dfh_own, dfh_hijack;
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin dfh_own<=0; dfh_hijack<=0; end
+      else if (trap & dfault_armed_q) begin
+        if (commit_rob_id == dfault_rob_id_q) dfh_own <= dfh_own + 1;
+        else begin
+          dfh_hijack <= dfh_hijack + 1;
+          $display("[DFH] t=%0t HIJACK trap while armed: commit_rob_id=%0d armed_id=%0d live_q=%b epc_ovr=%b dfault_pc=%h",
+                   $time, commit_rob_id, dfault_rob_id_q, dfault_live_q, dfault_epc_valid_w, dfault_pc_q);
+        end
+      end
+    end
+    final $display("[DFH] TOTAL traps while armed: own=%0d HIJACKED=%0d", dfh_own, dfh_hijack);
+`endif
+`else
     wire  dfault_epc_valid_w = dfault_armed_q;
+`endif
     // hold back ONLY younger instructions, never the faulting store itself
     // NO commit block. Measured: blocking commit via lsu_rob_stall desynchronises the ROB
     // from the LSU — rob.sv's `commit_store` is NOT gated by lsu_rob_stall, so the store
@@ -3997,8 +4160,10 @@ module data_path import cvw::*; #(
     assign store_fault_cancel_mem = dmmu_serve_mem & mem_write_req_mem & ~is_atomic_mem
                                   & (LSUStoreAmoPageFaultM | `DMMU_SAF);
 `endif
-    assign lpf_mem_eff = (LSULoadPageFaultM     & dmmu_serve_mem) | precheck_lpf_q;
-    assign spf_mem_eff = (LSUStoreAmoPageFaultM & dmmu_serve_mem) | precheck_spf_q;
+    // The HPTW-originated terms are NOT gated by dmmu_serve_mem: during a walk the DMMU is
+    // not serving the MEM stage, which is exactly why these faults were being dropped.
+    assign lpf_mem_eff = (LSULoadPageFaultM     & dmmu_serve_mem) | precheck_lpf_q | hptw_lpf_own;
+    assign spf_mem_eff = (LSUStoreAmoPageFaultM & dmmu_serve_mem) | precheck_spf_q | hptw_spf_own;
 `endif
 
     // Determine VIPT usage
@@ -5268,7 +5433,90 @@ module data_path import cvw::*; #(
     // --------------------------------------------------------
     // Read Data Mux: select between D-cache and uncached path
     // --------------------------------------------------------
+`ifdef HPTW_UC_RDATA_FIX
+    // HPTW_UC_RDATA_FIX (2026-09-22): the ACK into the LSU is qualified against the walker
+    //   .mem_ack_mem_i((dummy_ack | uc_ack_q) & ~sel_hptw)
+    // but this DATA mux was not. The DMMU/HPTW fetches PTEs through mem_rdata_mem_cache
+    // (.ReadDataM). uc_ack_q is a one-cycle pulse; if it lands while a walk's PTE data
+    // returns, the WALKER is handed the uncached load's data instead of the PTE -> garbage
+    // PTE -> bad translation / non-converging walk. Reachable today because an I-side TLB
+    // miss can start a walk while a D-side uncached (MMIO) access is in flight. Qualify it
+    // exactly like the ack.
+    assign mem_rdata_mem_cache = (uc_ack_q & ~sel_hptw) ? uc_rdata_q : dcache_rdata_raw;
+`else
     assign mem_rdata_mem_cache = uc_ack_q ? uc_rdata_q : dcache_rdata_raw;
+`endif
+
+`ifdef FWDPROBE
+    // FWDPROBE (2026-09-24): prove the tests actually REACH the condition under test,
+    // instead of inferring anything from a clean architectural result.
+    //   n_auipc_fwd : auipc in EXE with a dependent in ID taking the EXE forward
+    //                 (3'b001) -> the exact window STFWD_AUIPC_SETTLE guards.
+    //   n_wbrej*    : WB holds the architectural producer but the bare 5-bit rob_id
+    //                 guard (forwarding_unit.sv:100/106) REJECTS the forward.
+    //   n_miss*     : forward select == 3'b000 (REGISTER FILE) while a producer is
+    //                 live in EXE/MEM/WB  -> a MISSED forward: the bug condition.
+    integer fp_cyc, n_auipc_fwd, n_wbrej1, n_wbrej2, n_miss1, n_miss2, n_auipc_exe, n_auipc_dep;
+    wire fp_p1e = reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 5'd0);
+    wire fp_p1m = reg_write_mem & (rs1_id == rd_mem) & (rd_mem != 5'd0);
+    wire fp_p1w = reg_write_wb  & (rs1_id == rd_wb ) & (rd_wb  != 5'd0);
+    wire fp_p2e = reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 5'd0);
+    wire fp_p2m = reg_write_mem & (rs2_id == rd_mem) & (rd_mem != 5'd0);
+    wire fp_p2w = reg_write_wb  & (rs2_id == rd_wb ) & (rd_wb  != 5'd0);
+    wire fp_miss1 = (forward_rd1_id == 3'b000) & (rs1_id != 5'd0) & (fp_p1e | fp_p1m | fp_p1w);
+    wire fp_miss2 = (forward_rd2_id == 3'b000) & (rs2_id != 5'd0) & (fp_p2e | fp_p2m | fp_p2w);
+    wire fp_wbrej1 = fp_p1w & (rs1_rob_id != rob_id_wb);
+    wire fp_wbrej2 = fp_p2w & (rs2_rob_id != rob_id_wb);
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            fp_cyc<=0; n_auipc_fwd<=0; n_wbrej1<=0; n_wbrej2<=0; n_miss1<=0; n_miss2<=0; n_auipc_exe<=0; n_auipc_dep<=0;
+        end else begin
+            fp_cyc <= fp_cyc + 1;
+            if (auipc_exe & ((forward_rd1_id==3'b001)|(forward_rd2_id==3'b001))) n_auipc_fwd <= n_auipc_fwd + 1;
+            if (auipc_exe)                                   n_auipc_exe  <= n_auipc_exe + 1;
+            if (auipc_exe & (rs1_id == rd_exe) & (rd_exe!=0)) n_auipc_dep  <= n_auipc_dep + 1;
+            if (auipc_exe & (rs1_id == rd_exe) & (rd_exe!=0) & (n_auipc_dep < 6))
+                $display("[FWDPROBE] auipc in EXE w/ dependent in ID: rd_exe=%0d rs1_id=%0d fwd1=%b regwr_exe=%b m2r_exe=%b",
+                         rd_exe, rs1_id, forward_rd1_id, reg_write_exe, mem_to_reg_exe);
+            if (fp_wbrej1) n_wbrej1 <= n_wbrej1 + 1;
+            if (fp_wbrej2) n_wbrej2 <= n_wbrej2 + 1;
+            if (fp_miss1) begin
+                n_miss1 <= n_miss1 + 1;
+                if (n_miss1 < 5) $display("[FWDPROBE] cyc=%0d MISSED rs1 fwd: rs1=%0d fwd=%b p(e/m/w)=%b%b%b rs1_rob=%0d rob_wb=%0d",
+                                          fp_cyc, rs1_id, forward_rd1_id, fp_p1e, fp_p1m, fp_p1w, rs1_rob_id, rob_id_wb);
+            end
+            if (fp_miss2) begin
+                n_miss2 <= n_miss2 + 1;
+                if (n_miss2 < 5) $display("[FWDPROBE] cyc=%0d MISSED rs2 fwd: rs2=%0d fwd=%b p(e/m/w)=%b%b%b rs2_rob=%0d rob_wb=%0d",
+                                          fp_cyc, rs2_id, forward_rd2_id, fp_p2e, fp_p2m, fp_p2w, rs2_rob_id, rob_id_wb);
+            end
+        end
+    end
+    final $display("[FWDPROBE] auipc_in_EXE=%0d auipc_with_dependent_in_ID=%0d | cycles=%0d auipc_exe_fwd_window=%0d wb_rob_guard_reject(rs1/rs2)=%0d/%0d MISSED_FWD(rs1/rs2)=%0d/%0d",
+                   n_auipc_exe, n_auipc_dep, fp_cyc, n_auipc_fwd, n_wbrej1, n_wbrej2, n_miss1, n_miss2);
+`endif
+
+`ifdef UCHPTW_PROBE
+    // UCHPTW_PROBE (2026-09-24): count cycles where an uncached (MMIO) ack pulses WHILE the
+    // page-table walker owns the data path. On such a cycle the unqualified read-data mux
+    //     mem_rdata_mem_cache = uc_ack_q ? uc_rdata_q : dcache_rdata_raw
+    // hands hptw.ReadDataM the MMIO data instead of the PTE -> garbage PPN installed in the
+    // TLB -> later loads through that entry read the WRONG physical page (no fault).
+    // The ack into the LSU IS qualified (& ~sel_hptw); the data mux is not. Pure observation.
+    integer uchptw_hits; integer uchptw_cyc;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin uchptw_hits <= 0; uchptw_cyc <= 0; end
+        else begin
+            uchptw_cyc <= uchptw_cyc + 1;
+            if (uc_ack_q & sel_hptw) begin
+                uchptw_hits <= uchptw_hits + 1;
+                $display("[UCHPTW] cyc=%0d HIT #%0d : uc_ack_q=1 & sel_hptw=1 -> walker reads uc_rdata_q=%h instead of PTE (dcache_rdata_raw=%h)",
+                         uchptw_cyc, uchptw_hits+1, uc_rdata_q, dcache_rdata_raw);
+            end
+        end
+    end
+    final $display("[UCHPTW] TOTAL uc_ack_q&sel_hptw coincidences = %0d over %0d cycles", uchptw_hits, uchptw_cyc);
+`endif
 
 `ifdef TRACE_RTL
     //-----------------------------------------------------------------
@@ -5995,38 +6243,6 @@ module data_path import cvw::*; #(
     assign hptw_bus_stall_input = sel_hptw ? (~hptw_own_ack)
                                            : (~dcache_ack_o | core_req_pending);
 
-`ifdef L2LK_PROBE
-    // DEBUG-ONLY (2026-06-27): disambiguate the post-mret HPTW-PTE-read wedge.
-    // When sel_hptw is asserted and the HPTW bus stall is held for a long run,
-    // dump the L2 handshake so we can tell WHY pte_rvalid_q never fires:
-    //   * dwstate==3 (LOOKUP) & accept==0  -> read NEVER ACCEPTED (M-stage empty;
-    //     a STATE_LOOKUP accept-gate held inport_accept_o low).
-    //   * dwstate==6/7 (REFILL/EVICT) stuck -> miss serviced but pmem/MIG read
-    //     never returned (refill-return path).
-    //   * dwstate==3 & accept pulsing & ack==0 -> hit but inport_ack never pulses
-    //     (LDRET_ACKLATCH / int-ack path).
-    // Display-only; macro-off path byte-identical. Fires ONCE per stuck episode.
-    integer l2lk_stall_cnt;
-    logic   l2lk_warned;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            l2lk_stall_cnt <= 0;
-            l2lk_warned    <= 1'b0;
-        end else if (sel_hptw & hptw_bus_stall_input) begin
-            l2lk_stall_cnt <= l2lk_stall_cnt + 1;
-            if ((l2lk_stall_cnt == 200000) & ~l2lk_warned) begin
-                l2lk_warned <= 1'b1;
-                $display("[%0t] L2LK_PROBE *** HPTW STALL %0d cyc: dwstate=%0d sel_hptw=%b busStall=%b cpu_accept=%b dcache_ack=%b rd_gated=%b wr_gated=%b core_req_pend=%b hptw_addr=%09h ***",
-                         $time, l2lk_stall_cnt, dcache_inst.u_core.state_q, sel_hptw, hptw_bus_stall_input,
-                         dcache_cpu_accept_o, dcache_ack_o,
-                         dcache_rd_gated, (|dcache_wr_gated), core_req_pending, hptw_muxed_addr);
-            end
-        end else begin
-            l2lk_stall_cnt <= 0;
-            l2lk_warned    <= 1'b0;
-        end
-    end
-`endif
 
 `ifdef HPTW_NATIVE_ACK
 `ifndef SYNTHESIS
@@ -6742,16 +6958,18 @@ module data_path import cvw::*; #(
 `else
     assign pc_in_imem            = (current_pc_mem & 64'hFFFF8000) == 64'h80000000;
 `endif
-    // Instruction address misaligned: detect when a taken branch/jump in MEM stage
-    // has a target address that is not 4-byte aligned (IALIGN=32, no RVC).
-    // pc_sel_mem=1 iff a redirect is being taken; |pc_jump_mem[1:0] checks both
-    // misalignment bits.  Because trap has priority over pc_sel_mem in the
-    // next_pc_if1 mux, the IFU is automatically sent to the handler and never
-    // fetches from the misaligned address.
-    // ACT/Sail concordia2-rv64ima has Zca=false (IALIGN=32): trap on any [1:0]!=00.
-    // The old pc_jump_mem[0]-only check missed taken branches to +6 (target [1:0]=10),
-    // so ExceptionsSm misaligned-branch coverpoints never trapped.
-    assign inst_addr_malign_mem  = pc_sel_mem_v & |pc_jump_mem[1:0];
+    // Instruction address misaligned (cause 0) on a taken branch/jump target.
+    // IALIGN follows misa.C: 16 bits when the C extension is implemented, else 32.
+    // Reference form, cvw src/ifu/ifu.sv:405:
+    //     InstrMisalignedFaultE = (IEUAdrE[1] & ~P.ZCA_SUPPORTED) & PCSrcE;
+    // Only bit[1] is ever tested: bit[0] cannot be set because pc_jump_exe forces
+    // it to 0 (JALR clears the LSB per spec; branch/JAL immediates are even).
+    // With C implemented IALIGN=16, so this fault can never fire -- which is what
+    // the spec requires.  Testing |pc_jump_mem[1:0] unconditionally trapped every
+    // legal RVC branch whose target is 2-mod-4, killing the taken path.
+    // Because trap has priority over pc_sel_mem in the next_pc_if1 mux, the IFU is
+    // sent to the handler and never fetches from a genuinely misaligned address.
+    assign inst_addr_malign_mem  = pc_sel_mem_v & pc_jump_mem[1] & ~misa_csr_reg[2];
     // assign inst_access_fault_mem = inst_valid_mem & ~(pc_in_boot_rom | pc_in_imem);
 `ifdef INST_AF_ENABLE
     // AUDIT-FIX CORE-B2 (cvw IFU PMA fetch-fault; cva6_mmu.sv:477): the core could
@@ -7144,6 +7362,7 @@ module data_path import cvw::*; #(
 `ifdef EPC_INT_NEXT
         .commit_next_pc_i(commit_next_pc           ), // epc on INTERRUPT: redirect target ...
         .commit_pc_select_i(commit_pc_select        ), // ... only when the retiring instr redirected
+        .commit_seq_next_pc_i(commit_seq_next_pc     ), // ... else its RVC-correct pc+2/pc+4
 `endif
 `endif
         .irq_timer       (timer_irq),
@@ -7151,6 +7370,12 @@ module data_path import cvw::*; #(
 `ifdef GIVEUP_DETECT
         // 0xFC0: [7:4]=D max-retry, [3]=0, [2]=D wdog-fired-ever(#1 armed?), [1]=I giveup, [0]=D giveup
         .giveup_ever_i   ({dcache_retry_max_q, 1'b0, dcache_wdog_ever_q, icache_giveup_ever_q, dcache_giveup_ever_q}),
+`endif
+`ifdef C2_IAF_WITNESS
+        .iafw_addrs_i    (iafw_addrs_w),
+        .iafw_terms_i    (iafw_terms_w),
+        .iafw_lterm_i    (iafw_lterm_w),
+        .iafw_xterm_i    (iafw_xterm_w),
 `endif
         .m_external_irq  (m_external_irq),
         .s_external_irq  (s_external_irq),
@@ -7401,49 +7626,6 @@ module data_path import cvw::*; #(
     //   (d) writeback dropped-> dbg_a_commit_we/rd/data (the retire write into a5) is wrong/absent.
     // Sampled every core_clk; NO functional change. Removed by the preprocessor when ILA_AUIPC
     // is undefined => the fix-only / production build is byte-identical.
-`ifdef ILA_AUIPC
-    (* mark_debug = "true" *) reg [31:0] dbg_a_inst_if_q;     // inst_if (word fetched into decode; == inst_if_hold under IADU_FIX)
-    (* mark_debug = "true" *) reg [31:0] dbg_a_inst_id_q;     // inst_id (decoded instruction word)
-    (* mark_debug = "true" *) reg [31:0] dbg_a_inst_exe_q;    // inst_exe (EXE-stage instruction — pairs with result_exe)
-    (* mark_debug = "true" *) reg        dbg_a_auipc_exe_q;   // auipc_exe (is_auipc in EXE — the U-type PC-relative add)
-    (* mark_debug = "true" *) reg [31:0] dbg_a_pc_id_q;       // current_pc_id[31:0]  (decode PC)
-    (* mark_debug = "true" *) reg [31:0] dbg_a_pc_exe_q;      // current_pc_exe[31:0] (EXE PC — the auipc PC)
-    (* mark_debug = "true" *) reg [63:0] dbg_a_result_exe_q;  // result_exe (auipc ALU output in EXE)
-    (* mark_debug = "true" *) reg [63:0] dbg_a_result_mem_q;  // result_mem (auipc result carried into MEM stage)
-    (* mark_debug = "true" *) reg [63:0] dbg_a_rdata1_exe_q;  // reg_rdata1_exe (forwarded base into dependent lw)
-    (* mark_debug = "true" *) reg        dbg_a_commit_we_q;   // commit_reg (retire reg-write enable)
-    (* mark_debug = "true" *) reg [4:0]  dbg_a_commit_rd_q;   // commit_rd (retire destination — a5==15?)
-    (* mark_debug = "true" *) reg [63:0] dbg_a_commit_data_q; // commit_data (value written into the regfile)
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            dbg_a_inst_if_q     <= 32'd0;
-            dbg_a_inst_id_q     <= 32'd0;
-            dbg_a_inst_exe_q    <= 32'd0;
-            dbg_a_auipc_exe_q   <= 1'b0;
-            dbg_a_pc_id_q       <= 32'd0;
-            dbg_a_pc_exe_q      <= 32'd0;
-            dbg_a_result_exe_q  <= 64'd0;
-            dbg_a_result_mem_q  <= 64'd0;
-            dbg_a_rdata1_exe_q  <= 64'd0;
-            dbg_a_commit_we_q   <= 1'b0;
-            dbg_a_commit_rd_q   <= 5'd0;
-            dbg_a_commit_data_q <= 64'd0;
-        end else begin
-            dbg_a_inst_if_q     <= inst_if;
-            dbg_a_inst_id_q     <= inst_id;
-            dbg_a_inst_exe_q    <= inst_exe;
-            dbg_a_auipc_exe_q   <= auipc_exe;
-            dbg_a_pc_id_q       <= current_pc_id[31:0];
-            dbg_a_pc_exe_q      <= current_pc_exe[31:0];
-            dbg_a_result_exe_q  <= result_exe;
-            dbg_a_result_mem_q  <= result_mem;
-            dbg_a_rdata1_exe_q  <= reg_rdata1_exe;
-            dbg_a_commit_we_q   <= commit_reg;
-            dbg_a_commit_rd_q   <= commit_rd;
-            dbg_a_commit_data_q <= commit_data;
-        end
-    end
-`endif
     // ============================================================
 
     // ============================================
@@ -7589,11 +7771,25 @@ module data_path import cvw::*; #(
         .trap_mret_mem  (trap_mret_mem  ),
         .trap_sret_mem  (trap_sret_mem  ),
 `ifdef DFAULT_DEFER_EPC
+`ifdef DFAULT_ATTRIB_FIX
+        // Stamp the deferred fault on the FAULTING STORE's own entry when that entry is
+        // still live, so older in-flight instructions drain and retire normally (precise
+        // trap). If it has already retired, fall back to rob_head -- bit-for-bit the
+        // original behaviour, which is what the sv39 ACT tests rely on.
+        .dfault_q_id    (dfault_tgt_id_w),
+        .dfault_q_live  (dfault_tgt_live_w),
+        .rob_id_mem     (dfault_fire ? (dfault_use_tgt_w ? dfault_tgt_id_w : rob_head)
+                                     : rob_id_mem),
+`else
         .rob_id_mem     (dfault_fire ? rob_head : rob_id_mem),
+`endif
 `else
         .rob_id_mem     (rob_id_mem     ),
 `endif
         .next_pc_mem    (pc_jump_mem    ),
+        // pc_plus_4_id comes from the IF2 bus field `is_comp_if2 ? pc_plus_2_if2 : pc_plus_4_if2`,
+        // so it is the RVC-correct sequential next PC of the instruction being dispatched.
+        .seq_next_pc_id (pc_plus_4_id   ),
         .exception_mem  (exception_mem  ),
         .exception_code_mem(exception_mem ? e_code_mem : 6'd0),
         .mtval_mem      (exception_mem ? mtval : 64'd0),
@@ -7602,6 +7798,10 @@ module data_path import cvw::*; #(
         .rob_id_wb      (rob_id_wb      ),
         .rd_data_wb     (reg_wdata_wb   ),
 
+`ifdef DFAULT_PRECISE
+        .precise_block    (precise_block_w),
+        .precise_block_id (rob_id_mem),
+`endif
         .lsu_complete   (lsu_rob_complete_mem),
 `ifdef LSUACC
         .lsu_accept_o   (lsu_accept_w),
@@ -7665,6 +7865,7 @@ module data_path import cvw::*; #(
         .commit_trap_mret(commit_trap_mret),
         .commit_trap_sret(commit_trap_sret),
         .commit_next_pc (commit_next_pc ),   // TODO: needed for exceptions 
+        .commit_seq_next_pc(commit_seq_next_pc),
         .commit_exception(commit_exception),
         .commit_exception_code(commit_exception_code),
         .commit_exception_pc(commit_exception_pc),
@@ -7715,11 +7916,46 @@ module data_path import cvw::*; #(
         .rob_disc_o         (rob_disc),
 `endif
 `ifdef DPRECHECK_STGATE
-        .lsu_st_direct_valid (lsu_st_direct_valid & ~dprecheck_st_pending),
+        // NOTE 2026-09-23: this branch carried a TRAILING COMMA before `);`, which Verilog
+        // reads as an empty positional connection -> "Mixing positional and .*/named
+        // instantiation". DPRECHECK_STGATE therefore never compiled and has never been
+        // exercised by any build. Comma removed.
+        .lsu_st_direct_valid (lsu_st_direct_valid & ~dprecheck_st_pending)
 `else
         .lsu_st_direct_valid (lsu_st_direct_valid)
 `endif
     );
+
+
+`ifdef ROB_ASSERT
+    // A1c (2026-09-25, reformulated after it fired on robgap_age3).
+    //
+    // First form compared the id actually sent against the LIVE `rob_id_mem`. That is wrong for
+    // the fixed config: DFAULT_ATTRIB_FIX deliberately stamps the CAPTURED faulting id
+    // (`dfault_tgt_id_w = arming_w ? rob_id_mem : dfault_rob_id_q`), and on any cycle after the
+    // arming one the MEM stage has legitimately moved on, so captured != live and the assertion
+    // fired on correct behaviour. Isolated: it fired on a1fix (no A2, no B-3), so B-3 was not the
+    // cause -- the assertion was.
+    //
+    // The real invariant is "the stamp lands on the instruction that faulted", which is expressed
+    // differently per config:
+    //   with the fix    -> the rob_head FALLBACK must never be taken for an actual exception
+    //   without the fix -> rob_head must coincide with the faulting memop's id
+    // BOOM rob.scala:436 / CVA6 scoreboard.sv:219 hold this by construction.
+`ifdef DFAULT_DEFER_EPC
+ `ifdef DFAULT_ATTRIB_FIX
+    a_exc_no_head_fallback: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        (exception_mem && dfault_fire) |-> dfault_use_tgt_w
+    );
+ `else
+    a_exc_id_is_memop: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        (exception_mem && dfault_fire) |-> (rob_head == rob_id_mem)
+    );
+ `endif
+`endif
+`endif
 
     // exceptions signals can be added here TODO:
     // .rob_flush_rob_id_i(6'b0), // tied to 0 as it's unused
@@ -7739,7 +7975,23 @@ module data_path import cvw::*; #(
         assign rvfi_mem_addr  = 63'd0;
         assign rvfi_mem_rdata = 63'd0;
         assign rvfi_mem_wdata = 63'd0;
+`ifdef RVFI_RETIRE_FIX
+        // RVFI_RETIRE_FIX (2026-09-25): rvfi_valid must mark an instruction RETIRING, which is what
+        // every ISS-comparison methodology consumes (CVA6 runs veri-testharness+spike by default).
+        // The original form was `commit_reg & ~commit_trap_mret & ~commit_trap_sret`, i.e. "an
+        // instruction wrote a register", which omits:
+        //   - stores and branches (no rd)
+        //   - mret/sret (explicitly excluded)
+        //   - EVERY excepting instruction, because commit_reg = reg_write & ~exception
+        // The last one is why the retire stream could never have caught the 2026-09-25 ROB defect:
+        // an instruction whose write was destroyed simply vanished from the trace.
+        //
+        // rob_head_commit (rob.sv, INT_BOUNDARY_GATE) is "ROB head valid AND retiring this cycle"
+        // and is asserted for an excepting head too, so it covers all of the above.
+        assign rvfi_valid     = rob_head_commit;
+`else
         assign rvfi_valid     = commit_reg & ~commit_trap_mret & ~commit_trap_sret;
+`endif
 `endif
 
     // ============================================
@@ -7989,73 +8241,6 @@ module data_path import cvw::*; #(
         | (mem_wdata_frw_mem[31:0] == 32'h8278_ee73);
 `endif
 
-`ifdef MSTATUS_LEAK_DETECT
-    // ========================================================================
-    // MSTATUS_LEAK_DETECT (2026-07-28) — hunt the deterministic mstatus SXL/UXL
-    // (0x0000000a) upper-word leak into register-restore loads / stores / results.
-    // Board crash: epc=0x0000000a20000282, ra=0x0000000a00000880 — both carry
-    // mstatus[35:32]={SXL=2,UXL=2}=0xa in the upper word (csr_file.sv:1145 OR-in).
-    // Flags any 64-bit value on the store-data / load-return / commit / effective-
-    // address buses whose upper word == 0x0000000a. Legit mstatus save/restore
-    // (trap frames) also carries 0xa upper, BUT with a low word inside the mstatus
-    // field range and is NEVER used as an address -> is_leak_val() (low word has
-    // bits outside the mstatus field) + the ADDR hit are the smoking gun. Fires on
-    // FIRST of each class and logs all occurrences. SIM-ONLY (ifdef-gated).
-    // ========================================================================
-    localparam [31:0] MSTATUS_HI        = 32'h0000_000a;
-    localparam [31:0] MSTATUS_LOW_VALID = 32'h007F_FFFF; // mstatus [22:0] field range
-    reg ml_first_store, ml_first_load, ml_first_cmt, ml_first_addr;
-    initial begin ml_first_store=1'b0; ml_first_load=1'b0; ml_first_cmt=1'b0; ml_first_addr=1'b0; end
-
-    function automatic logic is_leak_val (input logic [63:0] v);
-        // upper == mstatus SXL/UXL constant AND low word has bits OUTSIDE the
-        // mstatus field => a real address/data with a leaked hiword (not a saved mstatus).
-        is_leak_val = (v[63:32] == MSTATUS_HI) && ((v[31:0] & ~MSTATUS_LOW_VALID) != 32'b0);
-    endfunction
-
-    always @(posedge clk) if (reset_n) begin
-        // (A) STORE data carrying the leak — the root: 0xa enters memory here.
-        if (inst_valid_mem && mem_write_mem && (mem_wdata_frw_mem[63:32]==MSTATUS_HI)) begin
-            $display("[MLEAK-STORE]%s t=%0t PC=%h inst=%h stdata=%h addr=%h leak=%0d",
-                ml_first_store?"":" FIRST", $time, current_pc_mem, inst_mem,
-                mem_wdata_frw_mem, mem_addr_mem, is_leak_val(mem_wdata_frw_mem));
-            ml_first_store <= 1'b1;
-        end
-        // (B) LOAD return carrying the leak — a register-restore load of the value.
-        if (lsu_rob_complete_mem && (lsu_rob_data_mem[63:32]==MSTATUS_HI)) begin
-            $display("[MLEAK-LOAD]%s t=%0t PC=%h inst=%h lddata=%h rob=%0d leak=%0d",
-                ml_first_load?"":" FIRST", $time, current_pc_mem, inst_mem,
-                lsu_rob_data_mem, rob_id_mem, is_leak_val(lsu_rob_data_mem));
-            ml_first_load <= 1'b1;
-        end
-        // (C) COMMIT: a leaked value (address-like low word) written to a register.
-        if (commit_reg && (commit_rd!=5'd0) && is_leak_val(commit_data)) begin
-            $display("[MLEAK-COMMIT]%s t=%0t commitPC=%h rd=%0d data=%h rob=%0d",
-                ml_first_cmt?"":" FIRST", $time, commit_pc, commit_rd, commit_data, commit_rob_id);
-            ml_first_cmt <= 1'b1;
-        end
-        // (D) ADDRESS-USE — the fault manifestation: a load/store effective address
-        //     whose upper word is the leak constant (a corrupted pointer dereferenced).
-        if (inst_valid_mem && (mem_write_mem || mem_to_reg_mem) && (mem_addr_mem[63:32]==MSTATUS_HI)) begin
-            $display("[MLEAK-ADDR]%s t=%0t PC=%h inst=%h addr=%h (corrupt ptr deref)",
-                ml_first_addr?"":" FIRST", $time, current_pc_mem, inst_mem, mem_addr_mem);
-            ml_first_addr <= 1'b1;
-        end
-        // (E) CLASSIC upper-DW-ZERO tear on a LOAD return — the board signature.
-        //     A dropped sign-extended kernel pointer: upper word read back 0 while
-        //     the low word is kernel-half shaped (bit31 set => 0x8xxxxxxx..0xffffffff,
-        //     which for a canonical Sv39 kernel VA should have had upper == 0xffffffff).
-        if (lsu_rob_complete_mem && (lsu_rob_data_mem[63:32]==32'h0) && lsu_rob_data_mem[31]) begin
-            $display("[TEAR-LOAD-HIZERO] t=%0t PC=%h inst=%h lddata=%h rob=%0d",
-                $time, current_pc_mem, inst_mem, lsu_rob_data_mem, rob_id_mem);
-        end
-        // (F) CLASSIC upper-DW-ZERO on a committed register value (dropped kernel ptr).
-        if (commit_reg && (commit_rd!=5'd0) && (commit_data[63:32]==32'h0) && commit_data[31]) begin
-            $display("[TEAR-COMMIT-HIZERO] t=%0t commitPC=%h rd=%0d data=%h rob=%0d",
-                $time, commit_pc, commit_rd, commit_data, commit_rob_id);
-        end
-    end
-`endif
 
 `ifdef DIAG_HIWORD
     // ========================================================================
@@ -8386,102 +8571,11 @@ module data_path import cvw::*; #(
 `endif
 
 
-`ifdef REPLAY_PROBE
-    // Additive, ifdef-gated, default-OFF. Detects the replay window: the same PC
-    // retiring repeatedly while the program fails to advance.
-    logic [63:0] rp_last_pc_q;
-    integer      rp_same_cnt, rp_reported, rp_tot;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            rp_last_pc_q <= 64'hFFFF_FFFF_FFFF_FFFF; rp_same_cnt <= 0; rp_reported <= 0; rp_tot <= 0;
-        end else if (rob_head_commit) begin
-            rp_tot <= rp_tot + 1;
-            if (commit_exception_pc == rp_last_pc_q) begin
-                rp_same_cnt <= rp_same_cnt + 1;
-                if (rp_same_cnt >= 2 && rp_reported < 30) begin
-                    rp_reported <= rp_reported + 1;
-                    $display("[REPLAY] t=%0t commit#%0d SAME pc=%h x%0d | commit_reg=%b commit_store=%b trap=%b pc_sel_mem=%b rob_head=%0d lsu_stall=%b",
-                             $time, rp_tot, commit_exception_pc, rp_same_cnt+1,
-                             commit_reg, commit_store, trap, pc_sel_mem, rob_head, lsu_stall);
-                end
-            end else begin
-                rp_same_cnt  <= 0;
-                rp_last_pc_q <= commit_exception_pc;
-            end
-        end
-    end
-    // ring buffer of the last 16 committed PCs -> shows exactly where it loops
-    logic [63:0] rp_ring [0:15];
-    integer      rp_wr;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) rp_wr <= 0;
-        else if (rob_head_commit) begin
-            rp_ring[rp_wr[3:0]] <= commit_exception_pc;
-            rp_wr <= rp_wr + 1;
-        end
-    end
-    final begin
-        integer k;
-        $display("[REPLAY] total commits=%0d  max_same_pc_run=%0d", rp_tot, rp_same_cnt+1);
-        $display("[REPLAY] last 16 committed PCs (oldest first):");
-        for (k = 0; k < 16; k = k + 1)
-            $display("   [%0d] %h", k, rp_ring[(rp_wr + k) % 16]);
-    end
-`endif
 
 
-`ifdef MMU_STUCK_PROBE
-    // Additive, ifdef-gated, default-OFF. Report the MMU/walker handshake when the
-    // core stops retiring, to name which term is holding the pipeline.
-    integer mp_idle, mp_rep;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin mp_idle <= 0; mp_rep <= 0; end
-        else if (rob_head_commit) mp_idle <= 0;
-        else begin
-            mp_idle <= mp_idle + 1;
-            if ((mp_idle == 400 || mp_idle == 5000 || mp_idle == 60000) && mp_rep < 12) begin
-                mp_rep <= mp_rep + 1;
-                $display("[MMUSTUCK] t=%0t idle=%0d | FWDPROG: commit_reg=%b commit_store=%b trap=%b mret=%b sret=%b | rob_head_commit=%b",
-                         $time, mp_idle, commit_reg, commit_store, trap,
-                         commit_trap_mret, commit_trap_sret, rob_head_commit);
-            end
-        end
-    end
-`endif
 
 
-`ifdef PCEN_PROBE
-    // Additive, ifdef-gated, default-OFF. Counts which pc_reg_en term is held
-    // when the PC stops advancing.
-    integer q_cyc, q_pcen, q_rob, q_ldh, q_ldhid, q_mul, q_div, q_divc, q_lsu, q_atom, q_rep;
-    integer q_t1,q_t2,q_t3,q_t4,q_t5,q_t6;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            q_cyc<=0; q_pcen<=0; q_rob<=0; q_ldh<=0; q_ldhid<=0; q_mul<=0;
-            q_div<=0; q_divc<=0; q_lsu<=0; q_atom<=0; q_rep<=0;
-            q_t1<=0;q_t2<=0;q_t3<=0;q_t4<=0;q_t5<=0;q_t6<=0;
-        end else begin
-            q_cyc <= q_cyc + 1;
-            if (pc_reg_en)        q_pcen  <= q_pcen + 1;
-            if (rob_stall_id)     q_rob   <= q_rob + 1;
-            if (rob_stall)        q_t1    <= q_t1 + 1;
-            if (csr_inst_id & ~rob_empty) q_t2 <= q_t2 + 1;
-            if (rob_read_stall)   q_t3    <= q_t3 + 1;
-            if (stfwd_auipc_hazard) q_t4  <= q_t4 + 1;
-            if (stfwd_wsd_hazard) q_t5    <= q_t5 + 1;
-            if (stfwd_ld_base_hazard) q_t6 <= q_t6 + 1;
-            if (load_hazard)      q_ldh   <= q_ldh + 1;
-            if (lsu_stall)        q_lsu   <= q_lsu + 1;
-            if (atomic_unit_stall)q_atom  <= q_atom + 1;
-            if ((q_cyc % 250000) == 249999 && q_rep < 6) begin
-                q_rep <= q_rep + 1;
-                $display("[PCEN] cyc=%0d pc_reg_en=%0d | HELD BY: rob_stall_id=%0d || rob_full=%0d csr=%0d rob_read=%0d auipc=%0d wsd=%0d LD_BASE=%0d",
-                         q_cyc, q_pcen, q_rob, q_t1, q_t2, q_t3, q_t4, q_t5, q_t6);
-            end
-        end
-    end
-    final $display("[PCEN-FINAL] cyc=%0d pc_reg_en=%0d rob=%0d load_hazard=%0d lsu=%0d atomic=%0d",
-                   q_cyc, q_pcen, q_rob, q_ldh, q_lsu, q_atom);
-`endif
+
+
 
 endmodule

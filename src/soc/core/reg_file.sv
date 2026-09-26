@@ -6,19 +6,10 @@ module reg_file #(
 ) (
     input  logic clk,
     input  logic reset_n,
-`ifdef ILA_COMMIT
-    (* mark_debug = "true" *)
-`endif
     input  logic reg_write,
     input  logic [4:0] raddr1,
     input  logic [4:0] raddr2,
-`ifdef ILA_COMMIT
-    (* mark_debug = "true" *)
-`endif
     input  logic [4:0] waddr,
-`ifdef ILA_COMMIT
-    (* mark_debug = "true" *)
-`endif
     input  logic [63:0] wdata,
     output logic [63:0] rdata1,
     output logic [63:0] rdata2

@@ -139,3 +139,6 @@ riscv-dv/**/*.csv
 # ---- AI/tool session data (never push) ----
 .claude/
 .cursor/
+
+# ---- board run logs (348 dirs of UART/OpenOCD captures; regenerated per run) ----
+board/run_*/

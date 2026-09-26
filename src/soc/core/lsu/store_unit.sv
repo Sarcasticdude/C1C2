@@ -149,13 +149,6 @@ module store_unit #(
     ,output logic [63:0]         stv_i2_o  // {comp_q entries killed by flush, --}
     ,output logic [63:0]         stv_g2_o  // ORPHAN-qualified first snapshot
 `endif
-`ifdef STQACC
-    // Address-keyed store-queue accounting (diagnostic). Tells, for ONE physical
-    // address, whether its store was pushed into comm_q, whether it drained, and
-    // whether a STORE_FAULT_CANCEL deleted it.
-    ,input  logic [63:0]         stqa_addr_i
-    ,output logic [63:0]         stqa_cnt_o   // {push[15:0], issue[15:0], cxl[15:0], fullstall[15:0]}
-`endif
 `ifdef STDBG
     ,
     // Which `do_enq` gate refused the store with this rob_id (see table below).
@@ -458,11 +451,6 @@ module store_unit #(
         end else if (st_blocked) begin
             blk_why_q[st_rob_id_i] <= { ~st_in_rob, bypass_direct, trap_i, flush_no_trap,
                                         is_duplicate, (comp_empty & do_commit_move), comp_full };
-`ifdef ROBSTALL_WHY_TRACE
-            $display("[WHY] rob_id=%0d why=%b (bit6=!st_in_rob 5=bypass 4=trap 3=flush 2=dup 1=cemove 0=full)",
-                     st_rob_id_i, { ~st_in_rob, bypass_direct, trap_i, flush_no_trap,
-                                    is_duplicate, (comp_empty & do_commit_move), comp_full });
-`endif
         end
     end
     assign st_blk_why_o = blk_why_q[why_query_id_i];
@@ -541,41 +529,6 @@ module store_unit #(
                                      end
     end
 
-`ifdef STQACC
-    // push  : this store entered comm_q            (do_commit_move with matching addr)
-    // issue : this store left comm_q to the cache  (do_issue  with matching addr)
-    // cxl   : this store was DELETED from comm_q by the fault-cancel logic
-    // fullstall: comm_q refused a commit this cycle (any address)
-    logic [15:0] sa_push_q, sa_iss_q, sa_cxl_q, sa_fs_q;
-    logic [63:0] sa_prev_q;
-    wire         sa_armed  = (stqa_addr_i != 64'd0);
-    wire         sa_rearm  = (stqa_addr_i != sa_prev_q);
-    wire         sa_push_h = sa_armed && do_commit_move && (comm_q_in.addr == stqa_addr_i);
-    wire         sa_iss_h  = sa_armed && do_issue && comm_q[comm_head_ptr].valid
-                             && (comm_q[comm_head_ptr].addr == stqa_addr_i);
-`ifdef STORE_FAULT_CANCEL
-    wire         sa_cxl_h  = sa_armed && ((cxl_push && (comm_q_in.addr == stqa_addr_i))
-                             || (cxl_tail && comm_q[comm_tail_last].valid
-                                 && (comm_q[comm_tail_last].addr == stqa_addr_i)));
-`else
-    wire         sa_cxl_h  = 1'b0;
-`endif
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            sa_push_q<='0; sa_iss_q<='0; sa_cxl_q<='0; sa_fs_q<='0; sa_prev_q<='0;
-        end else if (sa_rearm) begin
-            sa_prev_q <= stqa_addr_i;
-            sa_push_q <= {15'd0, sa_push_h}; sa_iss_q <= {15'd0, sa_iss_h};
-            sa_cxl_q  <= {15'd0, sa_cxl_h};  sa_fs_q  <= '0;
-        end else begin
-            if (sa_push_h)                    sa_push_q <= sa_push_q + 16'd1;
-            if (sa_iss_h)                     sa_iss_q  <= sa_iss_q  + 16'd1;
-            if (sa_cxl_h)                     sa_cxl_q  <= sa_cxl_q  + 16'd1;
-            if (commit_valid_i && comm_full)  sa_fs_q   <= sa_fs_q   + 16'd1;
-        end
-    end
-    assign stqa_cnt_o = {sa_push_q, sa_iss_q, sa_cxl_q, sa_fs_q};
-`endif
 
 `ifdef STDBG
     // GLOBAL store accounting (synthesisable, readable as CSRs / over JTAG).
@@ -684,108 +637,7 @@ module store_unit #(
 `endif
 `endif
 
-`ifdef STQ_HOLE_PROBE
-    // SIM-ONLY reachability probe. Asks ONLY: is the drop window ever entered?
-    // A store commits from the ROB before it leaves MEM. If it is still waiting at MEM
-    // (st_valid_i) when its commit arrives, it is not yet in comp_q (commit_slot_found=0).
-    // bypass_direct only rescues that case when comp_q is FULL, so with space available
-    // NEITHER path takes the store and it is silently lost. Count every entry into that
-    // window; also count how often do_enq refuses a valid store for each gate.
-    integer hole_cnt, hole_shown, refuse_dup, refuse_inrob, refuse_full, refuse_cmove;
-    initial begin hole_cnt=0; hole_shown=0; refuse_dup=0; refuse_inrob=0; refuse_full=0; refuse_cmove=0; end
-    wire stq_hole = commit_valid_i && st_valid_i && (st_rob_id_i == commit_rob_id_i)
-                    && !commit_slot_found && !comp_full && !comm_full;
-    always_ff @(posedge clk) if (rst_n) begin
-        if (stq_hole) begin
-            hole_cnt <= hole_cnt + 1;
-            if (hole_shown < 8) begin
-                hole_shown <= hole_shown + 1;
-                $display("[STQ_HOLE] t=%0t rob_id=%0d addr=%h do_enq=%b st_in_rob=%b dup=%b comp_cnt=%0d",
-                         $time, st_rob_id_i, st_addr_i, do_enq, st_in_rob, is_duplicate, comp_count);
-            end
-        end
-        if (st_valid_i && !do_enq && !bypass_direct) begin
-            if (is_duplicate) refuse_dup   <= refuse_dup   + 1;
-            if (!st_in_rob)   refuse_inrob <= refuse_inrob + 1;
-            if (comp_full)    refuse_full  <= refuse_full  + 1;
-            if (comp_empty && do_commit_move) refuse_cmove <= refuse_cmove + 1;
-        end
-    end
-    // THE REAL EVENT: a store that leaves MEM having NEVER enqueued. A refusal that lasts
-    // one cycle is self-healing (the store re-presents); only a refusal that persists for the
-    // store's ENTIRE MEM residence loses it. Track per-store: did do_enq/bypass ever fire
-    // while this rob_id was at MEM? On the falling edge of st_valid_i, if not -> ORPHAN.
-    logic st_val_d; logic [ROB_BITS-1:0] st_id_d; logic enq_seen_q;
-    logic [6:0] last_why_q;
-    integer orphan_cnt;
-    initial orphan_cnt = 0;
-    always_ff @(posedge clk) if (rst_n) begin
-        st_val_d <= st_valid_i; st_id_d <= st_rob_id_i;
-        if (st_valid_i && (!st_val_d || st_id_d != st_rob_id_i)) begin
-            enq_seen_q <= (do_enq | bypass_direct);            // new store arriving at MEM
-            last_why_q <= {~st_in_rob, bypass_direct, trap_i, flush_no_trap, is_duplicate,
-                           (comp_empty & do_commit_move), comp_full};
-        end else if (st_valid_i) begin
-            if (do_enq | bypass_direct) enq_seen_q <= 1'b1;
-            if (!do_enq && !bypass_direct)
-                last_why_q <= {~st_in_rob, bypass_direct, trap_i, flush_no_trap, is_duplicate,
-                               (comp_empty & do_commit_move), comp_full};
-        end
-        // store just left MEM
-        if (st_val_d && (!st_valid_i || st_id_d != st_rob_id_i) && !enq_seen_q) begin
-            orphan_cnt <= orphan_cnt + 1;
-            if (orphan_cnt < 10)
-                $display("[STQ_ORPHAN] t=%0t rob_id=%0d LEFT MEM WITHOUT ENQUEUE why={!in_rob=%b byp=%b trap=%b flush=%b dup=%b cmove=%b full=%b}",
-                         $time, st_id_d, last_why_q[6], last_why_q[5], last_why_q[4],
-                         last_why_q[3], last_why_q[2], last_why_q[1], last_why_q[0]);
-        end
-    end
-    final $display("[STQ_HOLE] SUMMARY window=%0d ORPHANS=%0d | refuse: dup=%0d !in_rob=%0d comp_full=%0d cmove=%0d",
-                   hole_cnt, orphan_cnt, refuse_dup, refuse_inrob, refuse_full, refuse_cmove);
-`endif
 
-`ifdef SFC_COV
-    // SIM-ONLY coverage for the STORE_FAULT_CANCEL hazard investigation.
-    // cxl_pend_q is sticky: set by st_cancel_i, cleared only by a match or by trap_i.
-    // If it is ever set WITHOUT a trap following, it survives to match a LATER store
-    // that merely reuses the same rob_id (ROB_BITS=5 -> ids wrap every 32) and deletes
-    // that innocent store from comm_q. Count each stage of that sequence.
-    int sfc_cancel_n, sfc_push_n, sfc_tail_n, sfc_trapclr_n, sfc_pend_max, sfc_pend_len;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            sfc_cancel_n<=0; sfc_push_n<=0; sfc_tail_n<=0; sfc_trapclr_n<=0;
-            sfc_pend_max<=0; sfc_pend_len<=0;
-        end else begin
-            if (st_cancel_i) begin
-                sfc_cancel_n <= sfc_cancel_n + 1;
-                $display("[SFC] t=%0t st_cancel_i rob_id=%0d comm_count=%0d comm_empty=%0b",
-                         $time, st_cancel_rob_id_i, comm_count, comm_empty);
-            end
-            if (cxl_push) begin
-                sfc_push_n <= sfc_push_n + 1;
-                $display("[SFC] t=%0t cxl_push  id=%0d (dropped at commit)", $time, cxl_id);
-            end
-            if (cxl_tail) begin
-                sfc_tail_n <= sfc_tail_n + 1;
-                $display("[SFC] t=%0t cxl_TAIL  id=%0d addr=%h data=%h pend_age=%0d comm_count=%0d",
-                         $time, cxl_id, comm_q[comm_tail_last].addr,
-                         comm_q[comm_tail_last].data, sfc_pend_len, comm_count);
-            end
-            if (trap_i && cxl_pend_q) begin
-                sfc_trapclr_n <= sfc_trapclr_n + 1;
-            end
-            // how long a pending cancel survives -- a long-lived one is the hazard
-            if (cxl_pend_q && !(cxl_push || cxl_tail || trap_i)) begin
-                sfc_pend_len <= sfc_pend_len + 1;
-                if (sfc_pend_len + 1 > sfc_pend_max) sfc_pend_max <= sfc_pend_len + 1;
-            end else if (cxl_push || cxl_tail || trap_i) begin
-                sfc_pend_len <= 0;
-            end
-        end
-    end
-    final $display("[SFC] SUMMARY cancels=%0d cxl_push=%0d cxl_TAIL=%0d trap_cleared=%0d longest_pending=%0d cycles",
-                   sfc_cancel_n, sfc_push_n, sfc_tail_n, sfc_trapclr_n, sfc_pend_max);
-`endif
 `endif
 
     // Move a comp_q entry (by CAM match) or bypass via direct commit

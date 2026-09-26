@@ -161,6 +161,52 @@ module tb_mig_top;
         if (ui_clk_sync_rst) y2_div4_q_tb <= 3'd0;
         else                 y2_div4_q_tb <= y2_div4_q_tb + 3'd1;
     wire core_clk_tb = y2_div4_q_tb[2];   // /8 with 50% duty (no BUFG in sim)
+`ifdef COSIM_TRACE
+    // COSIM_TRACE (2026-09-25): one line per RETIRED instruction, on the CORE clock.
+    // The existing `tracer`/`[RF-RET]` probes sample on ui_clk while the core commits on
+    // core_clk (= ui_clk/8 here), so they log the same instruction on consecutive cycles --
+    // measured: PC 0x80000000 addi x18,x0,1 at cycles 409 AND 410. Any lock-step comparison
+    // desynchronises immediately on that. Sample on core_clk_tb instead.
+    //
+    // Format is deliberately flat and greppable so a Spike/Sail comparator can diff it:
+    //   CS <seq> <pc> <insn> <priv> <rd> <rd_value>
+    integer cs_fh, cs_seq;
+    initial begin
+      cs_fh  = $fopen("cosim_trace.log", "w");
+      cs_seq = 0;
+      $fwrite(cs_fh, "# CS seq pc insn priv rd rd_value\n");
+    end
+    always @(posedge core_clk_tb) if (`DATA_PATH.rvfi_valid) begin
+      cs_seq = cs_seq + 1;
+      // 7th/8th fields = trap flag + cause.  rvfi_valid is deliberately asserted for an
+      // EXCEPTING head too (see data_path.sv RVFI_RETIRE_FIX) so that an instruction whose
+      // write was destroyed still appears in the trace -- that is what made the ROB stamp
+      // defect visible.
+      //
+      // The cause matters, because Sail is NOT uniform about trapped instructions:
+      //   * FETCH fault (cause 0/1/12): no instruction was ever fetched, so Sail emits
+      //     NOTHING.  The DUT does emit an entry -> the comparator must drop it.
+      //   * EXECUTION fault (e.g. cause 6, misaligned store): the instruction was fetched
+      //     and decoded, so Sail DOES list it.  The DUT must keep it.
+      // Measured on c2_rand_instr_s_0: the fetch fault at 0x1ee is absent from Sail, while
+      // the misaligned `sd` at 0x80001002 is present as Sail step [201].  Dropping both
+      // desynchronised the stream by one in the opposite direction.
+      $fwrite(cs_fh, "CS %0d %h %h %0d %0d %h %0d %0d\n",
+              cs_seq,
+              `DATA_PATH.rvfi_pc_rdata,
+              `DATA_PATH.rvfi_insn,
+              `DATA_PATH.current_priv_mode_o,
+              `DATA_PATH.rvfi_rd_addr,
+              `DATA_PATH.rvfi_rd_wdata,
+              `DATA_PATH.commit_exception,
+              `DATA_PATH.commit_exception_code);
+    end
+    final begin
+      $fwrite(cs_fh, "# retired=%0d\n", cs_seq);
+      $fclose(cs_fh);
+      $display("[COSIM] retired instructions traced = %0d", cs_seq);
+    end
+`endif
 
     // core_reset_n = 4-stage ASYNC_REG sync of init_calib_complete, clocked by
     // core_clk, async-asserted by ~(power-on & ~ui_clk_sync_rst). mmcm_locked=1
@@ -1027,6 +1073,7 @@ module tb_mig_top;
     string  restore_mem_path, restore_regs_path, restore_csrs_path;
     string  restore_trace_path, restore_vcd_file;
     longint unsigned restore_pc;
+    logic [1:0]      restore_priv_val;   // static RHS for the priv_lvl force
     int unsigned     restore_window;
     // Parsed GPR checkpoint, re-poked every bubble cycle to defeat the core-domain
     // reset-clear (reg_file async-reset can deassert a few cycles after soc_reset_n).
@@ -1042,6 +1089,16 @@ module tb_mig_top;
     // set means the silicon capture was incomplete and that page must be added
     // to the next capture.  We track at 4 KB page granularity to bound size.
     bit     restore_page_present [longint];
+
+    // VCS forbids a second procedural driver on an always_ff variable (ICPD), and
+    // force's RHS may not reference an automatic. $deposit sets the value without
+    // creating a persistent driver -- exactly restore semantics. Verilator keeps the
+    // plain blocking assignment so its behaviour is unchanged.
+`ifdef VERILATOR
+  `define RST_SET(lhs, v) lhs = v
+`else
+  `define RST_SET(lhs, v) $deposit(lhs, v)
+`endif
 
     initial begin : restore_plusarg_parse
         have_restore_mem  = $value$plusargs("restore_mem=%s",       restore_mem_path);
@@ -1720,6 +1777,45 @@ module tb_mig_top;
         if ($value$plusargs("repro_int_ucstall=%d", ucstall_n) && ucstall_n > 0)
             $display("[INT-UCSTALL] uncached-MMIO stall injector ENABLED, N=%0d cyc", ucstall_n);
     end
+    // ======================================================================
+    // GUARDCNT (2026-09-22): does the DPRECHECK foreign-PA guard ever actually FIRE?
+    // lsu_txn_busy_o's assign is trapped inside `ifdef ROB_GEN_TAG (superseded, not in the
+    // build), so lsu_txn_busy is permanently 0 and
+    //     dmmu_serve_mem = memop_in_mem & ~precheck_done_q & ~precheck_fault_q
+    //                    & ~uncached_stall & ~dsettle & ~lsu_txn_busy
+    // lends the DMMU even while the LSU has a transaction in flight. Per DPRECHECK_FIX's
+    // own comment, while lent, is_dcacheable and the D$ PA come from the PRE-CHECKED
+    // instruction, so an access can go out with a FOREIGN PA.
+    // Count the cycles where the guard WOULD have blocked. Zero => the fix is inert and
+    // cannot explain the Linux corruption. Non-zero => the exposure is real and quantified.
+    // ======================================================================
+    integer gc_would_block, gc_serve, gc_cyc, gc_badfault, gc_fault_lend;
+    initial begin gc_would_block = 0; gc_serve = 0; gc_cyc = 0; gc_badfault = 0; gc_fault_lend = 0; end
+    wire gc_fault_now = `DATA_PATH.LSULoadPageFaultM | `DATA_PATH.LSUStoreAmoPageFaultM
+                      | `DATA_PATH.LSULoadAccessFaultM | `DATA_PATH.LSUStoreAmoAccessFaultM;
+    wire gc_lsu_busy = `DATA_PATH.lsu_inst.load_in_progress
+                     | `DATA_PATH.lsu_inst.store_in_progress
+                     | `DATA_PATH.lsu_inst.amo_active;
+    always @(posedge `DUT_PATH.clk) begin
+        gc_cyc <= gc_cyc + 1;
+        if (`DATA_PATH.dmmu_serve_mem) begin
+            gc_serve <= gc_serve + 1;
+            if (gc_lsu_busy) begin
+                gc_would_block <= gc_would_block + 1;
+                // The dangerous subset: a FAULT is being latched during a lend that the
+                // guard should have blocked -> the fault belongs to the pre-checked
+                // instruction but is applied to the MEM instruction.
+                if (gc_fault_now) gc_badfault <= gc_badfault + 1;
+            end
+            if (gc_fault_now) gc_fault_lend <= gc_fault_lend + 1;
+        end
+    end
+    final $display("[GUARDCNT] cycles=%0d dmmu_serve_mem=%0d  WOULD-HAVE-BLOCKED=%0d  (%0d%% of lends)",
+                   gc_cyc, gc_serve, gc_would_block,
+                   (gc_serve==0) ? 0 : (100*gc_would_block)/gc_serve);
+    final $display("[GUARDCNT] faults latched during a lend=%0d  OF WHICH during a WRONGLY-PERMITTED lend=%0d",
+                   gc_fault_lend, gc_badfault);
+
     always @(posedge ui_clk) if (ucstall_n > 0) begin
         if (!ucstall_active) begin
             // Arm on the cycle the UC FSM first leaves IDLE (a fresh uncached
@@ -1870,19 +1966,57 @@ module tb_mig_top;
         end
         return 1'b0;
     endfunction
+    function automatic bit uart_line_has_failed(input string s);
+        int i;
+        for (i = 0; i + 10 < s.len(); i++) if (s.substr(i, i + 10) == "TEST FAILED") return 1'b1;
+        return 1'b0;
+    endfunction
+    function automatic bit uart_line_has_end_of_debug(input string s);
+        int i;
+        for (i = 0; i + 24 < s.len(); i++)
+            if (s.substr(i, i + 24) == "END OF DEBUG INFORMATION") return 1'b1;
+        return 1'b0;
+    endfunction
     wire uart_wr_xfer = DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
                         DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
                         (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
                         DUT.wb_m2s_uart1_sel[0];
     reg uart_wr_xfer_q = 1'b0;
     always @(posedge ui_clk) uart_wr_xfer_q <= uart_wr_xfer;
+    // RVCP grace window: keep running after the summary so trailing debug output is logged.
+    reg        rvcp_grace = 1'b0;
+    integer    rvcp_grace_cnt = 0;
+    always @(posedge ui_clk) if (rvcp_grace) begin
+        rvcp_grace_cnt <= rvcp_grace_cnt + 1;
+        if (rvcp_grace_cnt > 20_000_000) begin  // fallback cap; normally we stop on END OF DEBUG INFORMATION   // UART at 57600 baud in sim is slow; the debug dump needs a wide window
+            $display("[TB_MIG] ACT: RVCP grace window elapsed — finishing");
+            $finish;
+        end
+    end
     always @(posedge ui_clk) begin
         if (uart_wr_xfer && !uart_wr_xfer_q) begin
             if (DUT.wb_m2s_uart1_dat[7:0] == 8'h0A || uart_line.len() >= 200) begin
                 $display("[UART] %s", uart_line); $fflush();
-                if (act_finish_en && uart_line_has_rvcp_summary(uart_line)) begin
-                    $display("[TB_MIG] ACT: RVCP-SUMMARY seen on UART — finishing");
+                if (rvcp_grace && uart_line_has_end_of_debug(uart_line)) begin
+                    $display("[TB_MIG] ACT: diagnostics complete — finishing");
                     $finish;
+                end
+                if (act_finish_en && uart_line_has_rvcp_summary(uart_line)) begin
+                    // Only a FAILING test prints "RVCP: DEBUG INFORMATION FOLLOWS" after the
+                    // summary, so only a failure needs the drain. Draining on every test cost
+                    // 60M extra cycles apiece and stalled a 312-test run at 0 completions.
+                    if (!uart_line_has_failed(uart_line)) begin
+                        $display("[TB_MIG] ACT: RVCP-SUMMARY seen on UART — finishing");
+                        $finish;
+                    end
+                    // The ACT framework prints "RVCP: DEBUG INFORMATION FOLLOWS" and the
+                    // failing-signature detail AFTER the summary line
+                    // (tests/env/rvtest_failure_code.h). Finishing on the summary itself
+                    // truncated exactly the output needed to diagnose a FAIL -- every failing
+                    // test logged only 3 UART lines. Arm a grace window instead so the
+                    // trailing diagnostics are captured, then finish.
+                    $display("[TB_MIG] ACT: RVCP-SUMMARY seen on UART — draining diagnostics");
+                    rvcp_grace = 1;
                 end
                 uart_line = "";
             end else if (DUT.wb_m2s_uart1_dat[7:0] != 8'h0D) begin
@@ -2395,11 +2529,6 @@ module tb_mig_top;
                    `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr, `DATA_PATH.core_running, `DATA_PATH.exe_mem_reg_en,
                    `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.hptw_stall, `DATA_PATH.effective_priv, `DATA_PATH.mmu_active_w);
 `endif
-`ifdef MRET_PRIV_FETCH_FIX
-          $display("[WEDGE_WD] mret: to_translate=%b settle=%b commit_mret=%b commit_sret=%b",
-                   `DATA_PATH.mret_to_translate, `DATA_PATH.mret_priv_settle_q,
-                   `DATA_PATH.commit_trap_mret, `DATA_PATH.commit_trap_sret);
-`endif
           wd_nocommit <= 0;
           if (wd_dumps + 1 >= WD_MAXDUMP) begin
             $display("[WEDGE_WD] max dumps reached — finishing.");
@@ -2793,7 +2922,17 @@ module tb_mig_top;
     // ========================================================================
     `ifdef tracer
         tracer tracer_inst (
+`ifdef TRACER_CORECLK
+            // TRACER_CORECLK (2026-09-25): the tracer was clocked by ui_clk while the core commits
+            // on core_clk_tb (= ui_clk/8 in this TB), so every retired instruction was written to
+            // trace_core_*.log up to 8 times -- measured: PC 0x80000000 addi x18,x0,1 at cycles
+            // 409 AND 410. riscv-dv's comparison chain (scripts_c2/core_log_to_trace_csv.py, whose
+            // INSTR_RE matches this exact format) consumes that file, so every riscv-dv run would
+            // desynchronise on the first instruction. Clock it where the core actually commits.
+            .clk_i(core_clk_tb),
+`else
             .clk_i(ui_clk),
+`endif
             .rst_ni(soc_reset_n),
             .hart_id_i(1),
             .rvfi_insn_t(`DATA_PATH.rvfi_insn),
@@ -2928,40 +3067,47 @@ module tb_mig_top;
                 if (!ok) continue;
                 ncsr = ncsr + 1;
                 case (nametok)
-                    "satp":     `DATA_PATH.csr_file_inst.satp_reg     = val;
-                    "mstatus":  `DATA_PATH.csr_file_inst.mstatus_reg  = val;
-                    "sstatus":  `DATA_PATH.csr_file_inst.mstatus_reg  = val; // sstatus is a view of mstatus
-                    "mepc":     `DATA_PATH.csr_file_inst.mepc_reg     = val;
-                    "sepc":     `DATA_PATH.csr_file_inst.sepc_reg     = val;
-                    "stvec":    `DATA_PATH.csr_file_inst.stvec_reg    = val;
-                    "sscratch": `DATA_PATH.csr_file_inst.sscratch_reg = val;
-                    "mie":      `DATA_PATH.csr_file_inst.mie_reg      = val;
-                    "sie":      `DATA_PATH.csr_file_inst.mie_reg      = val; // sie is a delegated view of mie
-                    "mip":      `DATA_PATH.csr_file_inst.mip_reg      = val;
-                    "sip":      `DATA_PATH.csr_file_inst.mip_reg      = val;
-                    "medeleg":  `DATA_PATH.csr_file_inst.medeleg_reg  = val;
-                    "mideleg":  `DATA_PATH.csr_file_inst.mideleg_reg  = val;
-                    "mtvec":    `DATA_PATH.csr_file_inst.mtvec_reg    = val;
-                    "mscratch": `DATA_PATH.csr_file_inst.mscratch_reg = val;
-                    "scause":   `DATA_PATH.csr_file_inst.scause_reg   = val;
-                    "stval":    `DATA_PATH.csr_file_inst.stval_reg    = val;
-                    "mcause":   `DATA_PATH.csr_file_inst.mcause_reg   = val;
-                    "mtval":    `DATA_PATH.csr_file_inst.mtval_reg    = val;
-                    "menvcfg":  `DATA_PATH.csr_file_inst.menvcfg_reg  = val;
+                    "satp":     `RST_SET(`DATA_PATH.csr_file_inst.satp_reg, val);
+                    "mstatus":  `RST_SET(`DATA_PATH.csr_file_inst.mstatus_reg, val);
+                    "sstatus":  `RST_SET(`DATA_PATH.csr_file_inst.mstatus_reg, val);  // sstatus is a view of mstatus
+                    "mepc":     `RST_SET(`DATA_PATH.csr_file_inst.mepc_reg, val);
+                    "sepc":     `RST_SET(`DATA_PATH.csr_file_inst.sepc_reg, val);
+                    "stvec":    `RST_SET(`DATA_PATH.csr_file_inst.stvec_reg, val);
+                    "sscratch": `RST_SET(`DATA_PATH.csr_file_inst.sscratch_reg, val);
+                    "mie":      `RST_SET(`DATA_PATH.csr_file_inst.mie_reg, val);
+                    "sie":      `RST_SET(`DATA_PATH.csr_file_inst.mie_reg, val);  // sie is a delegated view of mie
+                    "mip":    /* SKIPPED: mip_reg is a STRUCTURAL signal (continuous per-bit
+                                     assigns from the irq inputs in csr_file.sv:804-815), not a
+                                     stored register. VCS ICPSD forbids any other driver, and
+                                     injecting it is meaningless since the design recomputes it. */ ;
+                    "sip":    /* SKIPPED: mip_reg is a STRUCTURAL signal (continuous per-bit
+                                     assigns from the irq inputs in csr_file.sv:804-815), not a
+                                     stored register. VCS ICPSD forbids any other driver, and
+                                     injecting it is meaningless since the design recomputes it. */ ;
+                    "medeleg":  `RST_SET(`DATA_PATH.csr_file_inst.medeleg_reg, val);
+                    "mideleg":  `RST_SET(`DATA_PATH.csr_file_inst.mideleg_reg, val);
+                    "mtvec":    `RST_SET(`DATA_PATH.csr_file_inst.mtvec_reg, val);
+                    "mscratch": `RST_SET(`DATA_PATH.csr_file_inst.mscratch_reg, val);
+                    "scause":   `RST_SET(`DATA_PATH.csr_file_inst.scause_reg, val);
+                    "stval":    `RST_SET(`DATA_PATH.csr_file_inst.stval_reg, val);
+                    "mcause":   `RST_SET(`DATA_PATH.csr_file_inst.mcause_reg, val);
+                    "mtval":    `RST_SET(`DATA_PATH.csr_file_inst.mtval_reg, val);
+                    "menvcfg":  `RST_SET(`DATA_PATH.csr_file_inst.menvcfg_reg, val);
                     "priv": begin
                         // 0=U,1=S,3=M
-                        `DATA_PATH.csr_file_inst.priv_lvl = priv_lvl_t'(val[1:0]);
+                        restore_priv_val = val[1:0];
+                        force `DATA_PATH.csr_file_inst.priv_lvl = priv_lvl_t'(restore_priv_val);
                     end
                     default: begin
                         // pmpcfgK / pmpaddrK
                         if (nametok.substr(0,5) == "pmpcfg") begin
                             kidx = nametok.substr(6, nametok.len()-1).atoi();
                             if (kidx >= 0 && kidx <= 7)
-                                `DATA_PATH.csr_file_inst.pmpcfg_reg[kidx] = val;
+                                `RST_SET(`DATA_PATH.csr_file_inst.pmpcfg_reg[kidx], val);
                         end else if (nametok.substr(0,6) == "pmpaddr") begin
                             kidx = nametok.substr(7, nametok.len()-1).atoi();
                             if (kidx >= 0 && kidx <= 15)
-                                `DATA_PATH.csr_file_inst.pmpaddr_reg[kidx] = val;
+                                `RST_SET(`DATA_PATH.csr_file_inst.pmpaddr_reg[kidx], val);
                         end else begin
                             $display("[RESTORE] WARN: unknown CSR '%s' (skipped)", nametok);
                             ncsr = ncsr - 1;
@@ -3032,6 +3178,10 @@ module tb_mig_top;
         release `DATA_PATH.inst_valid_exe;
         release `DATA_PATH.inst_valid_id;
         release `DATA_PATH.inst_valid_if2;
+
+        // priv_lvl was force-injected (enum: $deposit refuses it). Releasing a
+        // variable leaves the injected value in place for csr_file's always_ff.
+        if (have_restore_csrs) release `DATA_PATH.csr_file_inst.priv_lvl;
 
         restore_done = 1'b1;
         $display("[RESTORE] ===== STATE INJECTED, core released at PC=0x%h (t=%0t) =====",
@@ -4314,16 +4464,6 @@ module tb_mig_top;
     jir(JIR_DMI);
     jdmi_write(JA_DMCONTROL, 32'h0000_0001);   // try dmactive=1
     jdmi_read (JA_DMCONTROL, rd);
-`ifdef DM_RST_DECOUPLE
-    // Phase 3-A FIX active: the debug reset is decoupled from calibration, so
-    // the DM is OUT of reset and ACTIVATES even with DDR un-calibrated — a
-    // debugger can attach to a board whose DDR isn't up (spec-compliant).
-    jcheck("P2 DM rst DEASSERTED w/ calib low (3-A)",
-           DUT.debug_top_inst.dm_inst.rst_i, 1'b0);
-    jcheck("P2 dmcontrol.dmactive=1 w/ calib LOW (3-A FIX)", rd[0], 1'b1);
-    jcheck("P2 dm.dmcontrol reg=1 (probe, 3-A)",
-           DUT.debug_top_inst.dm_inst.dmcontrol[0], 1'b1);
-`else
     // Baseline (bug): DM held in reset by ~reset_n -> dmcontrol cannot stick,
     // reproducing the on-HW "dmcontrol=0x0 / DM never becomes active" symptom.
     jcheck("P2 DM rst asserted (dm.rst_i=1)",
@@ -4331,7 +4471,6 @@ module tb_mig_top;
     jcheck("P2 dmcontrol=0 while calib LOW (HW symptom)", rd[0], 1'b0);
     jcheck("P2 dm.dmcontrol reg=0 (probe)",
            DUT.debug_top_inst.dm_inst.dmcontrol[0], 1'b0);
-`endif
 
     // Release calibration: behavioral calib counter is long past its
     // threshold, so init_calib_complete returns to 1 -> reset deasserts ->

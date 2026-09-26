@@ -221,7 +221,17 @@ module iadu (
 `endif
                 end
             end
-            else if (is_comp & ~o_is_illegal) begin 
+            // The `& ~o_is_illegal` guard that used to be here routed an all-zero lower
+            // half (a real c.illegal) into the 32-bit branch below, which emitted the RAW
+            // FETCHED WORD. Two consequences, both measured:
+            //   * the PC advanced by 4, swallowing the instruction after the c.illegal;
+            //   * mtval/stval reported that whole word instead of the 16-bit encoding
+            //     zero-extended -- ACT ExceptionsZc expected stval=0 and got 0x05130000,
+            //     where 0x0513 is simply the NEXT halfword.
+            // Dropping the guard is safe: a genuine 32-bit instruction has bits[1:0]==11,
+            // so is_comp is already 0 for it and it still takes the 32-bit branch. The only
+            // encoding the guard changed was decomp_in==0, which IS a compressed illegal.
+            else if (is_comp) begin 
                 // ---- Aligned PC (bit[1]=0): lower half is compressed ----
                 o_inst    = decomp_out;
                 o_is_comp = 1'b1;

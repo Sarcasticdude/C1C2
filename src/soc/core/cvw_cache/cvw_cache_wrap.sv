@@ -99,20 +99,7 @@ module cvw_cache_wrap #(
   localparam int MUXINTERVAL     = 64;
   localparam int READ_ONLY_CACHE = 0;
   localparam int USE_SRAM        = 0;
-  // CVW_SRAMLEN (2026-09-22): width of each data sub-RAM. At the default 128 each
-  // sub-RAM is 128 bits wide, which Vivado assembles from FOUR RAMB tiles whose
-  // COMBINATIONAL outputs skew tile-to-tile at the capture edge -- the PROVEN
-  // root cause (knowledge_notes/rootcause-PROVEN-cache-writeback-tileread): the
-  // whole-line eviction read returns cross-tile-skewed/replicated data and that
-  // garbage reaches DDR (537 garbage writebacks, 417 confirmed at AXI).
-  // Narrowing to 32 makes each sub-RAM fit a SINGLE tile (RAMB18 is 36b wide), so
-  // there is no cross-tile assembly left to skew. NUMSRAM = LINELEN/CACHE_SRAMLEN
-  // and SRAMLENINBYTES = CACHE_SRAMLEN/8 are both exact for 32/64/128.
-`ifdef CVW_SRAMLEN
-  localparam int CACHE_SRAMLEN   = `CVW_SRAMLEN;
-`else
   localparam int CACHE_SRAMLEN   = 128;    // LINELEN/CACHE_SRAMLEN = 2 sub-RAMs/way
-`endif
 
   localparam int AHBW            = 64;
   localparam int BEATSPERLINE    = 4;
@@ -142,7 +129,6 @@ module cvw_cache_wrap #(
   // core-adapter <-> cache
   logic [1:0]           w_CacheRW;
   logic [11:0]          w_NextSet;
-  logic [63:0]          w_cdbg;      // {duplicate allocations, total fills} from u_cache
   logic [PA_BITS-1:0]   w_PAdr;
   logic [WORDLEN/8-1:0] w_ByteMask;
   logic [WORDLEN-1:0]   w_WriteData;
@@ -259,9 +245,6 @@ module cvw_cache_wrap #(
     .FlushCache     (1'b0),
 `endif
     .InvalidateCache(1'b0),
-`ifdef L2DBG
-    .cdbg_o         (w_cdbg),
-`endif
     .CMOpM          (4'b0),
     .NextSet        (w_NextSet),
     .PAdr           (w_PAdr),
@@ -287,106 +270,9 @@ module cvw_cache_wrap #(
 `ifdef L2DBG
   // L2DBG per-beat fill counters, forwarded from ahbcacheinterface
   logic [63:0] l2dbg_a_w, l2dbg_b_w, l2dbg_c_w;
-
-  // =====================================================================
-  // STALE-FILL PROBE (2026-09-22)
-  // Question it answers: when a line fill returns the WRONG bytes, is that
-  // (a) an earlier fill's data replayed  -> the return path is delivering
-  //     stale data, or
-  // (b) genuinely the DRAM contents of a DIFFERENT address -> the ADDRESS
-  //     used for the fill was wrong.
-  // DIAG9/10/11 measured 408-410 corrupt lines per Linux boot, ALL in cache
-  // set 1, whose bytes are the content from -128 B; dup_alloc==0 proved the
-  // line is installed ONCE, so the fill itself carried the wrong data.
-  // Both source and destination cross a file-page boundary there, so -128
-  // cannot be a physical-address delta -- it is a position in the fill
-  // stream. So: keep the last 8 fills and check whether a new fill's data
-  // repeats one of them at a DIFFERENT address, and at what depth.
-  // Everything here is a port of this module on clk_i (l2_cache_outport runs
-  // on the same clock), so there is no CDC and no sub-module port change.
-  // =====================================================================
-  localparam int SFP_DEPTH = 8;
-  logic [SFP_DEPTH-1:0][26:0]  sfp_haddr_q;   // fill line address [31:5]
-  logic [SFP_DEPTH-1:0][127:0] sfp_hdata_q;   // first 128 b of that fill
-  logic [SFP_DEPTH-1:0]        sfp_hvalid_q;
-  logic                        sfp_rdpend_q;  // a read (not a write) is outstanding
-  logic [31:0]                 sfp_fill_q;    // total fills (cross-check vs cap0)
-  logic [31:0]                 sfp_evt_q;     // fills whose data repeats an earlier fill
-  logic [31:0]                 sfp_evt_set1_q;// ... of those, ones in cache set 1
-  logic [31:0]                 sfp_first_cur_q;   // first event: this fill's address
-  logic [31:0]                 sfp_first_hit_q;   // first event: matched earlier address
-  logic [31:0]                 sfp_first_depth_q; // first event: how many fills back
-  logic                        sfp_first_seen_q;
-
-  wire        sfp_fill_ev = mem_out_ack_i & sfp_rdpend_q;
-  wire [26:0] sfp_cur_a   = mem_out_addr_o[31:5];
-  wire [127:0] sfp_cur_d  = mem_out_read_data_i[127:0];
-  // set 1 == page offset 0x20..0x3f == PAdr[11:5]==1, the set every corrupt line sits in
-  wire        sfp_cur_set1 = (mem_out_addr_o[11:5] == 7'd1);
-
-  logic [SFP_DEPTH-1:0] sfp_match;
-  always_comb begin
-    for (int k = 0; k < SFP_DEPTH; k++)
-      // A repeat only counts if the ADDRESS differs (same address legitimately
-      // returns the same bytes) and the data is non-zero (zero lines are common
-      // and would swamp this with false hits).
-      sfp_match[k] = sfp_hvalid_q[k] && (sfp_hdata_q[k] == sfp_cur_d)
-                                     && (sfp_haddr_q[k] != sfp_cur_a)
-                                     && (sfp_cur_d != 128'd0);
-  end
-  wire sfp_any = |sfp_match;
-  logic [31:0] sfp_depth_enc;
-  always_comb begin
-    sfp_depth_enc = 32'd0;
-    for (int k = SFP_DEPTH-1; k >= 0; k--) if (sfp_match[k]) sfp_depth_enc = k[31:0] + 32'd1;
-  end
-  logic [31:0] sfp_hit_addr;
-  always_comb begin
-    sfp_hit_addr = 32'd0;
-    for (int k = SFP_DEPTH-1; k >= 0; k--) if (sfp_match[k]) sfp_hit_addr = {sfp_haddr_q[k], 5'b0};
-  end
-
-  always_ff @(posedge clk_i) begin
-    if (reset) begin
-      sfp_rdpend_q <= 1'b0; sfp_hvalid_q <= '0; sfp_fill_q <= '0; sfp_evt_q <= '0;
-      sfp_evt_set1_q <= '0; sfp_first_cur_q <= '0; sfp_first_hit_q <= '0;
-      sfp_first_depth_q <= '0; sfp_first_seen_q <= 1'b0;
-      sfp_haddr_q <= '0; sfp_hdata_q <= '0;
-    end else begin
-      // track read-vs-write so the shared mem_out_ack_i is attributed correctly
-      if (mem_out_rd_o & mem_out_accept_i) sfp_rdpend_q <= 1'b1;
-      else if (mem_out_ack_i)              sfp_rdpend_q <= 1'b0;
-
-      if (sfp_fill_ev) begin
-        sfp_fill_q <= sfp_fill_q + 32'd1;
-        if (sfp_any) begin
-          sfp_evt_q <= sfp_evt_q + 32'd1;
-          if (sfp_cur_set1) sfp_evt_set1_q <= sfp_evt_set1_q + 32'd1;
-          if (!sfp_first_seen_q) begin
-            sfp_first_seen_q  <= 1'b1;
-            sfp_first_cur_q   <= {sfp_cur_a, 5'b0};
-            sfp_first_hit_q   <= sfp_hit_addr;
-            sfp_first_depth_q <= sfp_depth_enc;
-          end
-        end
-        // push this fill into the history (compare above used the PREVIOUS 8)
-        for (int k = SFP_DEPTH-1; k > 0; k--) begin
-          sfp_haddr_q[k]  <= sfp_haddr_q[k-1];
-          sfp_hdata_q[k]  <= sfp_hdata_q[k-1];
-          sfp_hvalid_q[k] <= sfp_hvalid_q[k-1];
-        end
-        sfp_haddr_q[0]  <= sfp_cur_a;
-        sfp_hdata_q[0]  <= sfp_cur_d;
-        sfp_hvalid_q[0] <= 1'b1;
-      end
-    end
-  end
-
-  // 0xdcc {stale events, total fills}   0xdcd {first cur addr, first matched addr}
-  // 0xdce {first depth (1 = previous fill), stale events in set 1}
-  assign l2dbg_a_o = {sfp_evt_q,        sfp_fill_q};
-  assign l2dbg_b_o = {sfp_first_cur_q,  sfp_first_hit_q};
-  assign l2dbg_c_o = {sfp_first_depth_q, sfp_evt_set1_q};
+  assign l2dbg_a_o = l2dbg_a_w;
+  assign l2dbg_b_o = l2dbg_b_w;
+  assign l2dbg_c_o = l2dbg_c_w;
 `endif
 
   ahbcacheinterface #(

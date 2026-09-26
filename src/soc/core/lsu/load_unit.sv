@@ -94,9 +94,6 @@ module load_unit #(
         // -----------------------------
         // Storage & pointers
         // -----------------------------
-`ifdef ILA_COMMIT
-        (* mark_debug = "true" *)
-`endif
         ld_entry_t                ld_q [DEPTH];
     
         logic [$clog2(DEPTH)-1:0] head_ptr;
