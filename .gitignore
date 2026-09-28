@@ -142,3 +142,12 @@ riscv-dv/**/*.csv
 
 # ---- board run logs (348 dirs of UART/OpenOCD captures; regenerated per run) ----
 board/run_*/
+
+# ---- EXCEPTIONS: the exact artefacts needed to reproduce the Linux boot ----
+# Normally *.bin and *.bit are excluded (regenerated locally). These specific
+# files are committed deliberately so the boot is reproducible from the repo
+# alone, with no external downloads. See LINUX_BRINGUP_GUIDE.md.
+!linux/Image-console.bin
+!linux/fw_jump.bin
+!linux/my-soc-custom.dtb
+!bitstream/*.bit
