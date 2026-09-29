@@ -157,3 +157,6 @@ scratchpad/
 !scratchpad/diag/linux_c2fix8/ANALYSIS.md
 !scratchpad/siltest/decode_witness.py
 !scratchpad/siltest/sil_edge.S
+
+# linux/ ships the bootable images deliberately
+!linux/*.bin
