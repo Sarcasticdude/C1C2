@@ -3,9 +3,7 @@ module lsu_controller (
     input logic clk,
     input logic reset_n,
     input logic flush_i,          // pipeline flush (used to detect when AMO was flushed)
-`ifdef AMO_TRAP_KILL
     input logic trap_i,           // trap: every uncommitted instruction, incl. an in-flight AMO, is cancelled
-`endif
 
     // from load unit
     input logic ld_has_entry_i,
@@ -55,19 +53,6 @@ module lsu_controller (
     output logic amo_compute_en_o,    // trigger amo_unit enable
     output logic amo_store_issue_o,   // issue memory write for AMO store (direct to memory)
     output logic amo_complete_o       // signal ROB completion + dequeue load
-`ifdef STLD_SAMELINE_STALL
-    //-----------------------------------------------------------------
-    // STLD_SAMELINE_STALL (2026-07-25): same-cache-line store->load ordering
-    // interlock. Asserted by lsu.sv when the load queue HEAD targets the same
-    // cache line as a store that recently ack'd to the L2 (settle window still
-    // open). Gates the load-issue select below so the load does not read the
-    // L2 line until the store's write (+ any store-triggered refill) has had a
-    // full settle window to become coherently latched in the BRAM. Bounded
-    // countdown in lsu.sv -> cannot deadlock. Macro-off: port absent, byte-
-    // identical.
-    //-----------------------------------------------------------------
-    , input logic stld_load_hold_i
-`endif
 );
 
     // AMO FSM states
@@ -97,9 +82,6 @@ module lsu_controller (
     // Exception: during AMO_DRAIN, allow committed stores to drain to memory
     always_comb begin
         sel_ld_trans_o = (ld_has_entry_i & ~st_fwd_hit & ~amo_active_o & ~amo_at_head_i) & !store_in_progress
-`ifdef STLD_SAMELINE_STALL
-                         & ~stld_load_hold_i
-`endif
                          ;
         sel_st_trans_o = (st_has_entry_i & ~st_fwd_hit & (~amo_active_o | (amo_state == AMO_DRAIN))) & !load_in_progress;
     end
@@ -176,8 +158,7 @@ module lsu_controller (
             amo_state <= amo_state_next;
     end
 
-`ifdef AMO_TRAP_KILL
-    // AMO_TRAP_KILL (2026-09-14): a trap must cancel an in-flight AMO's WRITE.
+    // A trap must cancel an in-flight AMO's WRITE.
     // An AMO enqueues its read while the MEM-stage page walk is still running, before any
     // fault is known. When the trap fires, the LSU flush id is rob_id_mem = the AMO itself,
     // and the load queue only flushes entries strictly YOUNGER than that id, so the AMO stays
@@ -196,7 +177,6 @@ module lsu_controller (
                                                                   amo_killed_q <= 1'b0;
     end
     wire amo_killed = amo_killed_q | (trap_i && (amo_state != IDLE || amo_at_head_i));
-`endif
 
     always_comb begin
         amo_state_next   = amo_state;
@@ -237,10 +217,8 @@ module lsu_controller (
                         // LR: no store needed, just complete
                         // SC fail: no store needed, rd=1
                         amo_state_next = AMO_COMPLETE;
-`ifdef AMO_TRAP_KILL
                     end else if (amo_killed) begin
                         amo_state_next = AMO_COMPLETE;   // cancelled by a trap: never issue the write
-`endif
                     end else if (amo_mem_write_req_i) begin
                         // AMO or SC success: write result directly to memory
                         amo_state_next = AMO_STORE_WRITE;

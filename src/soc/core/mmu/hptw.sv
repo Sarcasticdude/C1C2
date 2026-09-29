@@ -67,14 +67,6 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   input  logic              LSULoadPageFaultM, LSUStoreAmoPageFaultM,
   output logic              LoadAccessFaultM, StoreAmoAccessFaultM, HPTWInstrAccessFaultF,
   output logic              LoadPageFaultM, StoreAmoPageFaultM, HPTWInstrPageFaultF
-`ifdef HPTWPROBE
-  // HPTWPROBE (2026-06-16): expose the walker FSM state + leaf-PTE descriptors for the
-  // silicon DTLB-fill/re-lookup livelock shadow capture. Pure observation; no logic change.
-  ,output logic [3:0]        WalkerStateProbe   // raw WalkerState (L2_RD/L1_RD/L0_ADR/LEAF/IDLE...)
-  ,output logic [1:0]        PageTypeProbe      // page type accumulated this walk
-  ,output logic              DTLBWalkProbe      // 1 = this walk is a D-side walk
-  ,output logic [1:0]        HPTWRWProbe        // {read, write} the walker is issuing
-`endif
 );
 
   typedef enum logic [3:0] {L0_ADR, L0_RD,
@@ -237,24 +229,6 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
 
   // Enable and select signals based on states
   assign StartWalk  = (WalkerState == IDLE) & TLBMissOrUpdateDA;
-`ifdef HPTW_PERF_PROBE
-    // sv39_nleaf_pte_DAU takes ~100k cycles per trap (29 traps / 2579 commits in 3M cycles)
-    // while head_blocked MAX CONSECUTIVE is only 3, so the time is NOT a blocked ROB head.
-    // Count where it actually goes: walk starts, busy cycles, faults, and idle-but-stalled.
-    integer hp_starts, hp_busy, hp_faults, hp_cyc, hp_idle;
-    always_ff @(posedge clk) begin
-      if (reset) begin hp_starts<=0; hp_busy<=0; hp_faults<=0; hp_cyc<=0; hp_idle<=0; end
-      else begin
-        hp_cyc <= hp_cyc + 1;
-        if (StartWalk)                  hp_starts <= hp_starts + 1;
-        if (WalkerState != IDLE)        hp_busy   <= hp_busy + 1;
-        else                            hp_idle   <= hp_idle + 1;
-        if (HPTWFaultM)                 hp_faults <= hp_faults + 1;
-      end
-    end
-    final $display("[HPTWPERF] cycles=%0d walkStarts=%0d walkBusyCycles=%0d idleCycles=%0d faultCycles=%0d",
-                   hp_cyc, hp_starts, hp_busy, hp_idle, hp_faults);
-`endif
   assign HPTWRW[1]  = (WalkerState == L3_RD) | (WalkerState == L2_RD) | (WalkerState == L1_RD) | (WalkerState == L0_RD);
   assign DTLBWriteM = (WalkerState == LEAF & ~HPTWUpdateDA) & DTLBWalk;
   assign ITLBWriteF = (WalkerState == LEAF & ~HPTWUpdateDA) & ~DTLBWalk;
@@ -288,19 +262,8 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
         L1_ADR, L1_RD:   VPN = TranslationVAdr[29:21];
         default:    VPN = TranslationVAdr[20:12];
       endcase
-`ifdef MMU_CVW_PARITY
-    // CVW PARITY. Upstream tests the mode EXACTLY:
-    //   (SV48_SUPPORTED & SvMode==SV48 & (L3_ADR|L3_RD)) | (SvMode==SV39 & (L2_ADR|L2_RD))
-    // This copy left the L3 term completely un-gated and used `SvMode != P.SV48` for the
-    // L2 term, which also matches BARE / SV57 / reserved encodings. Under a clean Sv39
-    // walk the two agree; on a stale FSM state or a satp mode transition they diverge and
-    // the WRONG base page-table PPN is selected -> wrong PA. Restore the exact tests.
-    assign PPN = (((SvMode == P.SV48) & ((WalkerState == L3_ADR) | (WalkerState == L3_RD))) |
-                  ((SvMode == P.SV39) & ((WalkerState == L2_ADR) | (WalkerState == L2_RD)))) ? BasePageTablePPN : CurrentPPN;
-`else
     assign PPN = ((WalkerState == L3_ADR) | (WalkerState == L3_RD) |
             (SvMode != P.SV48 & ((WalkerState == L2_ADR) | (WalkerState == L2_RD)))) ? BasePageTablePPN : CurrentPPN;
-`endif
     assign HPTWReadAdr = {PPN, VPN, 3'b000};
     assign HPTWSize = 3'b011;
   end
@@ -385,12 +348,6 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
     mux2 #(P.XLEN) lsuwritedatamux(WriteDataM, PTE, SelHPTW, IHWriteDataM);
   else assign IHWriteDataM = WriteDataM;
 
-`ifdef HPTWPROBE
-  assign WalkerStateProbe = WalkerState;
-  assign PageTypeProbe    = PageType;
-  assign DTLBWalkProbe    = DTLBWalk;
-  assign HPTWRWProbe      = HPTWRW;
-`endif
 
 
 endmodule

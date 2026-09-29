@@ -111,7 +111,6 @@ module soc_top_synth_wrapper
 
     BUFG u_clk_ref_200_bufg (.I(clk_ref_200_pre), .O(clk_ref_200));
 
-`ifdef Y2_DUAL_CLOCK
     // Y2 dual-clock (N=4 slow-clock variant 2026-06-07): core_clk = ui_clk_w / 4
     // via 2-bit free-running counter + BUFG. MSB toggles every 2 ui_clk cycles
     // giving exact 50% duty by construction (no neg-edge re-time needed for
@@ -156,31 +155,11 @@ module soc_top_synth_wrapper
 `endif
     MMCME2_BASE #(
         .BANDWIDTH          ("OPTIMIZED"),
-`ifdef MIGMARGIN_250MHZ
-        // DDR2 read-margin build (2026-07-24): mem clock 325->250 MHz => ui_clk
-        // 81.25->62.5 MHz (period 16 ns). Retune the core MMCM so VCO stays in
-        // the [600,1200] MHz MMCME2 lock window: 62.5*10 = 625 MHz. core_clk
-        // ratio kept at ui_clk/8 (10/80 = 1/8) so the create_generated_clock
-        // (-multiply_by 8 -divide_by 64 = 1/8) still describes it exactly.
-        .CLKIN1_PERIOD      (16.000),     // 62.5 MHz ui_clk (mem-250MHz margin build)
-        .DIVCLK_DIVIDE      (1),
-        .CLKFBOUT_MULT_F    (10.000),     // VCO = 62.5*10 = 625 MHz (in [600,1200])
-`else
         .CLKIN1_PERIOD      (12.308),     // 81.25 MHz ui_clk
         .DIVCLK_DIVIDE      (1),
         .CLKFBOUT_MULT_F    (8.000),      // VCO = 81.25*8 = 650 MHz (in [600,1200], -1 grade)
-`endif
         .CLKFBOUT_PHASE     (0.000),
-`ifdef CORE_CLK_MMCM_DIV16
-        // 2026-06-26 Track B slow-clock physical discriminator: ui_clk/16 = 5.078 MHz.
-        // VCO unchanged (650 MHz); only CLKOUT0 divider doubled 64->128 (MMCME2 max).
-        // ifdef-gated => byte-identical to the /8 production build when undefined.
-        .CLKOUT0_DIVIDE_F   (128.000),    // 650/128 = 5.078 MHz (Track B /16)
-`elsif MIGMARGIN_250MHZ
-        .CLKOUT0_DIVIDE_F   (80.000),     // 625/80 = 7.8125 MHz (= ui_clk/8, mem-250MHz margin)
-`else
         .CLKOUT0_DIVIDE_F   (64.000),     // 650/64 = 10.156 MHz
-`endif
         .CLKOUT0_DUTY_CYCLE (0.500),
         .CLKOUT0_PHASE      (0.000),
         .STARTUP_WAIT       ("FALSE")
@@ -266,76 +245,11 @@ module soc_top_synth_wrapper
 
     // Simple direct release — no AND gate (avoids the high-fanout Vivado-replication bug).
     wire core_reset_n = y2_core_rst_sync[5];
-`else
-    // Single clock domain: core_clk == ui_clk.
-    wire core_clk     = ui_clk_w;
-    wire core_reset_n = CPU_RESETN & mmcm_locked_w;
-`endif
 
     // Switches → GPIO[15:0] input; LED[14:1] ← GPIO[14:1]; LED[0] = DDR2 calib done
     wire [31:0] i_gpio_w = {16'b0, SW};
     wire [31:0] o_gpio_w;
-`ifdef LIVENESS_STATUS
-    // ===================================================================
-    // Phase 0 free-running-domain liveness probe (THROWAWAY diagnostic;
-    // ONBOARD_JTAG_BRINGUP_PLAN.md §2). Every readout lives in the raw
-    // sys_clk_ibuf (100 MHz, always-on) domain or is a level synchronized
-    // INTO that domain, and is cleared ONLY by CPU_RESETN (sys_rst_w) —
-    // never by core_reset_n — so the instrument stays alive even if the
-    // MMCM / MIG / core_clk are dead (the prior sticky-LED probe was blind
-    // precisely because it sat in the held-reset core_clk domain). Strip
-    // before any production bitstream (Plan §7).
-    //
-    // Readout (see plan §2 truth table for interpretation):
-    //   LED0  = raw 100 MHz heartbeat  (board + input clock + fabric alive)
-    //   LED1  = mmcm_locked            (MIG MMCM lock asserted?)
-    //   LED2  = init_calib_complete    (DDR2 calibration done?)  <-- linchpin
-    //   LED3  = ui_clk heartbeat       (MIG producing ui_clk?)
-    //   LED4  = core_clk heartbeat     (Johnson /3 + BUFG running?)
-    //   LED5  = core_reset_n           (system reset ever deasserts?)
-    //   LED6  = ui_clk_sync_rst
-    //   LED15 = init_calib_complete    (kept as the existing board-alive marker)
-    // MSB of a 26-bit counter @100 MHz toggles ~0.75 Hz (clearly visible).
-    reg [25:0] hb_sys, hb_ui, hb_core;
-    always @(posedge sys_clk_ibuf or posedge sys_rst_w)
-        if (sys_rst_w) hb_sys  <= 26'd0; else hb_sys  <= hb_sys  + 26'd1;
-    always @(posedge ui_clk_w   or posedge sys_rst_w)
-        if (sys_rst_w) hb_ui   <= 26'd0; else hb_ui   <= hb_ui   + 26'd1;
-    always @(posedge core_clk   or posedge sys_rst_w)
-        if (sys_rst_w) hb_core <= 26'd0; else hb_core <= hb_core + 26'd1;
-
-    // 2-FF synchronizers of the suspect levels into the always-on domain so
-    // the readout survives even if core_clk is dead.
-    (* ASYNC_REG = "TRUE" *) reg [1:0] s_lock, s_calib, s_crstn, s_uisr;
-    always @(posedge sys_clk_ibuf or posedge sys_rst_w) begin
-        if (sys_rst_w) begin
-            s_lock <= 2'd0; s_calib <= 2'd0; s_crstn <= 2'd0; s_uisr <= 2'd0;
-        end else begin
-            s_lock  <= {s_lock [0], mmcm_locked_w};
-            s_calib <= {s_calib[0], init_calib_complete_w};
-            s_crstn <= {s_crstn[0], core_reset_n};
-            s_uisr  <= {s_uisr [0], ui_clk_sync_rst_w};
-        end
-    end
-
-    assign LED = { init_calib_complete_w,   // LED15  board-alive marker
-                   8'd0,                     // LED14..7 unused
-                   s_uisr[1],                // LED6   ui_clk_sync_rst
-                   s_crstn[1],               // LED5   core_reset_n
-                   hb_core[25],              // LED4   core_clk heartbeat
-                   hb_ui[25],                // LED3   ui_clk heartbeat
-                   s_calib[1],               // LED2   init_calib_complete
-                   s_lock[1],                // LED1   mmcm_locked
-                   hb_sys[25] };             // LED0   raw 100 MHz heartbeat
-`elsif BSCAN_LED_DEBUG
-    // Throwaway debug build: the sticky-LED DMI-request probe overrides the GPIO
-    // LEDs. LED[7:0] = probe chain (see BSCAN_STICKY_LED_PROBE.md / bscan_tap.sv);
-    // LED[15] = init_calib_complete (board-alive sanity).
-    wire [7:0] dbg_led_w8;
-    assign LED = {init_calib_complete_w, 7'd0, dbg_led_w8};
-`else
     assign LED = {o_gpio_w[15:1], init_calib_complete_w};
-`endif
 
     soc_top #(
         .P               (P),
@@ -402,9 +316,6 @@ module soc_top_synth_wrapper
         .ui_clk_o               (ui_clk_w),
         .ui_clk_sync_rst_o      (ui_clk_sync_rst_w),
         .mmcm_locked_o          (mmcm_locked_w)
-`ifdef BSCAN_LED_DEBUG
-        , .dbg_led_o            (dbg_led_w8)
-`endif
     );
 
 endmodule

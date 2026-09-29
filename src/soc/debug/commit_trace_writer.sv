@@ -125,23 +125,6 @@ module commit_trace_writer #(
     input  logic        trig_ext,   // external freeze-arm pulse (e.g. fatal-trap net)
     input  logic        halted_i,   // 2026-09-07 fix12b: core halted by the DM (JTAG load) -> hold the wedge counter
 
-`ifdef CT_MULTISRC
-    // ================================================================
-    // MULTI-STAGE CAPTURE SOURCES (2026-08-01, user directive: capture the
-    // COMPLETE bridge->cache->core path, find the stage where output != input).
-    // Each boundary presents a 1-cycle {en,pc/addr,value,aux} tuple; a per-source
-    // skid holds a pulse until the round-robin arbiter services it (so a collision
-    // with the commit stream drops nothing silently -- it waits one cycle).
-    // src_id (below) is embedded in the record meta so the host demuxes by stage.
-    //   NSRC sources beyond the base commit stream (which is src_id 0 = stage G).
-    //   Convention (soc_top wiring): 1=C(cache-out) 2=E(ROB-in) 3=B(bridge-out)
-    //                                4=D(I-fetch)   5=F(forwarding)
-    // ================================================================
-    input  logic [NSRC-1:0]        s_en,     // per-source valid pulse
-    input  logic [NSRC-1:0][63:0]  s_pc,     // per-source PC or (for B) line/effective address
-    input  logic [NSRC-1:0][63:0]  s_val,    // per-source captured VALUE (the datum to compare)
-    input  logic [NSRC-1:0][31:0]  s_aux,    // per-source aux {rd/fun3/beat_idx/rob_id ...}
-`endif
 
     // ---- Write-only AXI4 master -> axi_intercon (routes to RAM slave) ----
     output logic [3:0]  m_awid,
@@ -175,13 +158,6 @@ module commit_trace_writer #(
     logic        frozen_q;
     logic        trig_seen_q;
     logic [31:0] post_cnt_q;
-`ifdef CT_FREEZE_ON_WEDGE
-    // ~1.7s of no accepted records at ~10 MHz core_clk before the wedge-freeze fires.
-    logic [23:0] wedge_cnt_q;
-    // 2026-08-10: "the recorder has been live at least once", so a quiet period during
-    // early boot (before the first record) can never be mistaken for a wedge.
-    logic        seen_any_q;
-`endif
 
     wire trig_now = TRIG_EN & (
                       (TRIG_ON_LDDROP & ct_valid & ct_lddrop) |
@@ -196,10 +172,6 @@ module commit_trace_writer #(
             frozen_q    <= 1'b0;
             trig_seen_q <= 1'b0;
             post_cnt_q  <= '0;
-`ifdef CT_FREEZE_ON_WEDGE
-            wedge_cnt_q <= '0;
-            seen_any_q  <= 1'b0;
-`endif
         end else begin
             if (trig_now && !trig_seen_q) begin
                 trig_seen_q <= 1'b1;
@@ -210,30 +182,6 @@ module commit_trace_writer #(
                 if (post_cnt_q == 32'd0) frozen_q <= 1'b1;
                 else                     post_cnt_q <= post_cnt_q - 32'd1;
             end
-`ifdef CT_FREEZE_ON_WEDGE
-            // ⭐ 2026-08-08 (cycle 48). The countdown above is in ACCEPTED RECORDS, but the
-            // failure under investigation WEDGES THE CORE: once the trigger fires, commits stop,
-            // fifo_push stops, post_cnt_q never reaches 0, and frozen_q NEVER SETS even though
-            // trig_seen_q did. That is why FR5 and cycle 47 both returned a full ring with
-            // CTW_FROZEN=0 -- the recorder can only freeze on a fault the core SURVIVES (it
-            // worked for the interrupt-EPC bug because the core kept running).
-            // FIX: a cycle-based fallback. If the trigger has fired and NO record has been
-            // accepted for CT_WEDGE_CYCLES, freeze anyway. Any progress rearms the watchdog, so
-            // a healthy post-trigger run still takes the record-count path above.
-            // ⭐⭐ 2026-08-10 (cycle 48b) — THE INVERSION FIX. The version above gated the
-            // wedge-freeze on `trig_seen_q`, i.e. on CT_TRIG_NONCANON having fired. But the
-            // failure this instrument exists to catch WEDGES THE CORE WITHOUT FAULTING:
-            // cycle 47's ring was decoded on 2026-08-10 and contains 520,058 commits with
-            // ZERO non-canonical PCs and is_trig=0 on every record -- the trigger never fired,
-            // and with POST_TRIG_RECORDS=256 it would have frozen instantly had it. So the
-            // freeze was gated on a precondition that never occurs, and c48-as-built would
-            // have reproduced c47 exactly. The wedge IS the event; it needs no fault.
-            if (fifo_push)          seen_any_q <= 1'b1;
-            if (frozen_q || fifo_push) wedge_cnt_q <= '0;
-            else if (~&wedge_cnt_q && !halted_i) wedge_cnt_q <= wedge_cnt_q + 1'b1;   // fix12b: a DM halt is not a wedge
-            // freeze when a LIVE record stream goes dead -- trigger or no trigger
-            if (seen_any_q && !frozen_q && (&wedge_cnt_q)) frozen_q <= 1'b1;
-`endif
         end
     end
 
@@ -279,86 +227,6 @@ module commit_trace_writer #(
                   | (RECORD_PC_RANGE   & ct_in_pc_range) );
     wire fifo_pop;                             // driven by write engine
 
-`ifdef CT_MULTISRC
-    // ================================================================
-    // Multi-stage source arbiter (fixed priority: commit G, then extras 0..NSRC-1).
-    // Each extra source pulses s_en[k]; a 1-deep skid holds it until served so a
-    // collision with the commit stream is DEFERRED, not lost. One record/cycle.
-    // Record format is shared: {pc/addr, value, value2, {seq, meta}} with
-    // meta[31:28]=src_id (0=G commit; 1..NSRC=extra boundary source).
-    // ================================================================
-    logic [NSRC-1:0] skid_occ;
-    logic [63:0]     skid_pc  [NSRC];
-    logic [63:0]     skid_val [NSRC];
-    logic [31:0]     skid_aux [NSRC];
-    logic [NSRC-1:0] serve_ex;
-    logic            serve_g;
-    logic [31:0]     src_drop_q;
-
-    always_comb begin
-        logic found;
-        serve_g = 1'b0; serve_ex = '0; found = 1'b0;
-        if (~fifo_full) begin
-            if (g_want) serve_g = 1'b1;                 // commit highest priority
-            else for (int k = 0; k < NSRC; k++)
-                if (skid_occ[k] && !found) begin serve_ex[k] = 1'b1; found = 1'b1; end
-        end
-    end
-    wire want_push = g_want | (|skid_occ);
-    wire fifo_push = serve_g | (|serve_ex);             // exactly one served (implies ~fifo_full)
-
-    genvar gk;
-    generate for (gk = 0; gk < NSRC; gk++) begin : g_skid
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n) begin
-                skid_occ[gk] <= 1'b0; skid_pc[gk] <= '0; skid_val[gk] <= '0; skid_aux[gk] <= '0;
-            end else if (s_en[gk] & capturing & (~skid_occ[gk] | serve_ex[gk])) begin
-                skid_occ[gk] <= 1'b1;                    // latch new pulse (skid free or freed this cycle)
-                skid_pc[gk]  <= s_pc[gk];
-                skid_val[gk] <= s_val[gk];
-                skid_aux[gk] <= s_aux[gk];
-            end else if (serve_ex[gk]) begin
-                skid_occ[gk] <= 1'b0;                    // served, no new pulse -> free
-            end
-        end
-    end endgenerate
-
-    always_ff @(posedge clk or negedge reset_n) begin
-        logic [31:0] ndrop;
-        if (!reset_n) src_drop_q <= '0;
-        else begin
-            ndrop = '0;
-            for (int di = 0; di < NSRC; di++)
-                if (s_en[di] & capturing & skid_occ[di] & ~serve_ex[di]) ndrop = ndrop + 32'd1;
-            src_drop_q <= src_drop_q + ndrop;
-        end
-    end
-
-    // winner -> record fields (default = commit stream G)
-    logic [63:0] win_pc, win_val, win_val2;
-    logic [10:0] win_metalow;   // {is_trig, wbdrop, lddrop, fun3[2:0], rd[4:0]} for G; {is_trig, aux[9:0]} for extras
-    logic [3:0]  win_id;
-    always_comb begin
-        win_pc = ct_pc; win_val = ct_data; win_val2 = ct_ldcache;
-        win_metalow = { ct_wbdrop, ct_lddrop, ct_fun3, ct_rd };   // 10 bits; is_trig prepended below
-        win_id  = 4'd0;
-        for (int k = 0; k < NSRC; k++)
-            if (serve_ex[k]) begin
-                win_pc      = skid_pc [k];
-                win_val     = skid_val[k];
-                win_val2    = 64'd0;
-                win_metalow = skid_aux[k][9:0];                  // 10 bits of extra aux
-                win_id      = 4'(k + 1);
-            end
-    end
-    wire [31:0] mmeta = { win_id, 17'b0, (trig_now & ~trig_seen_q), win_metalow[9:0] };
-    always_comb begin
-        rec_w[63:0]    = win_pc;
-        rec_w[127:64]  = win_val;
-        rec_w[191:128] = win_val2;
-        rec_w[255:192] = { seq_q, mmeta };
-    end
-`else
     // single-source (commit stream) — original behavior, exact old record format
     wire want_push = g_want;
     wire fifo_push = want_push & ~fifo_full;   // accepted this cycle
@@ -368,7 +236,6 @@ module commit_trace_writer #(
         rec_w[191:128] = ct_ldcache;
         rec_w[255:192] = { seq_q, meta_w };
     end
-`endif
 
     // Pointers/seq carry the async reset. The FIFO MEMORY must NOT be in an
     // async-reset process or Vivado cannot map it to Block RAM and instead

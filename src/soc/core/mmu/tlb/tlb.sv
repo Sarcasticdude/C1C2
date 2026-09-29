@@ -76,13 +76,6 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   output logic                     TLBPageFault,
   output logic                     UpdateDA,
   output logic [1:0]               PBMemoryType     // PBMT field of PTE during TLB hit, or 00 otherwise
-`ifdef UCPDBG
-  // UCPDBG (2026-06-21, UCP4): expose the CAM-internal match state so the silicon ILA can
-  // distinguish H1 (multiple CAM lines match -> not-one-hot OR-merge of PPN/PageType) from
-  // H2 (single line hits but returns a wrong PPN). Pure observation, macro-off identical.
-  ,output logic [TLB_ENTRIES-1:0]  dbg_Matches      // raw per-entry CAM match vector
-  ,output logic [1:0]              dbg_HitPageType  // page-type of the (OR-merged) hit
-`endif
 );
 
   logic [TLB_ENTRIES-1:0]         Matches, WriteEnables, PTE_Gs, PTE_NAPOTs; // used as the one-hot encoding of WriteIndex
@@ -131,19 +124,8 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   // Replace segments of the virtual page number with segments of the physical
   // page number. For 4 KB pages, the entire virtual page number is replaced.
   // For superpages, some segments are considered offsets into a larger page.
-`ifdef MMU_CVW_PARITY
-  tlbmixer #(P) Mixer(.VPN, .PPN, .HitPageType, .SV39Mode, .Offset(VAdr[11:0]), .TLBHit, .PTE_N, .TLBPAdr);
-`else
   tlbmixer #(P) Mixer(.VPN, .PPN, .HitPageType, .Offset(VAdr[11:0]), .TLBHit, .PTE_N, .TLBPAdr);
-`endif
 
-`ifdef UCPDBG
-  // UCP4: drive the CAM-internal match state out for the silicon DTLB-multimatch ILA.
-  // tlbcam returns Matches[TLB_ENTRIES-1:0] (per-entry hit, OR-merged in tlbram/tlbmixer,
-  // NOT priority-encoded) + HitPageType[1:0]. nmatch popcount is computed at data_path.
-  assign dbg_Matches     = Matches;
-  assign dbg_HitPageType = HitPageType;
-`endif
 
 
 endmodule

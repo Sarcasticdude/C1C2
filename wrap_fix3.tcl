@@ -173,7 +173,6 @@ set ::AXI_WAIT_NO_FORCE 1
 # Verified in sim before building: ACT 243/245 (the 2 are the documented pre-existing hangs)
 # and forkstress PASSED with every counter byte-identical to baseline, incl. commit-CAM hits
 # unchanged at 10176 -- so no legitimate commit is being rejected by the new gate.
-set ::STQ_ROBUST 1
 # STQ_COMPVALID_FIX: closes the SENTINEL hole, which STQ_ROBUST makes MORE likely.
 # st_rob_id_o reports {ROB_BITS{1'b1}} = 31 when the commit CAM misses -- but 31 is a VALID
 # head value, and st_comp_has_entry_o was merely !comp_empty, carrying no "which store". So

@@ -1,14 +1,5 @@
-`ifndef ROB_GEN_W
-  `define ROB_GEN_W 4
-`endif
 `ifndef ROB_ID_W
-  `ifdef ROB64
-    `define ROB_ID_W 6
-  `elsif ROB16
-    `define ROB_ID_W 4
-  `else
     `define ROB_ID_W 5
-  `endif
 `endif
 // made changes to riscv_types!
 
@@ -357,13 +348,6 @@ package riscv_types;
             logic [63:0] imm;
             logic [11:0] csr_addr;
             logic [`ROB_ID_W-1:0]  rob_id;
-`ifdef STQ_ROBUST
-        // STQ_ROBUST: ROB-slot generation CAPTURED AT DISPATCH and carried with the
-        // instruction. STQ_GEN_TAG instead looks this up combinationally at MEM
-        // (lsu.sv:228 -> rob.sv:397) -- re-reading the very thing it must detect a change in,
-        // so a stale store matches the slot's NEW occupant. Carried, (rob_id,gen) is unique.
-        logic [`ROB_GEN_W-1:0] gen;
-`endif
             // Control signals
             logic        reg_write;
             logic        mem_write;
@@ -410,13 +394,6 @@ package riscv_types;
         logic [11:0] csr_addr;
         logic [63:0] current_pc;
         logic [`ROB_ID_W-1:0]  rob_id;
-`ifdef STQ_ROBUST
-        // STQ_ROBUST: ROB-slot generation CAPTURED AT DISPATCH and carried with the
-        // instruction. STQ_GEN_TAG instead looks this up combinationally at MEM
-        // (lsu.sv:228 -> rob.sv:397) -- re-reading the very thing it must detect a change in,
-        // so a stale store matches the slot's NEW occupant. Carried, (rob_id,gen) is unique.
-        logic [`ROB_GEN_W-1:0] gen;
-`endif
 
         // Control signals
         logic        reg_write;

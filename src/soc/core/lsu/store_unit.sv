@@ -23,31 +23,12 @@ module store_unit #(
     input  logic [ROB_BITS-1:0]  rob_head_i,       // ROB head pointer for circular age comparison
     input  logic [ROB_BITS:0]    rob_n_i,           // current ROB occupancy (for ghost-store detection)
     input  logic                  rob_head_is_store_i, // 1 when ROB head entry is a store not yet committed
-`ifdef STQ_ROBUST
-    // EXACT liveness for the store at MEM: the ROB reports whether (rob_id, carried gen) is
-    // still the instance occupying that slot. Replaces the modular-distance guess
-    //   st_in_rob = (rob_n_i>0) && (st_rob_dist < rob_n_i)
-    // which cannot tell a genuine post-flush ghost from a live store whose entry was
-    // wrongly popped -- the ambiguity that loses the store.
-    input  logic                  st_alive_i,
-    input  logic [`ROB_GEN_W-1:0] st_rgen_i,      // CARRIED gen of the store at MEM
-    input  logic [`ROB_GEN_W-1:0] commit_rgen_i,  // CARRIED gen of the instance at the ROB head
-`endif
     // Trap-only flush: clears comp_q (ghost stores after exception)
     input  logic                 trap_i,
-`ifdef STORE_FAULT_CANCEL
     // Cancel a store whose MEM-stage translation/PMP check faulted after it committed
     input  logic                 st_cancel_i,
     input  logic [ROB_BITS-1:0]  st_cancel_rob_id_i,
-`ifdef STQ_ROBUST
-    // CARRIED generation of the faulting store. rob_id alone recycles every 2**ROB_BITS
-    // instructions, and this cancel is LATCHED until it finds a match -- so without the
-    // generation it can cancel a DIFFERENT, legitimate, already-committed store that merely
-    // reuses the id. Same failure class as the g6 store loss.
-    input  logic [`ROB_GEN_W-1:0] st_cancel_rgen_i,
-`endif
     input  logic                 st_head_busy_i,   // comm_q head is being written (store_in_progress)
-`endif
 
     // =================================================
     // 1) Enqueue interface (from MEM stage)
@@ -121,40 +102,6 @@ module store_unit #(
 
     // Committed queue empty (needed for AMO drain)
     output logic                 comm_empty_o
-`ifdef STDBG
-    ,output logic [63:0]         stq_acct_a_o   // {presented, enqueued}
-    ,output logic [63:0]         stq_acct_b_o   // {issued, ORPHANS}
-    ,output logic [63:0]         stq_acct_w_o   // last do_enq refusal reason bits
-`ifdef STDBG
-    ,output logic [63:0]         orph_a_o       // {gate0 comp_full, gate1 cemove}
-    ,output logic [63:0]         orph_b_o       // {gate2 is_duplicate, gate3 flush_no_trap}
-    ,output logic [63:0]         orph_c_o       // {gate4 trap_i, gate5 bypass_direct}
-    ,output logic [63:0]         orph_d_o       // {gate6 !st_in_rob, no-reason}
-    ,output logic [63:0]         orph_e_o       // {dup_all, dupfalse}
-    ,output logic [63:0]         orph_f_o       // last false-dup: incoming addr
-    ,output logic [63:0]         orph_g_o       // last false-dup: matched entry addr
-    ,output logic [63:0]         orph_h_o       // last false-dup meta + last orphan why/rid
-`endif
-`ifdef STDBG
-    ,output logic [63:0]         rpd_y_o   // {sentinel-alias events, alias with a live store at MEM}
-`endif
-`endif
-`ifdef STDBG
-    ,output logic [63:0]         stv_b2_o  // {stale comp_q entry cycles, commit-CAM addr mismatch}
-    ,output logic [63:0]         stv_c2_o  // {raw rob_id match, raw match against a STALE entry}
-    ,output logic [63:0]         stv_d2_o  // {commit-CAM hits, released-while-refused}
-    ,output logic [63:0]         stv_e2_o  // {orphan age 0, orphan age 1}
-    ,output logic [63:0]         stv_f2_o  // {orphan age >=2, sameID_newADDR}
-    ,output logic [63:0]         stv_h2_o  // {enq via AMO, DOUBLE enqueue}
-    ,output logic [63:0]         stv_i2_o  // {comp_q entries killed by flush, --}
-    ,output logic [63:0]         stv_g2_o  // ORPHAN-qualified first snapshot
-`endif
-`ifdef STDBG
-    ,
-    // Which `do_enq` gate refused the store with this rob_id (see table below).
-    input  logic [ROB_BITS-1:0]  why_query_id_i,
-    output logic [6:0]           st_blk_why_o
-`endif
 );
 
     // -----------------------------
@@ -167,9 +114,6 @@ module store_unit #(
         logic [7:0]          bsel;       // byte select - which bytes are valid
         logic [2:0]          funct3;     // funct3
         // logic                is_atomic;  // is this an atomic store?
-`ifdef STQ_ROBUST
-        logic [`ROB_GEN_W-1:0] rgen;  // CARRIED generation (STQ_GEN_TAG's is QUERIED at MEM)
-`endif
         logic                valid;
     } st_entry_t;
 
@@ -225,25 +169,7 @@ module store_unit #(
     logic [$clog2(DEPTH)-1:0] commit_slot;
     logic                     commit_slot_found;
 
-`ifdef STQ_COMPVALID_FIX
-    // STQ_COMPVALID_FIX (2026-09-17). `st_rob_id_o` below uses {ROB_BITS{1'b1}} as a
-    // "non-matching" sentinel when the committing store is NOT in comp_q. With ROB64 unset,
-    // ROB_BITS=5, so that sentinel is 31 -- a PERFECTLY VALID rob_id, and a head value the ROB
-    // reaches once every 32 commits. The ROB's commit test is
-    //     (lsu_st_rob_id == head) && lsu_st_comp_valid
-    // and lsu_st_comp_valid was merely `!comp_empty`, true whenever ANY unrelated store sits in
-    // the queue. So with head==31 and the head store NOT enqueued, both terms are true and the
-    // ROB commits/pops a store that never entered comp_q. That store is still at MEM; next cycle
-    // its rob_id is outside the live window, do_enq refuses it as a ghost (g6), and it is lost
-    // with no trap. Measured: POP{cmplONLY}=0 (every commit via st_match), WB{hitsSTORE}=0,
-    // nearFlush=0, and g6 refusals FLAT (191,870/191,947/196,023) while errors went 1480/232/0.
-    // Fix: qualify with the CAM result, so the signal means "the committing store IS in the
-    // queue" rather than "the queue is non-empty". Sole consumer is the ROB commit check
-    // (lsu.sv:522 -> rob.sv:390); traced, nothing else reads it.
-    assign st_comp_has_entry_o = !comp_empty && commit_slot_found;
-`else
     assign st_comp_has_entry_o = !comp_empty;
-`endif
 
     always_comb begin
         // CAM result: when commit_slot_found, output its rob_id (== commit_rob_id_i == rob_head)
@@ -271,17 +197,6 @@ module store_unit #(
     logic                last_enq_valid;
     logic                is_duplicate;
     logic                already_in_comp_q; // full CAM scan: MEM store already in comp_q?
-`ifdef STDBG
-    // STQ_ORPHDBG (2026-09-17): STQ_DUP_ADDR did NOT fix the defect (290 -> 290 on silicon),
-    // so the refusing gate must be MEASURED rather than inferred. CSR 0xdca (WHY) cannot do
-    // it: it latches the last refusal of ANY kind and reads 0x4 even in ZERO-orphan runs.
-    // These are qualified on the ORPHAN EVENT itself (acct_gone && !acct_seen_q), using the
-    // existing per-rob_id blk_why_q table so the reason belongs to THAT store.
-    logic [XLEN-1:0]     dup_hit_addr;   // address of the comp_q entry that matched
-    logic [7:0]          dup_hit_bsel;
-    logic [ROB_BITS-1:0] dup_hit_rid;
-    logic [ROB_BITS-1:0] dup_hit_dist;   // rob_id - rob_head at the match (live-range input)
-`endif
 
     // Full CAM scan: is the current MEM-stage store's rob_id already in comp_q?
     // More robust than last_enq check — handles cases where the store enqueued
@@ -291,25 +206,10 @@ module store_unit #(
     // to have large distances from head, causing false duplicate detections).
     always_comb begin
         already_in_comp_q = 1'b0;
-`ifdef STDBG
-        dup_hit_addr = '0; dup_hit_bsel = '0; dup_hit_rid = '0; dup_hit_dist = '0;
-`endif
         for (int dk = 0; dk < DEPTH; dk++) begin
             if (comp_q[dk].valid && comp_q[dk].rob_id == st_rob_id_i &&
-`ifdef STQ_ROBUST
-                (comp_q[dk].rgen == st_rgen_i) &&
-`endif
                 ({1'b0, comp_q[dk].rob_id - rob_head_i} < rob_n_i)) begin
                 already_in_comp_q = 1'b1;
-`ifdef STDBG
-                // capture the entry that matched, so a FALSE duplicate (different
-                // address) can be distinguished from a genuine re-presentation, and so
-                // the live-range term can be checked against what it actually saw.
-                dup_hit_addr = comp_q[dk].addr;
-                dup_hit_bsel = comp_q[dk].bsel;
-                dup_hit_rid  = comp_q[dk].rob_id;
-                dup_hit_dist = comp_q[dk].rob_id - rob_head_i;
-`endif
             end
         end
     end
@@ -320,37 +220,7 @@ module store_unit #(
     // st_ready: comp has space, OR the current MEM store is already in comp_q.
     // When comp_full=1 but the frozen MEM-stage store already enqueued (pipeline
     // frozen by icache_stall or similar), don't issue lsu_stall — let pipeline advance.
-`ifdef STQ_ROBUST
-    // A refused store must NOT be released. Previously st_ready_o reported only comp_full,
-    // so 13 of the 14 conditions between MEM and the queue dropped the store while telling
-    // MEM "accepted". Now MEM advances only when the store is captured, legitimately
-    // discarded, or PROVABLY dead (its ROB slot was reallocated -- exact via the carried gen).
-    // REVERTED to a commit-INDEPENDENT form (2026-09-18). Referencing do_enq here created a
-    // real combinational loop, caught by Vivado DRC LUTLP-1 (33 LUTs):
-    //   st_ready_o -> lsu_st_direct_valid (= ... && !st_ready) -> rob commit -> commit_valid_i
-    //   -> bypass_direct -> do_enq -> st_ready_o
-    // Everything on the right-hand side below is independent of commit, so no loop. This is
-    // also sufficient: of the gates that block do_enq while comp_q is NOT full, is_duplicate
-    // and bypass_direct mean the store is already captured, !st_alive means it is dead, and
-    // (comp_empty & do_commit_move) measured ZERO orphans on silicon. The premature pop --
-    // not the backpressure -- is what loses the store, and the commit-CAM generation gate
-    // is what prevents that.
-    // DRC LUTLP-1 (2026-09-19): flush_no_trap and trap_i were REMOVED from this expression.
-    // They closed a 22-27 LUT combinational loop:
-    //   st_ready_o -> lsu_stall_o -> pipeline enables (if_id_reg_en) -> trap evaluation
-    //   (mstatus, priv_lvl, flush_prev) -> trap_i / flush_no_trap -> st_ready_o
-    // out_fix3 did NOT show this loop only because its liveness interface was disconnected,
-    // pinning st_alive_i at 0 so `| !st_alive_i` made the whole expression a constant 1 and
-    // synthesis folded it away. With the fix actually wired, the loop is real.
-    // Dropping them is safe because !st_alive_i already covers the case: a trapped or flushed
-    // store has its ROB entry invalidated, so rb_live_o goes false and the store is released.
-    // Worst case is one extra stall cycle between the trap and the entry clearing -- never a
-    // deadlock, because the ROB entry cannot stay valid across a flush.
-    assign st_ready_o = !comp_full | already_in_comp_q
-                      | !st_alive_i;
-`else
     assign st_ready_o = !comp_full || already_in_comp_q;
-`endif
     // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
     // Also gate with ~trap_i: a trap's NBA (comp_count<=0) would be overwritten by
     // the enqueue's NBA (comp_count<=comp_count+1) since the case statement runs after
@@ -380,12 +250,6 @@ module store_unit #(
         commit_slot_found = 1'b0;
         for (int ck = 0; ck < DEPTH; ck++) begin
             if (comp_q[ck].valid && comp_q[ck].rob_id == commit_rob_id_i
-`ifdef STQ_ROBUST
-                // THE fix: a STALE entry carries an OLDER instance's generation, so it can no
-                // longer satisfy the commit of a recycled rob_id. Without this the ROB pops on
-                // someone else's entry and the real store dies at MEM.
-                && (comp_q[ck].rgen == commit_rgen_i)
-`endif
                 ) begin
                 commit_slot       = ck[$clog2(DEPTH)-1:0];
                 commit_slot_found = 1'b1;
@@ -419,11 +283,7 @@ module store_unit #(
     // cycles before st_valid_i de-asserts. Such ghost stores (circular distance >= rob_n_i)
     // would fill comp_q with un-committable entries → permanent deadlock.
     wire [ROB_BITS-1:0] st_rob_dist = st_rob_id_i - rob_head_i;
-`ifdef STQ_ROBUST
-    wire st_in_rob = st_alive_i;      // exact: slot still holds THIS instance
-`else
     wire st_in_rob = (rob_n_i > 0) && ({1'b0, st_rob_dist} < rob_n_i);
-`endif
 
     // Gate enqueue with ~flush_i to prevent orphaned entries from flushed instructions.
     // Also gate with ~trap_i, ~bypass_direct, and st_in_rob (no ghost stores).
@@ -432,29 +292,6 @@ module store_unit #(
                    ((st_valid_i && !comp_full && !(comp_empty & do_commit_move) && !is_duplicate && !flush_no_trap && !trap_i && !bypass_direct && st_in_rob) ||
                     (amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i));
 
-`ifdef STDBG
-    // ============ WHY WAS THIS STORE REFUSED comp_q ENTRY? ============
-    // `do_enq` has five independent gates that each DROP a store silently — nothing retries it,
-    // because st_ready_o backpressures only on comp_full. If the store's ROB entry is still live,
-    // it becomes an orphan the ROB can never retire (rob.sv classifier code 2).
-    //
-    // Direct-mapped by rob_id, so at wedge time the stuck ROB head index selects exactly the
-    // record for the offending store. No stickiness needed: while the head is wedged it cannot
-    // move, so nothing overwrites its entry.
-    //   [0] comp_full   [1] comp_empty & do_commit_move   [2] is_duplicate
-    //   [3] flush_no_trap   [4] trap_i   [5] bypass_direct   [6] !st_in_rob (ghost-store guard)
-    logic [6:0] blk_why_q [2**ROB_BITS];
-    wire st_blocked = st_valid_i && !do_enq;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            for (int b = 0; b < (2**ROB_BITS); b++) blk_why_q[b] <= '0;
-        end else if (st_blocked) begin
-            blk_why_q[st_rob_id_i] <= { ~st_in_rob, bypass_direct, trap_i, flush_no_trap,
-                                        is_duplicate, (comp_empty & do_commit_move), comp_full };
-        end
-    end
-    assign st_blk_why_o = blk_why_q[why_query_id_i];
-`endif
 
     // Select between normal store and AMO store data for enqueue
     logic [ROB_BITS-1:0] enq_rob_id;
@@ -480,7 +317,6 @@ module store_unit #(
     end
 
 
-`ifdef STORE_FAULT_CANCEL
     // STORE_FAULT_CANCEL (2026-09-14): a store COMMITS before its MEM-stage pre-check (DMMU
     // translation + PMP) finishes (see data_path DFAULT_DEFER_EPC: gating that commit starves
     // the page walker). When the pre-check then reports a store page/access fault, the trap is
@@ -496,149 +332,22 @@ module store_unit #(
     wire                 cxl_act  = st_cancel_i | cxl_pend_q;
     wire [ROB_BITS-1:0]  cxl_id   = st_cancel_i ? st_cancel_rob_id_i : cxl_pend_id_q;
     wire [$clog2(DEPTH)-1:0] comm_tail_last = comm_tail_ptr - 1'b1;
-`ifdef STQ_ROBUST
-    // (rob_id, rgen) identifies the INSTANCE. Matching on rob_id alone let a latched cancel
-    // delete an innocent committed store that reused the id -- measured on silicon as
-    // copy_to_user losing the tail of the first cache line of every newly faulted page.
-    logic [`ROB_GEN_W-1:0] cxl_pend_gen_q;
-    wire [`ROB_GEN_W-1:0]  cxl_gen = st_cancel_i ? st_cancel_rgen_i : cxl_pend_gen_q;
-    wire                 cxl_push = cxl_act && do_commit_move && (comm_q_in.rob_id == cxl_id)
-                                    && (comm_q_in.rgen == cxl_gen);
-    wire                 cxl_tail = cxl_act && !do_commit_move && !comm_empty
-                                    && comm_q[comm_tail_last].valid && (comm_q[comm_tail_last].rob_id == cxl_id)
-                                    && (comm_q[comm_tail_last].rgen == cxl_gen)
-                                    && !((comm_tail_last == comm_head_ptr) && (st_head_busy_i || do_issue));
-`else
     wire                 cxl_push = cxl_act && do_commit_move && (comm_q_in.rob_id == cxl_id);
     wire                 cxl_tail = cxl_act && !do_commit_move && !comm_empty
                                     && comm_q[comm_tail_last].valid && (comm_q[comm_tail_last].rob_id == cxl_id)
                                     && !((comm_tail_last == comm_head_ptr) && (st_head_busy_i || do_issue));
-`endif
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)                  begin cxl_pend_q <= 1'b0; cxl_pend_id_q <= '0;
-`ifdef STQ_ROBUST
-                                           cxl_pend_gen_q <= '0;
-`endif
                                      end
         else if (cxl_push || cxl_tail) cxl_pend_q <= 1'b0;              // done
         else if (trap_i)               cxl_pend_q <= 1'b0;              // the store commits before its trap; give up
         else if (st_cancel_i)        begin cxl_pend_q <= 1'b1; cxl_pend_id_q <= st_cancel_rob_id_i;
-`ifdef STQ_ROBUST
-                                           cxl_pend_gen_q <= st_cancel_rgen_i;
-`endif
                                      end
     end
 
 
-`ifdef STDBG
-    // GLOBAL store accounting (synthesisable, readable as CSRs / over JTAG).
-    // No address arming: catches EVERY lost store, not only a guessed address.
-    //   presented : a valid store at MEM (rising edge of a new rob_id)
-    //   enqueued  : it entered comp_q, or took the direct bypass
-    //   issued    : it left comm_q toward the D-cache
-    //   orphan    : it left MEM having NEVER enqueued  <-- the lost-store event
-    // presented > enqueued  -> lost at do_enq  (blk_why names the gate)
-    // enqueued  > issued    -> lost inside the store queue
-    logic [31:0] acct_pres_q, acct_enq_q, acct_iss_q, acct_orph_q;
-    logic [31:0] acct_byp_q;   // comm_q pushes that BYPASSED comp_q (counted separately)
-`ifdef STDBG
-    logic [31:0] orph_gate_q [0:6];   // orphans attributed per do_enq gate
-    logic [31:0] orph_nogate_q;       // orphans with NO recorded reason
-    logic [6:0]  orph_why_last_q;     // last orphan's reason bits
-    logic [ROB_BITS-1:0] orph_rid_last_q;
-    logic [31:0] dupfalse_q;          // duplicate matches with a DIFFERENT address
-    logic [31:0] dup_all_q;           // all duplicate matches
-    logic [XLEN-1:0] dupf_inaddr_q, dupf_hitaddr_q;
-    logic [63:0] dupf_meta_q;
-`endif
-    logic        acct_vd_q, acct_seen_q;
-    logic [ROB_BITS-1:0] acct_id_q;
-    logic [6:0]  acct_why_q;
-    wire         acct_new = st_valid_i && (!acct_vd_q || acct_id_q != st_rob_id_i);
-    wire         acct_gone= acct_vd_q && (!st_valid_i || acct_id_q != st_rob_id_i);
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            acct_pres_q<='0; acct_enq_q<='0; acct_iss_q<='0; acct_orph_q<='0; acct_byp_q<='0;
-`ifdef STDBG
-                for (int g = 0; g < 7; g++) orph_gate_q[g] <= '0;
-                orph_nogate_q<='0; orph_why_last_q<='0; orph_rid_last_q<='0;
-                dupfalse_q<='0; dup_all_q<='0;
-                dupf_inaddr_q<='0; dupf_hitaddr_q<='0; dupf_meta_q<='0;
-`endif
-            acct_vd_q<=1'b0; acct_seen_q<=1'b0; acct_id_q<='0; acct_why_q<='0;
-        end else begin
-            acct_vd_q <= st_valid_i; acct_id_q <= st_rob_id_i;
-            if (acct_new)                       acct_pres_q <= acct_pres_q + 32'd1;
-            // FIX 2026-09-18: count the REAL comp_q push only. `comp_q[enq_slot] <= ...`
-            // happens solely in the do_enq arms (2'b01 / 2'b11); the 2'b10 bypass arm leaves
-            // comp_q untouched and pushes comm_q instead. Counting `do_enq || bypass_direct`
-            // conflated two different destinations and inflated "enqueued" vs "presented".
-            if (do_enq)                         acct_enq_q  <= acct_enq_q  + 32'd1;
-            if (bypass_direct)                  acct_byp_q  <= acct_byp_q  + 32'd1;
-            if (do_issue)                       acct_iss_q  <= acct_iss_q  + 32'd1;
-            if (acct_new)                       acct_seen_q <= (do_enq | bypass_direct);
-            else if (st_valid_i && (do_enq | bypass_direct)) acct_seen_q <= 1'b1;
-            if (st_valid_i && !do_enq && !bypass_direct)
-                acct_why_q <= {~st_in_rob, bypass_direct, trap_i, flush_no_trap,
-                               is_duplicate, (comp_empty & do_commit_move), comp_full};
-            if (acct_gone && !acct_seen_q)      acct_orph_q <= acct_orph_q + 32'd1;
-`ifdef STDBG
-            // PER-GATE ORPHAN ATTRIBUTION. blk_why_q is direct-mapped by rob_id, so
-            // blk_why_q[acct_id_q] is the reason recorded for THIS store, not a global
-            // last-value. Counting only on the orphan event gives the true distribution.
-            if (acct_gone && !acct_seen_q) begin
-                for (int g = 0; g < 7; g++)
-                    if (blk_why_q[acct_id_q][g]) orph_gate_q[g] <= orph_gate_q[g] + 32'd1;
-                if (blk_why_q[acct_id_q] == 7'd0) orph_nogate_q <= orph_nogate_q + 32'd1;
-                orph_why_last_q <= blk_why_q[acct_id_q];
-                orph_rid_last_q <= acct_id_q;
-            end
-            // FALSE-DUPLICATE COUNTER: a duplicate match whose ADDRESS DIFFERS cannot be a
-            // genuine re-presentation of the same store. Counted on the CURRENT design, so
-            // it tests the mechanism directly instead of via the fix.
-            if (st_valid_i && already_in_comp_q) begin
-                dup_all_q <= dup_all_q + 32'd1;
-                if (dup_hit_addr != st_addr_i) begin
-                    dupfalse_q     <= dupfalse_q + 32'd1;
-                    dupf_inaddr_q  <= st_addr_i;
-                    dupf_hitaddr_q <= dup_hit_addr;
-                    // width-exact 64: 8 pad + 8 + 8 + 4x8 + 8
-                    dupf_meta_q    <= {8'd0, st_bsel_i, dup_hit_bsel,
-                                       {(8-ROB_BITS){1'b0}}, st_rob_id_i,
-                                       {(8-ROB_BITS){1'b0}}, dup_hit_rid,
-                                       {(8-ROB_BITS){1'b0}}, dup_hit_dist,
-                                       {(8-ROB_BITS){1'b0}}, rob_head_i,
-                                       {(8-(ROB_BITS+1)){1'b0}}, rob_n_i};
-                end
-            end
-`endif
-        end
-    end
-`ifdef STDBG_SIM
-    // Print the raw counters at end of sim: does the comm_q pop count match the number
-    // of stores the program executed?  presented / enqueued / issued must all agree.
-    final $display("[STQ_ACCT] presented=%0d enqueued=%0d issued=%0d orphans=%0d",
-                   acct_pres_q, acct_enq_q, acct_iss_q, acct_orph_q);
-    final $display("[STQ_ACCT] bypass_direct(comm_q, not comp_q)=%0d", acct_byp_q);
-`endif
-    assign stq_acct_a_o = {acct_pres_q, acct_enq_q};    // CSR 0xdc8
-    assign stq_acct_b_o = {acct_iss_q, acct_orph_q};    // CSR 0xdc9  <- orphans in low half
-    assign stq_acct_w_o = {acct_byp_q, 25'd0, acct_why_q};   // {bypass count, --, last why}          // CSR 0xdca  <- last refusal reason
-`ifdef STDBG
-    assign orph_a_o = {orph_gate_q[0], orph_gate_q[1]};
-    assign orph_b_o = {orph_gate_q[2], orph_gate_q[3]};
-    assign orph_c_o = {orph_gate_q[4], orph_gate_q[5]};
-    assign orph_d_o = {orph_gate_q[6], orph_nogate_q};
-    assign orph_e_o = {dup_all_q,      dupfalse_q};
-    assign orph_f_o = dupf_inaddr_q;
-    assign orph_g_o = dupf_hitaddr_q;
-    // width-exact 64: 32 + 17 + 7 + (8-ROB_BITS) + ROB_BITS = 64
-    assign orph_h_o = {dupf_meta_q[31:0], 17'd0, orph_why_last_q, {(8-ROB_BITS){1'b0}}, orph_rid_last_q};
-`endif
-`endif
 
 
-`endif
 
     // Move a comp_q entry (by CAM match) or bypass via direct commit
     assign do_commit_move = commit_valid_i && !comm_full
@@ -654,9 +363,6 @@ module store_unit #(
     assign comm_q_in.addr   = commit_slot_found ? comp_q[commit_slot].addr   : enq_addr  ;
     assign comm_q_in.data   = commit_slot_found ? comp_q[commit_slot].data   : enq_data  ;
     assign comm_q_in.bsel   = commit_slot_found ? comp_q[commit_slot].bsel   : enq_bsel  ;
-`ifdef STQ_ROBUST
-    assign comm_q_in.rgen   = commit_slot_found ? comp_q[commit_slot].rgen   : st_rgen_i ;
-`endif
     assign comm_q_in.funct3 = commit_slot_found ? comp_q[commit_slot].funct3 : enq_funct3;
     // assign comm_q_in.is_atomic = comp_empty ? st_is_atomic_i : comp_q[comp_head_ptr].is_atomic;
     assign comm_q_in.valid  = 1'b1;
@@ -719,9 +425,6 @@ module store_unit #(
                     bsel  : '0,
                     funct3: '0,
                     // is_atomic: '0,
-`ifdef STQ_ROBUST
-                    rgen  : '0,
-`endif
                     valid : '0
                 
                 };
@@ -732,9 +435,6 @@ module store_unit #(
                     bsel  : '0,
                     funct3: '0,
                     // is_atomic: '0,
-`ifdef STQ_ROBUST
-                    rgen  : '0,
-`endif
                     valid : '0
 
                 };
@@ -792,9 +492,6 @@ module store_unit #(
                 data  : enq_data,
                 bsel  : enq_bsel,
                 funct3: enq_funct3,
-`ifdef STQ_ROBUST
-                rgen  : st_rgen_i,
-`endif
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
@@ -819,9 +516,6 @@ module store_unit #(
                 data  : enq_data,
                 bsel  : enq_bsel,
                 funct3: enq_funct3,
-`ifdef STQ_ROBUST
-                rgen  : st_rgen_i,
-`endif
                 valid : 1'b1
                 };
                 comp_tail_ptr <= comp_tail_ptr + 1'b1;  // kept for forwarding heuristic
@@ -895,7 +589,6 @@ module store_unit #(
 
             endcase
 
-`ifdef STORE_FAULT_CANCEL
             // =========================================
             // 2b) STORE_FAULT_CANCEL: drop a committed store whose translation faulted
             // =========================================
@@ -909,7 +602,6 @@ module store_unit #(
                 comm_tail_ptr                <= comm_tail_last;
                 comm_count                   <= comm_count - 1'b1;
             end
-`endif
 
             // =========================================
             // 3) Selective comp_q flush on branch mispredict
@@ -1110,156 +802,7 @@ module store_unit #(
 
 
 
-`ifdef STDBG
-    // Positive evidence that the aliasing condition is REAL and tracks the defect, so a
-    // clean run is not merely "the bug went away". Counted regardless of the fix.
-    wire cv_alias = commit_valid_i && !commit_slot_found && !comp_empty
-                    && (commit_rob_id_i == {ROB_BITS{1'b1}});
-    // ...and the subset where a store is actually sitting at MEM with that rob_id --
-    // the case that loses data.
-    wire cv_alias_live = cv_alias && st_valid_i && (st_rob_id_i == commit_rob_id_i);
-    logic [31:0] cv_alias_q, cv_live_q;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin cv_alias_q<='0; cv_live_q<='0; end
-        else begin
-            if (cv_alias)      cv_alias_q <= cv_alias_q + 32'd1;
-            if (cv_alias_live) cv_live_q  <= cv_live_q  + 32'd1;
-        end
-    end
-    assign rpd_y_o = {cv_alias_q, cv_live_q};
-`ifdef ROBLIVEDBG
-    // Every cycle a store is at MEM: what did each gate say?  The orphan is st_valid_i
-    // leaving without do_enq, so this shows exactly which term refused it.
-    integer su_n = 0;
-    always @(posedge clk) if (rst_n && st_valid_i && su_n < 200) begin
-        su_n <= su_n + 1;
-        $display("[STGATE] t=%0t rid=%0d rgen=%0d alive=%b | doenq=%b dup=%b full=%b byp=%b flush=%b trap=%b | head=%0d n=%0d rdy=%b",
-                 $time, st_rob_id_i, st_rgen_i, st_alive_i, do_enq, is_duplicate, comp_full,
-                 bypass_direct, flush_no_trap, trap_i, rob_head_i, rob_n_i, st_ready_o);
-    end
-`endif
-`endif
 
 
-`ifdef STDBG
-    // (1) STALE comp_q ENTRY: an entry still valid but whose rob_id is OUTSIDE the live ROB
-    //     window. Precondition for the stale-entry theory; costs 4 comparators.
-    // (2) COMMIT-CAM ADDRESS MISMATCH: the ROB is committing on a comp_q entry carrying our
-    //     rob_id while a store with that SAME rob_id sits at MEM with a DIFFERENT address.
-    //     The entry provably is not that store's. comp_q already stores addr, so no new state
-    //     and no generation tag needed -- this is a direct yes/no on the mechanism.
-    logic [DEPTH-1:0] stale_vec;
-    always_comb for (int sk = 0; sk < DEPTH; sk++)
-        stale_vec[sk] = comp_q[sk].valid &&
-                        !({1'b0, comp_q[sk].rob_id - rob_head_i} < rob_n_i);
-    wire stale_any = |stale_vec;
-    wire commit_stale_hit = commit_slot_found && st_valid_i
-                         && (st_rob_id_i == commit_rob_id_i)
-                         && (comp_q[commit_slot].addr != st_addr_i);
-    // (3) RAW rob_id match, WITHOUT the liveness term. `already_in_comp_q` (and therefore
-    //     dup_all_q) requires liveness, so a match against a STALE entry is invisible today.
-    //     raw_stale = the store at MEM shares a rob_id with a comp_q entry that is OUTSIDE
-    //     the live ROB window -- the exact case the stale-entry theory needs.
-    logic raw_any, raw_stale;
-    always_comb begin
-        raw_any = 1'b0; raw_stale = 1'b0;
-        for (int rk = 0; rk < DEPTH; rk++)
-            if (comp_q[rk].valid && (comp_q[rk].rob_id == st_rob_id_i)) begin
-                raw_any = 1'b1;
-                if (!({1'b0, comp_q[rk].rob_id - rob_head_i} < rob_n_i)) raw_stale = 1'b1;
-            end
-    end
-    // (4) THE FATAL CONDITION ITSELF: a store is refused AND released in the same cycle.
-    //     st_ready_o backpressures only on comp_full, so any other refusal lets MEM advance
-    //     and the store is gone. This counts exactly that event.
-    wire released_while_refused = st_valid_i && !do_enq && st_ready_o;
-    // (5) MEM RESIDENCY: how many cycles this store has sat at MEM. Sim refuses 56k times and
-    //     loses none; silicon loses 0.8%. If orphans are exclusively 1-cycle residents while
-    //     survivors linger, "left before it could retry" is the discriminator.
-    // ---- EVERY WAY presented / enqueued / committed CAN DIVERGE ----
-    // (a) presented UNDERCOUNTS: acct_new edge-detects on rob_id, so two consecutive stores
-    //     sharing a recycled rob_id merge into one. Detect via a CHANGED ADDRESS under an
-    //     unchanged rob_id -- provably a different store.
-    logic [XLEN-1:0] last_st_addr_q;
-    wire same_id_new_addr = st_valid_i && acct_vd_q && (acct_id_q == st_rob_id_i)
-                            && (last_st_addr_q != st_addr_i);
-    // (b) enqueued OVERCOUNTS vs presented: the AMO producer enqueues without st_valid_i.
-    wire do_enq_amo = amo_st_valid_i && !comp_full && !flush_no_trap && !trap_i;
-    // (c) DOUBLE ENQUEUE: pushing a store whose rob_id is already present in comp_q.
-    wire double_enq = do_enq && raw_any;
-    // (d) enqueued but NEVER committed: comp_q entries destroyed by the selective flush.
-    wire [$clog2(DEPTH):0] flush_kill_n = (flush_no_trap && |comp_flush_count) ? comp_flush_count : '0;
-    logic [31:0] samid_q, enqamo_q, dblenq_q, flkill_q;
-    logic [3:0]  mem_age_q;
-    logic [ROB_BITS-1:0] mem_age_id_q;
-    logic [31:0] rel_ref_q, orph_age0_q, orph_age1_q, orph_age2p_q;
-    // (6) ORPHAN-QUALIFIED SNAPSHOT. G6firstSnap triggers on the first g6 REFUSAL, but there
-    //     are ~123k refusals and only ~1.5k orphans -- so it almost certainly captured a
-    //     BENIGN one. This triggers on the orphan event itself.
-    logic [63:0] orph_snap_q;
-    logic        orph_snap_seen_q;
-    logic [31:0] raw_any_q, raw_stale_q, cmt_match_q;
-    logic [31:0] stale_cyc_q, stale_hit_q;
-    always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) begin stale_cyc_q<='0; stale_hit_q<='0; raw_any_q<='0; raw_stale_q<='0; cmt_match_q<='0;
-                          rel_ref_q<='0; mem_age_q<='0; mem_age_id_q<='0;
-                          orph_age0_q<='0; orph_age1_q<='0; orph_age2p_q<='0;
-                          orph_snap_q<='0; orph_snap_seen_q<=1'b0;
-                          last_st_addr_q<='0; samid_q<='0; enqamo_q<='0; dblenq_q<='0; flkill_q<='0; end
-        else begin
-            if (stale_any)        stale_cyc_q <= stale_cyc_q + 32'd1;
-            if (commit_stale_hit) stale_hit_q <= stale_hit_q + 32'd1;
-            if (released_while_refused) rel_ref_q <= rel_ref_q + 32'd1;
-            last_st_addr_q <= st_addr_i;
-            if (same_id_new_addr) samid_q  <= samid_q  + 32'd1;
-            if (do_enq_amo)       enqamo_q <= enqamo_q + 32'd1;
-            if (double_enq)       dblenq_q <= dblenq_q + 32'd1;
-            if (|flush_kill_n)    flkill_q <= flkill_q + {{(32-($clog2(DEPTH)+1)){1'b0}}, flush_kill_n};
-            // MEM residency tracker
-            if (!st_valid_i)                          mem_age_q <= 4'd0;
-            else if (mem_age_id_q != st_rob_id_i) begin
-                mem_age_id_q <= st_rob_id_i;          mem_age_q <= 4'd0;
-            end else if (mem_age_q != 4'hf)           mem_age_q <= mem_age_q + 4'd1;
-            // orphan-qualified: age buckets + first-orphan snapshot
-            if (acct_gone && !acct_seen_q) begin
-                if      (mem_age_q == 4'd0) orph_age0_q  <= orph_age0_q  + 32'd1;
-                else if (mem_age_q == 4'd1) orph_age1_q  <= orph_age1_q  + 32'd1;
-                else                        orph_age2p_q <= orph_age2p_q + 32'd1;
-                if (!orph_snap_seen_q) begin
-                    orph_snap_seen_q <= 1'b1;
-                    // 8+8+8+8+4+4+8+8+8 = 64
-                    orph_snap_q <= { {(8-ROB_BITS){1'b0}},     rob_head_i,
-                                     {(8-(ROB_BITS+1)){1'b0}}, rob_n_i,
-                                     {(8-ROB_BITS){1'b0}},     acct_id_q,
-                                     {(8-($clog2(DEPTH)+1)){1'b0}}, comp_count,
-                                     mem_age_q, 3'd0, stale_any,
-                                     7'd0, st_ready_o,
-                                     7'd0, commit_slot_found,
-                                     7'd0, commit_valid_i };
-                end
-            end
-            if (st_valid_i && raw_any)   raw_any_q   <= raw_any_q   + 32'd1;
-            if (st_valid_i && raw_stale) raw_stale_q <= raw_stale_q + 32'd1;
-            if (commit_slot_found)       cmt_match_q <= cmt_match_q + 32'd1;
-        end
-`ifdef STDBG_SIM
-    final $display("[STALEDBG] stale_entry_cycles=%0d commit_addr_mismatch=%0d rawIDmatch=%0d rawIDmatch_STALE=%0d commitCAMhits=%0d",
-                   stale_cyc_q, stale_hit_q, raw_any_q, raw_stale_q, cmt_match_q);
-    final $display("[STALEDBG] released_while_refused=%0d orphan_age0=%0d age1=%0d age2plus=%0d orphanSnap=%h",
-                   rel_ref_q, orph_age0_q, orph_age1_q, orph_age2p_q, orph_snap_q);
-    final $display("[STDIVERGE] sameID_newADDR=%0d enq_via_AMO=%0d DOUBLE_enq=%0d compq_killed_by_flush=%0d",
-                   samid_q, enqamo_q, dblenq_q, flkill_q);
-`endif
-    // Outputs assigned AFTER their source registers are declared. Vivado rejects a
-    // forward reference here that the sim tool silently hoists (cost a bitstream 2026-09-18).
-    assign stv_b2_o = {stale_cyc_q, stale_hit_q};
-    assign stv_c2_o = {raw_any_q,   raw_stale_q};
-    assign stv_d2_o = {cmt_match_q, rel_ref_q};
-    assign stv_e2_o = {orph_age0_q, orph_age1_q};
-    assign stv_f2_o = {orph_age2p_q, samid_q};
-    assign stv_h2_o = {enqamo_q,  dblenq_q};
-    assign stv_i2_o = {flkill_q,  32'd0};
-    assign stv_g2_o = orph_snap_q;
-`endif
 
 endmodule

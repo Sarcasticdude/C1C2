@@ -215,47 +215,11 @@ module axi_mig_id_adapter (
         else if (m_awvalid && m_awready)          aw_accepted_q <= 1'b1;
         else if (m_wvalid && m_wready && m_wlast)  aw_accepted_q <= 1'b0;
     end
-`ifdef ADP_MIG_DATA_REG
-    // ================================================================
-    // ADP_MIG_DATA_REG (2026-07-25, candidate #2): register the MIG-side
-    // WRITE data/strobe at the CDC<->MIG boundary via a proven 2-entry
-    // spill_register (formally-verified, PULP axi lib). Adds a full mig_clk
-    // period of margin on the write-data launch into the MIG, and cleans the
-    // W-data path that the write-side (b1) CDC tear rides on. This is a
-    // SAME-CLOCK (ui_clk=mig_clk) pipeline insert, NOT a CDC change.
-    //
-    // The spill sits BETWEEN the CDC (s_w*) and the aw_accepted_q gate, so:
-    //   - it buffers up to 2 W beats from the CDC (s_wready = spill.ready_o),
-    //   - the "W must not LEAD AW onto the MIG bus" invariant is PRESERVED
-    //     because m_wvalid is still gated by aw_accepted_q and the spill only
-    //     DRAINS to the MIG when (aw_accepted_q & m_wready).
-    // Single-outstanding write (aw_accepted_q), in-order => no reorder/loss.
-    // ================================================================
-    logic        w_p_valid, w_p_ready, w_p_last;
-    logic [63:0] w_p_data;
-    logic [7:0]  w_p_strb;
-    spill_register #(.T(logic [72:0])) u_w_spill (
-        .clk_i   (clk),
-        .rst_ni  (~rst),
-        .valid_i (s_wvalid),
-        .ready_o (s_wready),
-        .data_i  ({s_wdata, s_wstrb, s_wlast}),
-        .valid_o (w_p_valid),
-        .ready_i (w_p_ready),
-        .data_o  ({w_p_data, w_p_strb, w_p_last})
-    );
-    assign m_wdata   = w_p_data;
-    assign m_wstrb   = w_p_strb;
-    assign m_wlast   = w_p_last;
-    assign m_wvalid  = w_p_valid & aw_accepted_q;
-    assign w_p_ready = m_wready  & aw_accepted_q;
-`else
     assign m_wdata  = s_wdata;
     assign m_wstrb  = s_wstrb;
     assign m_wlast  = s_wlast;
     assign m_wvalid = s_wvalid & aw_accepted_q;
     assign s_wready = m_wready & aw_accepted_q;
-`endif
 
     // Write Response: pure pass-through (6-bit ID, no table lookup needed)
     assign s_bid    = m_bid;
@@ -359,11 +323,7 @@ module axi_mig_id_adapter (
     // change on the proven path (verified: directed real-MIG wbtest + the unit
     // TB tb_idadapt_dup show is_dup never fires at any pop either way).
     // X-address (sentinel) discard is kept — that is a real bogus AR, not a read.
-`ifdef DUP_SERIALIZE_FIX
-    wire fifo_needs_discard = fifo_is_x_addr;
-`else
     wire fifo_needs_discard = fifo_is_x_addr || fifo_is_dup;
-`endif
 
     // --- AR processing state machine ---
     localparam AR_IDLE    = 2'd0;  // Check FIFO head, decide real vs discard
@@ -384,13 +344,11 @@ module axi_mig_id_adapter (
     // inflight and return to AR_IDLE so the re-issued AR is treated as a fresh,
     // legitimate request. Timeout must be >= the outport read timeout so the
     // outport drives the recovery and the adapter merely unblocks behind it.
-`ifdef L2_OUTPORT_WDOG
 `ifndef L2_OUTPORT_WDOG_TIMEOUT
 `define L2_OUTPORT_WDOG_TIMEOUT 4096
 `endif
     localparam ADP_WDOG_CW = $clog2(`L2_OUTPORT_WDOG_TIMEOUT + 1);
     logic [ADP_WDOG_CW-1:0] ar_wdog_q;
-`ifdef RDBLK_WPEND_TO
     // RDBLK_WPEND_TO companion (L2_REFILL_STALL_AUDIT_2026_06_23.md §3 / §2 #3):
     // the adapter AR_WAIT_R timeout MUST be STRICTLY SHORTER than the outport
     // read WDOG (L2_OUTPORT_WDOG_TIMEOUT). Otherwise the outport re-issues the
@@ -402,23 +360,14 @@ module axi_mig_id_adapter (
                              (`L2_OUTPORT_WDOG_TIMEOUT / 2) : `L2_OUTPORT_WDOG_TIMEOUT;
     wire ar_wdog_raw_w = (ar_state_q == AR_WAIT_R) &&
                         (ar_wdog_q == ADP_WDOG_CW'(ADP_WDOG_TO));
-`else
-    wire ar_wdog_raw_w = (ar_state_q == AR_WAIT_R) &&
-                        (ar_wdog_q == ADP_WDOG_CW'(`L2_OUTPORT_WDOG_TIMEOUT));
-`endif
-`ifdef AXI_WAIT_NO_FORCE
     // AXI_WAIT_NO_FORCE: never abandon an in-flight R (a late R would be mis-routed); wait for it.
     wire ar_wdog_to_w = 1'b0;
-`else
-    wire ar_wdog_to_w = ar_wdog_raw_w;
-`endif
     always_ff @(posedge clk) begin
         if (rst)                          ar_wdog_q <= '0;
         else if (ar_state_q != AR_WAIT_R) ar_wdog_q <= '0;
         else if (ar_wdog_raw_w)           ar_wdog_q <= '0;
         else                              ar_wdog_q <= ar_wdog_q + 1'b1;
     end
-`endif
 
     // Registered AR for MIG output
     logic [5:0]  ar_out_id_r;
@@ -471,12 +420,10 @@ module axi_mig_id_adapter (
                     // {addr,id} read is a NEW legitimate request and must be served.
                     if (m_rvalid && m_rready && m_rlast)
                         inflight_valid_q <= 1'b0;
-`ifdef L2_OUTPORT_WDOG
                     // Lost-R recovery: time out and release inflight so the L2
                     // outport's re-fetch (same {addr,id}) is no longer discarded.
                     else if (ar_wdog_to_w)
                         inflight_valid_q <= 1'b0;
-`endif
                 end
                 default: ;
             endcase
@@ -503,10 +450,8 @@ module axi_mig_id_adapter (
             AR_WAIT_R: begin
                 if (m_rvalid && m_rready && m_rlast)
                     ar_state_d = AR_IDLE;
-`ifdef L2_OUTPORT_WDOG
                 else if (ar_wdog_to_w)   // lost-R recovery: bail to IDLE
                     ar_state_d = AR_IDLE;
-`endif
             end
             default: ar_state_d = AR_IDLE;
         endcase
@@ -525,147 +470,13 @@ module axi_mig_id_adapter (
     assign m_arvalid = (ar_state_q == AR_MIG);
 
     // Read Data
-`ifdef ADP_MIG_DATA_REG
-    // ================================================================
-    // ADP_MIG_DATA_REG (2026-07-25, candidate #2): register the MIG-side READ
-    // data at the MIG<->CDC boundary via a proven 2-entry spill_register.
-    // The MIG R beat (m_r*) is captured into the spill and presented to the
-    // CDC R-FIFO (s_r*) from a clean mig_clk launch flop => a full period of
-    // margin on the read-return payload that the b2 read tear rides on.
-    // Same-clock (ui_clk=mig_clk) pipeline insert, NOT a CDC change.
-    //
-    // The AR FSM keys AR_WAIT_R completion + inflight clear on
-    // (m_rvalid && m_rready && m_rlast) = the beat being ACCEPTED INTO the
-    // spill (m_rready = spill.ready_o); the beat is delivered to the core via
-    // s_rvalid = spill.valid_o. The adapter is single-outstanding, so at most
-    // one AR's beats are ever in the spill; a following AR's beats backpressure
-    // the MIG until the spill drains => no loss / no reorder.
-    // NOTE: mutually exclusive with ADP_R_INFLIGHT_GATE (not set in prod).
-    // ================================================================
-    spill_register #(.T(logic [72:0])) u_r_spill (
-        .clk_i   (clk),
-        .rst_ni  (~rst),
-        .valid_i (m_rvalid),
-        .ready_o (m_rready),
-        .data_i  ({m_rid, m_rdata, m_rresp, m_rlast}),
-        .valid_o (s_rvalid),
-        .ready_i (s_rready),
-        .data_o  ({s_rid, s_rdata, s_rresp, s_rlast})
-    );
-`else
     // Read Data: straight pass-through (6-bit ID, no table lookup)
     assign s_rid    = m_rid;
     assign s_rdata  = m_rdata;
     assign s_rresp  = m_rresp;
     assign s_rlast  = m_rlast;
-`ifdef ADP_R_INFLIGHT_GATE
-    // ================================================================
-    // ADP_R_INFLIGHT_GATE (2026-07-21): close the SBEAT read-beat
-    // MIS-ATTRIBUTION window opened by the tiered watchdog re-issue.
-    //
-    // The adapter releases inflight_valid_q at ADP_WDOG_TO (= HALF the
-    // outport read-WDOG, :357-366) and the L2 outport re-issues the SAME
-    // single-beat AR at the full outport timeout (l2_cache_outport.sv:729
-    // -> :801). If the ORIGINAL, merely-DELAYED beat then still returns
-    // AND the re-issue's beat also returns, the outport SBEAT capture
-    // (l2_cache_outport.sv:759) qualifies ONLY on read_active_q &&
-    // outport_rvalid_i -- it does NOT check that the arriving R belongs to
-    // the CURRENT outstanding AR -- so the DUPLICATE beat lands in the
-    // NEXT 64-bit slot carrying the PRIOR beat's data => a silently TORN /
-    // MIS-ATTRIBUTED 256-bit line (rresp=OKAY, no error flagged). This is
-    // the "torn-but-arriving beat" class the existing lost-beat watchdogs
-    // are structurally blind to.
-    //
-    // FIX (uniform drop-at-boundary, not a per-case patch): only FORWARD a
-    // MIG R beat to the core while the adapter actually has a transaction
-    // in flight (inflight_valid_q). A beat arriving while the adapter is
-    // idle -- i.e. a stale/duplicate return from a timed-out prior AR -- is
-    // DRAINED here (m_rready held high so the MIG never stalls) and never
-    // reaches the outport, so it can never be mis-captured. The adapter is
-    // single-outstanding, so this serializes exactly one forwarded beat per
-    // real AR => the outport receives beats one-per-expected-position.
-    //
-    // NON-DEADLOCKING (proven): m_rready = s_rready | ~inflight is
-    // MONOTONICALLY more-ready than the baseline m_rready = s_rready, so it
-    // can NEVER introduce a stall (AXI backpressure is preserved untouched
-    // while inflight). Gating s_rvalid can only drop a STRAY beat (adapter
-    // not tracking it); if the outport is legitimately still waiting, its
-    // own SBEAT_RDWDOG re-issues -> forward progress guaranteed, no hang.
-    // On the legit completing beat inflight_valid_q is still 1 (cleared NBA
-    // next cycle, :431), so that beat is forwarded normally. Macro-OFF is
-    // byte-identical to the original straight pass-through.
-    // ================================================================
-    assign s_rvalid = m_rvalid & inflight_valid_q;
-    assign m_rready = s_rready | ~inflight_valid_q;
-`else
     assign s_rvalid = m_rvalid;
     assign m_rready = s_rready;
-`endif
-`endif // ADP_MIG_DATA_REG
 
-`ifdef TRACE_RTL
-    //-----------------------------------------------------------------
-    // TRACE_RTL (instrumentation, gated): MIG adapter AR/R/AW/W/B handshake +
-    // AR FSM + dup-filter trace. Tag = IDADAPT. This is the key MIG-
-    // compatibility surface (the MIG IP itself is treated as a known-good AXI
-    // slave and is NOT traced/blamed). Prints each handshake edge, the dup/X
-    // discard decision, and the in-flight tracking. Macro-off folds away.
-    //-----------------------------------------------------------------
-    function [63:0] idadapt_arsname;
-        input [1:0] s;
-        begin
-            case (s)
-                AR_IDLE:   idadapt_arsname = "IDLE";
-                AR_MIG:    idadapt_arsname = "MIG";
-                AR_WAIT_R: idadapt_arsname = "WAIT_R";
-                default:   idadapt_arsname = "?";
-            endcase
-        end
-    endfunction
-
-    logic [1:0] trc_ar_state_q;
-    always_ff @(posedge clk)
-    if (rst)
-        trc_ar_state_q <= AR_IDLE;
-    else
-    begin
-        trc_ar_state_q <= ar_state_q;
-        // AR FSM transition
-        if (ar_state_q != trc_ar_state_q)
-            $display("[%0t] IDADAPT AR-FSM %0s->%0s  inflight_valid=%0d inflight_addr=%08h inflight_id=%0d",
-                     $time, idadapt_arsname(trc_ar_state_q), idadapt_arsname(ar_state_q),
-                     inflight_valid_q, inflight_addr_q, inflight_id_q);
-        // Slave-side AR accepted into the FIFO
-        if (s_arvalid && s_arready)
-            $display("[%0t] IDADAPT s_AR push  araddr=%08h(masked=%08h) arid=%0d arlen=%0d fifo_full=%0d",
-                     $time, s_araddr, ar_masked_addr, s_arid, s_arlen, ar_fifo_full);
-        // FIFO head pop + dup/X-addr discard decision
-        if (ar_fifo_pop)
-            $display("[%0t] IDADAPT AR-POP   head_addr=%08h head_id=%0d is_dup=%0d is_x=%0d -> %0s",
-                     $time, fifo_ar_addr, fifo_ar_id, fifo_is_dup, fifo_is_x_addr,
-                     fifo_needs_discard ? "DISCARD" : "TO-MIG");
-        // Master-side AR presented to MIG
-        if (m_arvalid && m_arready)
-            $display("[%0t] IDADAPT m_AR fwd  m_araddr=%08h m_arid=%0d m_arlen=%0d",
-                     $time, m_araddr, m_arid, m_arlen);
-        // Master-side R beat returning from MIG (pass-through to slave)
-        if (m_rvalid && m_rready)
-            $display("[%0t] IDADAPT R beat   m_rdata=%016h m_rid=%0d m_rresp=%0d m_rlast=%0d ar_state=%0s",
-                     $time, m_rdata, m_rid, m_rresp, m_rlast, idadapt_arsname(ar_state_q));
-        // AW / W / B
-        if (s_awvalid && s_awready)
-            $display("[%0t] IDADAPT s_AW     awaddr=%08h(masked=%08h) awid=%0d awlen=%0d",
-                     $time, s_awaddr, (s_awaddr & 32'h07FFFFFF), s_awid, s_awlen);
-        if (m_awvalid && m_awready)
-            $display("[%0t] IDADAPT m_AW fwd m_awaddr=%08h m_awid=%0d aw_accepted_q->1",
-                     $time, m_awaddr, m_awid);
-        if (m_wvalid && m_wready)
-            $display("[%0t] IDADAPT W beat   m_wdata=%016h m_wstrb=%02h m_wlast=%0d aw_accepted=%0d",
-                     $time, m_wdata, m_wstrb, m_wlast, aw_accepted_q);
-        if (m_bvalid && m_bready)
-            $display("[%0t] IDADAPT B resp   m_bresp=%0d m_bid=%0d",
-                     $time, m_bresp, m_bid);
-    end
-`endif
 
 endmodule

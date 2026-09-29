@@ -213,15 +213,13 @@ reg        read_error_q;        // Read error occurred
 // Stop reads from reading uncommitted write data
 wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == request_addr_w);
 
-`ifdef SBEAT_FILL
 // ====== SINGLE-BEAT line fill (bug#4: real-MIG 4-beat burst read returns
 // corrupt data on HW; single-beat reads are proven good). Issue 4 separate
 // arlen=0 reads at base+0/8/16/24, assembling the 256-bit line. ======
-`ifdef L2_GIVEUP_FAULT
 // =====================================================================
 // FIX #1c (2026-06-27): icache-outport refill GIVE-UP WATCHDOG.
 // The icache SBEAT read path had NO lost-beat recovery (unlike the dcache
-// l2_cache_outport.sv SBEAT_RDWDOG). A static trace proved the icache core
+// l2_cache_outport.sv read watchdog). A static trace proved the icache core
 // (l2_cache_core_32_vipt STATE_REFILL) exits ONLY on read_done_q and has no
 // timeout; if any of the 4 single-beat R returns is WITHHELD on the
 // L2<->interconnect<->MIG read path, read_active_q sticks high forever,
@@ -231,7 +229,7 @@ wire read_block_w = (write_active_q || write_pending_q) && (write_addr_q == requ
 // in rv64imac_top can't escape a plain steady-state miss either). This is
 // the SAME lost/withheld-beat family as the dcache give-up, just on the
 // unwatchdogged icache port.
-// Mirrors the dcache SBEAT_RDWDOG exactly: on a no-progress timeout, retry
+// Mirrors the dcache read watchdog exactly: on a no-progress timeout, retry
 // the CURRENT beat's AR (read_beat_q not advanced); after ICACHE_WDOG_RETRIES
 // failed retries, force read_done_q=1 + read_error_q=1 so inport_error_o
 // asserts -> instruction-access-fault (Fix #1b) instead of an infinite hang.
@@ -251,13 +249,9 @@ reg         ic_read_giveup_q;
 // parser rejects ([Synth 8-2715]). The macros are plain decimals (512 / 3), so the
 // cast is unnecessary; bare comparison auto-extends the reg. Semantically identical.
 wire ic_rd_wdog_raw_w = read_active_q && (ic_rd_wdog_q == `ICACHE_WDOG_TIMEOUT);
-`ifdef AXI_WAIT_NO_FORCE
-// AXI_WAIT_NO_FORCE (2026-09-15): never re-issue an AR while an R is outstanding (a late R would
+// Never re-issue an AR while an R is outstanding (a late R would
 // tear the instruction line) and never force a give-up; wait for the real R. Timer kept for diag.
 wire ic_rd_wdog_to_w  = 1'b0;
-`else
-wire ic_rd_wdog_to_w  = ic_rd_wdog_raw_w;
-`endif
 wire ic_rd_retry_ok_w = (ic_read_retry_cnt_q < `ICACHE_WDOG_RETRIES);
 
 always @ (posedge clk_i)              // no-progress timer (reset on any rvalid)
@@ -276,14 +270,11 @@ else if (ic_rd_wdog_to_w && ic_rd_retry_ok_w) ic_read_retry_cnt_q <= ic_read_ret
 always @ (posedge clk_i)              // give-up: 1-cycle pulse, retries exhausted
 if (rst_i) ic_read_giveup_q <= 1'b0;
 else       ic_read_giveup_q <= ic_rd_wdog_to_w && !ic_rd_retry_ok_w;
-`endif // L2_GIVEUP_FAULT
 
 always @ (posedge clk_i)              // AR outstanding: set on accept, clear on its single beat
 if (rst_i)                            read_active_q <= 1'b0;
 else if (outport_arvalid_o && outport_arready_i) read_active_q <= 1'b1;
-`ifdef L2_GIVEUP_FAULT
 else if (read_active_q && ic_rd_wdog_to_w)        read_active_q <= 1'b0;  // wdog: re-issue this beat's AR (or clean give-up)
-`endif
 else if (read_active_q && outport_rvalid_i)       read_active_q <= 1'b0;
 
 always @ (posedge clk_i)              // beat index 0-3, persists across the 4 ARs
@@ -304,17 +295,13 @@ end
 
 always @ (posedge clk_i)              // done: pulse when the 4th beat lands
 if (rst_i) read_done_q <= 1'b0;
-`ifdef L2_GIVEUP_FAULT
 else if (ic_read_giveup_q) read_done_q <= 1'b1;   // give-up: force completion so core unwedges
-`endif
 else       read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
 
 always @ (posedge clk_i)
 if (rst_i) read_error_q <= 1'b0;
-`ifdef L2_GIVEUP_FAULT
 else if (ic_read_giveup_q) read_error_q <= 1'b1; // flag the forced completion as a bus error
 else if (read_done_q)      read_error_q <= 1'b0;
-`endif
 else if (!req_valid_w || !request_rd_w) read_error_q <= 1'b0;
 else if (read_active_q && outport_rvalid_i && (|outport_rresp_i)) read_error_q <= 1'b1;
 
@@ -323,76 +310,15 @@ assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
 assign outport_arid_o    = AXI_ID;
 assign outport_arlen_o   = 8'd0;       // SINGLE beat
 assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
-`else
-// Read active - burst in progress
-always @ (posedge clk_i)
-if (rst_i)
-    read_active_q <= 1'b0;
-else if (req_valid_w && request_rd_w && !read_active_q && !read_done_q && outport_arready_i && !read_block_w)
-    read_active_q <= 1'b1;
-else if (read_active_q && outport_rvalid_i && outport_rlast_i)
-    read_active_q <= 1'b0;
-
-// Read beat counter
-always @ (posedge clk_i)
-if (rst_i)
-    read_beat_q <= 2'b0;
-else if (!read_active_q)
-    read_beat_q <= 2'b0;
-else if (read_active_q && outport_rvalid_i)
-    read_beat_q <= read_beat_q + 2'b1;
-
-// Collect read data - shift in 64-bit chunks
-always @ (posedge clk_i)
-if (rst_i)
-    read_data_q <= 256'b0;
-else if (read_active_q && outport_rvalid_i && outport_rready_o) begin
-    case (read_beat_q)
-        2'd0: read_data_q[63:0]    <= outport_rdata_i;
-        2'd1: read_data_q[127:64]  <= outport_rdata_i;
-        2'd2: read_data_q[191:128] <= outport_rdata_i;
-        2'd3: read_data_q[255:192] <= outport_rdata_i;
-    endcase
-end
-
-// Read done - pulse when last beat received
-always @ (posedge clk_i)
-if (rst_i)
-    read_done_q <= 1'b0;
-else if (read_active_q && outport_rvalid_i && outport_rlast_i)
-    read_done_q <= 1'b1;
-else
-    read_done_q <= 1'b0;
-
-// Read error tracking
-always @ (posedge clk_i)
-if (rst_i)
-    read_error_q <= 1'b0;
-else if (!read_active_q)
-    read_error_q <= 1'b0;
-else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
-    read_error_q <= 1'b1;
-
-assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
-assign outport_araddr_o  = request_addr_w;
-assign outport_arid_o    = AXI_ID;
-assign outport_arlen_o   = 8'd3;       // 4 beats (len = N-1)
-assign outport_arburst_o = 2'b01;      // INCR
-`endif
 
 //-----------------------------------------------------------------
 // Request Pop
 //-----------------------------------------------------------------
 // Pop read request when AR is accepted
 // Pop write request when AW is accepted (beginning of write burst)
-`ifdef SBEAT_FILL
 // single-beat fill: pop the read request only when the whole line is assembled
 assign req_accept_w = request_rd_w ? read_done_q :
                                      (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
-`else
-assign req_accept_w = request_rd_w ? (outport_arvalid_o & outport_arready_i) :
-                                     (req_valid_w && !request_rd_w && !write_active_q && !write_pending_q);
-`endif
 
 //--------------------------------------------------------------------
 // Response

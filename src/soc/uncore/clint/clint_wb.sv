@@ -17,17 +17,11 @@ module clint_wb #(
   input  wire        stb_i,    // Strobe valid
   input  wire [31:0] adr_i,    // Address (in the CLINT region)
   input  wire        we_i,     // Write enable
-`ifdef CLINT_WB64
   // CLINT_WB64 (2026-09-14): full 64-bit lanes so an 8-byte store (sd mtimecmp / mtime)
   // updates both halves in ONE access; 32-bit accesses keep working (sel[7:4]=0).
   input  wire [7:0]  sel_i,    // Byte select (8 lanes)
   input  wire [63:0] dat_i,    // Write data (64-bit)
   output reg  [63:0] dat_o,    // Read data (64-bit)
-`else
-  input  wire [3:0]  sel_i,    // Byte select
-  input  wire [31:0] dat_i,    // Write data
-  output reg  [31:0] dat_o,    // Read data
-`endif
   output reg         ack_o,    // Wishbone acknowledge
 
   input wire         halt,
@@ -73,7 +67,6 @@ module clint_wb #(
   end
 `endif
 
-`ifdef Y2_DUAL_CLOCK
   // Y2 (N=4 slow-clock 2026-06-07): core_clk = 20.3125 MHz (ui_clk / 4).
   // Mod-3 single-cycle pulse → mtime ticks at 6.7708 MHz. DTS
   // timebase-frequency must be <6770833> when rebuilding for Y2.
@@ -94,16 +87,6 @@ module clint_wb #(
     end
   end
   assign mtime_tick = tick_pulse;
-`else
-  // ÷2 prescaler: core clock is 20 MHz; mtime ticks at 10 MHz to match
-  // the DTS timebase-frequency = 10000000 advertised to OpenSBI/Linux.
-  reg tick_div;
-  always @(posedge clk_i or posedge rst_i) begin
-    if (rst_i) tick_div <= 1'b0;
-    else       tick_div <= ~tick_div;
-  end
-  assign mtime_tick = tick_div;
-`endif
 
   //-------------------------------------------------------------------------
   // Core clock domain: Update mtime and mtimecmp registers and handle Wishbone accesses.
@@ -161,7 +144,6 @@ module clint_wb #(
             if (sel_i[3]) msip[31:24] <= dat_i[31:24];
           end
         endcase
-`ifdef CLINT_WB64
         // Upper lanes of an 8-byte store at the LOW address write the HIGH register.
         // (A 32-bit store to +4 arrives lane-swapped on sel[3:0] at the HIGH address above.)
         case (adr_i)
@@ -179,7 +161,6 @@ module clint_wb #(
           end
           default: ;
         endcase
-`endif
       end
 
       // Increment the mtime counter on a mtime_tick, unless THIS cycle has a write to
@@ -203,7 +184,6 @@ module clint_wb #(
   // Combinational read logic for the Wishbone interface.
   //-------------------------------------------------------------------------
   always @(*) begin
-`ifdef CLINT_WB64
     // LOW address returns the full 64-bit register; HIGH address returns the upper half in
     // the low lanes (the bridge de-swaps addr[2]=1 reads, the load aligner picks the bytes).
     case (adr_i)
@@ -218,16 +198,6 @@ module clint_wb #(
 `endif
       default:            dat_o = 64'd0;
     endcase
-`else
-    case (adr_i)
-      MTIMECMP_LOW_ADDR:  dat_o = mtimecmp_lo;
-      MTIMECMP_HIGH_ADDR: dat_o = mtimecmp_hi;
-      MTIME_LOW_ADDR:     dat_o = mtime_lo;
-      MTIME_HIGH_ADDR:    dat_o = mtime_hi;
-      MSIP :              dat_o = msip;
-      default:            dat_o = 32'd0;
-    endcase
-`endif
   end
 
   // Generate Wishbone acknowledge signal.

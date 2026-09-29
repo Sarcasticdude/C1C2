@@ -1,13 +1,7 @@
 module lsu #(
     parameter ADDR_WIDTH = 64,
     parameter DATA_WIDTH = 64,
-`ifdef ROB64
-    parameter ROB_BITS    = 6,
-`elsif ROB16
-    parameter ROB_BITS    = 4,
-`else
     parameter ROB_BITS    = 5,
-`endif
     parameter LOAD_QUEUE_DEPTH  = 4,
     parameter STORE_QUEUE_DEPTH = 4
 
@@ -53,46 +47,11 @@ module lsu #(
     input  logic [DATA_WIDTH-1:0]    mem_rdata_mem_i,
 
     // interface to ROB for completion
-`ifdef STDBG
-    output logic [63:0]           stq_acct_a_o,
-    output logic [63:0]           stq_acct_b_o,
-    output logic [63:0]           stq_acct_w_o,
-`ifdef STDBG
-    output logic [63:0]           orph_a_o,
-    output logic [63:0]           orph_b_o,
-    output logic [63:0]           orph_c_o,
-    output logic [63:0]           orph_d_o,
-    output logic [63:0]           orph_e_o,
-    output logic [63:0]           orph_f_o,
-    output logic [63:0]           orph_g_o,
-    output logic [63:0]           orph_h_o,
-`endif
-`endif
-`ifdef STDBG
-    output logic [63:0]           rpd_y_o,
-`endif
-`ifdef STDBG
-    output logic [63:0]           stv_b2_o,
-    output logic [63:0]           stv_c2_o,
-    output logic [63:0]           stv_d2_o,
-    output logic [63:0]           stv_e2_o,
-    output logic [63:0]           stv_f2_o,
-    output logic [63:0]           stv_g2_o,
-    output logic [63:0]           stv_h2_o,
-    output logic [63:0]           stv_i2_o,
-`endif
     output logic                  lsu_rob_complete_o,
-`ifdef ROB_GEN_TAG
-    input  logic [2:0]            rob_gen_query_val_i,  // tag of the rob_id being enqueued
-    output logic [ROB_BITS-1:0]   rob_gen_query_id_o,   // ...which rob_id we are asking about
-    output logic [2:0]            lsu_rob_gen_o,        // tag returned with the completion
-`endif
     output logic [ROB_BITS-1:0]   lsu_rob_id_o,
     output logic [ROB_BITS-1:0]   lsu_comm_rob_id_o,
     output logic [ROB_BITS-1:0]   lsu_st_rob_id_o,   // always comp_q head rob_id (for store commit check)
-`ifdef DPRECHECK_FIX
     output logic                  lsu_txn_busy_o,
-`endif
     output logic [DATA_WIDTH-1:0] lsu_rob_data_o,
 
     // AMO → ROB: signal to flip is_store bit (no longer used, kept for interface compat)
@@ -108,71 +67,21 @@ module lsu #(
     input logic [ROB_BITS-1:0]   rob_flush_rob_id_i,
     input logic [ROB_BITS-1:0]   rob_head_i,          // ROB head pointer for selective comp_q flush
     input logic                  trap_i,   // trap-only flush for comp_q
-`ifdef STORE_FAULT_CANCEL
     input logic                  st_cancel_i,         // MEM store's pre-check faulted: drop its committed entry
     input logic [ROB_BITS-1:0]   st_cancel_rob_id_i,
-`ifdef STQ_ROBUST
-    input  logic [`ROB_GEN_W-1:0] st_cancel_rgen_i,
-`endif
-`endif
     // output to the pipeline controller to stall
     output logic                 lsu_stall_o,
     output logic                 lsu_rob_stall_o,
     output logic                 lsu_st_comp_valid_o,
     // Direct commit valid: store at MEM matches ROB head and can bypass comp_q
     output logic                 lsu_st_direct_valid_o,
-`ifdef STDBG
-    input  logic [ROB_BITS-1:0]  why_query_id_i,
-    // trailing comma belongs on the PORT, not on `endif: with ROBSTALL_WHY off the
-    // preceding port already supplies it. (The original wrote "`endif," which no
-    // preprocessor-aware tool can rewrite safely.)
-    output logic [6:0]           st_blk_why_o,
-`endif
     input  logic                 rob_head_is_store_i,
-`ifdef STQ_ROBUST
-    input  logic                  st_alive_i,
-    input  logic [`ROB_GEN_W-1:0] st_rgen_i,
-    input  logic [`ROB_GEN_W-1:0] commit_rgen_i,
-`endif
     input  logic [ROB_BITS:0]    rob_n_i
-`ifdef HPTW_STORE_ORDER_FIX
     // HPTW_STORE_ORDER_FIX (Layer 1): same "store queue fully drained" output as
     // SFENCE_DRAIN_FIX (ANDed with the L2-commit-settled signal in data_path).
     , output logic               store_drained_o
-`elsif SFENCE_DRAIN_FIX
-    // SFENCE_DRAIN_FIX (2026-06-17): expose "store queue fully drained" (both the
-    // completed_q and committed_q empty) so data_path can stall sfence.vma in MEM
-    // until all prior committed stores are globally visible (page-table PTE writes
-    // must be visible before the post-sfence implicit HPTW walk reads them).
-    , output logic               store_drained_o
-`endif
-`ifdef AMOCAP
-    // AMOCAP (2026-06-23, TEMPORARY — PROD14 Candidate #1 ILA): observation taps on
-    // the AMO RMW datapath. These expose the load-return doubleword captured for the
-    // RMW (latched vs the AMO_RMW_STALE_FIX settled flop), the compute-enable (live
-    // vs the one-cycle-delayed gate), the RMW inputs/outputs, and the opcode/width/
-    // addr. Pure observation (combinational pass-through of internal wires); no
-    // functional effect. Bound up to soc_top via .* through data_path/rv64imac_top.
-    , output logic [DATA_WIDTH-1:0] dbg_amo_rdata_latched_o   // mem_rdata captured on AMO_LOAD ack (Read-First read consumed by RMW)
-    , output logic [DATA_WIDTH-1:0] dbg_amo_rdata_settled_o   // AMO_RMW_STALE_FIX re-registered flop fed to the unit (==latched off)
-    , output logic                  dbg_amo_compute_en_o      // live AMO compute-enable
-    , output logic                  dbg_amo_compute_en_dly_o  // one-cycle-delayed enable (AMO_RMW_STALE_FIX rise gate)
-    , output logic                  dbg_amo_load_issue_o      // AMO_LOAD FSM phase (the ack edge that captures rdata)
-    , output logic                  dbg_amo_store_issue_o     // AMO_STORE_WRITE FSM phase (RMW result issued to mem)
-    , output logic                  dbg_amo_unit_done_o       // amo_unit EXECUTE complete
-    , output logic [DATA_WIDTH-1:0] dbg_amo_wdata_o           // amo_unit.wdata_o (RMW result written back)
-    , output logic [DATA_WIDTH-1:0] dbg_amo_result_o          // amo_unit.result_o (original value returned to ROB)
-    , output logic [DATA_WIDTH-1:0] dbg_amo_addr_o            // AMO address (counter line)
-    , output logic [4:0]            dbg_amo_op_o              // AMO opcode (amoadd/lr/sc/...)
-    , output logic [2:0]            dbg_amo_funct3_o          // AMO width (010=.w, 011=.d)
-    , output logic                  dbg_amo_is_word_o         // amo_unit width flag
-`endif
 );
 
-`ifdef ROB_GEN_TAG
-    assign rob_gen_query_id_o = mem_rob_id_mem_i;   // the load being enqueued this cycle
-    logic [2:0] ld_gen_head;                        // tag of the load-queue head
-`endif
     logic ld_has_entry;
     logic ld_ready;
     logic ld_unqueue;
@@ -213,25 +122,8 @@ module lsu #(
     // AMO controller signals
     logic amo_active;
 
-`ifdef DPRECHECK_FIX
-`ifdef LSU_TXN_BUSY_FIX
-    // LSU_TXN_BUSY_FIX (2026-09-22): this assign lived inside `ifdef ROB_GEN_TAG -- a
-    // SUPERSEDED flag (replaced by STQ_ROBUST) that is NOT in the shipped build. So
-    // lsu_txn_busy_o was an UNDRIVEN output: verified by preprocessing with the shipped
-    // define set, where only the port declaration survives. data_path uses it as
-    //   dmmu_serve_mem = ... & ~dsettle & ~lsu_txn_busy;
-    // so with it stuck at 0 the DPRECHECK_FIX guard "do not lend the DMMU to the MEM-stage
-    // pre-check while the LSU has a transaction in progress" is INERT. Per DPRECHECK_FIX's
-    // own comment, while the DMMU is lent, is_dcacheable and the D$ PA come from the
-    // PRE-CHECKED instruction rather than the LSU's pending transaction -- i.e. an access
-    // can be issued with a FOREIGN PA. load_in_progress / store_in_progress / amo_active
-    // are all declared unconditionally, so the signal is available here.
-    assign lsu_txn_busy_o = load_in_progress | store_in_progress | amo_active;
-`else
     // Historical (broken) behaviour: output left undriven when ROB_GEN_TAG is off.
     assign lsu_txn_busy_o = 1'b0;
-`endif
-`endif
     logic amo_load_issue;
     logic amo_compute_en;
     logic amo_store_issue;
@@ -258,9 +150,8 @@ module lsu #(
             amo_rdata_latched <= mem_rdata_mem_i;
     end
 
-`ifdef AMO_RMW_STALE_FIX
     //-----------------------------------------------------------------
-    // AMO_RMW_STALE_FIX (2026-06-23): settle the AMO load-return doubleword by
+    // Settle the AMO load-return doubleword by
     // one extra cycle before the RMW computes on it. PROD14 Candidate #1.
     //
     // The AMO load → compute → store path is the residual UNCOVERED surface of
@@ -308,10 +199,6 @@ module lsu #(
     end
     wire [DATA_WIDTH-1:0] amo_rdata_to_unit = amo_rdata_settled;
     wire                  amo_compute_en_to_unit = amo_compute_en & amo_compute_en_dly;
-`else
-    wire [DATA_WIDTH-1:0] amo_rdata_to_unit = amo_rdata_latched;
-    wire                  amo_compute_en_to_unit = amo_compute_en;
-`endif
 
     // Latched AMO write data — amo_unit's wdata_o is only valid on the done cycle,
     // but we need it in AMO_STORE_WRITE (one cycle later)
@@ -394,10 +281,6 @@ module lsu #(
         .ld_valid_i(mem_read_i & ~amo_active),
         .ld_ready_o(ld_ready),
         .ld_rob_id_i(mem_rob_id_mem_i),
-`ifdef ROB_GEN_TAG
-        .ld_gen_i(rob_gen_query_val_i),   // tag of that rob_id, looked up in the ROB this cycle
-        .ld_gen_o(ld_gen_head),
-`endif
         .ld_addr_i(mem_addr_mem_i),
         .ld_funct3_i(mem_fun3_mem_i),
         .st_fwd_bsel_i(fwd_bsel),
@@ -442,20 +325,10 @@ module lsu #(
         .rob_head_i(rob_head_i),
         .rob_n_i(rob_n_i),
         .rob_head_is_store_i(rob_head_is_store_i),
-`ifdef STQ_ROBUST
-        .st_alive_i(st_alive_i),
-        .st_rgen_i(st_rgen_i),
-        .commit_rgen_i(commit_rgen_i),
-`endif
         .trap_i(trap_i),
-`ifdef STORE_FAULT_CANCEL
         .st_cancel_i(st_cancel_i),
         .st_cancel_rob_id_i(st_cancel_rob_id_i),
-`ifdef STQ_ROBUST
-        .st_cancel_rgen_i(st_cancel_rgen_i),
-`endif
         .st_head_busy_i(store_in_progress),
-`endif
 
         .st_valid_i(mem_write_i & ~amo_active),
         .st_ready_o(st_ready),
@@ -477,13 +350,7 @@ module lsu #(
         .st_data_o(st_data_o),
         .st_bsel_o(st_bsel_out),
         .st_unqueue_i(st_unqueue),
-`ifdef HPTW_STORE_ORDER_FIX
         .empty_o(store_drained_o),  // both comp_q + comm_q empty == all stores drained
-`elsif SFENCE_DRAIN_FIX
-        .empty_o(store_drained_o),  // both comp_q + comm_q empty == all stores drained
-`else
-        .empty_o(),
-`endif
         .full_o(),
 
         // forwarding logic
@@ -512,38 +379,6 @@ module lsu #(
         .amo_st_funct3_i ('0),
 
         .comm_empty_o    (comm_empty)
-`ifdef STDBG
-        ,.stq_acct_a_o   (stq_acct_a_o)
-        ,.stq_acct_b_o   (stq_acct_b_o)
-        ,.stq_acct_w_o   (stq_acct_w_o)
-`ifdef STDBG
-        ,.orph_a_o (orph_a_o)
-        ,.orph_b_o (orph_b_o)
-        ,.orph_c_o (orph_c_o)
-        ,.orph_d_o (orph_d_o)
-        ,.orph_e_o (orph_e_o)
-        ,.orph_f_o (orph_f_o)
-        ,.orph_g_o (orph_g_o)
-        ,.orph_h_o (orph_h_o)
-`endif
-`endif
-`ifdef STDBG
-        ,.rpd_y_o (rpd_y_o)
-`endif
-`ifdef STDBG
-        ,.stv_b2_o (stv_b2_o)
-        ,.stv_c2_o (stv_c2_o)
-        ,.stv_d2_o (stv_d2_o)
-        ,.stv_e2_o (stv_e2_o)
-        ,.stv_f2_o (stv_f2_o)
-        ,.stv_g2_o (stv_g2_o)
-        ,.stv_h2_o (stv_h2_o)
-        ,.stv_i2_o (stv_i2_o)
-`endif
-`ifdef STDBG
-        ,.why_query_id_i (why_query_id_i)
-        ,.st_blk_why_o   (st_blk_why_o)
-`endif
     );
 
 
@@ -571,109 +406,15 @@ module lsu #(
         .done_o(amo_unit_done)
     );
 
-`ifdef AMOCAP
-    // AMOCAP observation taps (TEMPORARY, PROD14 Candidate #1). Pure combinational
-    // pass-through of the AMO RMW datapath wires — no functional effect.
-    assign dbg_amo_rdata_latched_o  = amo_rdata_latched;
-    assign dbg_amo_compute_en_o     = amo_compute_en;
-    assign dbg_amo_load_issue_o     = amo_load_issue;
-    assign dbg_amo_store_issue_o    = amo_store_issue;
-    assign dbg_amo_unit_done_o      = amo_unit_done;
-    assign dbg_amo_wdata_o          = amo_wdata;
-    assign dbg_amo_result_o         = amo_result;
-    assign dbg_amo_addr_o           = amo_addr_out;
-    assign dbg_amo_op_o             = ld_amo_op;
-    assign dbg_amo_funct3_o         = ld_funct3_o;
-    assign dbg_amo_is_word_o        = amo_is_word;
-`ifdef AMO_RMW_STALE_FIX
-    assign dbg_amo_rdata_settled_o  = amo_rdata_settled;
-    assign dbg_amo_compute_en_dly_o = amo_compute_en_dly;
-`else
-    assign dbg_amo_rdata_settled_o  = amo_rdata_latched; // no settled flop without the fix
-    assign dbg_amo_compute_en_dly_o = amo_compute_en;
-`endif
-`endif
 
 
-`ifdef STLD_SAMELINE_STALL
-    //-----------------------------------------------------------------
-    // STLD_SAMELINE_STALL (2026-07-25) — same-cache-line store->load serialize.
-    //
-    // PROVEN BUG (Spike-vs-silicon commit trace): a 64-bit `ld` during the
-    // register-RESTORE burst of ret_from_exception returns a whole-doubleword
-    // 0x0 from a JUST-WRITTEN stack line under IRQ concurrency (adjacent loads
-    // from the same sp are correct, sp itself is correct -> a load-VALUE data
-    // tear, not address corruption). Signature = store->load-on-fresh-line race:
-    // the trap-entry save-burst `sd`s commit + drain to the L2, then the restore
-    // `ld`s read the same line before the store's write (+ any store-triggered
-    // write-allocate refill) has coherently settled into the BRAM tiles on
-    // silicon. Store-forwarding (comp_q/comm_q) only covers stores still
-    // RESIDENT in the store queues; once a store DRAINS to the L2 it leaves the
-    // forward set, so a same-line load that issues in the settle shadow of that
-    // drained store can capture stale/zero data. LDRET_ACKLATCH latches the
-    // read-return but does not order the load AFTER the colliding store's
-    // settle -> uncovered.
-    //
-    // FIX (issue-ordering interlock): every time a STORE ack's to the L2, latch
-    // its cache-line address and open a settle countdown. While the countdown
-    // is non-zero, if the load-queue HEAD targets that same cache line, hold its
-    // memory issue (stld_load_hold -> lsu_controller gates sel_ld_trans_o). The
-    // load waits until the store's write/refill has had STLD_SETTLE_N settled
-    // cycles, then issues and reads the now-coherent line. Covers BOTH the store
-    // write-settle and the store-triggered refill-settle (the ack fires only
-    // after the L2 completes the refill+write for a missing store).
-    //
-    // BOUNDED / NO DEADLOCK: stld_cnt_q only (re)loads on an actual store ack to
-    // the head-load's line and otherwise decrements to 0; older same-line stores
-    // are finite (in-order commit -> younger same-line stores cannot drain
-    // before the held load retires), so the hold always clears. Only the head
-    // load is gated (loads issue in order), and store draining is unaffected
-    // (sel_st_trans_o only requires ~load_in_progress). INERT in zero-delay sim:
-    // after a store ack the functional L2 is already coherent, so the extra
-    // wait only adds latency -> value-identical -> riscv-dv 70/70 unaffected.
-    // Macro-off: this whole block + the port are absent -> byte-identical.
-    //-----------------------------------------------------------------
-    // Value-guarded settle depth (define VALUE = cycles). The wrapper always
-    // passes a numeric value (e.g. =4); clamp <2 up to 4 so a bare "=1" is not
-    // too shallow for the far BRAM tile settle on silicon.
-    localparam int STLD_SETTLE_N_RAW = `STLD_SAMELINE_STALL;
-    localparam int STLD_SETTLE_N     = (STLD_SETTLE_N_RAW < 2) ? 4 : STLD_SETTLE_N_RAW;
-    localparam int STLD_LINE_L   = 5;   // cache line = 32 B (L2_CACHE_LINE_SIZE)
-    localparam int STLD_LINE_H   = 31;  // compare VA[31:5]; extra bits only add
-                                        // conservative (never wrong) stalls.
-    logic [STLD_LINE_H:STLD_LINE_L] stld_line_q;
-    logic [7:0]                     stld_cnt_q;
-    // A store (normal or AMO-store) acknowledged by the L2 this cycle. On the
-    // ack cycle mem_addr_mem_o still carries the store address and mem_write_mem_o
-    // is still asserted (the mux holds until st_unqueue advances next cycle).
-    wire stld_store_ack_w = mem_write_mem_o & (mem_ack_mem_i | mem_err_mem_i);
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            stld_line_q <= '0;
-            stld_cnt_q  <= 8'd0;
-        end else if (stld_store_ack_w) begin
-            stld_line_q <= mem_addr_mem_o[STLD_LINE_H:STLD_LINE_L];
-            stld_cnt_q  <= STLD_SETTLE_N[7:0];
-        end else if (stld_cnt_q != 8'd0) begin
-            stld_cnt_q  <= stld_cnt_q - 8'd1;
-        end
-    end
-    // Hold the head load's memory issue while its line matches the settling
-    // store line. Head-only (loads issue in order); never blocks store-forward
-    // hits (those take data from the queue, not memory) or AMO.
-    wire stld_load_hold = (stld_cnt_q != 8'd0)
-                        & ld_has_entry & ~amo_active
-                        & (ld_addr_o[STLD_LINE_H:STLD_LINE_L] == stld_line_q);
-`endif
 
     // Instantiate LSU controller
     lsu_controller lsu_controller_inst (
         .clk(clk),
         .reset_n(reset_n),
         .flush_i(rob_flush_i),
-`ifdef AMO_TRAP_KILL
         .trap_i(trap_i),
-`endif
         .ld_has_entry_i(ld_has_entry),
         .ld_ready_i(ld_ready),
         .st_has_entry_i(st_has_entry),
@@ -703,9 +444,6 @@ module lsu #(
         .amo_compute_en_o(amo_compute_en),
         .amo_store_issue_o(amo_store_issue),
         .amo_complete_o(amo_complete)
-`ifdef STLD_SAMELINE_STALL
-        , .stld_load_hold_i(stld_load_hold)
-`endif
     );
 
 
@@ -750,40 +488,9 @@ module lsu #(
     assign mem_wsel_mem_o = amo_store_issue ? amo_st_bsel : st_bsel_out;
 
     // fwd — disable store-forwarding during AMO and for AMO entries
-`ifdef STFWD_BSEL_NONZERO
-    // ⭐ HARDENING (2026-08-04): `(st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel` is TRIVIALLY
-    // TRUE when `head_ld_bsel == 0` (x & 0 == 0). A load-queue entry with a ZERO byte-select
-    // therefore asserts store-forwarding UNCONDITIONALLY. That is load-bearing because
-    // `sel_st_trans_o` (lsu_controller:101) is gated by `~st_fwd_hit`: a stuck `st_fwd_hit`
-    // blocks store issue forever -> `store_in_progress` never sets -> `st_unqueue_o` stays 0 ->
-    // `comm_q` never drains -> `comm_full` -> `st_rob_stall_o` (store_unit:311) ->
-    // `lsu_rob_stall` -> `commit` (rob.sv:228) is gated off => EVERY COMMIT STOPS, silently.
-    // Requiring a non-zero byte-select is correct on its own terms: forwarding zero bytes is
-    // meaningless, and it cannot be a real hit.
-    assign st_fwd_hit = (|head_ld_bsel) & ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel)
-                        & ld_has_entry & ~amo_active & ~ld_is_amo;
-`else
     assign st_fwd_hit = ((st_fwd_bsel_o & head_ld_bsel) == head_ld_bsel) & ld_has_entry & ~amo_active & ~ld_is_amo;
-`endif
 
 
-`ifdef COMMQ_ASSERT
-    // WITNESSES for the two surviving hang candidates. A max that grows without bound == live bug.
-    integer sfh_run, sfh_max, sfh_zero_bsel_cnt;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            sfh_run <= 0; sfh_max <= 0; sfh_zero_bsel_cnt <= 0;
-        end else begin
-            if (st_fwd_hit & ~(|head_ld_bsel)) sfh_zero_bsel_cnt <= sfh_zero_bsel_cnt + 1;
-            if (st_fwd_hit) begin
-                sfh_run <= sfh_run + 1;
-                if (sfh_run + 1 > sfh_max) sfh_max <= sfh_run + 1;
-            end else sfh_run <= 0;
-        end
-    end
-    final $display("[COMMQ] st_fwd_hit max_consecutive=%0d  zero_bsel_forward_events=%0d",
-                   sfh_max, sfh_zero_bsel_cnt);
-`endif
 
     // ROB completion: normal loads OR AMO completion
     // (combinational producers; under LDALIGN_LATCH the load/AMO/store-fwd
@@ -804,7 +511,6 @@ module lsu #(
     wire [ROB_BITS-1:0]    ld_age_frm_head    = ld_rob_id_o        - rob_head_i;
     wire [ROB_BITS-1:0]    flush_age_frm_head = rob_flush_rob_id_i - rob_head_i;
     wire                   ld_flushed_now     = rob_flush_i & load_in_progress & (ld_age_frm_head > flush_age_frm_head);
-`ifdef LDORPHAN_ROBID_SCOPE
     // ⭐ HANG FIX (2026-08-04) — `load_orphaned_q` COULD LATCH FOREVER AND WEDGE THE CORE.
     // The original comment above assumes "the orphaned ack ALWAYS precedes any new load, so the
     // flag scopes to exactly this transaction". That assumption FAILS when the flush CANCELS the
@@ -835,14 +541,6 @@ module lsu #(
         end
     end
     assign lsu_rob_complete_comb = (mem_ack_mem_i & load_in_progress & ~orphan_match) | (st_fwd_hit & ~amo_active) | amo_complete;
-`else
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)                             load_orphaned_q <= 1'b0;
-        else if (mem_ack_mem_i | mem_err_mem_i)   load_orphaned_q <= 1'b0;  // transaction resolved -> clear
-        else if (ld_flushed_now)                  load_orphaned_q <= 1'b1;  // this in-flight load was flushed
-    end
-    assign lsu_rob_complete_comb = (mem_ack_mem_i & load_in_progress & ~load_orphaned_q) | (st_fwd_hit & ~amo_active) | amo_complete;
-`endif
 `ifdef LDORPHAN_ASSERT
     // RED-GATE WITNESS (2026-08-04): measure how long `load_orphaned_q` stays high. The hang
     // signature is the flag latching and NEVER clearing (the flush cancelled the outstanding
@@ -892,7 +590,6 @@ module lsu #(
     logic [DATA_WIDTH-1:0] lsu_rob_data_comb;
     assign lsu_rob_data_comb = amo_complete ? amo_result : lsu_rob_data_normal;
 
-`ifdef LDALIGN_LATCH
     //-----------------------------------------------------------------
     // LDALIGN_LATCH (2026-06-19): silicon load-ALIGNER sign-extension high-word
     // drop — the current Linux login blocker. LDRET_ACKLATCH already registers
@@ -902,7 +599,7 @@ module lsu #(
     // the ROB capture edge. That fresh 1-bit -> N replicate is the ONE uncovered
     // sign-bit fan-out on the load path; on silicon it drops to 0
     // (0xffffffff_fffff023 -> 0x00000000_fffff023). The placement-only
-    // LDALIGN_HIWORD_FIX was INSUFFICIENT (mirrors STFWD_HIWORD_FIX being
+    // load-align fix was INSUFFICIENT (mirrors the store-forward fix being
     // superseded by STFWD_STALL) because it only re-routes the same single-cycle
     // combinational replicate; it does not give the high word a SETTLED cycle.
     //
@@ -936,10 +633,6 @@ module lsu #(
     logic                  lsu_rob_complete_q;
     logic [ROB_BITS-1:0]   lsu_rob_id_q;
     logic [DATA_WIDTH-1:0] lsu_rob_data_q;
-`ifdef ROB_GEN_TAG
-    logic [2:0]            lsu_rob_gen_q;
-    assign lsu_rob_gen_o = lsu_rob_gen_q;
-`endif
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             lsu_rob_complete_q <= 1'b0;
@@ -953,20 +646,12 @@ module lsu #(
             if (lsu_rob_complete_comb) begin
                 lsu_rob_id_q   <= lsu_rob_id_comb;
                 lsu_rob_data_q <= lsu_rob_data_comb;
-`ifdef ROB_GEN_TAG
-                lsu_rob_gen_q  <= ld_gen_head;
-`endif
             end
         end
     end
     assign lsu_rob_complete_o = lsu_rob_complete_q;
     assign lsu_rob_id_o       = lsu_rob_id_q;
     assign lsu_rob_data_o     = lsu_rob_data_q;
-`else
-    assign lsu_rob_complete_o = lsu_rob_complete_comb;
-    assign lsu_rob_id_o       = lsu_rob_id_comb;
-    assign lsu_rob_data_o     = lsu_rob_data_comb;
-`endif
 
     // AMO → ROB: no longer used (AMO stores bypass store queue)
     assign lsu_amo_set_store_o = 1'b0;

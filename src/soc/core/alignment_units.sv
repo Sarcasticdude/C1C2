@@ -144,11 +144,10 @@ module load_aligner (
     logic [63:0] extended_byte;
 
     assign extended_byte[7:0] = selected_byte;
-`ifdef LDALIGN_HIWORD_FIX
-    // LDALIGN_HIWORD_FIX (2026-06-19): the LB/LH/LW sign-extension high word is a
+    // The LB/LH/LW sign-extension high word is a
     // bare 1-bit -> N replication ({56{byte[7]}} etc). On silicon this single
     // high-fanout sign-bit net drops to 0 (observed 0xffffffff_xxxx -> 0x00000000_xxxx),
-    // corrupting sign-extended negative loads. Mirror STFWD_HIWORD_FIX (alu.sv:54-65):
+    // corrupting sign-extended negative loads. Mirror the store-data fix in alu.sv:
     // build the replicate from several independently-buffered, dont_touch, bounded
     // max_fanout copies of the sign bit. Value-EXACT (byte-identical to {N{bit}} in
     // zero-delay sim); only the silicon placement of the high bits is stabilized.
@@ -170,16 +169,6 @@ module load_aligner (
         .in1(56'd0),
         .out_(extended_byte[63:8])
     );
-`else
-    mux2x1 #(
-        .n(56)
-    ) sign_extension_mux (
-        .sel(fun3[2]),
-        .in0({56{selected_byte[7]}}),
-        .in1(56'd0),
-        .out_(extended_byte[63:8])
-    );
-`endif
 
     mux4x1 #(
         .n(16)
@@ -195,7 +184,6 @@ module load_aligner (
     logic [63:0] extended_half_word;
 
     assign extended_half_word[15:0] = selected_half;
-`ifdef LDALIGN_HIWORD_FIX
     (* keep="true", dont_touch="true", max_fanout=8 *) logic lh_sb0, lh_sb1, lh_sb2, lh_sb3;
     assign lh_sb0 = selected_half[15];
     assign lh_sb1 = selected_half[15];
@@ -211,16 +199,6 @@ module load_aligner (
         .in1(48'd0),
         .out_(extended_half_word[63:16])
     );
-`else
-    mux2x1 #(
-        .n(48)
-    ) sign_extension_mux_half_word (
-        .sel(fun3[2]),
-        .in0({48{selected_half[15]}}),
-        .in1(48'd0),
-        .out_(extended_half_word[63:16])
-    );
-`endif
     
         mux2x1 #(
         .n(32)
@@ -234,7 +212,6 @@ module load_aligner (
     logic [63:0] extended_word;
 
     assign extended_word[31:0] = selected_word;
-`ifdef LDALIGN_HIWORD_FIX
     (* keep="true", dont_touch="true", max_fanout=8 *) logic lw_sb0, lw_sb1, lw_sb2, lw_sb3;
     assign lw_sb0 = selected_word[31];
     assign lw_sb1 = selected_word[31];
@@ -250,16 +227,6 @@ module load_aligner (
         .in1(32'd0),
         .out_(extended_word[63:32])
     );
-`else
-    mux2x1 #(
-        .n(32)
-    ) sign_extension_mux_word (
-        .sel(fun3[2]),
-        .in0({32{selected_word[31]}}),
-        .in1(32'd0),
-        .out_(extended_word[63:32])
-    );
-`endif
 
 
     mux4x1 #(

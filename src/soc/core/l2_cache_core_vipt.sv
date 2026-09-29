@@ -25,7 +25,6 @@ module l2_cache_core_vipt
     ,output          outport_rd_o
     ,output [ 31:0]  outport_addr_o
     ,output [255:0]  outport_write_data_o
-`ifdef HPTW_STORE_ORDER_FIX
     // HPTW_STORE_ORDER_FIX (Layer 1, 2026-06-20): L2-COMMIT-settled barrier. High
     // only when the cache has no store buffered/committing into the data RAM — i.e.
     // it is in STATE_LOOKUP with NO M-stage write pending (inport_wr_m_q==0). The
@@ -33,9 +32,7 @@ module l2_cache_core_vipt
     // fence cannot complete until the prior PTE store has actually settled into the
     // L2 data RAM (not merely left the LSU queue). All macro-off paths byte-identical.
     ,output          store_settled_o
-`endif
-`ifdef HPTW_NATIVE_INTACK
-    // HPTW_NATIVE_INTACK (2026-06-22): expose the cache's DATA-COUPLED INTERNAL
+    // Expose the cache's DATA-COUPLED INTERNAL
     // read-hit ack (inport_ack_r). Under LDRET_ACKLATCH the EXTERNAL inport_ack_o
     // is the +1 registered ack_dly_q (~2141) which, on silicon, can skew relative
     // to the registered return data data_rd_q (~1947). inport_ack_r is the
@@ -47,68 +44,6 @@ module l2_cache_core_vipt
     // Pure observation of an existing internal net; every macro-off path is
     // byte-identical. See SILICON_STOREFAULT_REPRO_2026_06_22.md.
     ,output          inport_ack_internal_o
-`endif
-`ifdef L2LKDBG
-    // L2LKDBG (2026-06-21): STATE_LOOKUP accept/escape root-cause taps for the
-    // SECOND silicon freeze ILA. The FIRST ILA proved state_q stuck at LOOKUP with
-    // ack=0/read_active=0/selhptw=0 forever; it LACKED the accept + M-stage + escape-
-    // arm signals, so it could not say WHY accept is pinned 0 and WHY L2LOOKUP_ESCAPE
-    // never fired. These 11 bits are the exact stuck-gate observation. Pure
-    // combinational views of existing nets — NO logic change; every macro-off path is
-    // byte-identical. Packed into one bus to minimise port-threading churn; soc_top
-    // feeds it straight to the ILA (plus dbg_dw_state for the 4-bit FSM state).
-    //   [0]  inport_accept_o   — IS accept stuck 0?
-    //   [1]  inport_rd_i       — core presenting a read request? (escape arm cond)
-    //   [2]  |inport_wr_i      — core presenting a write request? (escape arm cond)
-    //   [3]  inport_rd_m_q     — M-stage occupied by a read
-    //   [4]  |inport_wr_m_q    — M-stage occupied by a write (WAR branch)
-    //   [5]  tag_hit_any_m_w   — M-stage access HIT? (hit->ack, miss->refill, neither=puzzle)
-    //   [6]  lookup_escape_w   — escape counter TRIPPED (forces accept=1)
-    //   [7]  lookup_escape_cnt_q[4] — no-progress timer >=16 (armed/climbing; concrete FF
-    //        bit, not (cnt!=0) which opt-folds to a driverless net)
-    //   [8]  b2b_read_haz_w    — back-to-back read settle hazard
-    //   [9]  settle1_haz_w     — row-transition settle bubble
-    //   [10] settle2_haz_w     — hardened settle bubble
-    ,output [10:0]   dbg_lk_o
-`endif
-`ifdef DIAG_MEM
-    // DIAG_MEM (2026-06-19): L2 data-RAM STORAGE + READ-OUT observability for the
-    // silicon high-word drop (0xffffffff_xxxxxxxx -> 0x00000000_xxxxxxxx). The L2
-    // 64-bit read doubleword is physically assembled from 4 RAMB36 tiles (16b each,
-    // see l2_cache_core_vipt.sv:315-322) whose clk-to-out can skew tile-to-tile on a
-    // read-row transition. These taps capture, ONE cycle before the ILA samples (all
-    // registered into a static flop in the DIAG_MEM block below), the combinational
-    // read doubleword (the way+word mux output = data_r), the registered return the
-    // core actually consumes (data_rd_q / inport_data_rd_o), and the last value
-    // written to the data RAM — so the capture distinguishes (M storage) from
-    // (R read-out/tile-skew) from (W write). Pure observation, no functional change;
-    // every macro-off path is byte-identical. See DIAGMEM_ILA_2026_06_19.md.
-    ,output [63:0]   dbg_m_rdata_o    // combinational read doubleword = data_r (way+word mux out). Tiles: [15:0],[31:16],[47:32],[63:48]
-    ,output [63:0]   dbg_m_data_rd_o  // registered return = inport_data_rd_o (data_rd_q if LDRET_ACKLATCH else data_r) — what the core gets
-    ,output [63:0]   dbg_m_wdata_o    // data being written into the data RAM (refill line-fill OR store lane), data0_data_in_m_w[63:0]
-    ,output [13:0]   dbg_m_raddr_o    // BRAM read index data_addr_x_r (zero-extended to 14b)
-    ,output [13:0]   dbg_m_waddr_o    // BRAM write index data_addr_m_r (zero-extended to 14b)
-    ,output [ 7:0]   dbg_m_wbe_o      // per-byte write enable of the active 64-bit lane (OR of ways' lane strobe)
-    ,output          dbg_m_re_o       // read active this cycle (inport_rd_m_q && STATE_LOOKUP-class lookup)
-    ,output          dbg_m_we_o       // any-way any-byte data-RAM write this cycle
-    ,output          dbg_m_ack_o      // external inport_ack_o (the consume-edge handshake)
-    ,output          dbg_m_rd_rowtrans_o      // read row this cycle != read row last cycle (the suspected trigger condition)
-    ,output [ 3:0]   dbg_m_data_rd_hi_o       // registered-return hi nibble {[63],[48],[40],[32]} (latch healed/dropped tell)
-    ,output          dbg_m_rd_drop_o          // PRIMARY: read active && data_rd[63:32]==0 && data_rd[31]==1 (corruption signature)
-    ,output          dbg_m_rd_rowtrans_drop_o // dbg_m_rd_drop && dbg_m_rd_rowtrans (drop coincident with a read-row transition)
-    ,output [ 3:0]   dbg_m_wayhit_o           // one-hot way-select {tag3,tag2,tag1,tag0}_hit_m_w — disambiguates wrong-WAY (adjacent line, same set) from wrong-WORD/data
-`endif
-`ifdef DIAG_CONSUME
-    // DIAG_CONSUME (2026-06-19): CYCLE-ALIGNED consume-path observability. The DET hunt
-    // (DET_HIWORD_HUNT_2026_06_19.md) ELIMINATED the L2 BRAM read-row/tile-skew region;
-    // the high-word drop (0xffffffff_xxxxxxxx -> 0x00000000_xxxxxxxx) is AFTER the BRAM
-    // array read, in select/consume/forwarding logic. This single tap exposes STAGE 1 of
-    // the 4-stage consume path: data_r = the combinational way+word mux output (raw cache
-    // doubleword, before LDRET_ACKLATCH). data_path.sv aligns it (+2) to the ROB-capture
-    // edge and computes the per-boundary high-word transition-drop flags. Pure
-    // observation; macro-off is byte-identical. See DIAG_CONSUME_ILA_2026_06_19.md.
-    ,output [63:0]   dbg_c_data_r_o   // STAGE 1: combinational way+word mux output (data_r), cycle T
-`endif
 );
 wire [255:0] data0_data_out_m_w;
 wire [255:0] data1_data_out_m_w;
@@ -223,11 +158,6 @@ localparam STATE_EVICT_WAIT  = 4'd8;
 reg [STATE_W-1:0]           next_state_r;
 reg [STATE_W-1:0]           state_q;
 
-`ifdef WBPROBE2
-// WBPROBE2 — L2 core FSM state tap (no functional effect). Lets the ILA see
-// STATE_EVICT(7)/STATE_EVICT_WAIT(8) during a dirty-line writeback stall.
-(* mark_debug = "true" *) wire [3:0] wbdbg_l2_state = state_q;
-`endif
 
 
 
@@ -263,11 +193,7 @@ end
 // (inport_ack_r), NOT the +1-delayed external port, so internal throughput
 // stays 1/cycle (the external ack delay must not stall the buffer). Macro-off
 // keeps inport_ack_o (== inport_ack_r same-cycle) so this path is byte-identical.
-`ifdef LDRET_ACKLATCH
 else if (inport_ack_r)
-`else
-else if (inport_ack_o)
-`endif
 begin
     inport_addr_m_q      <= 32'b0;
     inport_data_m_q      <= 64'b0;
@@ -343,7 +269,6 @@ reg inport_accept_r;
 // override needed — the default data_addr_x_r=NextSet already holds the new row
 // across the bubble because the unaccepted X-stage request is held upstream).
 //-----------------------------------------------------------------
-`ifdef DCACHE_B2B_STALL
 reg  b2b_stalled_q;
 reg  [CACHE_DATA_ADDR_W-1-3:0] b2b_prevrow_q;  // row the read port pointed at LAST cycle
 reg  b2b_prevrow_vld_q;                         // a read was driving the port last cycle
@@ -384,21 +309,9 @@ begin
     b2b_prevrow_vld_q <= (state_q == STATE_LOOKUP);
     // set when we de-assert accept for the bubble; clear once the request is
     // actually accepted (it advanced) so the next transition can stall afresh.
-`ifdef L2LOOKUP_ESCAPE
-    // TARGETED HARDENING (L2LOOKUP_ESCAPE): a legit settle bubble is exactly ONE
-    // cycle, so make the one-shot a STRICT 1-cycle pulse — set on the hazard, ALWAYS
-    // cleared otherwise — instead of waiting on inport_accept_r. If the read row
-    // keeps moving while accept is held (the silicon held-request-violation the ILA
-    // proves), the accept-gated clear could stick; the strict pulse cannot, so the
-    // hazard re-evaluates freshly each cycle and never pins accept permanently low.
-    b2b_stalled_q     <= b2b_read_haz_w ? 1'b1 : 1'b0;
-`else
     b2b_stalled_q     <= b2b_read_haz_w ? 1'b1 : ((inport_accept_r || (state_q != STATE_LOOKUP)) ? 1'b0 : b2b_stalled_q);
-`endif
 end
-`endif
 
-`ifdef L2RD_SETTLE_STALL
 //-----------------------------------------------------------------
 // L2RD_SETTLE_STALL (2026-06-18): unconditional read-row settling stall — the
 // robust generalisation of DCACHE_B2B_STALL for the silicon L2 data-RAM
@@ -482,18 +395,9 @@ begin
     settle1_prevvld_q <= 1'b1;
     // strict one-shot: set when we de-assert accept for the bubble, clear once the
     // request is actually accepted (advanced) so the next transition stalls afresh.
-`ifdef L2LOOKUP_ESCAPE
-    // TARGETED HARDENING (L2LOOKUP_ESCAPE): strict 1-cycle pulse (set on hazard,
-    // always cleared otherwise) so a moving read row under held accept cannot pin
-    // the one-shot — see the b2b_stalled_q hardening note above.
-    settle1_stalled_q <= settle1_haz_w ? 1'b1 : 1'b0;
-`else
     settle1_stalled_q <= settle1_haz_w ? 1'b1 : ((inport_accept_r || (state_q != STATE_LOOKUP)) ? 1'b0 : settle1_stalled_q);
-`endif
 end
-`endif
 
-`ifdef L2RD_SETTLE_STALL2
 //-----------------------------------------------------------------
 // L2RD_SETTLE_STALL2 (2026-06-19): hardened superset of L2RD_SETTLE_STALL that
 // closes the two read-row-transition corners the original stall covers only by
@@ -559,92 +463,10 @@ begin
     settle2_prevvld_q    <= 1'b1;
     settle2_prevlookup_q <= (state_q == STATE_LOOKUP);
     settle2_prevhptw_q   <= SelHPTW_m_q;
-`ifdef L2LOOKUP_ESCAPE
-    // TARGETED HARDENING (L2LOOKUP_ESCAPE): strict 1-cycle pulse — see the
-    // b2b_stalled_q hardening note above.
-    settle2_stalled_q    <= settle2_haz_w ? 1'b1 : 1'b0;
-`else
     settle2_stalled_q    <= settle2_haz_w ? 1'b1 : ((inport_accept_r || (state_q != STATE_LOOKUP)) ? 1'b0 : settle2_stalled_q);
-`endif
 end
-`endif
 
-`ifdef L2RD_WORDSEL_STALL
-//-----------------------------------------------------------------
-// L2RD_WORDSEL_STALL (2026-07-21): SAME-ROW word-select settle bubble.
-//
-// ROOT CAUSE (the residual "one doubleword within a back-to-back ld burst reads
-// back 0"; silicon: ld a4,112(sp) lane[4:3]=2 OK, next ld a5,120(sp) lane[4:3]=3
-// = 0, both in the SAME 32-byte L2 line). Every existing read-settle guard
-// (DCACHE_B2B_STALL / L2RD_SETTLE_STALL / L2RD_SETTLE_STALL2 / L2RD_SETTLE_ROWHOLD)
-// triggers ONLY on a data-RAM ROW transition (data_addr_x_r[..:3] changing). Two
-// back-to-back reads to consecutive doublewords of the SAME line do NOT transition
-// the row — addr0_i is static — so NONE of them insert a bubble. The only thing
-// that changes is the 64-bit word-select data_sel_q (= inport_addr_m_q[4:3], the
-// 4:1 mux 256b -> 64b at l2_cache_core_vipt read-data mux). On silicon that live
-// 4:1 word-mux re-select is captured into data_rd_q (LDRET_ACKLATCH) on the
-// consume edge before the far lane ([255:192], lane 3) has fully settled ->
-// whole-doubleword tear (observed as 0). The coverage monitor tb_l2_samelane_burst
-// counts 3000 such consumed same-row word-select transitions with NO bubble, in
-// BOTH the deployed bitstream define set AND the sim mirror (+L2_RDSEL_TXNALIGN
-// +L2RD_SETTLE_STALL2) -> the hazard is UNCOVERED everywhere.
-//
-// THE FIX: mirror DCACHE_B2B_STALL, but trigger on a SAME-ROW word-select
-// transition instead of a row transition. When a back-to-back read is presented
-// whose data-RAM row equals the row driven last cycle but whose word index
-// data_addr_x_r[2:1] differs, de-assert inport_accept_o for exactly ONE cycle.
-// During the bubble the X-stage request is held (default data_addr_x_r=NextSet),
-// so the word-select stays put and the 4:1 mux -> data_r cone gets a full settled
-// cycle before the consume edge. Strict one-shot (wsel_stalled_q) -> at most one
-// extra cycle per word-select step, no deadlock. Row transitions are still handled
-// by the existing row guards (this fires only when the row is STATIC). Composes
-// with L2RD_SETTLE_ROWHOLD (the row is already pinned; this adds the word settle).
-// MACRO-OFF: byte-identical (all logic `ifdef-gated).
-//-----------------------------------------------------------------
-reg                              wsel_stalled_q;
-reg  [1:0]                       wsel_prevword_q;   // read-port word index last cycle
-reg  [CACHE_DATA_ADDR_W-1-3:0]   wsel_prevrow_q;    // read-port row last cycle
-reg                              wsel_prevvld_q;    // a read drove the port last cycle
-wire [CACHE_DATA_ADDR_W-1-3:0]   wsel_xrow_w  = data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
-wire [1:0]                       wsel_xword_w = data_addr_x_r[2:1];
-// SAME-ROW word-select transition on a back-to-back LOOKUP read (the row guards do
-// NOT fire because the row is unchanged). One-shot.
-wire wsel_haz_w = (state_q == STATE_LOOKUP) && inport_rd_i
-                  && wsel_prevvld_q
-                  && (wsel_xrow_w  == wsel_prevrow_q)   // row STATIC (row-stalls silent)
-                  && (wsel_xword_w != wsel_prevword_q)  // word index transitions
-                  && !wsel_stalled_q;
-always @ (posedge clk_i)
-if (rst_i)
-begin
-    wsel_stalled_q  <= 1'b0;
-    wsel_prevword_q <= 2'b0;
-    wsel_prevrow_q  <= {(CACHE_DATA_ADDR_W-3){1'b0}};
-    wsel_prevvld_q  <= 1'b0;
-end
-else
-begin
-    wsel_prevword_q <= data_addr_x_r[2:1];
-    wsel_prevrow_q  <= data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
-    wsel_prevvld_q  <= (state_q == STATE_LOOKUP);
-    // STRICT one-shot: set on the hazard cycle, ALWAYS cleared the next cycle. Do NOT
-    // gate the clear on inport_accept_r. wsel_stalled_q feeds settle_bubble_active_w
-    // (~line 702), which under L2RD_SETTLE_ROWHOLD / L2RD_SWAP_DEFER can hold
-    // inport_accept_r LOW (swapdefer_defer_w / the ROWHOLD-forced re-miss). An
-    // accept-gated clear (`... inport_accept_r ? 0 : wsel_stalled_q`) therefore lets the
-    // stall gate its OWN release: the bubble drives accept low, so the clear term never
-    // fires, so the bubble never lifts -> the demanded LOOKUP read is never accepted into
-    // the M-stage and never acks. That is the silicon deadlock (core hangs forever on
-    // `ld sN,off(tp)` in _save_context, settle stall stuck). A strict 1-cycle pulse cannot
-    // stick: wsel_haz_w carries `&& !wsel_stalled_q`, so the cycle after the pulse sets,
-    // wsel_haz_w is forced 0 and the flop clears unconditionally -> EXACTLY one settle
-    // bubble is inserted, then accept ALWAYS re-asserts. Mirrors the DCACHE_B2B_STALL /
-    // L2RD_SETTLE_STALL strict pulse (their L2LOOKUP_ESCAPE clear branch, ~lines 405/500).
-    wsel_stalled_q  <= wsel_haz_w ? 1'b1 : 1'b0;
-end
-`endif
 
-`ifdef L2RD_SETTLE_ROWHOLD
 //-----------------------------------------------------------------
 // L2RD_SETTLE_ROWHOLD (2026-07-18): pin the BRAM read-port row across a settle /
 // B2B bubble so a MOVING upstream request cannot slide addr0_i off the row being
@@ -680,7 +502,6 @@ end
 //-----------------------------------------------------------------
 reg [CACHE_DATA_ADDR_W-1:0] settle_holdrow_q;
 reg                         settle_holdvld_q;
-`ifdef L2RD_SWAP_DEFER
 // L2RD_SWAP_DEFER (2026-07-18): re-settle defer state (declared here so
 // swapdefer_active_q can be OR'd into settle_bubble_active_w below; the mechanism
 // is documented at its always block further down).
@@ -688,39 +509,20 @@ reg [CACHE_DATA_ADDR_W-1:0] settle_holdrow_prev_q; // pinned row LAST cycle (set
 reg        swapdefer_active_q;   // an extended re-settle bubble is being held
 reg        swapdefer_repinned_q; // the pin was re-pointed to a new row LAST cycle
 reg  [2:0] swapdefer_cnt_q;      // consecutive-defer budget (anti-deadlock)
-`endif
 // Any settle/B2B one-shot bubble currently inserted (accept de-asserted).
 wire settle_bubble_active_w = 1'b0
-`ifdef DCACHE_B2B_STALL
                             || b2b_stalled_q
-`endif
-`ifdef L2RD_SETTLE_STALL
                             || settle1_stalled_q
-`endif
-`ifdef L2RD_SETTLE_STALL2
                             || settle2_stalled_q
-`endif
-`ifdef L2RD_WORDSEL_STALL
-                            || wsel_stalled_q
-`endif
-`ifdef L2RD_SWAP_DEFER
                             || swapdefer_active_q
-`endif
                             ;
 // The cycle a hazard FIRST fires: data_addr_x_r still holds the target (new) row
 // on the live X-stage, so capture it as the row to pin across the coming bubble.
 wire settle_haz_any_w = 1'b0
-`ifdef DCACHE_B2B_STALL
                       || b2b_read_haz_w
-`endif
-`ifdef L2RD_SETTLE_STALL
                       || settle1_haz_w
-`endif
-`ifdef L2RD_SETTLE_STALL2
                       || settle2_haz_w
-`endif
                       ;
-`ifdef L2RD_SWAP_DEFER
 // VCS single-pass fwd-decl: the following localparam + 4 wires are USED by the
 // always block below (and are declared again further down in the original source
 // AFTER first use, which Verilator/Vivado multi-pass accept but VCS single-pass
@@ -735,7 +537,6 @@ wire swapdefer_livemiss_w = swapdefer_bubble_w && settle_holdvld_q
                           && (swapdefer_live_addr_w[CACHE_DATA_ADDR_W-1:3]
                               != settle_holdrow_q[CACHE_DATA_ADDR_W-1:3]);
 wire swapdefer_repin_w = swapdefer_livemiss_w;
-`endif
 always @ (posedge clk_i)
 if (rst_i)
 begin
@@ -751,7 +552,6 @@ begin
     settle_holdrow_q <= data_addr_x_r;
     settle_holdvld_q <= 1'b1;
 end
-`ifdef L2RD_SWAP_DEFER
 else if (swapdefer_repin_w)
 begin
     // SWAP mid-bubble: the live demanded row has been STABLE for >=1 cycle (so it is
@@ -764,12 +564,9 @@ begin
     settle_holdrow_q <= swapdefer_live_addr_w;
     settle_holdvld_q <= 1'b1;
 end
-`endif
 else if (!settle_bubble_active_w)
     settle_holdvld_q <= 1'b0;
-`endif
 
-`ifdef L2RD_SWAP_DEFER
 //-----------------------------------------------------------------
 // L2RD_SWAP_DEFER (2026-07-18): close the L2RD_SETTLE_ROWHOLD divergence.
 //
@@ -822,24 +619,6 @@ wire swapdefer_defer_w = swapdefer_bubble_w && settle_holdvld_q
                        && (state_q == STATE_LOOKUP) && inport_rd_i
                        && (swapdefer_livemiss_w || swapdefer_repinned_q)
                        && swapdefer_budget_w;
-`ifdef L2SWAPDEFER_MISS_ON_ESCAPE
-// L2SWAPDEFER_MISS_ON_ESCAPE (2026-07-21): budget-exhaustion escape hardening.
-// When the swap-defer budget (SWAPDEFER_MAX) is spent while the live demanded row
-// STILL diverges from the pinned settle-target row (swapdefer_livemiss_w), the
-// baseline releases the defer and FORCES accept -> the M-stage op can be acked off
-// the PINNED (wrong/adjacent) row = the residual whole-word/adjacent torn load.
-// Instead of committing pinned-row data, treat that op as a MISS: suppress the
-// LOOKUP hit-ack (inport_ack_r) and force the miss->REFILL transition so the CORRECT
-// line (inport_paddr_m_q) is re-fetched and installed. The refill writes the true
-// M-stage set (NOT the pin; ROWHOLD/tag-ROWHOLD are inactive outside STATE_LOOKUP),
-// so the next lookup of that op hits clean -> no livelock (each escape makes forward
-// progress via a real refill; swapdefer_cnt_q + the bubble reset on leaving
-// STATE_LOOKUP). Consumed ONLY inside the existing M-stage predicates
-// ((inport_rd_m_q||inport_wr_m_q) & ...), so it can never force a miss when there is
-// no M-stage op to refill. Macro-off: byte-identical (all three consumer sites are
-// `ifdef-gated; this wire is not referenced when the macro is undefined).
-wire swapdefer_escape_miss_w = swapdefer_livemiss_w && !swapdefer_budget_w;
-`endif
 always @ (posedge clk_i)
 if (rst_i)
 begin
@@ -863,421 +642,14 @@ begin
     else if (swapdefer_defer_w)   swapdefer_cnt_q <= swapdefer_cnt_q + 3'd1;
     else                          swapdefer_cnt_q <= 3'd0;
 end
-`endif
 
-`ifndef L2RD_SWAP_DEFER
-`ifdef L2SWAPDEFER_MISS_ON_ESCAPE
-// No swap-defer machinery compiled -> no pinned-row hazard exists -> escape-miss is
-// inert. Provide the wire so the `ifdef-gated consumer sites still elaborate.
-wire swapdefer_escape_miss_w = 1'b0;
-`endif
-`endif
 
-`ifdef L2RD_WAYSEL_STALL
-//-----------------------------------------------------------------
-// L2RD_WAYSEL_STALL (2026-07-21): SAME-SET / DIFFERENT-WAY read-return settle.
-//
-// ROOT CAUSE (the residual read-return tear that survives L2RD_WORDSEL_STALL and
-// every ROW-based guard). Two back-to-back L2-hit reads to addresses that ALIAS in
-// the same set index (addr[11:5]) but carry DIFFERENT tags (addr[31:12]) are
-// resident in DIFFERENT WAYS of the same set. Their data-RAM read row
-// (data_addr_x_r[..:3] = set index) is IDENTICAL and their word-select
-// (data_addr_x_r[2:1] = addr[4:3]) is IDENTICAL, so NEITHER the row guards
-// (DCACHE_B2B_STALL / L2RD_SETTLE_STALL{,2} / L2RD_SETTLE_ROWHOLD / L2RD_SWAP_DEFER)
-// NOR L2RD_WORDSEL_STALL insert a bubble — data_addr_x_r is completely static. The
-// ONLY thing that changes on the consume edge is the 4:1 WAY mux select
-// (tagN_hit_m_w one-hot -> data_wide_r, ~2315), a 256-bit re-route feeding the word
-// mux -> data_r -> data_rd_q. On silicon that live way-mux transition is captured
-// into data_rd_q (LDRET_ACKLATCH) before the newly-selected way's far RAMB tiles
-// settle -> the SAME whole-doubleword / high-word tear class as the word-select
-// hazard, on the way-select axis. tb_l2_wayset_burst counts 6000 such consumed
-// same-set way transitions with NO bubble in the FULL silicon define set (ROWHOLD +
-// SWAP_DEFER + WORDSEL + WB2B + row stalls) -> the hazard is UNCOVERED everywhere.
-//
-// WHY THE WORDSEL MECHANISM DOES NOT COVER IT. L2RD_WORDSEL_STALL settles the WORD
-// select by de-asserting accept and HOLDING the X-stage read address stable, because
-// data_sel_q (under L2_RDSEL_TXNALIGN) is a registered function of data_addr_x_r
-// (X-stage). The WAY select tagN_hit_m_w is instead a function of the M-STAGE request
-// (inport_paddr_m_q vs the registered tag-RAM read) — it is valid only while the
-// demanding op is in the M-stage, i.e. exactly ONE cycle before it acks and clears.
-// Holding the X-stage does NOT give the way select a second settled cycle. The only
-// way to settle it is to hold the demanding op in the M-stage for one EXTRA cycle.
-//
-// THE FIX (M-stage hold + row pin). On a back-to-back same-set different-way read
-// hit, for exactly ONE cycle: (1) suppress the internal read-hit ack (inport_ack_r,
-// ~2295) so the request buffer does NOT clear (~278) -> the op is HELD in the
-// M-stage; (2) de-assert inport_accept_o (accept chain) so no following request
-// overwrites the held M-stage op; and (3) PIN the BRAM read row data_addr_x_r to the
-// held op's M-stage row (data_addr_m_r) so addr0_i keeps reading the held op's set
-// even if the (unaccepted) X-stage request targets a different set. On the following
-// cycle the op is still in the M-stage with its way select stable for a full second
-// cycle and the way mux fully settled -> inport_ack_r asserts, data_rd_q latches the
-// settled doubleword, buffer clears, op advances. All three of (1)(2)(3) are needed:
-// without (3) the held op would consume the (unaccepted) X-stage request's row and
-// read the WRONG line (a functional error, caught by tb_l2_wayset_burst's mixed
-// different-set scenario in zero-delay sim), so the pin is mandatory, not defensive.
-//
-// STRICT ONE-SHOT / NO DEADLOCK. wayset_haz_w carries `&& !wayset_stalled_q`, so the
-// cycle after the bubble sets, the haz is forced 0 and the flop clears
-// UNCONDITIONALLY (never accept-gated) -> exactly one extra cycle per way transition,
-// ack + accept ALWAYS re-assert next cycle. Mirrors the L2RD_WORDSEL_STALL strict
-// pulse (~654). Fires ONLY when no other settle bubble is active
-// (`&& !settle_bubble_active_w`): a row/word bubble already holds the M-stage op an
-// extra cycle, which settles the way select as a free side effect, so composing is
-// automatic and non-overlapping. READ hits only (a store returns no read data).
-// MACRO-OFF: byte-identical (all logic + the accept else-if + the ack-suppress + the
-// data_addr_x_r pin are `ifdef-gated).
-//-----------------------------------------------------------------
-reg  [3:0] wayset_prevwayhot_q;  // hitting way (one-hot) of the last real consume
-reg  [6:0] wayset_prevset_q;     // M-stage set index of the last real consume
-reg        wayset_prevackr_q;    // last cycle was a real consume (inport_ack_r)
-reg        wayset_stalled_q;     // one-shot: a way-settle bubble is being held
-wire [3:0] wayset_curwayhot_w = {tag3_hit_m_w, tag2_hit_m_w, tag1_hit_m_w, tag0_hit_m_w};
-wire [6:0] wayset_curset_w    =
-      SelHPTW_m_q ? inport_paddr_m_q[L2_CACHE_TAG_REQ_LINE_H:L2_CACHE_TAG_REQ_LINE_L]
-                  : inport_addr_m_q [L2_CACHE_TAG_REQ_LINE_H:L2_CACHE_TAG_REQ_LINE_L];
-// "another settle bubble is already active" — the SAME terms as settle_bubble_active_w
-// (~l.704), rebuilt here with ifdef-guards because settle_bubble_active_w is declared
-// INSIDE `ifdef L2RD_SETTLE_ROWHOLD (which is ON in the silicon bitstream but OFF in the
-// riscv-dv mirror filelist), and this WAYSEL block sits OUTSIDE that ifdef so it must
-// compile in BOTH. Each term is guarded by its own macro (identical to l.704-719), so
-// this reference exists exactly when its stall reg does. KEEP IN SYNC with l.704.
-wire wayset_other_bubble_w = 1'b0
-`ifdef DCACHE_B2B_STALL
-                           || b2b_stalled_q
-`endif
-`ifdef L2RD_SETTLE_STALL
-                           || settle1_stalled_q
-`endif
-`ifdef L2RD_SETTLE_STALL2
-                           || settle2_stalled_q
-`endif
-`ifdef L2RD_WORDSEL_STALL
-                           || wsel_stalled_q
-`endif
-`ifdef L2RD_SWAP_DEFER
-                           || swapdefer_active_q
-`endif
-                           ;
-// Back-to-back READ hit whose hitting WAY differs from the previous consume while the
-// SET (data-RAM read row) is STATIC -> a live 4:1 way-mux transition consumed with no
-// bubble. Strict one-shot; fire only when no other settle bubble is already active (an
-// active bubble already holds the M-stage op an extra cycle, settling the way select
-// for free, so the way-haz must not double-fire).
-wire wayset_haz_w = (state_q == STATE_LOOKUP)
-                  && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                  && tag_hit_any_m_w
-                  && wayset_prevackr_q
-                  && (wayset_curset_w    == wayset_prevset_q)
-                  && (wayset_curwayhot_w != wayset_prevwayhot_q)
-                  && !wayset_stalled_q
-                  && !wayset_other_bubble_w;
-always @ (posedge clk_i)
-if (rst_i)
-begin
-    wayset_prevwayhot_q <= 4'b0;
-    wayset_prevset_q    <= 7'b0;
-    wayset_prevackr_q   <= 1'b0;
-    wayset_stalled_q    <= 1'b0;
-end
-else
-begin
-    // Track the way/set of the last REAL consume (inport_ack_r). The suppressed
-    // bubble cycle has inport_ack_r=0, so it never overwrites the reference.
-    if (inport_ack_r)
-    begin
-        wayset_prevwayhot_q <= wayset_curwayhot_w;
-        wayset_prevset_q    <= wayset_curset_w;
-    end
-    wayset_prevackr_q <= inport_ack_r;
-    // STRICT one-shot: set on the hazard cycle, ALWAYS cleared next cycle (never
-    // accept-gated) -> exactly one bubble, guaranteed release. See note above.
-    wayset_stalled_q <= wayset_haz_w ? 1'b1 : 1'b0;
-end
-`endif
 
-`ifdef L2RD_UNIFIED_SETTLE
-//-----------------------------------------------------------------
-// L2RD_UNIFIED_SETTLE (2026-07-21): ONE structural read-return settle discipline that
-// SUBSUMES L2RD_WORDSEL_STALL + L2RD_WAYSEL_STALL and covers EVERY read-return
-// transition class at once — same-row word-select, way-select, row, refill-first-read,
-// and HPTW/core index-select toggle — with a single mechanism instead of N per-
-// transition special cases.
-//
-// PRINCIPLE. A read-return doubleword must never be consumed before its full
-// combinational assembly cone has settled: the 4-tile 256-bit BRAM read (each
-// l2_cache_data_ram = 4 RAMB36 tiles, tile-skew on a read-ADDRESS change) -> the 4:1
-// WAY mux (tagN_hit_m_w one-hot, ~2315) -> the 4:1 WORD mux (data_sel_q) -> data_r ->
-// data_rd_q (LDRET_ACKLATCH). That cone is re-indexed mid-flight whenever ANY of its
-// inputs changes cycle-to-cycle: the BRAM row (data_addr_x_r[..:3]), the word index
-// (data_addr_x_r[2:1] -> data_sel_q), the hitting way (tagN_hit_m_w, an M-stage-late
-// function of inport_paddr_m_q + the registered tag RAM), or the SelHPTW index select.
-// Rather than detect+bubble each of those transitions separately, this macro makes the
-// consumed op's ENTIRE request (row + word + way + SelHPTW) provably STABLE for one full
-// cycle before the latch, by holding EVERY read hit in the M-stage for one extra cycle:
-//
-//   - suppress the internal read-hit ack (inport_ack_r) for one cycle -> the request
-//     buffer does NOT clear (~278), so the op is HELD in the M-stage;
-//   - de-assert inport_accept_o (accept chain) -> no following request overwrites it;
-//   - PIN both the data-RAM read row (data_addr_x_r <= data_addr_m_r) and the tag-RAM
-//     read index to the held op's OWN M-stage set, so the BRAM + tag read the SAME
-//     row/set for the whole 2-cycle window (the 4-tile assembly + tag output settle and
-//     cannot slide onto the following request's set = the adjacent-line torn read).
-//   On the SECOND cycle the op is still in the M-stage with row+word+way+SelHPTW all
-//   stable for a full settled cycle, the mux cone fully assembled -> inport_ack_r
-//   asserts, data_rd_q latches the settled doubleword, the buffer clears, the op
-//   advances. Because the M-stage op is held, its word (inport_addr_m_q[4:3] /
-//   data_sel_txnalign_q from the pinned data_addr_x_r[2:1]), way (tag compare of the
-//   held inport_paddr_m_q), and SelHPTW_m_q are ALL constant across the window -> every
-//   transition class is covered by construction, no per-class predictor needed.
-//
-// STRICT ONE-SHOT / NO DEADLOCK. usettle_haz_w carries `&& !usettle_stalled_q`, so the
-// cycle after the bubble sets, the haz is forced 0 and the flop clears UNCONDITIONALLY
-// (never accept-gated -- the mistake that self-gated the first wordsel attempt). Exactly
-// one extra cycle per read hit; ack + accept ALWAYS re-assert next cycle. READ hits only
-// (a store returns no read data; the give-up/miss paths need tag_hit=0 and are untouched).
-// Throughput becomes 1 read / 2 cycles (DEBUG_FIRST: extra read latency is acceptable;
-// correctness/completeness first). Composes harmlessly with the per-transition stalls
-// (WORDSEL/WAYSEL/row): if any also fires it is the same idempotent hold, and each is an
-// independent self-releasing one-shot, so at worst a couple extra bubbles, never a wedge.
-// MACRO-OFF: byte-identical (all logic + the accept else-if + the ack-suppress + the two
-// index pins are `ifdef-gated).
-//-----------------------------------------------------------------
-reg usettle_stalled_q;   // one-shot: a unified read-return settle bubble is being held
-// EVERY read hit that would consume in STATE_LOOKUP -> hold it one extra settled cycle.
-wire usettle_haz_w = (state_q == STATE_LOOKUP)
-                   && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                   && tag_hit_any_m_w
-                   && !usettle_stalled_q;
-always @ (posedge clk_i)
-if (rst_i)
-    usettle_stalled_q <= 1'b0;
-else
-    // STRICT one-shot: set on the hazard cycle, ALWAYS cleared next cycle. usettle_haz_w
-    // carries !usettle_stalled_q so it is exactly a 1-cycle pulse -> guaranteed release,
-    // never accept-gated, no deadlock. Mirrors the L2RD_WORDSEL_STALL strict pulse.
-    usettle_stalled_q <= usettle_haz_w ? 1'b1 : 1'b0;
-`endif
 
-`ifdef L2_BRAM_OUTREG
-//-----------------------------------------------------------------
-// L2_BRAM_OUTREG read-latency thread (2026-07-28)
-//
-// The data RAM's BRAM output register (l2_cache_data_ram.sv L2_BRAM_OUTREG) adds
-// +1 read latency on PORT0: the fully-selected doubleword the core consumes is
-// available one cycle LATER than at the plain 1-cycle read. Rather than shift the
-// external ack (which would decouple it from the internal read-hit and break the
-// consume-edge handshake the unit TBs key off), absorb the +1 as a strict ONE-SHOT
-// read-hit BUBBLE — identical discipline to L2RD_UNIFIED_SETTLE: on every read hit
-// suppress accept + the internal read-hit ack (inport_ack_r) for exactly one cycle
-// and PIN the data/tag read row to the held op's own M-stage row, so the +1 BRAM
-// output register produces this op's data (and the registered word-select
-// data_sel_txnalign_q stays on the held op) before data_rd_q latches on the
-// following (released) cycle. Because the extra latency is taken as a bubble BEFORE
-// the internal hit, the internal-hit -> external-ack (+1 LDRET) relationship the
-// core and TBs rely on is UNCHANGED; only read throughput drops to 1/2-cycle.
-//
-// STRICT ONE-SHOT / NO DEADLOCK: outreg_haz_w carries `&& !outreg_stalled_q`, so it
-// is exactly a 1-cycle pulse -> the ack/accept ALWAYS re-assert the next cycle,
-// never accept-gated. READ hits only (store-hit ack + miss/refill/give-up paths are
-// untouched). MACRO-OFF: byte-identical (the flop, the accept else-if, the ack
-// suppress, and the two index pins are all `ifdef L2_BRAM_OUTREG`-gated).
-//-----------------------------------------------------------------
-reg outreg_stalled_q;   // one-shot: a BRAM-output-register read-latency bubble is held
-wire outreg_haz_w = (state_q == STATE_LOOKUP)
-                  && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                  && tag_hit_any_m_w
-                  && !outreg_stalled_q;
-always @ (posedge clk_i)
-if (rst_i)
-    outreg_stalled_q <= 1'b0;
-else
-    outreg_stalled_q <= outreg_haz_w ? 1'b1 : 1'b0;
-`endif
 
-`ifdef L2RD_DUALREAD_CHECK
-//-----------------------------------------------------------------
-// L2RD_DUALREAD_CHECK (2026-07-28): runtime DOUBLE-READ + COMPARE + RETRY for the
-// physical L2 read-out upper-doubleword tear (Problem A). Alternative to DOA_REG /
-// L2_BRAM_OUTREG: it keeps the BASELINE read-return hold (+0.782 ns, the config that
-// boots into Linux) — it adds NO BRAM output register, so it does NOT introduce the
-// DOA_REG read-return-hold degradation (Problem B). Instead it catches a torn read at
-// RUNTIME and retries.
-//
-// MECHANISM. On a demand read hit, HOLD the op in the M-stage (suppress inport_ack_r
-// + de-assert accept + pin row/set/way/word — the exact L2RD_UPPER_DBLSETTLE hold
-// discipline) and re-read the pinned, non-transitioning row on consecutive cycles,
-// COMPARING the fully way+word-muxed doubleword (data_r) cycle-to-cycle. Because the
-// row/way/word are pinned, EVERY sample is of the SAME row, so any DIFFERENCE between
-// two consecutive samples is a TORN read (the 4-tile read-out cone is physically
-// unstable this cycle). data_rd_q latches (and the ack fires) ONLY when two consecutive
-// samples AGREE — i.e. the read-out has settled to a stable, self-consistent value. A
-// transient (non-deterministic) tear on any one sample disagrees with its neighbours
-// and is skipped; the consumed value is the settled one.
-//
-// CAVEAT (honest, per the coordinator): if a tear were fully DETERMINISTIC — both reads
-// torn to the IDENTICAL wrong value — the two samples would agree and the torn value
-// would be consumed. ALL silicon evidence says the tear is RARE / NON-DETERMINISTIC (a
-// torn read differs from a clean re-read), so compare+retry catches it. This is added
-// robustness, not a proof.
-//
-// BOUNDED / NO DEADLOCK. dualrd_cnt_q caps the hold at DUALRD_MAX cycles; at the cap
-// haz de-asserts and the op consumes UNCONDITIONALLY (fail-safe). HPTW (PTE) reads use
-// a FIXED single settle cycle (NO compare loop) — holding a PTE read multiple cycles
-// desyncs the page-table walker's native-ack timing (the same reason L2RD_UPPER_DBLSETTLE
-// caps HPTW at 1). READ hits only (miss/store/give-up paths untouched). Composes with
-// the baseline per-transition settle stalls (its two index pins are placed LAST so the
-// held op's row/set win). MACRO-OFF: byte-identical (every block is `ifdef-gated).
-// LATENCY: +1 cycle on a clean read (the mandatory second sample), up to +DUALRD_MAX on
-// a persistently-torn one (DEBUG_FIRST: extra read latency acceptable).
-//-----------------------------------------------------------------
-localparam [2:0] DUALRD_MAX = 3'd5;   // hold cap (anti-deadlock fail-safe)
-reg [63:0] dualrd_prev_q;             // previous cycle's data_r sample (same pinned row)
-reg        dualrd_have_q;             // a prior same-row sample exists for the held op
-reg [2:0]  dualrd_cnt_q;              // cycles the current read hit has been held
-initial begin dualrd_prev_q = 64'b0; dualrd_have_q = 1'b0; dualrd_cnt_q = 3'b0; end
-// A demand/PTE read hit sitting in the M-stage awaiting consume (read, no write, tag hit).
-wire dualrd_rdhit_w = (state_q == STATE_LOOKUP)
-                    && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                    && tag_hit_any_m_w;
-wire dualrd_hptw_w  = SelHPTW_m_q;    // PTE fetch feeding the HPTW -> fixed 1-cycle hold
-// dualrd_agree_w / dualrd_haz_w read data_r, so they are ASSIGNED after the data_r mux
-// (below); declared here so the accept/pin/ack sites can reference them (VCS single-pass
-// needs the declaration before first use).
-wire dualrd_agree_w;
-wire dualrd_haz_w;
-`endif
 
-`ifdef L2RD_UPPER_DBLSETTLE
-//-----------------------------------------------------------------
-// L2RD_UPPER_DBLSETTLE (2026-07-22): the most aggressive read-return settle lever —
-// a SECOND (and, when =2, a THIRD) registered settle cycle for the physically-far
-// upper-word L2 data-BRAM tiles.
-//
-// MOTIVATION. The deployed read-settle set (LDRET_ACKLATCH + DCACHE_B2B_STALL +
-// L2RD_SETTLE_STALL{,2} + L2RD_SETTLE_ROWHOLD + L2RD_SWAP_DEFER) gives a read-row
-// transition exactly ONE settled cycle before consume. Silicon ILA still measures
-// the L2 read-return UPPER doubleword (dbg_w_ld_cache[63:32]) torn/zero at the
-// data_rd_q capture while the lower word is correct: each l2_cache_data_ram maps to
-// 4 RAMB36 tiles whose CLK-to-OUT skews, and the far (high) tiles of a newly-read row
-// can still be slewing after a SINGLE settle cycle in a marginal post-route cone.
-// This macro is the physical last lever: give the read-return cone (4-tile BRAM read
-// -> 4:1 WAY mux -> 4:1 WORD mux -> data_r -> data_rd_q) N (= `L2RD_UPPER_DBLSETTLE,
-// build default 1) ADDITIONAL fully-settled cycles by HOLDING the read hit in the
-// M-stage for N extra cycles with row + word + way + SelHPTW all pinned, so data_rd_q
-// latches only after the far tiles have had a TRUE +N-cycle read latency to settle.
-// It is NOT merely another one-cycle stall (the shipped per-transition stalls already
-// give one cycle): the down-counter delivers a genuine multi-cycle hold = a real
-// added read latency, and it fires on EVERY read hit, not only on a detected
-// transition, so no uncovered access pattern can slip a moving upper tile onto the
-// consume edge.
-//
-// MECHANISM (identical discipline to L2RD_UNIFIED_SETTLE but N-deep instead of a
-// strict one-shot):
-//   - dblsettle_held_q counts how many cycles the CURRENT M-stage read hit has been
-//     held so far. While held_q < HOLD the op is HELD: suppress the internal read-hit
-//     ack (inport_ack_r) so the request buffer (~278, keyed on inport_ack_r) does NOT
-//     clear -> the op stays in the M-stage; de-assert inport_accept_o so no following
-//     request overwrites it; and PIN both the data-RAM read row (data_addr_x_r <=
-//     data_addr_m_r) and the tag read index to the held op's OWN M-stage set so the
-//     4-tile assembly + tag output settle on the SAME row/set for the whole window.
-//   - When held_q reaches HOLD the hold releases: row/word/way/SelHPTW have been
-//     stable for HOLD full settled cycles, the mux cone fully assembled -> inport_ack_r
-//     asserts, data_rd_q latches the settled doubleword, the buffer clears, the op
-//     advances, and held_q resets to 0 for the next op.
-//
-// TRUE +N READ LATENCY, NO STALE CONSUME. The ack (hence the buffer clear and the
-// downstream dummy_ack / LSU-complete / ROB-capture chain, already shifted +1 by
-// LDRET_ACKLATCH) is withheld until the FINAL settled cycle, so the consumer never
-// samples an intermediate half-settled data_r — it only ever sees the value data_rd_q
-// latched after HOLD settled cycles. Each read simply takes HOLD extra cycles; no read
-// is lost or duplicated (the op is held IN PLACE, not re-issued).
-//
-// STRICT / NO DEADLOCK. held_q advances deterministically 0..HOLD off the LATCHED
-// M-stage signals (inport_rd_m_q / tag_hit_any_m_w stay stable while the op is held),
-// NOT off accept, so release is guaranteed regardless of any per-transition stall
-// holding accept low. READ hits only (tag_hit_any_m_w && inport_rd_m_q && no write) ->
-// the give-up / miss / store paths are untouched. Composes with the per-transition
-// stalls (its two index pins are placed LAST so the held op's own row/set win; the
-// stalls' accept de-assertion is redundant while this hold is active). Throughput
-// becomes 1 read / (HOLD+1) cycles (DEBUG_FIRST: extra read latency acceptable;
-// correctness first). MACRO-OFF: byte-identical (all logic + the accept else-if + the
-// ack-suppress + the two index pins are `ifdef-gated). HOLD=0 also degenerates to the
-// off behaviour (haz never asserts).
-//-----------------------------------------------------------------
-localparam [3:0] DBLSETTLE_HOLD = `L2RD_UPPER_DBLSETTLE;  // extra settled cycles (build =1, sweep =2)
-reg [3:0] dblsettle_held_q;   // cycles the current M-stage read hit has been held
-// A read hit sitting in the M-stage awaiting consume (read, no write, tag hit).
-wire dblsettle_rdhit_w = (state_q == STATE_LOOKUP)
-                       && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                       && tag_hit_any_m_w;
-// HPTW-READ HOLD CAP (2026-07-22): a held read hit whose buffered mode is SelHPTW is a
-// PTE fetch feeding the page-table walker. Holding a PTE read for N>=2 cycles desyncs the
-// walker's native-ack / translation timing (riscv-dv mmu_stress: HOLD=1 clean 70/70, but
-// HOLD=2 mistranslated -> demand loads returned wrong bytes, 66/70). A 1-cycle PTE-read
-// hold is proven safe (the whole =1 build), so CAP the HPTW-read hold at 1 while demand
-// (non-HPTW) loads still get the full N settled cycles — the demand load-return upper word
-// is exactly the path we are settling; PTE reads keep the LDRET latch + the per-transition
-// row/settle stalls + one dblsettle cycle. SelHPTW_m_q is the buffered mode, stable while
-// the op is held (buffer does not clear until consume) so the target cannot change mid-hold.
-wire [3:0] dblsettle_target_w = (SelHPTW_m_q && (DBLSETTLE_HOLD > 4'd1)) ? 4'd1 : DBLSETTLE_HOLD;
-// Still owe settled cycles for this hit -> HOLD it (suppress ack + accept, pin row/set).
-wire dblsettle_haz_w   = dblsettle_rdhit_w && (dblsettle_held_q < dblsettle_target_w);
-always @ (posedge clk_i)
-if (rst_i)
-    dblsettle_held_q <= 4'b0;
-else if (dblsettle_rdhit_w)
-    // While owed cycles remain, count up (op held). On the cycle the count reaches the
-    // (mode-capped) target, haz=0 -> the op acks/consumes THIS cycle, so reset for the next op.
-    dblsettle_held_q <= (dblsettle_held_q < dblsettle_target_w) ? (dblsettle_held_q + 4'b1)
-                                                            : 4'b0;
-else
-    // No read hit in the M-stage (miss / refill / store / idle) -> reset.
-    dblsettle_held_q <= 4'b0;
-`endif
 
-`ifdef L2RD_CAPHOLD
-//-----------------------------------------------------------------
-// L2RD_CAPHOLD (2026-07-27): PROOF-BACKED read-out CAPTURE-hold — the fix the whole
-// ILA effort justified. The c7 silicon capture (die-PC-triggered read-out ILA) PROVED
-// the residual whole-wrong-DW load tear is a CAPTURE-vs-ADDRESS-MOVE race: at the
-// data_rd_q latch edge (inport_ack_r cycle) the BRAM read-port index data_addr_x_r has
-// ALREADY moved to the NEXT request's row (every prior settle pin is gated on its
-// *_haz_w, which is 0 on the ack/release cycle), so the registered way/word-mux output —
-// physically slewing toward the next-request line — is latched, delivering a NEIGHBORING-
-// INDEX doubleword. Direct evidence: a stack-restore read of index 0x02be returned
-// 0x02bc's data (the faulting badaddr), with the read address transitioning (rowtrans=1)
-// at the capture edge. L2RD_UPPER_DBLSETTLE pinned the selects during the SETTLE cycle but
-// RELEASED them ON the ack cycle -> never covered the capture edge -> falsified on silicon.
-//
-// FIX: pin the read row / word / way selects to the held op's OWN M-stage index gated on
-// the READ-HIT-IN-M-STAGE condition (caphold_rdhit_w), NOT on a transient settle haz. That
-// condition stays asserted THROUGH the data_rd_q capture cycle — the op sits in the M-stage
-// until inport_ack_r clears the request buffer at the NEXT edge — so addr0_i does NOT
-// transition while data_rd_q latches; the pin releases one cycle AFTER the ack (when the op
-// leaves the M-stage). A strict one-shot (caphold_haz_w) suppresses ack+accept for exactly
-// ONE settle cycle first so the row is driven a full cycle before capture; the pin then
-// holds across the ack/capture edge. +1 read latency; deterministic release (ack always
-// re-asserts once caphold_stalled_q is set) -> no deadlock. READ hits only (miss / store /
-// give-up untouched). MACRO-OFF: byte-identical (flop + haz + pins are `ifdef-gated).
-//-----------------------------------------------------------------
-reg  caphold_stalled_q;
-// A read hit sitting in the M-stage (stays true through the ack/capture cycle).
-wire caphold_rdhit_w = (state_q == STATE_LOOKUP) && inport_rd_m_q
-                       && (inport_wr_m_q == 8'b0) && tag_hit_any_m_w;
-// The one SETTLE cycle (first-seen): suppress ack+accept, drive the row a full cycle.
-wire caphold_haz_w   = caphold_rdhit_w && !caphold_stalled_q;
-always @ (posedge clk_i)
-if (rst_i)
-    caphold_stalled_q <= 1'b0;
-else
-    // Set the cycle AFTER the settle cycle (so the following cycle is the ack/capture,
-    // haz=0 -> ack fires). Clears once the op leaves the M-stage (caphold_rdhit_w=0 ->
-    // caphold_haz_w=0). Strict, self-clearing.
-    caphold_stalled_q <= caphold_haz_w;
-`endif
 
-`ifdef DCACHE_WB2B_STALL
 //-----------------------------------------------------------------
 // DCACHE_WB2B_STALL (2026-06-19): the WRITE-PORT mirror of DCACHE_B2B_STALL /
 // L2RD_SETTLE_STALL — gives every store-hit data-RAM WRITE one clean settled
@@ -1338,14 +710,7 @@ always @ (posedge clk_i)
 if (rst_i)
     wb2b_stalled_q <= 1'b0;
 else
-`ifdef L2LOOKUP_ESCAPE
-    // TARGETED HARDENING (L2LOOKUP_ESCAPE): strict 1-cycle pulse — see the
-    // b2b_stalled_q hardening note above.
-    wb2b_stalled_q <= wb2b_write_haz_w ? 1'b1 : 1'b0;
-`else
     wb2b_stalled_q <= wb2b_write_haz_w ? 1'b1 : (inport_accept_r ? 1'b0 : wb2b_stalled_q);
-`endif
-`endif
 
 //-----------------------------------------------------------------
 // L2WR_UNIFIED_SETTLE (2026-07-21): the WRITE-side (store-commit) STRUCTURAL analog of
@@ -1415,277 +780,7 @@ else
 // never references this gate.
 wire wr_usettle_we_defer_w = 1'b0;
 
-`ifdef L2WR_UNIFIED_SETTLE
-//-----------------------------------------------------------------
-// REGISTERED-WRITE (write-pipeline) store-commit settle. See the block comment above.
-// NO accept-hold, NO ack-suppress, NO M-stage hold for the store — it accepts / acks /
-// advances at BASELINE timing. Instead the data-RAM + tag WRITE COMMIT is registered by
-// one cycle: on the store-hit cycle latch the fully-decoded write (row / way / doubleword /
-// byte-mask / data / tag bits) into flops, then FIRE the BRAM + tag write-enable the NEXT
-// cycle from those settled flop outputs -> the write-select cone driving the BRAM WE is a
-// pure registered value at the capture edge (no marginal wrong-way / wrong-doubleword /
-// drop). One registered write per cycle max -> no single-write-port structural collision
-// regardless of accept behaviour; back-to-back stores pipeline through wrp_* 1-deep.
-//-----------------------------------------------------------------
-localparam L2WR_ROW_W = L2_CACHE_TAG_REQ_LINE_W;   // =7; data-BRAM row == tag set index ([11:5])
-// Store-hit commit condition: a store in the M-stage that hits the tag THIS cycle.
-wire wr_commit_now_w = (state_q == STATE_LOOKUP) && (|inport_wr_m_q) && tag_hit_any_m_w;
-// M-stage BRAM row (line/set) index of the CURRENT M-stage op. Identical slice to
-// data_addr_m_r[CACHE_DATA_ADDR_W-1:3] and to tag_addr_m_r (= (Sel?P:N)NextSet_m[11:5]).
-wire [L2WR_ROW_W-1:0] wr_mrow_w = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                             : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-// Registered write pipeline: latched on the store-hit cycle, fires the data+tag WE next cycle.
-reg                              wrp_valid_q;   // a registered store write COMMITS this cycle
-reg [L2WR_ROW_W-1:0]             wrp_row_q;     // data BRAM row == tag set index
-reg [1:0]                        wrp_dwsel_q;   // doubleword-in-line select
-reg [7:0]                        wrp_wmask_q;   // per-byte write mask
-reg [63:0]                       wrp_data_q;    // store data (replicated across the line on write)
-reg [3:0]                        wrp_hit_q;     // way one-hot {way3,way2,way1,way0}
-reg [L2_CACHE_TAG_ADDR_BITS-1:0] wrp_paddr_tag_q; // physical tag bits for the dirty tag write
 
-`ifdef L2WR_SWAP_DEFER
-//-----------------------------------------------------------------
-// L2WR_SWAP_DEFER (2026-07-21): WRITE store-commit SETTLE-DEFER — the write-side
-// STRUCTURAL analog of L2RD_SWAP_DEFER's read re-settle. Extends L2WR_UNIFIED_SETTLE.
-//
-// THE RESIDUAL GAP the registered-write alone leaves. L2WR_UNIFIED_SETTLE latches the
-// store into wrp_* on the store-hit cycle E and FIRES the data+tag write-enable the NEXT
-// cycle (E+1) from those flops. That gives the BRAM write ONE cycle of address setup —
-// but the write-index/way/word SELECT flops (wrp_row_q / wrp_hit_q / wrp_dwsel_q) are
-// LOADED at the edge that STARTS the fire cycle (E->E+1). So on the WE-strobe cycle the
-// write-select cone has just TRANSITIONED onto the port; the far BRAM tiles (7-series
-// column skew, per the sharp-injection model) are still settling from that step when the
-// WE captures at E+1->E+2. This is the exact write-side twin of the read WAY/WORD mux
-// still slewing at the consume edge that L2RD_WAYSEL_STALL / L2RD_WORDSEL_STALL close by
-// driving the read select a FULL cycle BEFORE the consume. The registered-write never
-// presents the write-select a settled cycle before the strobe -> wrburst_uncov stays hot.
-//
-// THE FIX (SWAP_DEFER PHILOSOPHY — re-settle, NOT an accept/M-stage hold). Insert ONE
-// pre-stage (wrpre_*) between the store-hit latch and the WE fire:
-//   E     store hits M-stage (wr_commit_now_w)           -> latch wrpre_* at E->E+1
-//   E+1   PRESENT the write-select cone (row/way/dw/data/tag) onto the BRAM write-address
-//         port from wrpre_*, WE HELD OFF (settle cycle)  -> latch wrp_* <= wrpre_* at E+1->E+2
-//   E+2   FIRE the data+tag WE from wrp_* (== wrpre_* of E+1, the SAME value) -> the write
-//         select the BRAM captures at E+2->E+3 was already driven, stable, for the whole of
-//         E+1 AND E+2 (two full cycles). The select TRANSITION happened at E->E+1, TWO
-//         cycles before the capture edge -> every tile is settled. No marginal wrong-way /
-//         wrong-doubleword / drop.
-// The WE still fires on wrp_valid_q (all existing fire sites unchanged); only the LATCH
-// SOURCE of wrp_* moves from the live M-stage to wrpre_*, and the write-address CONE is
-// additionally presented on the settle cycle (wrpre_valid_q & !wrp_valid_q, WE off).
-//
-// NO DEADLOCK. The store handshake is BASELINE — no accept hold, no ack suppress, no
-// M-stage hold (the tension that deadlocked the prior M-stage-hold revisions). Every store
-// still latches -> wrpre -> wrp -> fires; wrpre_valid_q and wrp_valid_q are strict 1-cycle
-// pulses that always advance. A store can NEVER be gated from committing (each cycle the
-// pipeline advances unconditionally), so all stores complete (verified st_commits==issued).
-//
-// NO COLLISION. The WE fires ONLY from wrp_valid_q (one write per cycle max, single BRAM
-// write port). The address-port priority is wrp (commit) > wrpre (settle) > live, so when a
-// commit and a settle would coincide the commit's address wins the port and its WE fires
-// correctly; the settling store simply takes its settle cycle the next cycle. With the
-// companion DCACHE_WB2B_STALL store bubble (always in the silicon set) store commits are
-// non-adjacent, so wrpre (settle) and wrp (commit) never coincide and every store gets a
-// clean settle->commit — verified we_adj_fires==0. Even without the bubble the degenerate
-// case only reduces to the L2WR_UNIFIED_SETTLE one-cycle-setup behaviour (still correct),
-// never deadlocks.
-//
-// MACRO-OFF: byte-identical. All wrpre_* logic + the settle-present address branches are
-// `ifdef L2WR_SWAP_DEFER; with it undefined, wrp_* latches directly from the M-stage exactly
-// as L2WR_UNIFIED_SETTLE alone.
-//-----------------------------------------------------------------
-reg                              wrpre_valid_q;
-reg [L2WR_ROW_W-1:0]             wrpre_row_q;
-reg [1:0]                        wrpre_dwsel_q;
-reg [7:0]                        wrpre_wmask_q;
-reg [63:0]                       wrpre_data_q;
-reg [3:0]                        wrpre_hit_q;
-reg [L2_CACHE_TAG_ADDR_BITS-1:0] wrpre_paddr_tag_q;
-`endif
-
-always @ (posedge clk_i)
-if (rst_i)
-begin
-`ifdef L2WR_SWAP_DEFER
-    wrpre_valid_q     <= 1'b0;
-    wrpre_row_q       <= {L2WR_ROW_W{1'b0}};
-    wrpre_dwsel_q     <= 2'b0;
-    wrpre_wmask_q     <= 8'b0;
-    wrpre_data_q      <= 64'b0;
-    wrpre_hit_q       <= 4'b0;
-    wrpre_paddr_tag_q <= {L2_CACHE_TAG_ADDR_BITS{1'b0}};
-`endif
-    wrp_valid_q     <= 1'b0;
-    wrp_row_q       <= {L2WR_ROW_W{1'b0}};
-    wrp_dwsel_q     <= 2'b0;
-    wrp_wmask_q     <= 8'b0;
-    wrp_data_q      <= 64'b0;
-    wrp_hit_q       <= 4'b0;
-    wrp_paddr_tag_q <= {L2_CACHE_TAG_ADDR_BITS{1'b0}};
-end
-else
-begin
-`ifdef L2WR_SWAP_DEFER
-    // Pre-stage: latch the store-hit-decoded write cone at cycle E. It is PRESENTED (below)
-    // on the settle cycle E+1 with the WE held off, then copied into wrp_* to fire at E+2.
-    wrpre_valid_q <= wr_commit_now_w;
-    if (wr_commit_now_w)
-    begin
-        wrpre_row_q       <= wr_mrow_w;
-        wrpre_dwsel_q     <= SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3];
-        wrpre_wmask_q     <= inport_wr_m_q;
-        wrpre_data_q      <= inport_data_m_q;
-        wrpre_hit_q       <= {tag3_hit_m_w, tag2_hit_m_w, tag1_hit_m_w, tag0_hit_m_w};
-        wrpre_paddr_tag_q <= inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
-    end
-    // Commit stage: fire the WE one cycle after the settle-present, from the SAME (settled)
-    // values -> the write-select cone driving the BRAM WE has been stable for a full cycle.
-    wrp_valid_q <= wrpre_valid_q;
-    if (wrpre_valid_q)
-    begin
-        wrp_row_q       <= wrpre_row_q;
-        wrp_dwsel_q     <= wrpre_dwsel_q;
-        wrp_wmask_q     <= wrpre_wmask_q;
-        wrp_data_q      <= wrpre_data_q;
-        wrp_hit_q       <= wrpre_hit_q;
-        wrp_paddr_tag_q <= wrpre_paddr_tag_q;
-    end
-`else
-    // 1-cycle pulse: reflects the previous cycle's store-hit commit.
-    wrp_valid_q <= wr_commit_now_w;
-    if (wr_commit_now_w)
-    begin
-        wrp_row_q       <= wr_mrow_w;
-        wrp_dwsel_q     <= SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3];
-        wrp_wmask_q     <= inport_wr_m_q;
-        wrp_data_q      <= inport_data_m_q;
-        wrp_hit_q       <= {tag3_hit_m_w, tag2_hit_m_w, tag1_hit_m_w, tag0_hit_m_w};
-        wrp_paddr_tag_q <= inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
-    end
-`endif
-end
-// RAW guard: a read that hits the SAME BRAM row as an in-flight registered store write must
-// wait until (a) the write has committed at a posedge (wrp_valid_q cycle) AND (b) the
-// READ_FIRST 1-cycle-latency registered read has re-sampled the row post-commit (the cycle
-// AFTER, tracked by wrp_wrote_vld_q). Holding the read across BOTH cycles (accept low + ack
-// suppressed + row/tag pinned) guarantees read-after-write to the just-written line. Self-
-// clearing (writes drain while the read is held -> no store enters behind it), no deadlock.
-reg                  wrp_wrote_vld_q;   // a registered write committed at the LAST posedge
-reg [L2WR_ROW_W-1:0] wrp_wrote_row_q;   // its row
-always @ (posedge clk_i)
-if (rst_i)
-begin
-    wrp_wrote_vld_q <= 1'b0;
-    wrp_wrote_row_q <= {L2WR_ROW_W{1'b0}};
-end
-else
-begin
-    wrp_wrote_vld_q <= wrp_valid_q;
-    wrp_wrote_row_q <= wrp_row_q;
-end
-wire wrp_rd_hold_w = (state_q == STATE_LOOKUP) && inport_rd_m_q && (inport_wr_m_q == 8'b0)
-                   && ( (wrp_valid_q     && (wr_mrow_w == wrp_row_q))
-`ifdef L2WR_SWAP_DEFER
-                     // L2WR_SWAP_DEFER adds a settle cycle before the commit: a store in the
-                     // wrpre pre-stage has NOT yet written the BRAM, so a read hitting its row
-                     // must also be held until the write drains (else it reads stale data).
-                     || (wrpre_valid_q   && (wr_mrow_w == wrpre_row_q))
-`endif
-                     || (wrp_wrote_vld_q && (wr_mrow_w == wrp_wrote_row_q)) );
-
-// L2WR observability (TB coverage): the write-select cone being PRESENTED to the BRAM write
-// port this cycle, valid every cycle a store is settling or committing. Lets the wrburst TB
-// verify the cone was driven (settled) a full cycle BEFORE the WE strobe. With SWAP_DEFER the
-// settle cycle (wrpre) presents the SAME cone the commit cycle (wrp) then fires -> at the
-// strobe the cone equals its previous-cycle value = settled. Without SWAP_DEFER only the
-// commit cycle drives it (no prior settle) = the residual hazard.
-wire        wr_obs_act_w = wrp_valid_q
-`ifdef L2WR_SWAP_DEFER
-                         || wrpre_valid_q
-`endif
-                         ;
-wire [L2WR_ROW_W-1:0] wr_obs_row_w = wrp_valid_q ? wrp_row_q
-`ifdef L2WR_SWAP_DEFER
-                                  : wrpre_valid_q ? wrpre_row_q
-`endif
-                                  : {L2WR_ROW_W{1'b0}};
-wire [1:0]  wr_obs_dw_w  = wrp_valid_q ? wrp_dwsel_q
-`ifdef L2WR_SWAP_DEFER
-                         : wrpre_valid_q ? wrpre_dwsel_q
-`endif
-                         : 2'b0;
-wire [3:0]  wr_obs_way_w = wrp_valid_q ? wrp_hit_q
-`ifdef L2WR_SWAP_DEFER
-                         : wrpre_valid_q ? wrpre_hit_q
-`endif
-                         : 4'b0;
-`endif
-
-`ifdef L2LOOKUP_ESCAPE
-//-----------------------------------------------------------------
-// L2LOOKUP_ESCAPE (2026-06-21): STATE_LOOKUP permanent-stall watchdog — the
-// robust escape for the on-silicon Linux-boot D-cache freeze proved by the ILA
-// capture freeze_immediate.csv (1024 IDENTICAL samples = static permanent wedge):
-//     dbg_hp_bus_stall (DCacheBusStallM) = 1   (core d-cache stall stuck high)
-//     dbg_hp_dcache_ack (inport_ack_o)   = 0   (L2 never returns its ack)
-//     dbg_hp_selhptw                     = 0   (NORMAL cached access, not HPTW)
-//     dbg_dw_state (state_q)             = 3   (= STATE_LOOKUP, never advances)
-//     dbg_rf_read_active                 = 0   (REFILL never launched)
-//     dbg_rf_arvalid / dbg_rf_rvalid     = 0   (nothing issued to MIG -> MIG OK)
-//
-// GROUNDED MECHANISM. The FSM (next_state, STATE_LOOKUP arm) leaves LOOKUP only
-// when an M-stage request MISSED (-> REFILL/EVICT); a hit raises inport_ack_r
-// (=> dcache_ack). The ILA shows state==LOOKUP AND ack==0 AND read_active==0
-// forever, so the M-stage is EMPTY (a hit would ack, a miss would change state)
-// and the core is presenting a NEW request that is NEVER accepted: inport_accept_r
-// is stuck 0 in STATE_LOOKUP. With the M-stage empty, branches (1)/(2)/(WB2B)
-// above cannot hold accept (they need inport_*_m_q content); only the read-row
-// SETTLE one-shots (b2b_read_haz_w / settle1_haz_w / settle2_haz_w) gate accept
-// purely on the LIVE incoming request. Those one-shots self-clear ONLY when
-// inport_accept_r==1, under the ASSUMPTION (accept-block comments ~307/313) that
-// the unaccepted X-stage request is HELD upstream so data_addr_x_r does not
-// transition again during the bubble. The ILA proves that assumption is violated
-// on silicon for some access pattern: the read row keeps moving while accept is
-// held 0, so a settle hazard re-arms every cycle it would otherwise clear, and the
-// one-shot can stick set/clear in a self-reinforcing loop -> accept pinned 0 ->
-// no request ever enters the M-stage -> no miss-detect -> no REFILL -> ack never
-// fires -> DCacheBusStallM held forever. Sim-invisible: in zero-delay sim the
-// held-request assumption holds (the TB/LSU re-presents the same address) so each
-// one-shot clears in exactly one cycle and 70/70 stays green; this is the
-// silicon-finds-what-sim-misses class.
-//
-// THE ESCAPE: a saturating counter increments every cycle we are in STATE_LOOKUP
-// with a PENDING core request (inport_rd_i or inport_wr_i) that is making NO
-// progress (inport_accept_r==0); it RESETS the instant a request is accepted
-// (inport_accept_r==1) or we leave LOOKUP. A legitimate settle/WAR/B2B bubble is
-// 1-3 cycles, so the trip bound (65536) is FAR above any legal stall and the
-// watchdog can never fire in normal operation. On trip, lookup_escape_w forces
-// inport_accept_r=1 (overriding every settle/hazard gate) so the held request
-// enters the M-stage; the normal LOOKUP path then either acks (hit) or advances to
-// REFILL/EVICT (miss) and DCacheBusStallM clears. This breaks ANY permanent LOOKUP
-// accept-deadlock cleanly without disturbing the 1-3 cycle settle bubbles.
-//
-// MACRO-OFF: byte-identical (the counter + the accept override are `ifdef-gated).
-//-----------------------------------------------------------------
-localparam L2LOOKUP_ESCAPE_LIMIT = 32'd65536;
-reg  [31:0] lookup_escape_cnt_q;
-// A core request is pending at the inport (read or any write byte). Stall-with-no-
-// progress = in LOOKUP, request pending, and accept de-asserted (registered view
-// below increments off the PREVIOUS cycle's accept to avoid a comb loop).
-wire lookup_req_pending_w = (state_q == STATE_LOOKUP) && (inport_rd_i || (|inport_wr_i));
-// Trip purely from the registered counter -> no combinational loop with accept.
-wire lookup_escape_w = (lookup_escape_cnt_q >= L2LOOKUP_ESCAPE_LIMIT);
-always @ (posedge clk_i)
-if (rst_i)
-    lookup_escape_cnt_q <= 32'b0;
-else if (inport_accept_r || (state_q != STATE_LOOKUP) || !lookup_req_pending_w)
-    // progress made (request accepted), left LOOKUP, or no pending request ->
-    // reset the no-progress timer.
-    lookup_escape_cnt_q <= 32'b0;
-else if (lookup_escape_cnt_q != 32'hFFFFFFFF)
-    // pending request stalled in LOOKUP with accept low -> count up (saturating).
-    lookup_escape_cnt_q <= lookup_escape_cnt_q + 32'b1;
-`endif
 
 always @ *
 begin
@@ -1693,101 +788,28 @@ begin
 
     if (state_q == STATE_LOOKUP)
     begin
-`ifdef L2LOOKUP_ESCAPE
-        // Permanent-LOOKUP-stall escape: once the no-progress watchdog trips,
-        // force accept so the held request advances and the freeze breaks. Highest
-        // priority so it overrides every settle/hazard accept-gate. Never fires in
-        // normal operation (trip bound >> any legal 1-3 cycle bubble).
-        if (lookup_escape_w)
-            inport_accept_r = 1'b1;
-        else
-`endif
         // Previous access missed - do not accept new requests
-`ifdef L2SWAPDEFER_MISS_ON_ESCAPE
-        // Also hold the M-stage (accept low) when the swap-defer escape forces this
-        // op to re-miss, so the demanded request survives into the REFILL that
-        // fetches its correct line (mirrors the normal miss hold exactly).
-        if ((inport_rd_m_q || (inport_wr_m_q != 4'b0)) && (!tag_hit_any_m_w || swapdefer_escape_miss_w))
-            inport_accept_r = 1'b0;
-`else
         if ((inport_rd_m_q || (inport_wr_m_q != 4'b0)) && !tag_hit_any_m_w)
             inport_accept_r = 1'b0;
-`endif
         // Write followed by read - detect writes to the same line, or addresses which alias in tag lookups
         else if ((|inport_wr_m_q) && inport_rd_i && inport_addr_i[31:3] == inport_addr_m_q[31:3])
             inport_accept_r = 1'b0;
-`ifdef DCACHE_B2B_STALL
         // Back-to-back read hit: insert exactly one bubble so the read-port index
         // is held (below) and does not transition on the consume cycle.
         else if (b2b_read_haz_w)
             inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_SETTLE_STALL
         // Unconditional read-row settling bubble (the robust generalisation of
         // the DCACHE_B2B_STALL hit-only/predicted-row trigger). De-assert accept
         // for exactly one cycle on any LOOKUP read whose real data-RAM row
         // transitions, so the new row settles in the BRAM tiles before consume.
         else if (settle1_haz_w)
             inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_SETTLE_STALL2
         // Hardened superset: settle bubble on a real row transition OR on the
         // first LOOKUP read after any non-LOOKUP state OR on a SelHPTW selection
         // edge (the two corners L2RD_SETTLE_STALL covers only by deterministic
         // sequencing). Strict one-shot; no FSM/eviction change.
         else if (settle2_haz_w)
             inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_WORDSEL_STALL
-        // SAME-ROW word-select settle bubble: back-to-back read to a different
-        // doubleword of the SAME line (row static, the row guards are silent). Give
-        // the 4:1 word mux (256b->64b by data_sel_q) a full settled cycle before the
-        // consume edge so a live word-select transition is never captured half-
-        // settled into data_rd_q. Strict one-shot (wsel_stalled_q).
-        else if (wsel_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_WAYSEL_STALL
-        // SAME-SET word-static DIFFERENT-WAY back-to-back read hit: hold the M-stage
-        // op one extra cycle (accept low here + ack suppressed below + BRAM row pinned)
-        // so the 4:1 WAY mux settles before data_rd_q latches. Strict one-shot
-        // (wayset_stalled_q); the row/word guards are silent (data_addr_x_r static).
-        else if (wayset_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_UNIFIED_SETTLE
-        // UNIFIED read-return settle: hold EVERY read hit one extra cycle (accept low
-        // here + ack suppressed below + row/tag pinned) so the whole 4-tile/way/word
-        // cone settles before data_rd_q latches. Strict one-shot (usettle_stalled_q);
-        // subsumes the word/way/row per-transition stalls above.
-        else if (usettle_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2_BRAM_OUTREG
-        // BRAM-output-register read-latency bubble: hold EVERY read hit one extra cycle
-        // (accept low here + ack suppressed below + row/tag pinned) so the +1 registered
-        // BRAM read produces this op's doubleword before data_rd_q latches. Strict
-        // one-shot (outreg_stalled_q).
-        else if (outreg_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_UPPER_DBLSETTLE
-        // UPPER-word double settle: hold EVERY read hit for N extra cycles (accept low
-        // here + ack suppressed below + row/tag pinned) so the physically-far upper-16b
-        // BRAM tiles get N fully-settled cycles before data_rd_q latches. N-deep hold
-        // (dblsettle_held_q); ack + accept ALWAYS re-assert once the count reaches HOLD,
-        // no deadlock. READ hits only (miss/store/give-up paths untouched).
-        else if (dblsettle_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_DUALREAD_CHECK
-        // DUAL-READ hold: de-assert accept while a demand read hit is held for the
-        // double-read+compare (ack suppressed below + row/tag pinned), so no following
-        // request can overwrite the held op. Releases when two samples agree / at the cap.
-        else if (dualrd_haz_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef DCACHE_WB2B_STALL
         // Store-hit WRITE-port bubble: hold off the next request for one cycle
         // while a store-hit commits, so the following request cannot perturb the
         // write-enable/write-addr cone at the BRAM PORT1 write-capture edge.
@@ -1795,20 +817,6 @@ begin
         // cycle (ack/buffer-clear are independent of inport_accept_o).
         else if (wb2b_write_haz_w)
             inport_accept_r = 1'b0;
-`endif
-`ifdef L2WR_UNIFIED_SETTLE
-        // REGISTERED-WRITE RAW hold. The STORE itself never holds accept (baseline: it
-        // accepts/acks/advances normally; its data+tag write is committed one cycle later
-        // from the wrp_* flops -> no deadlock, no write-port collision). The ONLY accept
-        // gate here is for a READ that hits the same BRAM row as an in-flight registered
-        // store write: hold it (accept low + ack suppressed below + row/tag pinned) until
-        // the write has committed and the READ_FIRST 1-cycle registered read reflects it,
-        // so read-after-write to the just-written line is correct. Self-clearing (writes
-        // drain while the read is held) -> no deadlock. Reads only (wr==0 in wrp_rd_hold_w).
-        else if (wrp_rd_hold_w)
-            inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_SWAP_DEFER
         // Demanded row swapped mid-settle-bubble, or the re-pinned row has not yet
         // settled: hold accept low so the NEW demanded row is driven onto addr0_i and
         // settled a full cycle before consume (never commit the stale pinned-row data
@@ -1817,20 +825,6 @@ begin
         // low forever.
         else if (swapdefer_defer_w)
             inport_accept_r = 1'b0;
-`endif
-`ifdef L2RD_CAPHOLD
-        // CAPTURE-hold: de-assert accept for the ENTIRE pinned window (caphold_rdhit_w =
-        // the settle cycle AND the ack/capture cycle), NOT just the one settle cycle. The
-        // read-out row/tag pin is held while caphold_rdhit_w is asserted (through the
-        // data_rd_q capture edge); if a NEW request were accepted mid-window it would be
-        // read against the pinned (old) row AND feed a spurious live-address into the
-        // SWAP_DEFER detector -> wrong-row translated loads (the 61/70 mmu_stress
-        // regression, 2026-07-27). Holding accept low for the whole window prevents that.
-        // Self-clearing: caphold_rdhit_w drops the cycle the op leaves the M-stage (after
-        // its ack) -> accept re-asserts -> no deadlock. +1 read latency (1 read / 2 cycles).
-        else if (caphold_rdhit_w)
-            inport_accept_r = 1'b0;
-`endif
         else
             inport_accept_r = 1'b1;
     end
@@ -1838,7 +832,6 @@ end
 
 assign inport_accept_o = inport_accept_r;
 
-`ifdef HPTW_STORE_ORDER_FIX
 // HPTW_STORE_ORDER_FIX (Layer 1): L2-commit-settled barrier driver. The cache is
 // "store-settled" only when it is idle w.r.t. data-RAM writes: in STATE_LOOKUP
 // (the single-cycle hit/idle state, NOT mid-refill/evict/write) AND with no
@@ -1849,23 +842,8 @@ assign inport_accept_o = inport_accept_r;
 // true "the store reached L2" indication the sfence drain needs (vs the LSU queue
 // merely being empty). Pure combinational view; no FSM/handshake change.
 assign store_settled_o = (state_q == STATE_LOOKUP) && (inport_wr_m_q == 8'b0)
-`ifdef DCACHE_WB2B_STALL
                          && !wb2b_stalled_q
-`endif
-`ifdef L2WR_UNIFIED_SETTLE
-                         // REGISTERED-WRITE: a store's data+tag commit is deferred one cycle
-                         // (wrp_valid_q). Not "store-settled" until that registered write has
-                         // fired into the BRAM (wrp_valid_q cleared) so the sfence/HPTW drain
-                         // never observes a settled cache with an uncommitted store in flight.
-                         && !wrp_valid_q
-`ifdef L2WR_SWAP_DEFER
-                         // SWAP_DEFER adds a settle pre-stage before the commit; not settled
-                         // until that pending store has advanced to the commit and fired.
-                         && !wrpre_valid_q
-`endif
-`endif
                          ;
-`endif
 
 
 // Tag comparison address (use physical tag bits)
@@ -1890,7 +868,7 @@ wire  [255:0]  pmem_read_data_w;
 // L2_POISON_NOINSTALL (2026-07-18): structural close of the silent-cached-
 // poison hole. On a read-refill GIVE-UP (errored refill: pmem_error_w=1 with
 // the forced pmem_ack_w — l2_cache_outport read-watchdog give-up, which under
-// SBEAT_LINECLR returns 0x0 data) the STATE_REFILL tag write-enable still fires
+// returns 0x0 data) the STATE_REFILL tag write-enable still fires
 // but the VALID bit is forced to 0, so the line is INVALIDATED rather than
 // installed valid. This actively clears any valid state including the one the
 // dirty-evict path pre-sets in STATE_EVICT_WAIT, so BOTH refill paths are
@@ -1904,13 +882,8 @@ wire  [255:0]  pmem_read_data_w;
 // prevents any future hit). Every macro-OFF expansion is BYTE-IDENTICAL to the
 // original source: L2_REFILL_VALID_BIT -> 1'b1, L2_REFILL_DATA_WE -> pmem_ack_w.
 //-----------------------------------------------------------------
-`ifdef L2_POISON_NOINSTALL
 `define L2_REFILL_VALID_BIT (!pmem_error_w)
 `define L2_REFILL_DATA_WE   (pmem_ack_w && !pmem_error_w)
-`else
-`define L2_REFILL_VALID_BIT 1'b1
-`define L2_REFILL_DATA_WE   pmem_ack_w
-`endif
 
 //-----------------------------------------------------------------
 // L2_POISON_NOINSTALL give-up COMPLETION latch. Because the errored refill no
@@ -1923,12 +896,8 @@ wire  [255:0]  pmem_read_data_w;
 // access-fault in data_path.sv) instead of looping. macro-off: giveup_ack_w tied
 // 0 -> every dependent expression is byte-identical.
 //-----------------------------------------------------------------
-`ifdef L2_POISON_NOINSTALL
 reg giveup_pend_q;
 wire giveup_ack_w = giveup_pend_q & (inport_rd_m_q | (inport_wr_m_q != 8'b0));
-`else
-wire giveup_ack_w = 1'b0;
-`endif
 
 wire           evict_way_w;
 wire           tag_dirty_any_m_w;
@@ -1957,7 +926,6 @@ begin
     else
         tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
 
-`ifdef L2RD_SETTLE_ROWHOLD
     // TAG-SIDE ROWHOLD (2026-07-20): mirror the data-row pin (~l.1508 below) onto the
     // TAG read index. ROWHOLD pinned ONLY data_addr_x_r; tag_addr_x_r stayed combinational
     // off the LIVE moving upstream, so during a settle bubble the tag read and data read
@@ -1967,9 +935,7 @@ begin
     // Pin the tag set-index to the same held set: settle_holdrow_q[9:3] == held NextSet[11:5].
     if ((state_q == STATE_LOOKUP) && settle_bubble_active_w && settle_holdvld_q)
         tag_addr_x_r = settle_holdrow_q[CACHE_DATA_ADDR_W-1:3];
-`endif
 
-`ifdef DCACHE_WB2B_STALL
     // WRITE-SIDE TAG-PIN (2026-07-20, analog of the read-side tag-pin above): during a
     // store-hit write committing in STATE_LOOKUP, hold the tag read on the STORE's OWN set
     // (M-stage NextSet_m) so the registered tag output feeding tagN_hit_m_w does NOT
@@ -1984,91 +950,13 @@ begin
     if ((state_q == STATE_LOOKUP) && (|inport_wr_m_q) && tag_hit_any_m_w)
         tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
                                    : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2RD_WAYSEL_STALL
-    // WAY-SETTLE TAG-PIN (2026-07-21, analog of the ROWHOLD/WB2B tag-pins above): on a
-    // way-hazard cycle the M-stage read hit is being HELD one extra cycle, so pin the
-    // TAG read index to the held op's OWN set (M-stage NextSet_m/PNextSet_m) exactly as
-    // the data-row pin does (~data_addr_x_r override below). Without this the tag read
-    // slides onto the following (different-set) X-stage request, the registered tag
-    // output feeding tagN_hit_m_w transitions to the wrong set, and the held read is
-    // committed an ADJACENT VALID cached line (the wrong-way / adjacent-data torn load).
-    if ((state_q == STATE_LOOKUP) && wayset_haz_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2RD_UNIFIED_SETTLE
-    // UNIFIED-settle tag-pin: while a read hit is held one extra cycle, pin the tag read
-    // index to the held op's OWN M-stage set so the registered tag output feeding
-    // tagN_hit_m_w cannot slide onto the following request's set (else adjacent-line /
-    // wrong-way torn read). Mirrors the ROWHOLD/WB2B/WAYSEL tag-pins above.
-    if ((state_q == STATE_LOOKUP) && usettle_haz_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2_BRAM_OUTREG
-    // BRAM-output-register bubble tag-pin: while a read hit is held its one extra latency
-    // cycle, pin the tag read index to the held op's OWN M-stage set so the registered tag
-    // output feeding tagN_hit_m_w stays on the held op across the bubble (else it slides
-    // onto the following request's set = wrong-way / adjacent-line read). Mirrors the
-    // UNIFIED-settle tag-pin above.
-    if ((state_q == STATE_LOOKUP) && outreg_haz_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2WR_UNIFIED_SETTLE
-    // REGISTERED-WRITE RAW read-hold tag-pin: while a read is held against an in-flight
-    // registered store write to its row (wrp_rd_hold_w), pin the tag read index to the held
-    // read's OWN M-stage set so the registered tag output feeding tagN_hit_m_w stays on the
-    // held read's set for its extra settle cycle(s) (else it slides onto the following
-    // request's set = wrong-way / adjacent-line read). The store commit itself needs no
-    // tag-pin: it accepts/acks in a single M-stage cycle whose tagN_hit_m_w (latched into
-    // wrp_hit_q) is naturally correct, and the WB2B tag-pin above already covers the store
-    // cycle when DCACHE_WB2B_STALL is defined.
-    if ((state_q == STATE_LOOKUP) && wrp_rd_hold_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2RD_UPPER_DBLSETTLE
-    // UPPER-word double-settle tag-pin: while a read hit is held its N extra cycles, pin
-    // the tag read index to the held op's OWN M-stage set so the registered tag output
-    // feeding tagN_hit_m_w cannot slide onto the following request's set (else adjacent-
-    // line / wrong-way torn read). Mirrors the ROWHOLD/WB2B/WAYSEL/UNIFIED tag-pins above;
-    // placed LAST so the held op's set wins over the per-transition pins while this hold
-    // is active. Read hits only.
-    if ((state_q == STATE_LOOKUP) && dblsettle_haz_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2RD_DUALREAD_CHECK
-    // DUAL-READ tag-pin: while a demand read hit is held for the double-read+compare, pin
-    // the tag read index to the held op's OWN M-stage set so tagN_hit_m_w (the way select)
-    // cannot slide onto the following request's set (else adjacent-line / wrong-way read).
-    // Placed LAST so the held op's set wins over the per-transition pins. Read hits only.
-    if ((state_q == STATE_LOOKUP) && dualrd_haz_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
-`ifdef L2RD_CAPHOLD
-    // CAPTURE-hold TAG-pin (2026-07-27): the tag-side mirror of the data-row caphold pin.
-    // ESSENTIAL — the ROWHOLD tag-pin note above proves that pinning ONLY the data row and
-    // leaving tag_addr_x_r on the live moving upstream desyncs the tag read onto a DIFFERENT
-    // set, so tagN_hit_m_w (the way select) is computed for the wrong set and the way-mux
-    // returns an ADJACENT VALID cached line = precisely the c7 whole-wrong-DW signature.
-    // Pin the tag set-index to the held op's OWN M-stage set for as long as the read hit
-    // sits in the M-stage (through the ack/capture cycle). Placed LAST so it wins. Read hits
-    // only. See the L2RD_CAPHOLD note above.
-    if ((state_q == STATE_LOOKUP) && caphold_rdhit_w)
-        tag_addr_x_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG]
-                                   : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
-`endif
 
     // Write Port
     tag_addr_m_r = flush_addr_q;
@@ -2080,23 +968,6 @@ begin
     else
         tag_addr_m_r = SelHPTW_m_q ? PNextSet_m[`L2_CACHE_TAG_REQ_RNG] : NextSet_m[`L2_CACHE_TAG_REQ_RNG];
 
-`ifdef L2WR_UNIFIED_SETTLE
-    // REGISTERED-WRITE: on the deferred store-commit (fire) cycle drive the tag write set
-    // from the registered row (wrp_row_q == the store's set), NOT the live M-stage index
-    // which has advanced to the following request. wrp_row_q is L2_CACHE_TAG_REQ_LINE_W bits
-    // wide == the tag req/set index. Fires only in STATE_LOOKUP (wrp_valid_q is set only in
-    // LOOKUP), mutually exclusive with the flush/refill/write branches above.
-    if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-        tag_addr_m_r = wrp_row_q;
-`ifdef L2WR_SWAP_DEFER
-    // SWAP_DEFER settle cycle: present the tag write set from wrpre_row_q (tag WE held off
-    // this cycle, tagN_write_m_r fires only on wrp_valid_q) so the tag write-address port is
-    // driven/settled a full cycle before the tag WE strobes on the commit cycle. Commit
-    // (wrp) already overrode above and wins when both coincide.
-    else if ((state_q == STATE_LOOKUP) && wrpre_valid_q)
-        tag_addr_m_r = wrpre_row_q;
-`endif
-`endif
 end
 
 // Tag RAM write data
@@ -2126,31 +997,12 @@ begin
         tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
     end
     // Write - mark entry as dirty
-`ifdef L2WR_UNIFIED_SETTLE
-    // STATE_WRITE (post-refill store) keeps live M-stage tag bits. The LOOKUP store-hit
-    // dirty tag write is REGISTERED: on the deferred fire cycle (wrp_valid_q) use the
-    // registered physical tag bits (wrp_paddr_tag_q) so the tag ADDR field matches the
-    // registered set/way, not the following request's live inport_paddr_m_q.
-    else if (state_q == STATE_WRITE)
-    begin
-        tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
-        tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b1;
-        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
-    end
-    else if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-    begin
-        tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
-        tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b1;
-        tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = wrp_paddr_tag_q;
-    end
-`else
     else if (state_q == STATE_WRITE || (state_q == STATE_LOOKUP && (|inport_wr_m_q)))
     begin
         tag_data_in_m_r[L2_CACHE_TAG_VALID_BIT] = 1'b1;
         tag_data_in_m_r[L2_CACHE_TAG_DIRTY_BIT] = 1'b1;
         tag_data_in_m_r[`L2_CACHE_TAG_ADDR_RNG] = inport_paddr_m_q[`L2_CACHE_TAG_CMP_ADDR_RNG];
     end
-`endif
 end
 
 // Tag RAM write enable (way 0)
@@ -2166,13 +1018,8 @@ begin
     else if (state_q == STATE_FLUSH)
         tag0_write_m_r = !tag_dirty_any_m_w;
     // Write - hit, mark as dirty (REGISTERED store-commit: fire from wrp_hit_q next cycle)
-`ifdef L2WR_UNIFIED_SETTLE
-    else if (state_q == STATE_LOOKUP && wrp_valid_q)
-        tag0_write_m_r = wrp_hit_q[0];
-`else
     else if (state_q == STATE_LOOKUP && (|inport_wr_m_q) && !wr_usettle_we_defer_w)
         tag0_write_m_r = tag0_hit_m_w;
-`endif
     // Write - write after refill
     else if (state_q == STATE_WRITE)
         tag0_write_m_r = (replace_way_q == 0);
@@ -2235,13 +1082,8 @@ begin
     else if (state_q == STATE_FLUSH)
         tag1_write_m_r = !tag_dirty_any_m_w;
     // Write - hit, mark as dirty (REGISTERED store-commit: fire from wrp_hit_q next cycle)
-`ifdef L2WR_UNIFIED_SETTLE
-    else if (state_q == STATE_LOOKUP && wrp_valid_q)
-        tag1_write_m_r = wrp_hit_q[1];
-`else
     else if (state_q == STATE_LOOKUP && (|inport_wr_m_q) && !wr_usettle_we_defer_w)
         tag1_write_m_r = tag1_hit_m_w;
-`endif
     // Write - write after refill
     else if (state_q == STATE_WRITE)
         tag1_write_m_r = (replace_way_q == 1);
@@ -2305,13 +1147,8 @@ begin
     else if (state_q == STATE_FLUSH)
         tag2_write_m_r = !tag_dirty_any_m_w;
     // Write - hit, mark as dirty (REGISTERED store-commit: fire from wrp_hit_q next cycle)
-`ifdef L2WR_UNIFIED_SETTLE
-    else if (state_q == STATE_LOOKUP && wrp_valid_q)
-        tag2_write_m_r = wrp_hit_q[2];
-`else
     else if (state_q == STATE_LOOKUP && (|inport_wr_m_q) && !wr_usettle_we_defer_w)
         tag2_write_m_r = tag2_hit_m_w;
-`endif
     // Write - write after refill
     else if (state_q == STATE_WRITE)
         tag2_write_m_r = (replace_way_q == 2'd2);
@@ -2325,7 +1162,6 @@ end
 
 wire [L2_CACHE_TAG_DATA_W-1:0] tag2_data_out_m_w;
 
-`ifndef DCACHE_2WAY
 l2_cache_tag_ram
 u_tag2
 (
@@ -2343,9 +1179,6 @@ u_tag2
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag2_write_m_r)
 );
-`else
-assign tag2_data_out_m_w = '0;  // DCACHE_2WAY: way2 dead (valid=0 -> never hits)
-`endif
 
 wire                              tag2_valid_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
 wire                              tag2_dirty_m_w     = tag2_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
@@ -2368,13 +1201,8 @@ begin
     else if (state_q == STATE_FLUSH)
         tag3_write_m_r = !tag_dirty_any_m_w;
     // Write - hit, mark as dirty (REGISTERED store-commit: fire from wrp_hit_q next cycle)
-`ifdef L2WR_UNIFIED_SETTLE
-    else if (state_q == STATE_LOOKUP && wrp_valid_q)
-        tag3_write_m_r = wrp_hit_q[3];
-`else
     else if (state_q == STATE_LOOKUP && (|inport_wr_m_q) && !wr_usettle_we_defer_w)
         tag3_write_m_r = tag3_hit_m_w;
-`endif
     // Write - write after refill
     else if (state_q == STATE_WRITE)
         tag3_write_m_r = (replace_way_q == 2'd3);
@@ -2388,7 +1216,6 @@ end
 
 wire [L2_CACHE_TAG_DATA_W-1:0] tag3_data_out_m_w;
 
-`ifndef DCACHE_2WAY
 l2_cache_tag_ram
 u_tag3
 (
@@ -2406,9 +1233,6 @@ u_tag3
   .data1_i(tag_data_in_m_r),
   .wr1_i(tag3_write_m_r)
 );
-`else
-assign tag3_data_out_m_w = '0;  // DCACHE_2WAY: way3 dead
-`endif
 
 wire                              tag3_valid_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_VALID_BIT];
 wire                              tag3_dirty_m_w     = tag3_data_out_m_w[L2_CACHE_TAG_DIRTY_BIT];
@@ -2538,118 +1362,22 @@ begin
     else
         data_addr_m_r = SelHPTW_m_q ? PNextSet_m[CACHE_DATA_ADDR_W+2-1:2] : NextSet_m[CACHE_DATA_ADDR_W+2-1:2];
 
-`ifdef L2RD_SETTLE_ROWHOLD
     // Pin the BRAM read row to the settled target while a settle/B2B bubble is
     // active (STATE_LOOKUP only), so a moving upstream inport_addr_i cannot slide
     // addr0_i off the row being settled. See the L2RD_SETTLE_ROWHOLD note above.
     if ((state_q == STATE_LOOKUP) && settle_bubble_active_w && settle_holdvld_q)
         data_addr_x_r = settle_holdrow_q;
-`endif
 
-`ifdef L2RD_WAYSEL_STALL
-    // WAY-settle row pin: on the way-hazard cycle the M-stage read hit is being HELD
-    // (accept + ack suppressed), so pin the BRAM read row to the held op's M-stage
-    // row (data_addr_m_r) — NOT the unaccepted X-stage request — so addr0_i keeps
-    // reading the held op's set for its extra settle cycle. Without this the held op
-    // would consume the following (different-set) request's row = wrong line.
-    // Placed AFTER the ROWHOLD override; the two are mutually exclusive (wayset_haz_w
-    // carries !settle_bubble_active_w).
-    if ((state_q == STATE_LOOKUP) && wayset_haz_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2RD_UNIFIED_SETTLE
-    // UNIFIED-settle row-pin: while a read hit is held one extra cycle, pin the BRAM read
-    // row to the held op's OWN M-stage row (data_addr_m_r) so addr0_i keeps reading the
-    // held op's set (4-tile assembly settles) instead of the following request's row.
-    // data_addr_m_r carries the M-stage word bits [2:1] too, so data_sel_txnalign_q
-    // (registered data_addr_x_r[2:1]) also pins the word select to the held op.
-    if ((state_q == STATE_LOOKUP) && usettle_haz_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2_BRAM_OUTREG
-    // BRAM-output-register bubble row-pin: while a read hit is held its one extra latency
-    // cycle, pin the BRAM read row to the held op's OWN M-stage row (data_addr_m_r) so
-    // addr0_i keeps reading the held op's set across the bubble. data_addr_m_r carries the
-    // M-stage word bits [2:1], so the registered word-select data_sel_txnalign_q also stays
-    // on the held op -> the +1 registered read output word/row match the acked op.
-    if ((state_q == STATE_LOOKUP) && outreg_haz_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2WR_UNIFIED_SETTLE
-    // REGISTERED-WRITE RAW read-hold row-pin: while a read is held against an in-flight
-    // registered store write to its row (wrp_rd_hold_w), pin the BRAM read row to the held
-    // read's OWN M-stage row so addr0_i keeps reading the held read's set until the write
-    // has committed and the READ_FIRST registered read reflects it (idempotent with the
-    // usettle pin above when both fire).
-    if ((state_q == STATE_LOOKUP) && wrp_rd_hold_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2RD_UPPER_DBLSETTLE
-    // UPPER-word double-settle row-pin: while a read hit is held its N extra cycles, pin
-    // the BRAM read row to the held op's OWN M-stage row (data_addr_m_r) so addr0_i keeps
-    // reading the held op's set (the 4-tile assembly settles) instead of the following
-    // request's row. data_addr_m_r carries the M-stage word bits [2:1], so the registered
-    // word-select (data_sel_q / data_sel_txnalign_q) also pins to the held op. Placed LAST
-    // so it wins over the ROWHOLD/WAYSEL/UNIFIED/WB2B pins while this hold is active.
-    if ((state_q == STATE_LOOKUP) && dblsettle_haz_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2RD_DUALREAD_CHECK
-    // DUAL-READ row-pin: while a demand read hit is held for the double-read+compare, pin
-    // the BRAM read row to the held op's OWN M-stage row (data_addr_m_r) so addr0_i keeps
-    // reading the SAME set every held cycle (so consecutive data_r samples are of the same
-    // row and any difference is a genuine tear). data_addr_m_r carries the M-stage word
-    // bits [2:1], so the registered word-select (data_sel_q / data_sel_txnalign_q) also
-    // pins to the held op. Placed LAST so it wins over the per-transition pins.
-    if ((state_q == STATE_LOOKUP) && dualrd_haz_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 
-`ifdef L2RD_CAPHOLD
-    // CAPTURE-hold row/word pin: while a read hit sits in the M-stage (INCLUDING the
-    // ack/capture cycle, unlike the transient settle pins above), pin the BRAM read row
-    // to the held op's OWN M-stage row (data_addr_m_r). data_addr_m_r carries the M-stage
-    // word bits [2:1] too, so the registered word-select (data_sel_txnalign_q) also stays
-    // on the held op. Placed LAST so it wins for a read hit; addr0_i therefore does NOT
-    // transition while data_rd_q latches -> no adjacent-index capture. See the note above.
-    if ((state_q == STATE_LOOKUP) && caphold_rdhit_w)
-        data_addr_x_r = data_addr_m_r;
-`endif
 end
 
-`ifdef L2WR_UNIFIED_SETTLE
-// REGISTERED-WRITE data-RAM WRITE-PORT address. On the deferred store-commit (fire) cycle
-// drive the write row from the registered wrp_row_q (the store's own set), else the live
-// data_addr_m_r (refill/evict/write use it unchanged; wrp_valid_q is only ever set in
-// STATE_LOOKUP so those states select data_addr_m_r). Macro-off = data_addr_m_r (identical).
-wire [CACHE_DATA_ADDR_W-1:3] data_wr_row_w = ((state_q == STATE_LOOKUP) && wrp_valid_q)
-                                           ? wrp_row_q
-`ifdef L2WR_SWAP_DEFER
-    // SWAP_DEFER settle cycle: PRESENT the store's write row from wrpre_row_q (WE held off
-    // this cycle) so the BRAM write-address port is already driven, stable, a full cycle
-    // BEFORE the WE strobes on the following (wrp) commit cycle. Commit (wrp) wins the port
-    // over settle (wrpre) when both coincide, so the WE-firing address is always correct.
-                                           : ((state_q == STATE_LOOKUP) && wrpre_valid_q)
-                                           ? wrpre_row_q
-`endif
-                                           : data_addr_m_r[CACHE_DATA_ADDR_W-1:3];
-// REGISTERED-WRITE store data: on the deferred fire cycle use wrp_data_q (the registered
-// store data), else the live M-stage inport_data_m_q (STATE_WRITE post-refill unchanged).
-// Replicated x4 into each 256-bit line write below; the byte write-enable selects the lane.
-wire [63:0] data_wr_dw_w = ((state_q == STATE_LOOKUP) && wrp_valid_q) ? wrp_data_q
-`ifdef L2WR_SWAP_DEFER
-                         : ((state_q == STATE_LOOKUP) && wrpre_valid_q) ? wrpre_data_q
-`endif
-                         : inport_data_m_q;
-`else
 wire [CACHE_DATA_ADDR_W-1:3] data_wr_row_w = data_addr_m_r[CACHE_DATA_ADDR_W-1:3];
 wire [63:0] data_wr_dw_w = inport_data_m_q;
-`endif
 
 
 // Data RAM write enable (way 0)
@@ -2661,31 +1389,6 @@ data0_write_m_r = 32'b0;
 if (state_q == STATE_REFILL)
     data0_write_m_r = (`L2_REFILL_DATA_WE && replace_way_q == 0) ? 32'hFFFFFFFF : 32'b0;
 
-`ifdef L2WR_UNIFIED_SETTLE
-// STATE_WRITE (post-refill store) keeps the live combinational byte-WE. The LOOKUP store-hit
-// byte-WE is REGISTERED: on the deferred fire cycle (wrp_valid_q) drive the per-byte enable
-// from wrp_wmask_q & wrp_hit_q[0] at the registered doubleword wrp_dwsel_q — all flop outputs.
-else if (state_q == STATE_WRITE)
-begin
-    case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])       // only 0..3 now
-        2'd0: data0_write_m_r[7:0]    = inport_wr_m_q & {8{tag0_hit_m_w}};
-        2'd1: data0_write_m_r[15:8]   = inport_wr_m_q & {8{tag0_hit_m_w}};
-        2'd2: data0_write_m_r[23:16]  = inport_wr_m_q & {8{tag0_hit_m_w}};
-        2'd3: data0_write_m_r[31:24]  = inport_wr_m_q & {8{tag0_hit_m_w}};
-        default: ;
-    endcase
-end
-else if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-begin
-    case (wrp_dwsel_q)       // only 0..3 now
-        2'd0: data0_write_m_r[7:0]    = wrp_wmask_q & {8{wrp_hit_q[0]}};
-        2'd1: data0_write_m_r[15:8]   = wrp_wmask_q & {8{wrp_hit_q[0]}};
-        2'd2: data0_write_m_r[23:16]  = wrp_wmask_q & {8{wrp_hit_q[0]}};
-        2'd3: data0_write_m_r[31:24]  = wrp_wmask_q & {8{wrp_hit_q[0]}};
-        default: ;
-    endcase
-end
-`else
 else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && !wr_usettle_we_defer_w)
 begin
     case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])       // only 0..3 now
@@ -2696,7 +1399,6 @@ begin
         default: ;
     endcase
 end
-`endif
 end
 
 wire [255:0] data0_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{data_wr_dw_w}};
@@ -2808,31 +1510,6 @@ data1_write_m_r = 32'b0;
 if (state_q == STATE_REFILL)
     data1_write_m_r = (`L2_REFILL_DATA_WE && replace_way_q == 1) ? 32'hFFFFFFFF : 32'b0;
 
-`ifdef L2WR_UNIFIED_SETTLE
-// STATE_WRITE (post-refill store) keeps the live combinational byte-WE. The LOOKUP store-hit
-// byte-WE is REGISTERED: on the deferred fire cycle (wrp_valid_q) drive the per-byte enable
-// from wrp_wmask_q & wrp_hit_q[1] at the registered doubleword wrp_dwsel_q — all flop outputs.
-else if (state_q == STATE_WRITE)
-begin
-    case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])       // only 0..3 now
-        2'd0: data1_write_m_r[7:0]    = inport_wr_m_q & {8{tag1_hit_m_w}};
-        2'd1: data1_write_m_r[15:8]   = inport_wr_m_q & {8{tag1_hit_m_w}};
-        2'd2: data1_write_m_r[23:16]  = inport_wr_m_q & {8{tag1_hit_m_w}};
-        2'd3: data1_write_m_r[31:24]  = inport_wr_m_q & {8{tag1_hit_m_w}};
-        default: ;
-    endcase
-end
-else if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-begin
-    case (wrp_dwsel_q)       // only 0..3 now
-        2'd0: data1_write_m_r[7:0]    = wrp_wmask_q & {8{wrp_hit_q[1]}};
-        2'd1: data1_write_m_r[15:8]   = wrp_wmask_q & {8{wrp_hit_q[1]}};
-        2'd2: data1_write_m_r[23:16]  = wrp_wmask_q & {8{wrp_hit_q[1]}};
-        2'd3: data1_write_m_r[31:24]  = wrp_wmask_q & {8{wrp_hit_q[1]}};
-        default: ;
-    endcase
-end
-`else
 else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && !wr_usettle_we_defer_w)
 begin
     case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])       // only 0..3 now
@@ -2843,7 +1520,6 @@ begin
         default: ;
     endcase
 end
-`endif
 end
 
 
@@ -2958,31 +1634,6 @@ data2_write_m_r = 32'b0;
 if (state_q == STATE_REFILL)
     data2_write_m_r = (`L2_REFILL_DATA_WE && replace_way_q == 2'd2) ? 32'hFFFFFFFF : 32'b0;
 
-`ifdef L2WR_UNIFIED_SETTLE
-// STATE_WRITE (post-refill store) keeps the live combinational byte-WE. The LOOKUP store-hit
-// byte-WE is REGISTERED: on the deferred fire cycle (wrp_valid_q) drive the per-byte enable
-// from wrp_wmask_q & wrp_hit_q[2] at the registered doubleword wrp_dwsel_q — all flop outputs.
-else if (state_q == STATE_WRITE)
-begin
-    case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])
-        2'd0: data2_write_m_r[7:0]    = inport_wr_m_q & {8{tag2_hit_m_w}};
-        2'd1: data2_write_m_r[15:8]   = inport_wr_m_q & {8{tag2_hit_m_w}};
-        2'd2: data2_write_m_r[23:16]  = inport_wr_m_q & {8{tag2_hit_m_w}};
-        2'd3: data2_write_m_r[31:24]  = inport_wr_m_q & {8{tag2_hit_m_w}};
-        default: ;
-    endcase
-end
-else if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-begin
-    case (wrp_dwsel_q)
-        2'd0: data2_write_m_r[7:0]    = wrp_wmask_q & {8{wrp_hit_q[2]}};
-        2'd1: data2_write_m_r[15:8]   = wrp_wmask_q & {8{wrp_hit_q[2]}};
-        2'd2: data2_write_m_r[23:16]  = wrp_wmask_q & {8{wrp_hit_q[2]}};
-        2'd3: data2_write_m_r[31:24]  = wrp_wmask_q & {8{wrp_hit_q[2]}};
-        default: ;
-    endcase
-end
-`else
 else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && !wr_usettle_we_defer_w)
 begin
     case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])
@@ -2993,12 +1644,10 @@ begin
         default: ;
     endcase
 end
-`endif
 end
 
 wire [255:0] data2_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{data_wr_dw_w}};
 
-`ifndef DCACHE_2WAY
 l2_cache_data_ram
 u_data2_0
 (
@@ -3063,9 +1712,6 @@ u_data2_3
   .wr1_i(data2_write_m_r[31:24]),
   .data1_o()
 );
-`else
-assign data2_data_out_m_w = '0;  // DCACHE_2WAY: way2 data RAM removed
-`endif
 
 // Data RAM write enable (way 3)
 reg [31:0] data3_write_m_r;
@@ -3076,31 +1722,6 @@ data3_write_m_r = 32'b0;
 if (state_q == STATE_REFILL)
     data3_write_m_r = (`L2_REFILL_DATA_WE && replace_way_q == 2'd3) ? 32'hFFFFFFFF : 32'b0;
 
-`ifdef L2WR_UNIFIED_SETTLE
-// STATE_WRITE (post-refill store) keeps the live combinational byte-WE. The LOOKUP store-hit
-// byte-WE is REGISTERED: on the deferred fire cycle (wrp_valid_q) drive the per-byte enable
-// from wrp_wmask_q & wrp_hit_q[3] at the registered doubleword wrp_dwsel_q — all flop outputs.
-else if (state_q == STATE_WRITE)
-begin
-    case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])
-        2'd0: data3_write_m_r[7:0]    = inport_wr_m_q & {8{tag3_hit_m_w}};
-        2'd1: data3_write_m_r[15:8]   = inport_wr_m_q & {8{tag3_hit_m_w}};
-        2'd2: data3_write_m_r[23:16]  = inport_wr_m_q & {8{tag3_hit_m_w}};
-        2'd3: data3_write_m_r[31:24]  = inport_wr_m_q & {8{tag3_hit_m_w}};
-        default: ;
-    endcase
-end
-else if ((state_q == STATE_LOOKUP) && wrp_valid_q)
-begin
-    case (wrp_dwsel_q)
-        2'd0: data3_write_m_r[7:0]    = wrp_wmask_q & {8{wrp_hit_q[3]}};
-        2'd1: data3_write_m_r[15:8]   = wrp_wmask_q & {8{wrp_hit_q[3]}};
-        2'd2: data3_write_m_r[23:16]  = wrp_wmask_q & {8{wrp_hit_q[3]}};
-        2'd3: data3_write_m_r[31:24]  = wrp_wmask_q & {8{wrp_hit_q[3]}};
-        default: ;
-    endcase
-end
-`else
 else if ((state_q == STATE_WRITE || state_q == STATE_LOOKUP) && !wr_usettle_we_defer_w)
 begin
     case (SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3])
@@ -3111,12 +1732,10 @@ begin
         default: ;
     endcase
 end
-`endif
 end
 
 wire [255:0] data3_data_in_m_w = (state_q == STATE_REFILL) ? pmem_read_data_w : {4{data_wr_dw_w}};
 
-`ifndef DCACHE_2WAY
 l2_cache_data_ram
 u_data3_0
 (
@@ -3181,65 +1800,8 @@ u_data3_3
   .wr1_i(data3_write_m_r[31:24]),
   .data1_o()
 );
-`else
-assign data3_data_out_m_w = '0;  // DCACHE_2WAY: way3 data RAM removed
-`endif
 
 
-`ifdef L2LKDBG
-    // L2LKDBG (2026-06-21): pack the STATE_LOOKUP accept/escape root-cause taps.
-    // Hazard wires (b2b_read_haz_w / settle1_haz_w / settle2_haz_w) and the escape
-    // signals (lookup_escape_w / lookup_escape_cnt_q) are themselves `ifdef-gated by
-    // DCACHE_B2B_STALL / L2RD_SETTLE_STALL{,2} / L2LOOKUP_ESCAPE; tie the corresponding
-    // bit to 0 if its source macro is off so this block compiles standalone. All of
-    // those macros ARE set in the lookupfix config, so all 11 bits are live there.
-    wire dbg_lk_b2b_haz_w;
-    wire dbg_lk_settle1_haz_w;
-    wire dbg_lk_settle2_haz_w;
-    wire dbg_lk_escape_w;
-    wire dbg_lk_escape_inc_w;
-`ifdef DCACHE_B2B_STALL
-    assign dbg_lk_b2b_haz_w     = b2b_read_haz_w;
-`else
-    assign dbg_lk_b2b_haz_w     = 1'b0;
-`endif
-`ifdef L2RD_SETTLE_STALL
-    assign dbg_lk_settle1_haz_w = settle1_haz_w;
-`else
-    assign dbg_lk_settle1_haz_w = 1'b0;
-`endif
-`ifdef L2RD_SETTLE_STALL2
-    assign dbg_lk_settle2_haz_w = settle2_haz_w;
-`else
-    assign dbg_lk_settle2_haz_w = 1'b0;
-`endif
-`ifdef L2LOOKUP_ESCAPE
-    assign dbg_lk_escape_w      = lookup_escape_w;
-    // ARMED tell: tap a CONCRETE counter FF bit, NOT the (cnt != 0) reduction. The
-    // reduction-OR net got constant-folded + left driverless by opt_design (the benign
-    // mark_debug NDRV artifact), which would pin the captured bit to 0 and falsely read
-    // "never armed". lookup_escape_cnt_q[4] is a real register output (never driverless)
-    // that goes high once the no-progress timer reaches >=16 — well above any legal 1-3
-    // cycle settle bubble, so it cleanly means "the escape counter armed and is climbing".
-    assign dbg_lk_escape_inc_w  = lookup_escape_cnt_q[4];
-`else
-    assign dbg_lk_escape_w      = 1'b0;
-    assign dbg_lk_escape_inc_w  = 1'b0;
-`endif
-    assign dbg_lk_o = {
-        dbg_lk_settle2_haz_w,   // [10]
-        dbg_lk_settle1_haz_w,   // [9]
-        dbg_lk_b2b_haz_w,       // [8]
-        dbg_lk_escape_inc_w,    // [7]
-        dbg_lk_escape_w,        // [6]
-        tag_hit_any_m_w,        // [5]
-        (|inport_wr_m_q),       // [4]
-        inport_rd_m_q,          // [3]
-        (|inport_wr_i),         // [2]
-        inport_rd_i,            // [1]
-        inport_accept_o         // [0]
-    };
-`endif
 
 //-----------------------------------------------------------------
 // Flush counter
@@ -3280,17 +1842,9 @@ always @ (posedge clk_i )
 if (rst_i)
     replace_way_q <= 0;
 else if (state_q == STATE_WRITE || state_q == STATE_READ)
-`ifdef DCACHE_2WAY
-    replace_way_q <= {1'b0, ~replace_way_q[0]};   // DCACHE_2WAY clean 2-way: cycle ways 0,1 only (NEVER dead 2,3 -> no dead-way fill/store wedge)
-`else
     replace_way_q <= replace_way_q + 1;
-`endif
 else if (flushing_q && tag_dirty_any_m_w && !evict_way_w && state_q != STATE_FLUSH_ADDR)
-`ifdef DCACHE_2WAY
-    replace_way_q <= {1'b0, ~replace_way_q[0]};
-`else
     replace_way_q <= replace_way_q + 1;
-`endif
 else if (state_q == STATE_EVICT_WAIT && next_state_r == STATE_FLUSH_ADDR)
     replace_way_q <= 0;
 else if (state_q == STATE_FLUSH && next_state_r == STATE_LOOKUP)
@@ -3319,7 +1873,7 @@ logic [1:0] data_sel_q;
 // inport_addr_m_q[4:3] is the original (commented above). Sim-masked: the next
 // addr usually isn't yet at inport_addr_i on the ack cycle.
 //
-// L2_RDSEL_TXNALIGN (2026-06-20, CVA6 cross-check F-1 hardening): make the read
+// Make the read
 // word-select provably the SAME transaction as the row the BRAM actually fetched,
 // by construction, regardless of any accept/stall/ack skew. The data appearing at
 // the BRAM combinational output in cycle N+1 was fetched from the row presented at
@@ -3333,7 +1887,6 @@ logic [1:0] data_sel_q;
 // a row/word source mismatch if the two index ports are ever un-tied), NOT a
 // behavioural change on this silicon. MACRO-OFF: byte-identical (the assign below
 // is `ifdef-gated; the flop is dead/unused when off).
-`ifdef L2_RDSEL_TXNALIGN
 reg [1:0] data_sel_txnalign_q;
 always @ (posedge clk_i)
 if (rst_i)
@@ -3344,9 +1897,6 @@ else
     // BRAM output -> word and row are the same transaction by construction.
     data_sel_txnalign_q <= data_addr_x_r[2:1];
 assign data_sel_q = data_sel_txnalign_q;
-`else
-assign data_sel_q = inport_addr_m_q[4:3];
-`endif
 
 // inport_ack_r — combinational internal ack (LOOKUP hit). Driver moved up here
 // (from below the bus-request block) so the LDRET_ACKLATCH data_rd_q/ack_dly_q
@@ -3361,90 +1911,14 @@ begin
     if (state_q == STATE_LOOKUP)
     begin
         // Normal hit - read or write
-`ifdef L2SWAPDEFER_MISS_ON_ESCAPE
-        // Suppress the hit-ack when the swap-defer escape reclassifies this op as a
-        // miss: do NOT commit the pinned (wrong/adjacent) row; the forced REFILL
-        // (next_state block) re-fetches the correct line and acks after READ.
-        if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && tag_hit_any_m_w && !swapdefer_escape_miss_w)
-            inport_ack_r = 1'b1;
-`else
         if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && tag_hit_any_m_w)
             inport_ack_r = 1'b1;
-`endif
         // L2_POISON_NOINSTALL: forced give-up completion. The errored refill did
         // not install a valid line -> this returning LOOKUP re-misses; ack the
         // demanding op ONCE (error_q high) so it retires as an access-fault
         // instead of re-refilling. giveup_ack_w is tied 0 when the macro is off.
         else if (giveup_ack_w)
             inport_ack_r = 1'b1;
-`ifdef L2RD_WAYSEL_STALL
-        // WAY-settle: suppress the read-hit ack for exactly one cycle on a same-set
-        // different-way back-to-back consume, HOLDING the op in the M-stage (buffer
-        // clear ~278 is keyed on inport_ack_r) so the 4:1 way mux gets a full second
-        // settled cycle before data_rd_q latches. Strict one-shot (wayset_haz_w carries
-        // !wayset_stalled_q) -> ack ALWAYS re-asserts next cycle, no deadlock. Only ever
-        // suppresses a normal read HIT (wayset_haz_w requires tag_hit_any_m_w &&
-        // inport_rd_m_q && no write); the give-up branch above (miss path) is untouched.
-        if (wayset_haz_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2RD_UNIFIED_SETTLE
-        // UNIFIED read-return settle: suppress the read-hit ack for one cycle on EVERY
-        // read hit, HOLDING the op in the M-stage (buffer clear ~278 keys on inport_ack_r)
-        // so the whole cone gets a full second settled cycle before data_rd_q latches.
-        // Strict one-shot (usettle_haz_w carries !usettle_stalled_q) -> ack ALWAYS
-        // re-asserts next cycle, no deadlock. READ hits only; give-up/miss path untouched.
-        if (usettle_haz_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2_BRAM_OUTREG
-        // BRAM-output-register read-latency bubble: suppress the read-hit ack for exactly
-        // one cycle (outreg_haz_w one-shot), HOLDING the op in the M-stage (buffer clear
-        // keys on inport_ack_r) so the +1 registered BRAM read produces this op's data
-        // before data_rd_q latches on the following (released) cycle. Strict one-shot ->
-        // ack ALWAYS re-asserts next cycle, no deadlock. READ hits only.
-        if (outreg_haz_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2RD_UPPER_DBLSETTLE
-        // UPPER-word double settle: suppress the read-hit ack while this hit still owes
-        // settled cycles (dblsettle_held_q < HOLD), HOLDING the op in the M-stage (buffer
-        // clear ~278 keys on inport_ack_r) so the whole read-return cone gets N full
-        // settled cycles before data_rd_q latches. Ack ALWAYS re-asserts once the count
-        // reaches HOLD (deterministic, not accept-gated) -> no deadlock. READ hits only;
-        // the give-up/miss branch above (tag_hit=0 path) is untouched.
-        if (dblsettle_haz_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2RD_DUALREAD_CHECK
-        // DUAL-READ ack-suppress: hold the read hit in the M-stage (buffer clear ~278 keys
-        // on inport_ack_r) while the double-read+compare has not yet seen two consecutive
-        // agreeing samples of the pinned row. When they agree (or at the cap), dualrd_haz_w
-        // de-asserts, inport_ack_r re-asserts, and data_rd_q latches the settled doubleword.
-        // Strict/bounded (dualrd_cnt_q) -> ack ALWAYS re-asserts, no deadlock. READ hits only.
-        if (dualrd_haz_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2WR_UNIFIED_SETTLE
-        // REGISTERED-WRITE RAW hold: suppress the READ-hit ack (holding the read in the
-        // M-stage, buffer clear ~278 keys on inport_ack_r) while it hits the same BRAM row
-        // as an in-flight registered store write, until the write has committed and the
-        // READ_FIRST 1-cycle registered read reflects it -> read-after-write correct.
-        // Reads only; the STORE-hit ack is NOT suppressed (baseline store completion).
-        // Self-clearing (writes drain while held) -> ack re-asserts, no deadlock.
-        if (wrp_rd_hold_w)
-            inport_ack_r = 1'b0;
-`endif
-`ifdef L2RD_CAPHOLD
-        // CAPTURE-hold: suppress the read-hit ack for exactly ONE settle cycle (first-seen,
-        // caphold_haz_w), HOLDING the op in the M-stage (buffer clear ~278 keys on
-        // inport_ack_r) so the row is driven a full cycle; the pin then stays asserted
-        // across the following ack/capture cycle (caphold_rdhit_w still 1) where ack
-        // re-asserts and data_rd_q latches the settled, non-transitioning doubleword.
-        // Strict one-shot (caphold_stalled_q) -> ack ALWAYS re-asserts, no deadlock.
-        if (caphold_haz_w)
-            inport_ack_r = 1'b0;
-`endif
     end
 end
 
@@ -3472,44 +1946,7 @@ begin
     endcase
 end
 
-`ifdef L2RD_DUALREAD_CHECK
-//-----------------------------------------------------------------
-// L2RD_DUALREAD_CHECK data_r-dependent part (declaration + hold discipline are above).
-// Two consecutive samples of the pinned row (data_r vs last cycle's data_r) that AGREE =
-// the read-out cone has settled to a stable, self-consistent value -> safe to consume.
-//-----------------------------------------------------------------
-assign dualrd_agree_w = dualrd_have_q && (data_r == dualrd_prev_q);
-// Still hold this read hit?  Demand read: until two consecutive samples agree (bounded by
-// DUALRD_MAX).  HPTW/PTE read: exactly ONE settle cycle (no compare loop, walker-safe).
-// At the cap (dualrd_cnt_q == DUALRD_MAX) haz=0 -> unconditional consume (no deadlock).
-assign dualrd_haz_w = dualrd_rdhit_w && (dualrd_cnt_q < DUALRD_MAX)
-                    && ( dualrd_hptw_w ? (dualrd_cnt_q < 3'd1) : !dualrd_agree_w );
-always @ (posedge clk_i)
-if (rst_i)
-begin
-    dualrd_prev_q <= 64'b0;
-    dualrd_have_q <= 1'b0;
-    dualrd_cnt_q  <= 3'b0;
-end
-else if (dualrd_rdhit_w)
-begin
-    // Remember this cycle's fully-muxed doubleword as the sample to compare next cycle.
-    dualrd_prev_q <= data_r;
-    dualrd_have_q <= 1'b1;
-    // Advance the hold counter while owed (haz=1); on the consume cycle (haz=0) reset it
-    // so the NEXT read hit starts a fresh double-read.
-    dualrd_cnt_q  <= dualrd_haz_w ? (dualrd_cnt_q + 3'b1) : 3'b0;
-end
-else
-begin
-    // No read hit in the M-stage (miss / refill / store / idle) -> reset the compare state.
-    dualrd_prev_q <= 64'b0;
-    dualrd_have_q <= 1'b0;
-    dualrd_cnt_q  <= 3'b0;
-end
-`endif
 
-`ifdef LDRET_ACKLATCH
 //-----------------------------------------------------------------
 // LDRET_ACKLATCH (2026-06-16): silicon load-return high-word drop fix.
 //
@@ -3554,98 +1991,19 @@ end
 //            queued for N+2. No clobber.
 reg [63:0] data_rd_q;
 reg        ack_dly_q;
-`ifdef LDRET_COLSETTLE_FIX
-reg        ldret_col_dly_q;   // one-shot: a colliding-write bubble was inserted
-//-----------------------------------------------------------------
-// LDRET_COLSETTLE_FIX (2026-06-24): silicon read-return COLLIDING-WRITE settle.
-//
-// ROOT CAUSE (traced from the routed netlist; NOT reproducible in zero-delay sim).
-// The common read-return latch data_rd_q <= data_r captures the way+word merge
-// of dataN_data_out_m_w on the SAME edge the data RAM commits a same-row store-hit
-// WRITE. On a same-row collision (PORT0 read row == PORT1 write row, PORT1 actively
-// writing), data0_o is NOT the clean BRAM sync read — it is the BRAMCOLFIX /
-// HPTW_STORE_ORDER_FIX combinational WRITE_FIRST byte-merge (ram_read0_q masked-
-// merged with the LIVE data1_i write bytes; l2_cache_data_ram.sv:178-244). That
-// merge feeds the 4:1 way mux -> 4:1 word mux -> data_r, a deep cone that on real
-// route skew is still HALF-SETTLED at the capture edge. data_rd_q then latches a
-// half-merged doubleword (some bytes pre-write, some post-write) -> a WILD value.
-// Both the plain-lw return (dcache_rdata_raw <- data_rd_q) and the AMO operand read
-// (amo_rdata_latched <- mem_rdata_mem_cache <- data_rd_q, lsu.sv:173) take this
-// SAME data_rd_q, so the AMO's extra downstream settle flop (lsu.sv:220) faithfully
-// propagates the corruption -> the refcount_t(amoadd.w)/lockref(lw;sw) wild value
-// in vfs_caches_init -> "refcount_t: saturated" Oops. Zero-delay sim is clean by
-// construction (the dual-port collision is deterministically READ-FIRST and the
-// byte merge settles instantly), so the cure cannot be made to FAIL->PASS in sim;
-// this guard is REGRESSION-only verified (70/70 + directed + module TB green).
-//
-// THE FIX: on a same-row colliding-write capture cycle, DO NOT latch the half-
-// settled merge. Hold data_rd_q (skip the load) and delay the read ack one extra
-// cycle (ldret_col_dly_q) so the consumer waits. On the FOLLOWING cycle the store
-// has fully committed into the BRAM and PORT1 is no longer writing this row (the
-// store left the M-stage / wb2b bubble), so data_r is the clean, fully-settled
-// post-write read -> latch THAT and ack then. The held read row is kept stable
-// across the bubble by the same upstream hold that L2RD_SETTLE_STALL / wb2b rely
-// on (the unaccepted X-stage request is re-presented), so the re-latched value is
-// still this row's data. BOTH the plain-lw and AMO paths are covered because they
-// share data_rd_q.
-//
-// BOUNDED / no deadlock: ldret_col_dly_q is a STRICT one-shot — it can only be set
-// when a real collision capture is detected (ldret_colhaz_w) and is cleared
-// unconditionally the very next cycle. It can never chain (the set condition
-// requires inport_ack_r AND an active same-row store write, which cannot persist
-// for two consecutive capture edges once the one-shot has inserted its bubble),
-// so a read incurs AT MOST one extra cycle, and ONLY on an actual colliding write.
-//
-// NORMAL (non-colliding) LOAD IS UNAFFECTED: ldret_colhaz_w is 0 (no same-row
-// store write), so data_rd_q latches data_r and ack_dly_q arms on the SAME cycle
-// exactly as plain LDRET_ACKLATCH -> identical latency, identical cycle count.
-// MACRO-OFF: byte-identical (the haz wire, the one-shot flop, and the latch/ack
-// guards are all `ifdef-gated).
-//-----------------------------------------------------------------
-// A same-row store-hit WRITE is committing into the data RAM this cycle: M-stage
-// holds a write that hits the tag in STATE_LOOKUP (PORT1 actively writing), and the
-// X-stage read row driving PORT0 (data_addr_x_r) equals the PORT1 write row
-// (data_addr_m_r) -- exactly the l2_cache_data_ram col0 condition. The collision
-// corrupts the latch only when a read return is actually being captured this cycle
-// (inport_ack_r), so gate on that and exclude the cycle we already inserted the
-// bubble (one-shot).
-wire ldret_store_wr_w = (state_q == STATE_LOOKUP) && (|inport_wr_m_q)
-                        && tag_hit_any_m_w;
-wire ldret_colhaz_w   = inport_ack_r && ldret_store_wr_w && !ldret_col_dly_q
-                        && (data_addr_x_r[CACHE_DATA_ADDR_W-1:3]
-                            == data_addr_m_r[CACHE_DATA_ADDR_W-1:3]);
-`endif
 always @ (posedge clk_i)
 if (rst_i)
 begin
     data_rd_q <= 64'b0;
     ack_dly_q <= 1'b0;
-`ifdef LDRET_COLSETTLE_FIX
-    ldret_col_dly_q <= 1'b0;
-`endif
 end
 else
 begin
-`ifdef LDRET_COLSETTLE_FIX
-    // One-shot bubble: armed ONLY on a real colliding-write capture cycle, cleared
-    // unconditionally the next cycle. While armed (this set cycle) the half-settled
-    // merge is NOT latched and the ack is held; the value is re-captured cleanly on
-    // the following (post-commit, no-collision) cycle.
-    ldret_col_dly_q <= ldret_colhaz_w;
-    // Latch the fully-selected doubleword only on a real combinational hit, so
-    // a non-ack cycle (miss/refill) cannot overwrite a just-acked value before
-    // the core has sampled it. SKIP the latch on a colliding-write capture cycle
-    // (ldret_colhaz_w) so the half-settled byte-merge is never captured.
-    if (inport_ack_r && !ldret_colhaz_w)
-        data_rd_q <= data_r;
-`else
     // Latch the fully-selected doubleword only on a real combinational hit, so
     // a non-ack cycle (miss/refill) cannot overwrite a just-acked value before
     // the core has sampled it.
     if (inport_ack_r)
         data_rd_q <= data_r;
-`endif
-`ifdef HPTW_STALE_ACK_FIX
     // HPTW_STALE_ACK_FIX (2026-06-17): the +1-delayed EXTERNAL ack is for READ
     // hits ONLY. A STORE hit must NOT arm ack_dly_q, otherwise its +1 delayed ack
     // pulses on the NEXT cycle carrying the stale Read-First data_rd_q and can
@@ -3653,27 +2011,10 @@ begin
     // ack is delivered same-cycle (combinationally) at the external port below, so
     // there is no lingering store-ack pulse to masquerade as a read's data ack.
     // See the external inport_ack_o assignment + the design note below.
-`ifdef LDRET_COLSETTLE_FIX
-    // Hold the read ack on the colliding-write capture cycle: the +1 ack is delayed
-    // one extra cycle so the consumer waits for the settled re-capture. The ack the
-    // skipped cycle would have produced is delivered next cycle from ldret_col_dly_q.
-    ack_dly_q <= (inport_ack_r && inport_rd_m_q && !ldret_colhaz_w) || ldret_col_dly_q;
-`else
     ack_dly_q <= inport_ack_r && inport_rd_m_q;
-`endif
-`else
-`ifdef LDRET_COLSETTLE_FIX
-    ack_dly_q <= (inport_ack_r && !ldret_colhaz_w) || ldret_col_dly_q;
-`else
-    ack_dly_q <= inport_ack_r;
-`endif
-`endif
 end
 
 assign inport_data_rd_o  = data_rd_q;
-`else
-assign inport_data_rd_o  = data_r;
-`endif
 
 //-----------------------------------------------------------------
 // Next State Logic
@@ -3723,13 +2064,7 @@ begin
         // re-refill on the cycle we force-complete a gave-up op (giveup_ack_w);
         // it retires as an access-fault instead of looping. giveup_ack_w==0 when
         // the macro is off -> byte-identical.
-`ifdef L2SWAPDEFER_MISS_ON_ESCAPE
-        // Treat a swap-defer-escape op as a miss so the correct line is refilled
-        // (instead of committing pinned-row data on a coincidental adjacent hit).
-        if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && (!tag_hit_any_m_w || swapdefer_escape_miss_w) && !giveup_ack_w)
-`else
         if ((inport_rd_m_q || (inport_wr_m_q != 8'b0)) && !tag_hit_any_m_w && !giveup_ack_w)
-`endif
         begin
             // Evict dirty line first
             if (evict_way_w)
@@ -3816,8 +2151,6 @@ else if (flush_i)
 
 // inport_ack_r (combinational internal ack) is declared/driven above the data
 // output mux so LDRET_ACKLATCH's data_rd_q can latch on it. See that block.
-`ifdef LDRET_ACKLATCH
-`ifdef HPTW_STALE_ACK_FIX
 //-----------------------------------------------------------------
 // HPTW_STALE_ACK_FIX (2026-06-17): source-side fix for the stale external-ack
 // pulse that LDRET_ACKLATCH produces on a STORE hit.
@@ -3859,150 +2192,15 @@ else if (flush_i)
 // strobe). The cache-internal inport_ack_r still drives the request-buffer and
 // error_q clears (1/cycle throughput unchanged).
 assign inport_ack_o = ack_dly_q | (inport_ack_r && (|inport_wr_m_q));
-`else
-// External ack port is the +1 registered version (paired with data_rd_q). The
-// internal combinational inport_ack_r is still used for the request-buffer and
-// error_q clears so internal throughput stays 1/cycle. See LDRET_ACKLATCH block.
-assign inport_ack_o = ack_dly_q;
-`endif
-`else
-assign inport_ack_o = inport_ack_r;
-`endif
 
-`ifdef HPTW_NATIVE_INTACK
-// HPTW_NATIVE_INTACK: drive the data-coupled internal ack out. inport_ack_r is the
+// Drive the data-coupled internal ack out. inport_ack_r is the
 // combinational LOOKUP-hit ack (~1862); under LDRET_ACKLATCH it is the SAME cycle
 // that data_rd_q latches data_r (~1947), so when data_path registers this one cycle
 // the resulting own-ack aligns exactly with inport_data_rd_o (= data_rd_q). It does
 // NOT skew relative to the data the way the external +1 ack_dly_q net can on silicon.
 assign inport_ack_internal_o = inport_ack_r;
-`endif
 
-`ifdef DIAG_MEM
-//-----------------------------------------------------------------
-// DIAG_MEM (2026-06-19): L2 data-RAM STORAGE + READ-OUT observability.
-//
-// The 64-bit L2 read doubleword is assembled from 4 RAMB36 tiles (16b each), so on
-// a read-row transition the high tiles can be last to settle and the way+word mux
-// output (data_r) latches a zeroed high word (0xffffffff_xxxx -> 0x00000000_xxxx).
-// These taps capture, registered ONE cycle (static flop) before the ILA samples:
-//   - dbg_m_rdata     = data_r  (combinational read-out, the way+word mux output;
-//                       its 4 16-bit slices [15:0]/[31:16]/[47:32]/[63:48] are the
-//                       per-tile lanes -> shows WHICH tile drops)
-//   - dbg_m_data_rd   = inport_data_rd_o (the registered value the core consumes;
-//                       under LDRET_ACKLATCH = data_rd_q, else = data_r). Comparing
-//                       it to dbg_m_rdata shows whether the +1 latch heals the drop.
-//   - dbg_m_wdata     = data0_data_in_m_w[63:0] (the value being written into the
-//                       data RAM: refill line-fill OR store lane) + dbg_m_waddr +
-//                       dbg_m_wbe -> the LAST value written to a row, to compare to
-//                       what is read back from the SAME row (correlate by raddr/waddr).
-// DISTINGUISHING (M storage) vs (R read-out) vs (W write):
-//   - dbg_m_wdata high word at dbg_m_waddr X is 0xffffffff, and a later read of the
-//     same row (dbg_m_raddr==X) returns dbg_m_rdata high word 0x00000000 with the
-//     row-transition flag set  =>  (R) READ-OUT / tile-skew (storage was fine).
-//   - dbg_m_wdata high word is already 0x00000000 at the write port  =>  (W/M) the
-//     wrong value was written / stored (the drop is upstream of the read-out).
-// dbg_m_rd_drop is the corruption signature on the consumed value; gated with the
-// row-transition flag (dbg_m_rd_rowtrans_drop) it pins the tile-skew event. PC-less
-// by design (this is the memory stage). All macro-off paths byte-identical; in
-// zero-delay sim the high word always settles so dbg_m_rd_drop never fires (a 1 is
-// unambiguous silicon proof). See DIAGMEM_ILA_2026_06_19.md.
-//-----------------------------------------------------------------
-// active 64-bit lane within the line (same select as the way/word read mux source)
-wire [1:0]  diagmem_lane_w = SelHPTW_m_q ? inport_paddr_m_q[4:3] : inport_addr_m_q[4:3];
-// OR the per-way 32-bit write strobes (a write in ANY way is visible), then pick the
-// active lane's 8 byte-enables.
-wire [31:0] diagmem_strb_or_w = data0_write_m_r | data1_write_m_r
-                              | data2_write_m_r | data3_write_m_r;
-wire [ 7:0] diagmem_wbe_w     = diagmem_strb_or_w[diagmem_lane_w*8 +: 8];
-// read active this cycle: a buffered read presented to a LOOKUP-class lookup.
-wire        diagmem_re_w      = inport_rd_m_q && (state_q == STATE_LOOKUP);
-// read row this cycle vs last cycle (the suspected tile-skew trigger). settle1_*
-// nets exist only under L2RD_SETTLE_STALL; recompute locally so DIAG_MEM is
-// self-contained regardless of which settle macro is on.
-wire [CACHE_DATA_ADDR_W-1-3:0] diagmem_xrow_w = data_addr_x_r[CACHE_DATA_ADDR_W-1:3];
-reg  [CACHE_DATA_ADDR_W-1-3:0] diagmem_prevrow_q;
-always @ (posedge clk_i)
-    if (rst_i) diagmem_prevrow_q <= {(CACHE_DATA_ADDR_W-3){1'b0}};
-    else       diagmem_prevrow_q <= diagmem_xrow_w;
-wire        diagmem_rowtrans_w = (diagmem_xrow_w != diagmem_prevrow_q);
-// corruption signature on the value the core consumes (registered return).
-wire        diagmem_rd_drop_w  = diagmem_re_w && (inport_data_rd_o[63:32] == 32'h0)
-                                              &&  inport_data_rd_o[31];
 
-reg [63:0] dbg_m_rdata_q;
-reg [63:0] dbg_m_data_rd_q;
-reg [63:0] dbg_m_wdata_q;
-reg [13:0] dbg_m_raddr_q;
-reg [13:0] dbg_m_waddr_q;
-reg [ 7:0] dbg_m_wbe_q;
-reg        dbg_m_re_q;
-reg        dbg_m_we_q;
-reg        dbg_m_ack_q;
-reg        dbg_m_rowtrans_q;
-reg [ 3:0] dbg_m_data_rd_hi_q;
-reg        dbg_m_rd_drop_q;
-reg        dbg_m_rd_rowtrans_drop_q;
-reg [ 3:0] dbg_m_wayhit_q;
-always @ (posedge clk_i)
-begin
-    if (rst_i) begin
-        dbg_m_wayhit_q           <= 4'b0;
-        dbg_m_rdata_q            <= 64'b0;
-        dbg_m_data_rd_q          <= 64'b0;
-        dbg_m_wdata_q            <= 64'b0;
-        dbg_m_raddr_q            <= 14'b0;
-        dbg_m_waddr_q            <= 14'b0;
-        dbg_m_wbe_q              <= 8'b0;
-        dbg_m_re_q               <= 1'b0;
-        dbg_m_we_q               <= 1'b0;
-        dbg_m_ack_q              <= 1'b0;
-        dbg_m_rowtrans_q         <= 1'b0;
-        dbg_m_data_rd_hi_q       <= 4'b0;
-        dbg_m_rd_drop_q          <= 1'b0;
-        dbg_m_rd_rowtrans_drop_q <= 1'b0;
-    end else begin
-        dbg_m_rdata_q            <= data_r;
-        dbg_m_data_rd_q          <= inport_data_rd_o;
-        dbg_m_wdata_q            <= data0_data_in_m_w[63:0];
-        dbg_m_raddr_q            <= {{(14-CACHE_DATA_ADDR_W){1'b0}}, data_addr_x_r};
-        dbg_m_waddr_q            <= {{(14-CACHE_DATA_ADDR_W){1'b0}}, data_addr_m_r};
-        dbg_m_wbe_q              <= diagmem_wbe_w;
-        dbg_m_re_q               <= diagmem_re_w;
-        dbg_m_we_q               <= |diagmem_strb_or_w;
-        dbg_m_ack_q              <= inport_ack_o;
-        dbg_m_rowtrans_q         <= diagmem_rowtrans_w;
-        dbg_m_data_rd_hi_q       <= {inport_data_rd_o[63], inport_data_rd_o[48],
-                                     inport_data_rd_o[40], inport_data_rd_o[32]};
-        dbg_m_rd_drop_q          <= diagmem_rd_drop_w;
-        dbg_m_rd_rowtrans_drop_q <= diagmem_rd_drop_w && diagmem_rowtrans_w;
-        dbg_m_wayhit_q           <= {tag3_hit_m_w, tag2_hit_m_w, tag1_hit_m_w, tag0_hit_m_w};
-    end
-end
-assign dbg_m_rdata_o            = dbg_m_rdata_q;
-assign dbg_m_data_rd_o          = dbg_m_data_rd_q;
-assign dbg_m_wdata_o            = dbg_m_wdata_q;
-assign dbg_m_raddr_o            = dbg_m_raddr_q;
-assign dbg_m_waddr_o            = dbg_m_waddr_q;
-assign dbg_m_wbe_o              = dbg_m_wbe_q;
-assign dbg_m_re_o               = dbg_m_re_q;
-assign dbg_m_we_o               = dbg_m_we_q;
-assign dbg_m_ack_o              = dbg_m_ack_q;
-assign dbg_m_rd_rowtrans_o      = dbg_m_rowtrans_q;
-assign dbg_m_data_rd_hi_o       = dbg_m_data_rd_hi_q;
-assign dbg_m_rd_drop_o          = dbg_m_rd_drop_q;
-assign dbg_m_rd_rowtrans_drop_o = dbg_m_rd_rowtrans_drop_q;
-assign dbg_m_wayhit_o           = dbg_m_wayhit_q;
-`endif
-
-`ifdef DIAG_CONSUME
-//-----------------------------------------------------------------
-// DIAG_CONSUME (2026-06-19): STAGE 1 tap = data_r (combinational way+word mux out).
-// Exposed raw (combinational) so data_path.sv can align it to the ROB-capture edge.
-// Pure observation; no functional change. See DIAG_CONSUME_ILA_2026_06_19.md.
-//-----------------------------------------------------------------
-assign dbg_c_data_r_o = data_r;
-`endif
 
 //-----------------------------------------------------------------
 // Bus Request
@@ -4058,7 +2256,6 @@ else if (inport_ack_o)
 
 assign inport_error_o = error_q;
 
-`ifdef L2_POISON_NOINSTALL
 // give-up completion latch (see L2_POISON_NOINSTALL note near the top of the
 // module). Armed when a refill gives up; cleared when the demanding op retires
 // (inport_ack_r, which the forced completion asserts) or on a flush.
@@ -4069,7 +2266,6 @@ else if (state_q == STATE_REFILL && pmem_ack_w && pmem_error_w)
     giveup_pend_q <= 1'b1;
 else if (inport_ack_r || flush_i)
     giveup_pend_q <= 1'b0;
-`endif
 
 //-----------------------------------------------------------------
 // Outport

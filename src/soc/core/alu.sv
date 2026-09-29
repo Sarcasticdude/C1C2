@@ -33,9 +33,8 @@ module alu (
     assign op1_w = op1[31:0];
     assign op2_w = op2[31:0];
 
-`ifdef STFWD_HIWORD_FIX
     // ====================================================================
-    // STFWD_HIWORD_FIX (2026-06-16) — silicon-physical store-data high-word drop.
+    // Silicon-physical store-data high-word drop.
     //
     // PINNED BUG (silicon-only, see data_path.sv:1080-1087 EXE->ID forward):
     //   a `*w` ALU result (e.g. addiw producing 0xffff_ffff_82853af7) that is
@@ -68,7 +67,6 @@ module alu (
     (* keep = "true", dont_touch = "true" *) logic [31:0] alu_hiword_buf;
     assign alu_hiword_buf = { {8{alu_signbit_b3}}, {8{alu_signbit_b2}},
                               {8{alu_signbit_b1}}, {8{alu_signbit_b0}} };
-`endif
     assign add_o = op1 + op2;
     assign add_ow = op1_w + op2_w;
     assign sub_o = op1 - op2;
@@ -141,13 +139,9 @@ module alu (
     // always_comb never reads alu_hiword_buf -> the combinational settling loop
     // (Verilator UNOPTFLAT at the old alu_result = {alu_hiword_buf,...}) is gone.
     // For *w ops the high word uses the buffered, fanout-controlled sign nets
-    // (STFWD_HIWORD_FIX) as a PURE feed-forward path (STA times it, no self-ref);
+    // as a PURE feed-forward path (STA times it, no self-ref);
     // else a plain explicit sign-extension. Value-identical to the old code.
-`ifdef STFWD_HIWORD_FIX
     assign alu_result = is_word ? {alu_hiword_buf, alu_result_w} : alu_result_nonword;
-`else
-    assign alu_result = is_word ? {{32{alu_result_w[31]}}, alu_result_w} : alu_result_nonword;
-`endif
     // ====================================================================
 
     // Instantiations R

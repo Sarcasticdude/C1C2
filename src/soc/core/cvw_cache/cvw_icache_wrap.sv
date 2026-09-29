@@ -42,9 +42,7 @@ module cvw_icache_wrap #(
     ,output          inport_accept_o
     ,output          inport_ack_o
     ,output          inport_error_o
-`ifdef C2_BUSERR_ADDR
     ,output [ 31:0]  inport_error_addr_o   // C-2: address of the line that errored
-`endif
 
     // ---- 64-bit AXI master (l2_cache_32-compatible) ----
     ,output          outport_awvalid_o
@@ -355,20 +353,18 @@ module cvw_icache_wrap #(
 
   // ---- I$ refill GIVE-UP / rresp -> instruction access fault (mirrors D$ wrapper) ----
   // l2_cache_outport_32 raises w_mo_error (= read_done_q?read_error_q:0) co-timed with its
-  // read ack w_mo_ack on a give-up (SBEAT_RDWDOG budget exhausted) or rresp!=0; the adapter
+  // read ack w_mo_ack on a give-up (read watchdog budget exhausted) or rresp!=0; the adapter
   // launders it. Read-only I$ -> every mem_out ack is a refill completion (no write path).
   // Latch, hold across the fill, present on the fetch completion (w_inport_ack) so
   // data_path.sv ORs it into final_instr_af_if (scause=1) for exactly the torn/zeroed fetch.
-`ifdef L2_GIVEUP_FAULT
   logic mo_err_hold_q;
   always_ff @(posedge clk_i) begin
     if (rst_i)                      mo_err_hold_q <= 1'b0;
     else if (w_mo_ack & w_mo_error) mo_err_hold_q <= 1'b1;  // capture give-up/rresp
     else if (w_inport_ack)          mo_err_hold_q <= 1'b0;  // consumed by fetch ack
   end
-`ifdef C2_BUSERR_QUAL
   // ============================================================================
-  // C2_BUSERR_QUAL (2026-09-26) — ROOT-CAUSE FIX for the last Linux instruction access fault.
+  // ROOT-CAUSE FIX for the last Linux instruction access fault.
   // MEASURED on silicon: GIVEUP_DETECT bitstream ba2211f7, CSR 0xFC0 = 0x2, i.e. bit[1]
   // "I give-up ever" SET (D-side give-up, D watchdog and D retry count all zero).
   //
@@ -385,12 +381,11 @@ module cvw_icache_wrap #(
   // `w_PAdr` is the correct comparand -- cvw_core_adapter.sv:125 drives it from `addr_q`, the
   // address LATCHED at request acceptance, and holds it through the whole fill, with
   // inport_ack_o = (st_q==C_ACTIVE) & ~CacheStall. PA_BITS=32 so both sides are 32 bits.
-  // LINELEN=256 bits = 32 BYTES, so the line index is [31:5]. (Note the C2_BUSERR_ADDR probe
-  // used [31:6], a coarser mask than the real line, which made its WRONG-LINE=0 measurement
-  // weaker than it looked.) Same-cycle errors must compare against w_mo_addr directly,
+  // LINELEN=256 bits = 32 BYTES, so the line index is [31:5].
+  // Same-cycle errors must compare against w_mo_addr directly,
   // because the latch below only updates on this edge.
   //
-  // Why gating is safe, contra the C2_BUSERR_ADDR note above ("dropping a bus error would
+  // Why gating is safe, contra the note above ("dropping a bus error would
   // leave the core executing whatever the I$ returned"): that hazard is PRE-EXISTING and
   // orthogonal. On a mismatch today, line X is installed AND an unrelated fetch is poisoned.
   // Gating removes the second harm and does not add the first. If line X is ever genuinely
@@ -404,9 +399,8 @@ module cvw_icache_wrap #(
     else if (w_mo_ack & w_mo_error)  c2_qual_addr_q <= w_mo_addr;
   wire [31:0] c2_qual_addr_now = (w_mo_ack & w_mo_error) ? w_mo_addr : c2_qual_addr_q;
   wire        c2_qual_match    = (c2_qual_addr_now[31:5] == w_PAdr[31:5]);
-`ifdef C2_BUSERR_DRAMONLY
   // ======================================================================================
-  // C2_BUSERR_DRAMONLY (2026-09-26) — suppress I$ bus errors for erroring addresses OUTSIDE
+  // Suppress I$ bus errors for erroring addresses OUTSIDE
   // DRAM. Measured on silicon (CSR 0xFC2): ~4836 I$ bus errors per Linux boot, essentially
   // all with the PC matching the erroring line, at low addresses such as 0x800. Those are
   // wrong-path / pre-boot fetches to addresses the AXI fabric does not decode (its ONLY rule
@@ -425,14 +419,6 @@ module cvw_icache_wrap #(
   wire c2_err_in_dram = (c2_qual_addr_now[31:27] == 5'b10000);
   assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error))
                                        & c2_qual_match & c2_err_in_dram;
-`else
-  assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error))
-                                       & c2_qual_match;
-`endif
-`else
-  assign inport_error_o = w_inport_ack & (mo_err_hold_q | (w_mo_ack & w_mo_error));
-`endif
-`ifdef C2_BUSERR_ADDR
   // C-2 (2026-09-25): `inport_error_o` tells the core THAT a fetch errored but not WHICH line, so
   // data_path.sv ORs it into af_if1_raw unqualified and it is charged to whatever PC IF1 holds.
   // CVA6 cannot have this bug: the fault is a field of the fetch response carrying its own vaddr
@@ -444,10 +430,6 @@ module cvw_icache_wrap #(
     if (rst_i)                       mo_err_addr_q <= 32'b0;
     else if (w_mo_ack & w_mo_error)  mo_err_addr_q <= w_mo_addr;
   assign inport_error_addr_o = mo_err_addr_q;
-`endif
-`else
-  assign inport_error_o = 1'b0;
-`endif
 
   // ---- observability tie-off ----
   assign dbg_ic_idx_o      = 32'd0;

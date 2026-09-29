@@ -38,7 +38,6 @@
 +define+LDORPHAN_ASSERT=1
 +define+LSU_STALE_ASSERT=1
 +define+BEHAVIORAL_DDR_MIG_LITE=1
-+define+STQ_ROBUST=1
 +define+STQ_COMPVALID_FIX=1
 
 # ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----

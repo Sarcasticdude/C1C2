@@ -85,23 +85,6 @@ module imm_gen (
         .out_(imm32[11])
     );
 
-`ifdef IMM_SEXT_FF
-    // FEED-FORWARD sign-ext hardening (2026-07-30). The high word [63:32] was one
-    // 32-fanout replication of imm32[31]; buffer it into 4 co-routed, dont_touch,
-    // bounded-fanout copies to stop the synthesizer collapsing it into a single
-    // high-fanout net that can skew vs the low word on silicon. STRICTLY feed-forward
-    // (no read-back into any always block) so NO UNOPTFLAT settling loop — the correct
-    // form of the STFWD_HIWORD_FIX intent (per SNUG/Sutherland: explicit sign-ext,
-    // feed-forward). Value-IDENTICAL ({8{copy}} == {8{imm32[31]}}).
-    (* keep = "true", dont_touch = "true", max_fanout = 8 *) logic imm_sb0, imm_sb1, imm_sb2, imm_sb3;
-    assign imm_sb0 = imm32[31];
-    assign imm_sb1 = imm32[31];
-    assign imm_sb2 = imm32[31];
-    assign imm_sb3 = imm32[31];
-    (* keep = "true", dont_touch = "true" *) wire [31:0] imm_hi_buf = { {8{imm_sb3}}, {8{imm_sb2}}, {8{imm_sb1}}, {8{imm_sb0}} };
-    assign imm = csr_inst ? {59'd0, inst[19:15]} : {imm_hi_buf, imm32};
-`else
     assign imm = csr_inst ? {59'd0, inst[19:15]} : {{32{imm32[31]}}, imm32};
-`endif
 
 endmodule 

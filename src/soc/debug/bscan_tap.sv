@@ -283,25 +283,7 @@ assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
 //   [5] dmi_reg_en             — core_clk enable pulse generated
 //   [6],[7] reserved (0)
 // ----------------------------------------------------------------------------
-`ifdef BSCAN_LED_DEBUG
-  reg req_tgl_d;
-  always @(posedge clk or posedge rst) if (rst) req_tgl_d <= 1'b0; else req_tgl_d <= req_tgl;
-  wire [7:0] dbg_ev = {
-      2'b00,
-      dmi_reg_en,
-      (req_tgl ^ req_tgl_d),
-      (wr_en | rd_en),
-      (dtmcs_update & dtmcs_sel),
-      dtmcs_sel,
-      dtmcs_update
-  };
-  genvar gi;
-  generate for (gi = 0; gi < 8; gi = gi + 1) begin : g_sticky
-      sticky_flag u_sf (.clk(clk), .clr(rst), .ev(dbg_ev[gi]), .flag(dbg_led_o[gi]));
-  end endgenerate
-`else
   assign dbg_led_o = 8'd0;
-`endif
 
 endmodule
 `default_nettype wire

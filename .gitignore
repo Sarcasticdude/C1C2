@@ -151,3 +151,9 @@ board/run_*/
 !linux/fw_jump.bin
 !linux/my-soc-custom.dtb
 !bitstream/*.bit
+
+# simulator / debug output -- never commit (5+ GB of traces, some >100MB)
+scratchpad/
+!scratchpad/diag/linux_c2fix8/ANALYSIS.md
+!scratchpad/siltest/decode_witness.py
+!scratchpad/siltest/sil_edge.S

@@ -1,0 +1,503 @@
+--- a/src/soc/core/data_path.sv	2026-09-25 13:02:33.335869344 +0500
++++ b/src/soc/core/data_path.sv	2026-09-25 12:58:57.729456490 +0500
+@@ -1166,14 +1166,117 @@
+ 
+ 
+ 
+-        // I-MMU privilege. Baseline: the committed privilege, unmodified.
+-        // The mret M->{S,U} trap-return privilege-vs-fetch race (measured 2026-06-20) and the
+-        // look-ahead that used to mask it are recorded in docs/FETCH_MMU_REWORK_PLAN.md (D2/I2).
+-        // That look-ahead was removed 2026-09-25: it never shipped and did not fix the boot.
++        // ============================================================
++        // MRET_PRIV_FETCH_FIX (2026-06-20): trap-return privilege-vs-fetch race.
++        //
++        // The PC redirect to mepc on `mret` fires at the MEM stage
++        // (trap_mret_mem, data_path.sv:728) but `current_priv_mode` is only
++        // updated by the COMMIT-stage mret (commit_trap_mret -> csr_file.sv:349),
++        // which is >=1 cycle LATER (in-order commit; the mret may wait at the ROB
++        // head). So the FIRST fetch of mepc after an mret is translated by the
++        // I-MMU while PrivilegeModeW still reads M(3). With priv==M the I-TLB's
++        // `Translate` gate (tlbcontrol.sv:67) is forced 0, so the raw high kernel
++        // VA is sent untranslated to the PMA checker -> InstrAccessFault ->
++        // re-trap -> livelock. PROVEN in Verilator boot (mretdbg probes, 2026-06-20):
++        //   MEM-stage mret @T:   trap_mret_mem=1, CurPriv=M, mepc=0xffffffff80009158, MPP=S
++        //   fetch @T+1 (I-MMU):  CurPriv=M -> Translate=0 -> IAF (sv39 satp, MPP=S)
++        //   commit mret @T+2:    trap_mret_commit=1 -> priv_lvl<=S (one cycle too late)
++        // Masked for M-mode returns (Translate=0 is correct) and for returns to a
++        // VA==PA identity region (e.g. OpenSBI->kernel @0x80200000); only bites the
++        // first mret returning to a translated high kernel VA (the SBI ecall return).
++        //
++        // Fix (CVA6-aligned: the trap-return instruction-fetch translation must use
++        // the RESTORED privilege): for the settle window between the MEM-stage mret
++        // redirect and the commit-stage priv update, drive the I-MMU privilege with
++        // the about-to-be-committed return privilege (mstatus.MPP, latched at the
++        // redirect because csr_file clears MPP at commit). Only the M->{S,U} mret
++        // case needs this; sret never has stale-M (the core is already in S during
++        // sret). Off by default => baseline byte-identical.
+         logic [1:0] immu_priv_eff;
+         logic [1:0] immu_priv_pretrap;
+         logic [1:0] immu_priv_base;
++`ifdef TRAP_PRIV_FETCH
++        logic [1:0] trap_priv_csr;   // from csr_file: privilege this trap lands in
++`endif
++`ifdef MRET_PRIV_FETCH_FIX
++        logic       mret_priv_settle_q;
++        logic [1:0] mret_ret_priv_q;
++        wire        mret_to_translate = trap_mret_mem & (current_priv_mode == 2'b11) & (STATUS_MPP != 2'b11);
++`ifdef MRET_PRIV_FETCH_FIX2
++        // ----------------------------------------------------------------------
++        // MRET_PRIV_FETCH_FIX2 (2026-06-20): the v1 settle window above wedged the
++        // Linux boot at sbi_ecall's post-mret return fetch (PC=0x...9158): the
++        // redirected mepc fetch raised an InstrAccessFault (Translate=0 because
++        // current_priv_mode was still M while priv_lvl had not yet committed), and
++        // that re-trap asserted `trap`, which the v1 logic used to DISARM the
++        // window (old line 887) -> next mepc fetch again sees CurPriv=M -> faults
++        // again -> self-sustaining livelock. v1 also disarmed on
++        // `current_priv_mode!=M`, a FIXED-latency assumption that breaks when the
++        // mret waits multiple cycles at the in-order ROB head before committing.
++        //
++        // FIX: hold the restored-privilege window from the MEM-stage mret redirect
++        // until the ACTUAL commit-stage priv update (commit_trap_mret) lands —
++        // bounded by the real commit event, not a fixed cycle count, and IMMUNE to
++        // the access-fault re-trap. The latched return priv (mret_ret_priv_q) is the
++        // architecturally-correct post-mret privilege regardless of an intervening
++        // re-trap of the same mret's own fetch. A genuinely NEW trap that supersedes
++        // this mret will produce its own commit_trap (M-entry) and its own later
++        // mret; the latch is cleared by THIS mret's commit_trap_mret, and a new
++        // M-entry trap forces current_priv_mode=M anyway, so the mux fallback is
++        // also M -> no window can wrongly feed S to an M-mode fetch.
++        always_ff @(posedge clk or negedge reset_n) begin
++            if (!reset_n) begin
++                mret_priv_settle_q <= 1'b0;
++                mret_ret_priv_q    <= 2'b00;
++            end else if (mret_to_translate) begin
++                mret_priv_settle_q <= 1'b1;        // arm: MEM-stage mret redirecting to a translating priv
++                mret_ret_priv_q    <= STATUS_MPP;  // latch return priv (MPP cleared at commit)
++            end else if (commit_trap_mret) begin
++                mret_priv_settle_q <= 1'b0;        // normal disarm: the ACTUAL priv-commit event
++            end else if (trap) begin
++                // SQUASH-LEAK GUARD (lower priority than commit_trap_mret): if an
++                // OLDER in-flight instruction commits a `trap` (a delayed load/store
++                // access-fault or a now-deliverable interrupt) AFTER this mret armed
++                // the latch but BEFORE it reaches the ROB head, the full-ROB squash
++                // (rob.sv trap_flush) flushes the mret too, so commit_trap_mret never
++                // fires and the latch would leak ARMED -> the M-mode trap handler's
++                // fetch would be wrongly translated under stale S. Disarm here.
++                // SAFE vs the v1 self-retrap livelock: the mret's OWN re-fetch-fault
++                // is YOUNGER than the mret, so in-order commit fires commit_trap_mret
++                // (the branch above, higher priority) BEFORE that fetch's trap can
++                // reach the head -> this branch only catches the older-trap squash.
++                mret_priv_settle_q <= 1'b0;
++            end
++        end
++`else
++        always_ff @(posedge clk or negedge reset_n) begin
++            if (!reset_n) begin
++                mret_priv_settle_q <= 1'b0;
++                mret_ret_priv_q    <= 2'b00;
++            end else if (trap) begin
++                // A new trap (re-)enters M and SUPERSEDES the pending mret-return:
++                // disarm so a flushed/aborted mret can never leave the window stuck
++                // armed (which would wrongly feed S to the I-MMU for M-mode fetches).
++                mret_priv_settle_q <= 1'b0;
++            end else if (mret_to_translate) begin
++                mret_priv_settle_q <= 1'b1;        // arm: MEM-stage mret redirecting to a translating priv
++                mret_ret_priv_q    <= STATUS_MPP;  // latch return priv (MPP cleared at commit)
++            end else if (current_priv_mode != 2'b11) begin
++                mret_priv_settle_q <= 1'b0;        // disarm: priv has settled out of M (commit landed)
++            end
++        end
++`endif
++        // During the settle window present the restored privilege to the I-MMU so
++        // the redirected mepc fetch translates under the correct (post-mret) priv.
++        // On the redirect cycle itself use the LIVE STATUS_MPP (the flop has not
++        // latched yet); on the following window cycles use the latched copy (MPP
++        // has since been cleared at commit).
++        assign immu_priv_base = mret_to_translate   ? STATUS_MPP      :
++                               mret_priv_settle_q  ? mret_ret_priv_q :
++                                                     current_priv_mode;
++`else
+         assign immu_priv_base = current_priv_mode;
++`endif
+ 
+ `ifdef SRET_PRIV_FETCH
+         // SRET_PRIV_FETCH (2026-09-14): sret redirects at MEM, but priv changes only when the sret
+@@ -1181,6 +1284,7 @@
+         // U pages -> ITLB page fault on the user entry point. xv6 livelocked there: after
+         // prepare_return/userret `sret` to initcode VA 0xe4, MMU_DBG showed endless instruction page
+         // faults at VA 0xe4.., the sret never committed (no PRIV 1->0), commits stopped at ~3.2M.
++        // (The MRET_PRIV_FETCH_FIX comment assumed sret has no stale-priv case; S->U does.)
+         // Present the return privilege U to the I-MMU from the MEM-stage redirect until the sret
+         // commits, or until any trap supersedes it. ACT U-mode tests enter U via mret, so this
+         // path was not covered.
+@@ -1196,7 +1300,106 @@
+         assign immu_priv_pretrap = immu_priv_base;
+ `endif
+ 
++`ifdef TRAP_PRIV_FETCH
++        // ===== TRAP ENTRY privilege for the I-MMU access check =====
++        // A trap redirects the PC to xtvec at MEM, but current_priv_mode only rises
++        // to the target privilege when the trap COMMITS. Without a term here the
++        // handler's FIRST fetch is access-checked with the stale (lower) privilege.
++        // With PMP denying U-mode execute on kernel text (OpenSBI does exactly that)
++        // that yields scause=1 (instruction ACCESS fault) at handle_exception+0x0,
++        // with epc==badaddr==xtvec target, SPP=1 and ra in userspace — the silicon
++        // Linux signature (see docs / memory: linux-instr-access-fault).
++        //
++        // Symmetric to the existing mret (MRET_PRIV_FETCH_FIX) and sret
++        // (SRET_PRIV_FETCH) terms; trap entry was the missing third case. ACT does
++        // not cover it because ACT enters U-mode via mret, never by trapping FROM U.
++        wire trap_raises_priv = trap & (trap_priv_csr > current_priv_mode);
++        logic [1:0] trap_priv_q;
++        logic       trap_priv_settle_q;
++`ifdef TRAP_PRIV_FETCH3
++        logic [63:0] trap_priv_pc_q;
++`endif
++`ifdef TRAP_PRIV_FETCH2
++        // ------------------------------------------------------------------
++        // TRAP_PRIV_FETCH2 (2026-09-25): v1 below disarms on the STATE comparison
++        // `current_priv_mode == trap_priv_q`. That is the SAME fixed-latency
++        // assumption that made MRET_PRIV_FETCH_FIX v1 livelock (see its note above:
++        // "v1 also disarmed on current_priv_mode!=M, a FIXED-latency assumption that
++        // breaks when the mret waits multiple cycles at the in-order ROB head").
++        // If the armed trap is SQUASHED -- flushed by an older trap, or superseded --
++        // current_priv_mode never reaches trap_priv_q, so the window leaks ARMED
++        // FOREVER and every later I-MMU check runs on a stale predicted privilege.
++        // MEASURED: v1 turns sv39_exceptions_Umode and _Smode from PASSED to FAILED
++        // (clean single-flag A/B, filelist_suppress.f vs filelist_tpf.f).
++        //
++        // FIX, mirroring MRET_PRIV_FETCH_FIX2: bind the disarm to the ACTUAL
++        // commit-stage event (`commit_exception`) instead of a state compare --
++        // bounded by the real commit, not by a latency guess. A squash is covered by
++        // the same term: whichever exception actually reaches the head produces a
++        // commit_exception and clears the window. The state compare is retained ONLY
++        // as a lower-priority backstop so the window can never outlive the update.
++        // Reference-core discipline: BOOM raises traps AT COMMIT (v4 rob.scala:587
++        // io.com_xcpt.valid := exception_thrown) so redirect and privilege update are
++        // one event, and delays eret redirects explicitly
++        // (v4 core.scala:438 ShiftRegister(csr.io.evec, 3)); CVW's I-MMU consumes the
++        // REGISTERED PrivilegeModeW (ifu.sv:191), never the look-ahead
++        // NextPrivilegeModeM. Neither core predicts a privilege that may be squashed.
++        always_ff @(posedge clk or negedge reset_n) begin
++            if (!reset_n) begin
++                trap_priv_settle_q <= 1'b0;
++                trap_priv_q        <= 2'b00;
++            end else if (trap_raises_priv) begin
++                trap_priv_settle_q <= 1'b1;             // arm at the MEM-stage redirect
++                trap_priv_q        <= trap_priv_csr;
++`ifdef TRAP_PRIV_FETCH3
++                trap_priv_pc_q     <= trap_pc;          // latch WHICH fetch is the handler's
++`endif
++            end else if (commit_exception) begin
++                trap_priv_settle_q <= 1'b0;             // ACTUAL commit event (also covers squash)
++            end else if (current_priv_mode == trap_priv_q) begin
++                trap_priv_settle_q <= 1'b0;             // backstop: update already landed
++            end
++        end
++`else
++        always_ff @(posedge clk or negedge reset_n) begin
++            if (!reset_n) begin
++                trap_priv_settle_q <= 1'b0;
++                trap_priv_q        <= 2'b00;
++            end else if (trap_raises_priv) begin
++                trap_priv_settle_q <= 1'b1;             // arm at the MEM-stage redirect
++                trap_priv_q        <= trap_priv_csr;
++            end else if (current_priv_mode == trap_priv_q) begin
++                trap_priv_settle_q <= 1'b0;             // disarm: the priv commit landed
++            end
++        end
++`endif
++        // Trap entry outranks the xRET terms: a trap taken while an xRET is settling
++        // wins, because the trap is what the core is actually redirecting to.
++`ifdef TRAP_PRIV_FETCH3
++        // TRAP_PRIV_FETCH3 (2026-09-25): v1/v2 SUBSTITUTE a predicted privilege into the
++        // I-MMU for EVERY fetch while the window is open, so unrelated in-flight fetches are
++        // access-checked against a privilege that is not theirs. Measured: both regress
++        // sv39_exceptions_{Umode,Smode} (baseline PASSED -> FAILED), and v2's commit-bound
++        // disarm did not change that -- so the breadth of the substitution is the defect,
++        // not the disarm.
++        // Neither reference core predicts: CVW's I-MMU consumes the REGISTERED PrivilegeModeW
++        // (ifu.sv:191), never the look-ahead NextPrivilegeModeM; BOOM raises traps AT COMMIT
++        // (v4 rob.scala:587) so redirect and privilege update are one event, and delays eret
++        // redirects outright (v4 core.scala:438 ShiftRegister(csr.io.evec, 3)).
++        // So: keep the privilege UNTOUCHED, and instead neutralise only the one verdict that
++        // is known-wrong -- the stale-privilege ACCESS fault on the handler's OWN first fetch.
++        // Safe because Translate is 1 for both U and S, so the PHYSICAL ADDRESS is identical;
++        // only the permission verdict differs. Scoped by trap_priv_pc_q and bounded by
++        // commit_exception, so no other fetch and no later cycle is affected.
+         assign immu_priv_eff = immu_priv_pretrap;
++`else
++        assign immu_priv_eff = trap_raises_priv   ? trap_priv_csr :
++                               trap_priv_settle_q ? trap_priv_q   :
++                                                    immu_priv_pretrap;
++`endif
++`else
++        assign immu_priv_eff = immu_priv_pretrap;
++`endif
+ 
+         mmu #(.P(P), .TLB_ENTRIES(P.ITLB_ENTRIES), .IMMU(1))
+     //These are defined inside CSR
+@@ -1234,10 +1437,17 @@
+             assign ITLBMissOrUpdateAF = ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF);    //This will be sent as an input to the idau and lsu
+ `endif
+             assign final_instr_pf_if = instr_page_fault_if | hptw_instr_page_fault;
++`ifdef TRAP_PRIV_FETCH3
++            // Mask the stale-privilege verdict for the handler's OWN first fetch only.
++            wire trap_entry_af_mask = trap_priv_settle_q
++                                    & (hptw_pcspill[63:2] == trap_priv_pc_q[63:2]);
++`else
++            wire trap_entry_af_mask = 1'b0;
++`endif
+ `ifdef L2_GIVEUP_FAULT
+-            assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault | icache_fetch_err_i;
++            assign final_instr_af_if = (instr_access_fault_if & ~trap_entry_af_mask) | hptw_instr_access_fault | icache_fetch_err_i;
+ `else
+-            assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault;
++            assign final_instr_af_if = (instr_access_fault_if & ~trap_entry_af_mask) | hptw_instr_access_fault;
+ `endif
+ 
+ 
+@@ -2675,11 +2885,34 @@
+     end
+ `endif
+ 
+-    // D-MMU privilege. Baseline: the committed privilege; mmu.sv still applies the
+-    // architectural MPRV override (EffPriv = MPRV ? MPP : this). The post-mret D-side race
+-    // (reproduced 2026-06-26, scratchpad/dmmu_repro/dmmu_postmret.S) and the look-ahead that
+-    // masked it are recorded in docs/FETCH_MMU_REWORK_PLAN.md (D2/I2). Look-ahead removed
+-    // 2026-09-25: never shipped.
++    // ============================================================================
++    // MRET_PRIV_DATA_FIX (2026-06-26): D-MMU analog of MRET_PRIV_FETCH_FIX.
++    //
++    // The D-MMU translate gate (tlbcontrol.sv:67) forces Translate=0 (Bare) when
++    // EffectivePrivilegeModeW==M. For data accesses, EffPriv = MPRV ? MPP :
++    // PrivilegeModeW (mmu.sv:89). The dmmu instance below drives .PrivilegeModeW
++    // with `current_priv_mode` DIRECTLY, which (unlike the I-MMU) is NOT settled
++    // across the post-mret M->S window: `current_priv_mode` only updates at the
++    // COMMIT-stage mret (commit_trap_mret -> csr_file priv_lvl), >=1 cycle after
++    // the MEM-stage mret redirect (trap_mret_mem). A DATA load that reaches the
++    // D-MMU translate during that window (MPRV=0) sees stale CurPriv=M ->
++    // EffPriv=M -> Translate=0 -> the high kernel VA is sent un-translated to
++    // PMA -> truncated PA -> LoadAccessFault (or, if the truncated PA lands in
++    // DRAM, a silent wrong/zeroed load = the dentry/whole-pointer-zero corruption).
++    //
++    // REPRODUCED in functional Verilator (scratchpad/dmmu_repro/dmmu_postmret.S,
++    // 2026-06-26): a load of VA 0xffffffff80200000 issued as the first S-mode
++    // instruction after `mret` showed Translate=0 / EffPriv=M / satp.MODE=8 /
++    // MPP=S / LAF=1 (DMMU_RACE probe), livelocking exactly like the I-MMU case.
++    //
++    // Fix (mirror of immu_priv_eff): during the settle window present the
++    // about-to-commit return privilege (mstatus.MPP, latched as mret_ret_priv_q)
++    // to the D-MMU instead of the stale current_priv_mode. MPRV interaction is
++    // preserved: mmu.sv still computes EffPriv = MPRV ? MPP : dmmu_priv_eff, so
++    // an MPRV-active access is unaffected. The settle machinery
++    // (mret_to_translate / mret_priv_settle_q / mret_ret_priv_q) is shared with
++    // MRET_PRIV_FETCH_FIX. Off by default => macro-off path byte-identical.
++    // ============================================================================
+     logic [1:0] dmmu_priv_eff;
+ `ifdef MMUPRIV_PROBE
+     // MMUPRIV_PROBE (2026-09-25): do the I-MMU and D-MMU agree on privilege?
+@@ -2711,7 +2944,19 @@
+     final $display("[MMUPRIV] divergent cycles=%0d MAXRUN=%0d (immu=U:%0d dmmu=S:%0d) instrPF-in-div=%0d instrAF-in-div=%0d",
+                    mp_div, mp_max, mp_div_u, mp_div_s, mp_fault_in_div, mp_ifault_in_div);
+ `endif
++`ifdef MRET_PRIV_DATA_FIX
++`ifdef MRET_PRIV_FETCH_FIX
++    assign dmmu_priv_eff = mret_to_translate   ? STATUS_MPP      :
++                           mret_priv_settle_q  ? mret_ret_priv_q :
++                                                 current_priv_mode;
++`else
++    // The post-mret settle latch lives under MRET_PRIV_FETCH_FIX; without it
++    // there is no settled-priv source, so fall back to the baseline behavior.
+     assign dmmu_priv_eff = current_priv_mode;
++`endif
++`else
++    assign dmmu_priv_eff = current_priv_mode;
++`endif
+ 
+     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
+     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
+@@ -7169,6 +7414,9 @@
+         .STATUS_MPP      (STATUS_MPP), 
+ `ifdef SRET_PRIV_FETCH
+         .STATUS_SPP      (STATUS_SPP),
++`ifdef TRAP_PRIV_FETCH
++        .trap_priv_o     (trap_priv_csr),
++`endif
+ `endif
+         .ENVCFG_PBMTE    (ENVCFG_PBMTE),   
+         .ENVCFG_ADUE     (ENVCFG_ADUE),
+--- a/src/soc/core/csr_file.sv	2026-09-25 13:00:02.886883242 +0500
++++ b/src/soc/core/csr_file.sv	2026-09-25 12:58:57.733456516 +0500
+@@ -170,6 +170,13 @@
+     output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
+ `ifdef SRET_PRIV_FETCH
+     output logic         STATUS_SPP, // mstatus.SPP (sret return privilege)
++`ifdef TRAP_PRIV_FETCH
++    // TRAP_PRIV_FETCH: the privilege a trap taken THIS cycle will land in
++    // (S if delegated, else M). data_path needs it to access-check the handler's
++    // first fetch with the TARGET privilege, because current_priv_mode only rises
++    // when the trap COMMITS while the PC redirects to xtvec at MEM.
++    output logic [1 : 0] trap_priv_o,
++`endif
+ `endif
+     output logic ENVCFG_PBMTE,   // Page-based memory types enabled
+     output logic ENVCFG_ADUE,    // HPTW A/D Update enable
+@@ -513,6 +520,9 @@
+     logic [1:0] trap_priv;
+     logic trap_to_s_mode;
+     assign trap_priv = trap_to_s_mode ? PRIV_S : PRIV_M;
++`ifdef TRAP_PRIV_FETCH
++    assign trap_priv_o = trap_priv;
++`endif
+     assign pmpaddr_n = csr_addr - ADDR_PMPADDR_BASE;  // adjust offset // 0x3B0 has lower 6 bits = 0x30, so we need to subtract to get index 0
+     
+     // Extract individual PMP configuration bytes from pmpcfg registers
+--- a/src/soc/core/mmu/mmu.sv	2026-09-25 13:02:33.337869358 +0500
++++ b/src/soc/core/mmu/mmu.sv	2026-09-25 12:58:57.738456548 +0500
+@@ -149,12 +149,11 @@
+   // All PMP inputs must be registered together to keep PA and access-type
+   // coherent — registering PA alone would let pmpchecker compare stale PA
+   // against current access type.
+-  // IMMU_PMP_TLBMISS_Q (2026-09-24): keep the I-side register and delay the GATE to match,
+-  // so the stale PMP verdict is gated by the equally-stale TLBMiss. Making the I-side
+-  // pmpchecker combinational was tried and abandoned: it re-inserts the csr_file PMP CARRY4
+-  // cascade into the fetch path, the very back-edge the registered cut was added to break.
+-  // NOTE: this gate does NOT check that the registered PA/privilege still belong to the PC the
+-  // verdict is charged to. See docs/FETCH_MMU_REWORK_PLAN.md (D4/P4) -- still open.
++  // IMMU_PMP_TLBMISS_Q (2026-09-24): timing-safe alternative to IMMU_PMP_COHERENT.
++  // Instead of making the I-side pmpchecker combinational (which re-inserts the
++  // csr_file PMP CARRY4 cascade into the fetch path -- the very back-edge the
++  // registered cut was added to break), keep the register and delay the GATE to
++  // match: the stale PMP verdict is gated by the equally-stale TLBMiss.
+   logic                   TLBMiss_q;
+ `ifdef IMMU_PMP_TLBMISS_Q
+   flopr #(1) TlbMissReg(.clk, .reset, .d(TLBMiss), .q(TLBMiss_q));
+@@ -183,12 +182,18 @@
+   // spec-legal). The I-side MMU keeps the registered cut (its fetch-fault timing is
+   // out of P1 scope). Macro-off path is byte-identical to the registered design.
+ `ifdef PMP_DATA_FAULT_ENFORCE
+-  // DATA side only (IMMU==0): run pmpchecker COMBINATIONALLY on the live MEM-stage PA and
+-  // access type, so the verdict is coherent with the access it is charged to -- matching CVW
+-  // (mmu.sv:124) and CVA6 (pmp/src/pmp.sv, zero always_ff). The I-side keeps the registered
+-  // cut for fetch-path timing; its staleness is tracked as D4 in
+-  // docs/FETCH_MMU_REWORK_PLAN.md.
++  // IMMU_PMP_COHERENT (2026-09-24): the I-side PMP verdict was computed from
++  // PhysicalAddress_q / EffectivePrivilegeModeW_q (registered one cycle) but gated
++  // at :260 by the CURRENT-cycle ~TLBMiss. During an ITLB miss the PA is invalid,
++  // the PMP fault on that garbage PA is computed and correctly suppressed; ONE CYCLE
++  // LATER the TLB hits, TLBMiss=0, and the STALE verdict is delivered and charged to
++  // the now-valid fetch -> spurious instruction access fault (mcause=1) on a VA whose
++  // PTE is perfectly correct. Running the I-side pmpchecker combinationally makes the
++  // verdict coherent with the ~TLBMiss gate, exactly as the D-side already is.
+   if ((IMMU == 0)
++`ifdef IMMU_PMP_COHERENT
++      || (IMMU == 1)
++`endif
+      ) begin : pmp_comb
+     if (P.PMP_ENTRIES > 0) begin : pmp
+       pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress), .EffectivePrivilegeModeW(EffectivePrivilegeModeW),
+@@ -280,8 +285,36 @@
+   // The I-side PMP verdict is one cycle late -> gate with the registered TLBMiss,
+   // so a fault computed on an invalid miss-cycle PA can never be delivered after
+   // the TLB fills. (TLBMiss_q == TLBMiss when the macro is off: byte-identical.)
++`ifdef IMMU_PMP_PA_MATCH
++  // IMMU_PMP_PA_MATCH (2026-09-25): the I-side PMP verdict is computed from
++  // PhysicalAddress_q / EffectivePrivilegeModeW_q (registered one cycle, see PmpInputReg)
++  // but is delivered against the CURRENT fetch PC. `~TLBMiss_q` only suppresses verdicts
++  // computed on a miss-cycle PA; it does NOT check that the registered PA/privilege still
++  // correspond to the PC the fault gets attributed to.
++  //
++  // A trap entry changes BOTH at once: the PC redirects user -> stvec and the privilege
++  // goes U -> S in the same cycle. The verdict computed for the old (PA, privilege) pair is
++  // then delivered and blamed on the trap vector's first instruction. Measured on silicon
++  // (out_combo md5 140da45585a8, out_dfafix ecaf310e): cause=1, epc == badaddr ==
++  // handle_exception+0x0, sstatus.SPP=1, no readable Code at epc.
++  //
++  // data_path.sv:1589-1597 already applies exactly this guard to the OTHER late fault term
++  //   hptw_instr_access_fault & iwalk_pc_match
++  //     where iwalk_pc_match = (iptw_vaddr_stable[63:12] == corrected_pc_if1[63:12])
++  // The PMP term, equally late, had no equivalent. This adds it at the source.
++  //
++  // Enforcement is preserved, not weakened: for a REAL violation the fetch PC is stable
++  // across the two cycles, so PhysicalAddress_q == PhysicalAddress and the fault is still
++  // delivered. Only the one cycle where the address or privilege just changed is masked,
++  // and that cycle's own verdict arrives correctly on the next cycle.
++  wire pmp_operand_stable = (PhysicalAddress_q == PhysicalAddress)
++                          & (EffectivePrivilegeModeW_q == EffectivePrivilegeModeW);
++  assign InstrAccessFaultF    = ((PMAInstrAccessFaultF & ~TLBMiss)
++                               | (PMPInstrAccessFaultF & ~TLBMiss_q & pmp_operand_stable)) & ~TLBPageFault;
++`else
+   assign InstrAccessFaultF    = ((PMAInstrAccessFaultF & ~TLBMiss)
+                                | (PMPInstrAccessFaultF & ~TLBMiss_q)) & ~TLBPageFault;
++`endif
+ `else
+   assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss & ~TLBPageFault;
+ `endif
+--- a/src/tb/tb_mig_top.sv	2026-09-25 13:00:02.891883275 +0500
++++ b/src/tb/tb_mig_top.sv	2026-09-25 12:59:21.508612233 +0500
+@@ -2445,6 +2445,11 @@
+                    `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr, `DATA_PATH.core_running, `DATA_PATH.exe_mem_reg_en,
+                    `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.hptw_stall, `DATA_PATH.effective_priv, `DATA_PATH.mmu_active_w);
+ `endif
++`ifdef MRET_PRIV_FETCH_FIX
++          $display("[WEDGE_WD] mret: to_translate=%b settle=%b commit_mret=%b commit_sret=%b",
++                   `DATA_PATH.mret_to_translate, `DATA_PATH.mret_priv_settle_q,
++                   `DATA_PATH.commit_trap_mret, `DATA_PATH.commit_trap_sret);
++`endif
+           wd_nocommit <= 0;
+           if (wd_dumps + 1 >= WD_MAXDUMP) begin
+             $display("[WEDGE_WD] max dumps reached — finishing.");
+--- a/run_synthesis_y2.tcl	2026-09-25 13:03:58.463427590 +0500
++++ b/run_synthesis_y2.tcl
+@@ -726,6 +726,7 @@
+ # perfectly valid -> spurious mcause=1 on a VA whose PTE is correct (Linux dies this way
+ # at handle_exception+0x0). Fix: gate each term with the TLBMiss coherent with the address
+ # it was computed from -- PMA with the live TLBMiss, the I-side PMP with TLBMiss_q. Costs
++# ONE flip-flop and adds NO combinational path (unlike IMMU_PMP_COHERENT, which would put
+ # the csr_file PMP CARRY4 cascade back in the fetch path). Reproduced + fixed in Verilator:
+ # mret_pmp LO/HI (TOR PMP + Sv39) FAULT without it, PASS with it. Macro-off byte-identical.
+ if {[info exists ::IMMU_PMP_TLBMISS_Q] && $::IMMU_PMP_TLBMISS_Q} { lappend DEFINES IMMU_PMP_TLBMISS_Q=1 }
+@@ -735,15 +736,24 @@
+ # corruption (CONFIRMED: l_addr = aligned_base + 0x60C, the addi immediate) lives in the
+ # forwarding network. Verilator: ACT 243/0/2 with NO_FWD, identical to reference.
+ if {[info exists ::NO_FWD] && $::NO_FWD} { lappend DEFINES NO_FWD=1 }
++# TRAP_PRIV_FETCH / 2 / 3 (2026-09-25): the THIRD privilege window. A trap redirects the PC to
+ # xtvec at MEM but current_priv_mode only rises at COMMIT, so the handler's FIRST fetch is
+ # access-checked with the stale (lower) privilege -> scause=1 at handle_exception+0x0 with
+ # epc==badaddr==xtvec, SPP=1, ra in userspace. That is the out_dfafix silicon signature (5/5).
+-#   The sibling window SRET_PRIV_FETCH (44 wraps) is still live; see docs/FETCH_MMU_REWORK_PLAN.md.
++# The sibling windows are already fixed: SRET_PRIV_FETCH (44 wraps), MRET_PRIV_FETCH_FIX.
++#   v1 (TRAP_PRIV_FETCH)  : substitutes a PREDICTED privilege -> REGRESSES sv39_exceptions_{U,S}
++#   v2 (+TRAP_PRIV_FETCH2): commit-bound disarm; fixes an unbounded-window leak, still regresses
++#   v3 (+TRAP_PRIV_FETCH3): NO substitution (CVW ifu.sv:191 uses the REGISTERED PrivilegeModeW);
+ #                           masks only the handler's OWN stale-privilege access fault, scoped by
+ #                           the latched trap target and bounded by commit_exception. PASSES both.
+ # Enable all three together; v2/v3 are refinements layered on v1's plumbing.
++if {[info exists ::TRAP_PRIV_FETCH]  && $::TRAP_PRIV_FETCH}  { lappend DEFINES TRAP_PRIV_FETCH=1 }
++if {[info exists ::TRAP_PRIV_FETCH2] && $::TRAP_PRIV_FETCH2} { lappend DEFINES TRAP_PRIV_FETCH2=1 }
++if {[info exists ::TRAP_PRIV_FETCH3] && $::TRAP_PRIV_FETCH3} { lappend DEFINES TRAP_PRIV_FETCH3=1 }
+ if {[info exists ::NO_FWD_EXE] && $::NO_FWD_EXE} { lappend DEFINES NO_FWD_EXE=1 }
++# IMMU_PMP_COHERENT: the alternative fix (combinational I-side pmpchecker). Same effect,
+ # but re-inserts the PMP CARRY4 back-edge into the fetch path. Prefer TLBMISS_Q.
++if {[info exists ::IMMU_PMP_COHERENT] && $::IMMU_PMP_COHERENT} { lappend DEFINES IMMU_PMP_COHERENT=1 }
+ # DCACHE_WB2B_STALL: 2026-06-19 the WRITE-PORT mirror of DCACHE_B2B_STALL / L2RD_
+ # SETTLE_STALL for the silicon cached-store WRITE drop under a back-to-back store
+ # burst (kernel get_page 32-store prologue loses one store -> stale data -> Linux
+@@ -1001,6 +1011,7 @@
+ # unaffected (B always lands the same; NEVER changes behaviour on real traffic). Set
+ # via ::UC_BSKID (silicon bitstream).
+ if {[info exists ::UC_BSKID] && $::UC_BSKID} { lappend DEFINES UC_BSKID=1 }
++# MRET_PRIV_FETCH_FIX: 2026-06-20 trap-return privilege-vs-instruction-fetch race.
+ # The PC redirect to mepc on `mret` fires at the MEM stage (trap_mret_mem) but
+ # current_priv_mode updates at COMMIT (commit_trap_mret), >=1 cycle later, so the
+ # first mepc fetch is translated by the I-MMU while PrivilegeModeW still reads M(3).
+@@ -1010,6 +1021,8 @@
+ # RTL in a Verilator kernel boot (2026-06-20, mretdbg probes). Fix = feed the I-MMU
+ # the restored (post-mret) privilege (mstatus.MPP, latched at redirect) during the
+ # redirect->commit settle window. data_path.sv I-MMU PrivilegeModeW. ifdef-gated
++# (macro-off byte-identical). Set via ::MRET_PRIV_FETCH_FIX.
++if {[info exists ::MRET_PRIV_FETCH_FIX] && $::MRET_PRIV_FETCH_FIX} { lappend DEFINES MRET_PRIV_FETCH_FIX=1 }
+ # HPTWPROBE: FF-based shadow capture of the DTLB-fill / HPTW-re-lookup / dcache
+ # memory-system path, read via the debug bridge at 0x87D0_00xx. Diagnostic for the
+ # silicon-only sv39 DTLB-fill/re-lookup LIVELOCK (no BRAM; counters + state words).

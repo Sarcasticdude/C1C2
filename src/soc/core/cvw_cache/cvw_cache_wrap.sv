@@ -21,19 +21,12 @@
 module cvw_cache_wrap #(
   parameter AXI_ID = 0               // accepted for l2_cache drop-in parity; unused
 ) (
-`ifdef L2DBG
-  output logic [63:0] l2dbg_a_o,
-  output logic [63:0] l2dbg_b_o,
-  output logic [63:0] l2dbg_c_o,
-`endif
   // ---- Common ----
   input           clk_i,
   input           rst_i,             // active-high
   input           dbg_mode_i,        // accepted for drop-in parity; ignored here
-  input           fencei_flush_i,    // fence.i drain request (honoured under FENCEI_L1_DRAIN; ignored otherwise)
-`ifdef FENCEI_L1_DRAIN
+  input           fencei_flush_i,    // fence.i drain request
   output          fencei_l1_busy_o,  // 1 while this L1's whole-cache dirty write-back is pending/running
-`endif
   input           SelHPTW,
 
   // ---- CORE INPORT (l2_cache-compatible) ----
@@ -57,34 +50,8 @@ module cvw_cache_wrap #(
   input  [255:0]  mem_out_read_data_i
   // ---- ifdef-gated ports mirroring l2_cache.sv (honor the SAME ifdefs so the
   //      dcache_inst connections in data_path.sv match exactly per build) ----
-`ifdef HPTW_STORE_ORDER_FIX
   ,output         store_settled_o
-`endif
-`ifdef HPTW_NATIVE_INTACK
   ,output         inport_ack_internal_o
-`endif
-`ifdef L2LKDBG
-  ,output [10:0]  dbg_lk_o
-`endif
-`ifdef DIAG_MEM
-  ,output [63:0]  dbg_m_rdata_o
-  ,output [63:0]  dbg_m_data_rd_o
-  ,output [63:0]  dbg_m_wdata_o
-  ,output [13:0]  dbg_m_raddr_o
-  ,output [13:0]  dbg_m_waddr_o
-  ,output [ 7:0]  dbg_m_wbe_o
-  ,output         dbg_m_re_o
-  ,output         dbg_m_we_o
-  ,output         dbg_m_ack_o
-  ,output         dbg_m_rd_rowtrans_o
-  ,output [ 3:0]  dbg_m_data_rd_hi_o
-  ,output         dbg_m_rd_drop_o
-  ,output         dbg_m_rd_rowtrans_drop_o
-  ,output [ 3:0]  dbg_m_wayhit_o
-`endif
-`ifdef DIAG_CONSUME
-  ,output [63:0]  dbg_c_data_r_o
-`endif
 );
 
   // -------------------------------------------------------------------------
@@ -204,8 +171,7 @@ module cvw_cache_wrap #(
   // (2) CVW cache (self-contained: USE_SRAM/CACHE_SRAMLEN as plain params)
   // -------------------------------------------------------------------------
 
-`ifdef FENCEI_L1_DRAIN
-  // ⭐ FENCEI_L1_DRAIN (2026-09-05, additive, default-off). ROOT CAUSE of every userspace
+  // ⭐ ROOT CAUSE of every userspace
   // process dying in ld.so on silicon and of the u_fetch sim gate: this wrapper accepted
   // fencei_flush_i "for drop-in parity" and IGNORED it (FlushCache tied to 0), so a fence.i
   // drained only the L2 while the freshly-written code sat DIRTY in this L1; the I-cache
@@ -219,7 +185,6 @@ module cvw_cache_wrap #(
     else if (fencei_flush_i) fencei_l1_req_q <= 1'b1;
     else if (w_FlushDone)    fencei_l1_req_q <= 1'b0;
   assign fencei_l1_busy_o = fencei_l1_req_q;
-`endif
 
   cache #(
     .USE_SRAM       (USE_SRAM),
@@ -238,12 +203,8 @@ module cvw_cache_wrap #(
     .Stall          (w_Stall),
     .FlushStage     (w_FlushStage),
     .CacheRW        (w_CacheRW),
-`ifdef FENCEI_L1_DRAIN
     .FlushCache     (fencei_l1_req_q),
     .FlushDone      (w_FlushDone),
-`else
-    .FlushCache     (1'b0),
-`endif
     .InvalidateCache(1'b0),
     .CMOpM          (4'b0),
     .NextSet        (w_NextSet),
@@ -267,13 +228,6 @@ module cvw_cache_wrap #(
   // -------------------------------------------------------------------------
   // (3) CVW cache<->AHB bus interface (cache-only: uncached path tied off)
   // -------------------------------------------------------------------------
-`ifdef L2DBG
-  // L2DBG per-beat fill counters, forwarded from ahbcacheinterface
-  logic [63:0] l2dbg_a_w, l2dbg_b_w, l2dbg_c_w;
-  assign l2dbg_a_o = l2dbg_a_w;
-  assign l2dbg_b_o = l2dbg_b_w;
-  assign l2dbg_c_o = l2dbg_c_w;
-`endif
 
   ahbcacheinterface #(
     .AHBW           (AHBW),
@@ -286,9 +240,6 @@ module cvw_cache_wrap #(
     .LLENPOVERAHBW  (LLENPOVERAHBW),
     .READ_ONLY_CACHE(READ_ONLY_CACHE)
   ) u_ahbcacheif (
-`ifdef L2DBG
-    .l2dbg_a_o(l2dbg_a_w), .l2dbg_b_o(l2dbg_b_w), .l2dbg_c_o(l2dbg_c_w),
-`endif
     .HCLK                  (clk_i),
     .HRESETn               (hresetn),
     .HREADY                (w_HREADY),
@@ -360,7 +311,7 @@ module cvw_cache_wrap #(
   // The CVW `cache` drives ReadDataWord (the selected 64-bit word) combinationally
   // during the ACK cycle only — the word-select PAdr returns to the next request's
   // setup address the following cycle, so ReadDataWord is NOT self-held. The HPTW
-  // native-ack path (HPTW_NATIVE_INTACK) registers its own-ack ONE cycle after
+  // native-ack path registers its own-ack ONE cycle after
   // inport_ack_internal_o and samples the return data on that (ack+1) cycle —
   // mirroring l2_cache's LDRET_ACKLATCH registered data_rd_q. Latch the acked word
   // so inport_data_rd_o stays valid on the ack cycle AND the following cycle. The
@@ -386,7 +337,6 @@ module cvw_cache_wrap #(
   // present it on the completing core ack (w_inport_ack == dcache_ack_o), then clear.
   // Fires ONLY on a genuine give-up/rresp -> happy path BYTE-IDENTICAL.
   // -------------------------------------------------------------------------
-`ifdef L2_GIVEUP_FAULT
   logic mo_err_hold_q;
   always_ff @(posedge clk_i) begin
     if (rst_i)                                mo_err_hold_q <= 1'b0;
@@ -394,44 +344,15 @@ module cvw_cache_wrap #(
     else if (w_inport_ack)                    mo_err_hold_q <= 1'b0;  // consumed by core ack
   end
   assign inport_error_o = w_inport_ack & (mo_err_hold_q | (mem_out_ack_i & mem_out_error_i));
-`else
-  assign inport_error_o = 1'b0;
-`endif
 
-`ifdef HPTW_STORE_ORDER_FIX
   // "Settled" = cache has no in-flight miss/refill/writeback (not stalling). Feeds
   // the sfence.vma / fence.i drain gate in data_path.sv.
   assign store_settled_o = ~w_CacheStall;
-`endif
-`ifdef HPTW_NATIVE_INTACK
   // Data-coupled internal ack: high the same cycle ReadDataWord is valid (== the
   // combinational LOOKUP-hit ack). The HPTW registers it one cycle downstream.
   assign inport_ack_internal_o = w_inport_ack;
-`endif
 
   // Debug/ILA observation outputs — not modelled by this cache; tie inert.
-`ifdef L2LKDBG
-  assign dbg_lk_o = 11'd0;
-`endif
-`ifdef DIAG_MEM
-  assign dbg_m_rdata_o            = 64'd0;
-  assign dbg_m_data_rd_o          = 64'd0;
-  assign dbg_m_wdata_o            = 64'd0;
-  assign dbg_m_raddr_o            = 14'd0;
-  assign dbg_m_waddr_o            = 14'd0;
-  assign dbg_m_wbe_o             = 8'd0;
-  assign dbg_m_re_o              = 1'b0;
-  assign dbg_m_we_o              = 1'b0;
-  assign dbg_m_ack_o             = 1'b0;
-  assign dbg_m_rd_rowtrans_o     = 1'b0;
-  assign dbg_m_data_rd_hi_o      = 4'd0;
-  assign dbg_m_rd_drop_o         = 1'b0;
-  assign dbg_m_rd_rowtrans_drop_o = 1'b0;
-  assign dbg_m_wayhit_o          = 4'd0;
-`endif
-`ifdef DIAG_CONSUME
-  assign dbg_c_data_r_o = 64'd0;
-`endif
 
   // parity-only inputs (drop-in shape); intentionally unused
   wire _unused_wrap = &{1'b0, dbg_mode_i, fencei_flush_i, w_BusStall, w_BusCommitted};

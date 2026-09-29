@@ -113,7 +113,6 @@ module exception_encoder (
             store_amo_access_fault,
             store_amo_page_fault:       mtval_value_o = faulting_lsu_addr;
 
-`ifdef DPRECHECK_FIX
             // Complete the mtval case to match stval (2026-09-06): misaligned / access / LOAD page
             // faults fell to the default 0. M-mode reads mtval from the ROB-captured value, so OpenSBI's
             // misaligned-load emulation was fed mtval=0 (=> silent garbage from PA 0).
@@ -124,7 +123,6 @@ module exception_encoder (
             load_page_fault,
             store_amo_addr_malign,
             store_amo_access_fault:     mtval_value_o = faulting_lsu_addr;
-`endif
         default:                        mtval_value_o = 64'b0;
         endcase
     end

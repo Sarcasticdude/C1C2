@@ -7,15 +7,9 @@ module clint_top (
   input  wire        stb_i,
   input  wire [31:0] adr_i,
   input  wire        we_i,
-`ifdef CLINT_WB64
   input  wire [7:0]  sel_i,
   input  wire [63:0] dat_i,
   output wire [63:0] dat_o,
-`else
-  input  wire [3:0]  sel_i,
-  input  wire [31:0] dat_i,
-  output wire [31:0] dat_o,
-`endif
   output wire        ack_o,
   input wire         halt, 
   // Timer interrupt output from CLINT to the Core

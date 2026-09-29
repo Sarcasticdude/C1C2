@@ -34,9 +34,6 @@ module tlbmixer import cvw::*;  #(parameter cvw_t P) (
   input  logic [P.VPN_BITS-1:0] VPN,
   input  logic [P.PPN_BITS-1:0] PPN,
   input  logic [1:0]            HitPageType,
-`ifdef MMU_CVW_PARITY
-  input  logic                  SV39Mode,      // CVW parity: gate the terapage mask
-`endif
   input  logic [11:0]           Offset,
   input  logic                  TLBHit,
   input  logic                  PTE_N,         // NAPOT page table entry
@@ -58,20 +55,7 @@ module tlbmixer import cvw::*;  #(parameter cvw_t P) (
     // megapage: 35 bits of PPN, 9 bits of VPN
     // gigapage: 26 bits of PPN, 18 bits of VPN
     // terapage: 17 bits of PPN, 27 bits of VPN
-`ifdef MMU_CVW_PARITY
-    // CVW PARITY. Upstream instantiates a **mux3** (kilo/mega/giga) when only SV39
-    // is supported, so HitPageType==3 (terapage) can never select a 27-bit VPN mask.
-    // This copy is a mux4 with the terapage entry always live, so a TLB entry that
-    // carries PageType==3 while running Sv39 would take 27 bits of the PHYSICAL
-    // address from the VIRTUAL address -> wrong PA -> PMA denial -> mcause/scause=1.
-    // Reproduce upstream's guarantee by degrading the terapage entry to the gigapage
-    // mask whenever we are in Sv39, leaving genuine Sv48 behaviour untouched.
-    logic [43:0] TeraMask;
-    assign TeraMask = SV39Mode ? 44'h0000003FFFF : 44'h00007FFFFFF;
-    mux4 #(44) pnm(44'h00000000000, 44'h000000001FF, 44'h0000003FFFF, TeraMask, HitPageType, PageNumberMask);
-`else
     mux4 #(44) pnm(44'h00000000000, 44'h000000001FF, 44'h0000003FFFF, 44'h00007FFFFFF, HitPageType, PageNumberMask);
-`endif
 
   // merge low segments of VPN with high segments of PPN decided by the pagetype.
   assign ZeroExtendedVPN = {{EXTRA_BITS{1'b0}}, VPN}; // forces the VPN to be the same width as PPN.

@@ -60,12 +60,6 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   input  logic                 AtomicAccessM, ExecuteAccessF, WriteAccessM, ReadAccessM,  // access type
   input var logic [7:0]        PMPCFG_ARRAY_REGW[P.PMP_ENTRIES-1:0],                      // PMP configuration
   input var logic [P.PA_BITS-3:0] PMPADDR_ARRAY_REGW[P.PMP_ENTRIES-1:0]                   // PMP addresses
-`ifdef UCPDBG
-  // UCPDBG (2026-06-21, UCP4): pass-through of the DTLB CAM-internal match state for the
-  // silicon DTLB-multimatch ILA. Pure observation; macro-off byte-identical.
-  ,output logic [TLB_ENTRIES-1:0] dbg_Matches      // raw per-entry CAM match vector
-  ,output logic [1:0]            dbg_HitPageType  // page-type of the (OR-merged) hit
-`endif
 );
 
   logic [P.PA_BITS-1:0]        TLBPAdr;                  // physical address for TLB
@@ -102,9 +96,6 @@ module mmu import cvw::*;  #(parameter cvw_t P,
           .DisableTranslation, .PTE, .PageTypeWriteVal,
           .TLBWrite, .TLBFlush, .TLBPAdr, .TLBMiss,
           .Translate, .TLBPageFault, .UpdateDA, .PBMemoryType
-`ifdef UCPDBG
-          , .dbg_Matches, .dbg_HitPageType
-`endif
           );
   end else begin:tlb // just pass address through as physical
     assign Translate    = 1'b0;
@@ -113,10 +104,6 @@ module mmu import cvw::*;  #(parameter cvw_t P,
     assign PBMemoryType = 2'b00;
     assign UpdateDA     = 1'b0;
     assign TLBPAdr      = '0;
-`ifdef UCPDBG
-    assign dbg_Matches     = '0;
-    assign dbg_HitPageType = 2'b00;
-`endif
   end
 
   // If translation is occurring, select translated physical address from TLB
@@ -156,11 +143,7 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // NOTE: this gate does NOT check that the registered PA/privilege still belong to the PC the
   // verdict is charged to. See docs/FETCH_MMU_REWORK_PLAN.md (D4/P4) -- still open.
   logic                   TLBMiss_q;
-`ifdef IMMU_PMP_TLBMISS_Q
   flopr #(1) TlbMissReg(.clk, .reset, .d(TLBMiss), .q(TLBMiss_q));
-`else
-  assign TLBMiss_q = TLBMiss;
-`endif
   logic [P.PA_BITS-1:0]   PhysicalAddress_q;
   logic                   ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q;
   logic [1:0]             Size_q;
@@ -182,7 +165,6 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // PMA: distinct PMP* / PMA* terms ORed into the same access-fault cause, which is
   // spec-legal). The I-side MMU keeps the registered cut (its fetch-fault timing is
   // out of P1 scope). Macro-off path is byte-identical to the registered design.
-`ifdef PMP_DATA_FAULT_ENFORCE
   // DATA side only (IMMU==0): run pmpchecker COMBINATIONALLY on the live MEM-stage PA and
   // access type, so the verdict is coherent with the access it is charged to -- matching CVW
   // (mmu.sv:124) and CVA6 (pmp/src/pmp.sv, zero always_ff). The I-side keeps the registered
@@ -227,25 +209,6 @@ module mmu import cvw::*;  #(parameter cvw_t P,
       assign PMPLoadAccessFaultM      = 1'b0;
     end
   end
-`else
-  flopr #(P.PA_BITS + 3 + 2 + 4 + 2) PmpInputReg(
-    .clk, .reset,
-    .d({PhysicalAddress, ReadAccessM, WriteAccessM, ExecuteAccessF,
-        Size, CMOpM, EffectivePrivilegeModeW}),
-    .q({PhysicalAddress_q, ReadAccessM_q, WriteAccessM_q, ExecuteAccessF_q,
-        Size_q, CMOpM_q, EffectivePrivilegeModeW_q}));
-
-  if (P.PMP_ENTRIES > 0) begin : pmp
-    pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress_q), .EffectivePrivilegeModeW(EffectivePrivilegeModeW_q),
-      .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
-      .ExecuteAccessF(ExecuteAccessF_q), .WriteAccessM(WriteAccessM_q), .ReadAccessM(ReadAccessM_q), .Size(Size_q), .CMOpM(CMOpM_q),
-      .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);
-  end else begin
-    assign PMPInstrAccessFaultF     = 1'b0;
-    assign PMPStoreAmoAccessFaultM  = 1'b0;
-    assign PMPLoadAccessFaultM      = 1'b0;
-  end
-`endif
 
   assign ReadNoAmoAccessM  = ReadAccessM & ~WriteAccessM;// AMO causes StoreAmo rather than Load fault
 
@@ -275,16 +238,12 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // instead of 12/13/15 (page fault); on silicon this stopped the kernel oops
   // from being delegated to S-mode (OpenSBI medeleg has the page-fault bits but
   // not the access-fault bits). Reproduced by hptw_invalid_pte_fault.S.
-`ifdef IMMU_PMP_TLBMISS_Q
   // PMA is combinational on the live PA -> gate with the live TLBMiss.
   // The I-side PMP verdict is one cycle late -> gate with the registered TLBMiss,
   // so a fault computed on an invalid miss-cycle PA can never be delivered after
   // the TLB fills. (TLBMiss_q == TLBMiss when the macro is off: byte-identical.)
   assign InstrAccessFaultF    = ((PMAInstrAccessFaultF & ~TLBMiss)
                                | (PMPInstrAccessFaultF & ~TLBMiss_q)) & ~TLBPageFault;
-`else
-  assign InstrAccessFaultF    = (PMAInstrAccessFaultF    | PMPInstrAccessFaultF)    & ~TLBMiss & ~TLBPageFault;
-`endif
 
 
 

@@ -5,12 +5,10 @@
 +define+IWALK_EXACT
 +define+C2_BUSERR_ADDR
 +define+C2_BUSERR_QUAL
-+define+C2_BUSERR_COUNT
 +define+C2_IAF_WITNESS
 +define+C2_BUSERR_PCQUAL
 +define+C2_BUSERR_DRAMONLY
 +define+DFAULT_PRECISE
-+define+DFAULT_PRECISE_DBG
 +define+DFAULT_PRECISE2
 +define+ROB_NO_RETIRE_EXC
 +define+ROB_ASSERT
@@ -48,8 +46,6 @@
 +define+BEHAVIORAL_DDR
 +define+Y2_DUALCLK_TB
 +define+LDORPHAN_ROBID_SCOPE=1
-+define+LDORPHAN_ASSERT=1
-+define+LSU_STALE_ASSERT=1
 +define+ROB_STENQ=1
 
 # ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----
@@ -351,11 +347,5 @@ tb/core_logger.sv
 tb/axi_behavioral_mem.sv
 tb/tb_mig_top.sv
 +define+LSU_QUEUELESS=1
-+define+UCHPTW_PROBE
-+define+FWDPROBE
-+define+TRAPRST_PROBE
-+define+TRAPDROP_PROBE
-+define+WBGUARD_PROBE
-+define+SUPPRESS_PROBE
 +define+DFAULT_ATTRIB_FIX
 +define+IMMU_PMP_TLBMISS_Q=1

@@ -1,11 +1,5 @@
 `ifndef ROB_ID_W
-  `ifdef ROB64
-    `define ROB_ID_W 6
-  `elsif ROB16
-    `define ROB_ID_W 4
-  `else
     `define ROB_ID_W 5
-  `endif
 `endif
 `default_nettype wire
 module control_unit(
