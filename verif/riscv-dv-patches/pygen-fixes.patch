@@ -1,0 +1,434 @@
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/isa/riscv_instr.py rdv/pygen/pygen_src/isa/riscv_instr.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/isa/riscv_instr.py	2026-10-02 20:30:17.234877470 +0500
++++ rdv/pygen/pygen_src/isa/riscv_instr.py	2026-10-04 16:19:55.633663991 +0500
+@@ -243,34 +243,25 @@
+ 
+         disallowed_instr.extend(exclude_instr)
+ 
+-        # TODO Randomization logic needs to be frame with PyVSC library
+-        if len(disallowed_instr) == 0:
+-            try:
+-                if len(include_instr) > 0:
+-                    if len(include_instr) == 1:
+-                        idx = 0
+-                    else:
+-                        idx = random.randrange(0, len(include_instr) - 1)
+-                    name = include_instr[idx]
+-                elif len(allowed_instr) > 0:
+-                    idx = random.randrange(0, len(allowed_instr) - 1)
+-                    name = allowed_instr[idx]
+-                else:
+-                    idx = random.randrange(0, len(cls.instr_names) - 1)
+-                    name = cls.instr_names[idx]
+-            except Exception:
+-                logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
+-                sys.exit(1)
++        # verif patch (SV riscv_instr::get_rand_instr): candidates = include_instr if given, else the
++        # included categories/groups, else every instruction; minus everything excluded (by
++        # instruction, category or group). The original Python ignored the exclusions whenever any
++        # were given and could never pick the last list element (randrange(0, len - 1)).
++        def key(x):
++            return x.name if hasattr(x, "name") else str(x)
++        if len(include_instr) > 0:
++            pool = list(include_instr)
++        elif len(allowed_instr) > 0:
++            pool = list(allowed_instr)
+         else:
+-            try:
+-                name = random.choice(cls.instr_names)
+-                if len(include_instr) > 0:
+-                    name = random.choice(include_instr)
+-                if len(allowed_instr) > 0:
+-                    name = random.choice(allowed_instr)
+-            except Exception:
+-                logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
+-                sys.exit(1)
++            pool = list(cls.instr_names)
++        bad = {key(x) for x in disallowed_instr}
++        by_key = {key(n): n for n in cls.instr_names}
++        cand = [by_key[key(x)] for x in pool if key(x) not in bad and key(x) in by_key]
++        if not cand:
++            logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
++            sys.exit(1)
++        name = random.choice(cand)
+         # rs1 rs2 values are overwriting and the last generated values are
+         # getting assigned for a particular instruction hence creating different
+         # object address and id to ratain the randomly generated values.
+@@ -283,7 +274,7 @@
+         if len(load_store_instr) == 0:
+             load_store_instr = cls.instr_category["LOAD"] + \
+                 cls.instr_category["STORE"]
+-        cls.idx = random.randrange(0, len(load_store_instr) - 1)
++        cls.idx = random.randrange(0, len(load_store_instr))   # verif patch: last element too
+         name = load_store_instr[cls.idx]
+         instr_h = copy.copy(cls.instr_template[name])
+         return instr_h
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_directed_instr_lib.py rdv/pygen/pygen_src/riscv_directed_instr_lib.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_directed_instr_lib.py	2026-10-02 20:04:07.652390147 +0500
++++ rdv/pygen/pygen_src/riscv_directed_instr_lib.py	2026-10-04 16:13:53.814992264 +0500
+@@ -182,6 +182,11 @@
+         self.num_of_instr in vsc.rangelist(vsc.rng(15, 30))
+ 
+     @vsc.constraint
++    def avail_reg_c(self):
++        # verif patch: overrides the base default (size 0); this stream works on 10 registers (SV)
++        self.avail_regs.size == 10
++
++    @vsc.constraint
+     def avail_regs_c(self):
+         # TODO
+         self.avail_regs.size == 10  # self.num_of_avail_regs
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_instr_stream.py rdv/pygen/pygen_src/riscv_instr_stream.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_instr_stream.py	2026-10-02 20:30:17.235877515 +0500
++++ rdv/pygen/pygen_src/riscv_instr_stream.py	2026-10-04 16:03:34.913984962 +0500
+@@ -157,7 +157,9 @@
+ 
+     @vsc.constraint
+     def avail_reg_c(self):
+-        self.avail_regs.size == 10
++        # verif patch: as the SV original, no register restriction by default (empty avail_regs);
++        # streams that want a small register set (hazard) override this constraint
++        self.avail_regs.size == 0
+ 
+     def create_instr_instance(self):
+         for i in range(self.instr_cnt):
+@@ -176,20 +178,24 @@
+         self.setup_instruction_dist(no_branch, no_load_store)
+ 
+     def randomize_avail_regs(self):
+-        pass
+-        # TODO
+-        '''if self.avail_regs.size > 0:
+-            try:
+-                with vsc.randomize_with(self.avail_regs):
+-                    vsc.unique(self.avail_regs)
+-                    self.avail_regs[0].inside(vsc.rangelist(vsc.rng(riscv_reg_t.S0,
+-                                                                    riscv_reg_t.A5)))
+-                    with vsc.foreach(self.avail_regs, idx = True) as i:
+-                        self.avail_regs[i].not_inside(vsc.rangelist(cfg.reserved_regs,
+-                                                                    self.reserved_rd))
+-            except Exception:
+-                logging.critical("Cannot randomize avail_regs")
+-                sys.exit(1)'''
++        # verif patch (SV riscv_instr_stream::randomize_avail_regs): unique registers, the first one in
++        # S0..A5 (usable by compressed instructions), none reserved (cfg or this stream)
++        n = len(self.avail_regs)
++        if n == 0:
++            return
++        bad = {0} | {int(r) for r in cfg.reserved_regs} | {int(r) for r in self.reserved_rd}
++        first = [r for r in range(int(riscv_reg_t.S0), int(riscv_reg_t.A5) + 1) if r not in bad]
++        if not first:
++            logging.critical("Cannot randomize avail_regs")
++            sys.exit(1)
++        pick = [random.choice(first)]
++        rest = [r for r in range(1, 32) if r not in bad and r not in pick]
++        if len(rest) < n - 1:
++            logging.critical("Cannot randomize avail_regs")
++            sys.exit(1)
++        pick += random.sample(rest, n - 1)
++        for k in range(n):
++            self.avail_regs[k] = riscv_reg_t(pick[k])
+ 
+     def setup_instruction_dist(self, no_branch = 0, no_load_store = 1):
+         if cfg.dist_control_mode:
+@@ -239,15 +245,13 @@
+         return instr
+ 
+     def randomize_gpr(self, instr):
+-        # pyvsc 0.9.4's solver gives up on `rd not_inside reserved_regs` even
+-        # when a valid solution exists. Try with the constraint first; if the
+-        # solver fails, fall back to no rd constraint. The fallback may pick
+-        # an rd that's in the reserved set — usually fine, the main loss is
+-        # that test scaffolding regs (sp/tp/scratch) might get clobbered in
+-        # rare cases. CB_FORMAT (C.BEQZ/C.BNEZ) only reads rs1 — no
+-        # rs1-constraint needed; that combo over-constrained the solver too.
+-        forbidden_rd = list(self.reserved_rd) + list(cfg.reserved_regs)
+-        try:
++        # verif patch (SV riscv_instr_stream::randomize_gpr): the destination must never be a reserved
++        # register (sp/tp/scratch: the test's own trap handler and stack) - rd, and for CB format
++        # (c.srli/c.srai/c.andi write rs1') also rs1. pyvsc 0.9.x often fails to solve the not_inside
++        # form, so solve the register-availability part and keep only a compliant solution (rejection
++        # sampling); fail loudly instead of clobbering a reserved register.
++        forbidden = [int(r) for r in list(self.reserved_rd) + list(cfg.reserved_regs)]
++        for _attempt in range(200):
+             with instr.randomize_with() as it:
+                 with vsc.if_then(self.avail_regs.size > 0):
+                     with vsc.if_then(instr.has_rs1):
+@@ -256,20 +260,12 @@
+                         instr.rs2.inside(vsc.rangelist(self.avail_regs))
+                     with vsc.if_then(instr.has_rd):
+                         instr.rd.inside(vsc.rangelist(self.avail_regs))
+-                if forbidden_rd:
+-                    with vsc.if_then(instr.has_rd):
+-                        instr.rd.not_inside(vsc.rangelist(forbidden_rd))
+-        except Exception:
+-            with instr.randomize_with() as it:
+-                with vsc.if_then(self.avail_regs.size > 0):
+-                    with vsc.if_then(instr.has_rs1):
+-                        instr.rs1.inside(vsc.rangelist(self.avail_regs))
+-                    with vsc.if_then(instr.has_rs2):
+-                        instr.rs2.inside(vsc.rangelist(self.avail_regs))
+-                    with vsc.if_then(instr.has_rd):
+-                        instr.rd.inside(vsc.rangelist(self.avail_regs))
+-        # TODO: Add constraint for CSR, floating point register
+-        return instr
++            bad = (instr.has_rd and int(instr.rd) in forbidden) or \
++                  (instr.format == riscv_instr_format_t.CB_FORMAT and int(instr.rs1) in forbidden)
++            if not bad:
++                return instr
++        raise RuntimeError("randomize_gpr: no destination outside the reserved registers for {}".format(
++            type(instr).__name__))
+ 
+     def get_init_gpr_instr(self, gpr, val):
+         # TODO
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_load_store_instr_lib.py rdv/pygen/pygen_src/riscv_load_store_instr_lib.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_load_store_instr_lib.py	2026-10-02 20:04:07.653390483 +0500
++++ rdv/pygen/pygen_src/riscv_load_store_instr_lib.py	2026-10-04 16:27:14.824077237 +0500
+@@ -109,6 +109,16 @@
+             self.sp_rnd_order_c.constraint_mode(False)
+ 
+     def post_randomize(self):
++        # verif patch: the SV rs1_c (commented out here: "pyvsc error") - the base register must not be
++        # ZERO, a reserved register (sp/tp/scratch: the trap handler's stack) or one of this stream's
++        # reserved_rd; SP only when use_sp_as_rs1 picked it on purpose. Re-pick if the solver ignored it.
++        bad = [int(riscv_reg_t.ZERO)] + [int(r) for r in cfg.reserved_regs] + [int(r) for r in self.reserved_rd]
++        if not (self.use_sp_as_rs1 and self.rs1_reg == riscv_reg_t.SP) and int(self.rs1_reg) in bad:
++            choices = [r for r in riscv_reg_t if int(r) < 32 and int(r) not in bad and r != riscv_reg_t.SP]
++            if not choices:
++                logging.critical("No legal base register for load/store stream")
++                sys.exit(1)
++            self.rs1_reg = random.choice(choices)
+         self.randomize_offset()
+         # rs1 cannot be modified by other instructions
+         if not(self.rs1_reg in self.reserved_rd):
+@@ -131,8 +141,9 @@
+             # Assign the allowed load/store instructions based on address alignment
+             # This is done separately rather than a constraint to improve the randomization
+             # performance
+-            allowed_instr.extend(
+-                [riscv_instr_name_t.LB, riscv_instr_name_t.LBU, riscv_instr_name_t.SB])
++            # verif patch: per instruction, as the SV original (it accumulated across all of them, so a
++            # compressed form allowed for one offset was used with another, illegal one)
++            allowed_instr = [riscv_instr_name_t.LB, riscv_instr_name_t.LBU, riscv_instr_name_t.SB]
+             if not cfg.enable_unaligned_load_store:
+                 if (self.addr[i] & 1) == 0:
+                     allowed_instr.extend(
+@@ -308,3 +319,79 @@
+                     sys.exit(1)
+                 self.offset[i] = offset_
+                 self.addr[i] = addr_
++
++
++# ---------------------------------------------------------------------------------------------
++# verif patch: streams of the SV library missing from the Python port (riscv_load_store_instr_lib.sv)
++# ---------------------------------------------------------------------------------------------
++
++# Use a small set of GPRs (6) to create WAW/RAW/WAR hazards between loads/stores and other instructions
++@vsc.randobj
++class riscv_hazard_instr_stream(riscv_load_store_base_instr_stream):
++    def __init__(self):
++        super().__init__()
++
++    @vsc.constraint
++    def avail_reg_c(self):
++        self.avail_regs.size == 6
++
++    @vsc.constraint
++    def legal_c(self):
++        self.num_load_store.inside(vsc.rangelist(vsc.rng(10, 30)))
++        self.num_mixed_instr.inside(vsc.rangelist(vsc.rng(10, 30)))
++
++
++# Back-to-back load/store sequences to several data pages, mixed together (frequent page/TLB switch).
++# Each page access uses its own base register, which no other sequence may overwrite.
++@vsc.randobj
++class riscv_multi_page_load_store_instr_stream(riscv_mem_access_stream):
++    def __init__(self):
++        super().__init__()
++        self.num_of_instr_stream = vsc.rand_uint32_t()
++        self.same_page = 0          # riscv_mem_region_stress_test: every sequence on one page
++
++    @vsc.constraint
++    def reasonable_c(self):
++        self.num_of_instr_stream.inside(vsc.rangelist(vsc.rng(2, 8)))
++
++    def post_randomize(self):
++        maxp = int(self.max_data_page_id)
++        n = int(self.num_of_instr_stream)
++        if self.same_page:
++            n = min(n, 5)
++            pages = [random.randrange(maxp)] * n
++        else:
++            n = min(n, maxp)                       # SV: unique data_page_id < max_data_page_id
++            pages = random.sample(range(maxp), n)
++        bad = {0, int(riscv_reg_t.SP)} | {int(r) for r in cfg.reserved_regs} | \
++              {int(r) for r in self.reserved_rd}
++        regs = random.sample([r for r in range(1, 32) if r not in bad], n)   # SV: unique rs1_reg
++        self.instr_list = []
++        for i in range(n):
++            st = riscv_load_store_stress_instr_stream()
++            st.hart = self.hart
++            st.kernel_mode = self.kernel_mode
++            st.label = self.label
++            # no sequence may overwrite another sequence's base register
++            st.reserved_rd = list(self.reserved_rd) + [riscv_reg_t(regs[j]) for j in range(n) if j != i]
++            with st.randomize_with() as it:
++                it.use_sp_as_rs1 == 0
++                it.rs1_reg == riscv_reg_t(regs[i])
++                it.data_page_id == pages[i]
++                it.num_load_store.inside(vsc.rangelist(vsc.rng(5, 10)))
++            if i == 0:
++                self.instr_list = st.instr_list
++            else:
++                self.mix_instr_stream(st.instr_list)
++
++
++# Access different locations of the same memory region
++@vsc.randobj
++class riscv_mem_region_stress_test(riscv_multi_page_load_store_instr_stream):
++    def __init__(self):
++        super().__init__()
++        self.same_page = 1
++
++    @vsc.constraint
++    def reasonable_c(self):
++        self.num_of_instr_stream.inside(vsc.rangelist(vsc.rng(2, 5)))
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_loop_instr.py rdv/pygen/pygen_src/riscv_loop_instr.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_loop_instr.py	2026-10-02 20:30:17.235877515 +0500
++++ rdv/pygen/pygen_src/riscv_loop_instr.py	2026-10-04 15:55:40.443624056 +0500
+@@ -147,17 +147,23 @@
+         self.loop_branch_instr = [0] * self.num_of_nested_loop
+         self.loop_branch_target_instr = [0] * self.num_of_nested_loop
+         for i in range(self.num_of_nested_loop):
++            # values already solved for this loop, as plain constants (referencing another object's rand
++            # fields inside randomize_with raises a pyvsc KeyError)
++            cnt_reg = self.loop_cnt_reg[i]; limit_reg = self.loop_limit_reg[i]
++            init_val = int(self.loop_init_val[i]); limit_val = int(self.loop_limit_val[i])
++            step_val = int(self.loop_step_val[i])
+             # Instruction to init the loop counter
+             try:
+-                self.loop_init_instr.insert(2 * i, riscv_instr.get_rand_instr())
++                self.loop_init_instr[2 * i] = riscv_instr.get_rand_instr(
++                    include_instr = [riscv_instr_name_t.ADDI])
+                 # TODO
+                 '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
+                 include_instr = [riscv_instr_name_t.ADDI])'''
+                 # Removed include_instr ADDI for now to avoid unrecognized colon
+                 with self.loop_init_instr[2 * i].randomize_with():
+-                    self.loop_init_instr[2 * i].rd == self.loop_cnt_reg[i]
++                    self.loop_init_instr[2 * i].rd == cnt_reg
+                     self.loop_init_instr[2 * i].rs1 == riscv_reg_t.ZERO
+-                    self.loop_init_instr[2 * i].imm == self.loop_init_val[i]
++                    self.loop_init_instr[2 * i].imm == init_val
+                     self.loop_init_instr[2 * i].comment = \
+                         pkg_ins.format_string("init loop {} counter".format(i))
+             except Exception:
+@@ -165,15 +171,16 @@
+                 sys.exit(1)
+             # Instruction to init loop limit
+             try:
+-                self.loop_init_instr[2 * i + 1] = riscv_instr.get_rand_instr()
++                self.loop_init_instr[2 * i + 1] = riscv_instr.get_rand_instr(
++                    include_instr = [riscv_instr_name_t.ADDI])
+                 # TODO
+                 '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
+                 include_instr = [riscv_instr_name_t.ADDI])'''
+                 # Removed include_instr ADDI for now to avoid unrecognized colon
+                 with self.loop_init_instr[2 * i + 1].randomize_with():
+-                    self.loop_init_instr[2 * i + 1].rd == self.loop_limit_reg[i]
++                    self.loop_init_instr[2 * i + 1].rd == limit_reg
+                     self.loop_init_instr[2 * i + 1].rs1 == riscv_reg_t.ZERO
+-                    self.loop_init_instr[2 * i + 1].imm == self.loop_limit_val[i]
++                    self.loop_init_instr[2 * i + 1].imm == limit_val
+                     self.loop_init_instr[2 * i + 1].comment = \
+                         pkg_ins.format_string("init loop {} limit".format(i))
+             except Exception:
+@@ -204,30 +211,28 @@
+             self.loop_branch_target_instr[i].label = pkg_ins.format_string(
+                 "{}_{}_t".format(self.label, i))
+             # Instruction to update loop counter
+-            self.loop_update_instr[i] = riscv_instr.get_rand_instr()
+-            # TODO
+-            '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
+-                include_instr = [riscv_instr_name_t.ADDI])'''
+-            # Removing include_instr ADDI for now to avoid unrecognized colon
+-            # Commenting for now due to key error
+-            '''with self.loop_update_instr[i].randomize_with():
+-                self.loop_update_instr[i].rd == self.loop_cnt_reg[i]
+-                self.loop_update_instr[i].rs1 == self.loop_cnt_reg[i]
+-                self.loop_update_instr[i].imm == self.loop_step_val[i]'''
++            self.loop_update_instr[i] = riscv_instr.get_rand_instr(
++                include_instr = [riscv_instr_name_t.ADDI])
++            try:
++                with self.loop_update_instr[i].randomize_with():
++                    self.loop_update_instr[i].rd == cnt_reg
++                    self.loop_update_instr[i].rs1 == cnt_reg
++                    self.loop_update_instr[i].imm == step_val
++            except Exception as e:
++                logging.critical("Cannot randomize loop update instruction: %r cnt=%s step=%s", e, self.loop_cnt_reg[i], self.loop_step_val[i])
++                sys.exit(1)
+             self.loop_update_instr[i].comment = pkg_ins.format_string(
+                 "update loop {} counter".format(i))
+             # Backward branch instruction
+             self.loop_branch_instr[i] = riscv_instr.get_rand_instr(
+                 include_instr = [self.branch_type[i]])
+             self.loop_branch_instr[i].randomize()
+-            with self.loop_branch_instr[i].randomize_with():
+-                self.loop_branch_instr[i].rs1 == self.loop_cnt_reg[i]
+-                # Getting PyVSC related error
+-                # TODO
+-                '''with vsc.if_then((self.branch_type[i] != riscv_instr_name_t.C_BEQZ) or
+-                                 (self.branch_type[i] != riscv_instr_name_t.C_BNEZ)):
+-                    self.loop_branch_instr[i].rs2 == self.loop_limit_reg[i]
+-                '''
++            # the SV original constrains rs1 == counter and (not C_BEQZ/C_BNEZ) rs2 == limit; the branch has
++            # no other dependent field (its target is a label), so set them after the plain randomize
++            # (a randomize_with on them hits a pyvsc solve failure inside the generator)
++            self.loop_branch_instr[i].rs1 = cnt_reg
++            if self.branch_type[i] not in [riscv_instr_name_t.C_BEQZ, riscv_instr_name_t.C_BNEZ]:
++                self.loop_branch_instr[i].rs2 = limit_reg
+             self.loop_branch_instr[i].comment = pkg_ins.format_string(
+                 "branch for loop {}".format(i))
+             self.loop_branch_instr[i].imm_str = self.loop_branch_target_instr[i].label
+@@ -246,10 +251,8 @@
+     def build_loop_instr_stream(self):
+         self.loop_instr = []
+         for i in range(self.num_of_nested_loop):
+-            self.loop_instr.append(self.loop_init_instr[2 * i])
+-            self.loop_instr.append(self.loop_init_instr[2 * i + 1])
+-            self.loop_instr.append(self.loop_branch_target_instr[i])
+-            self.loop_instr.append(self.loop_update_instr[i])
+-            self.loop_instr.append(self.loop_instr[i])
+-            self.loop_instr.append(self.loop_branch_instr[i])
++            # as the SV original: loop i wraps the stream built so far (the inner loops)
++            self.loop_instr = ([self.loop_init_instr[2 * i], self.loop_init_instr[2 * i + 1],
++                                self.loop_branch_target_instr[i], self.loop_update_instr[i]]
++                               + self.loop_instr + [self.loop_branch_instr[i]])
+         logging.info("Totally {} instructions have been added".format(len(self.loop_instr)))
+diff --color -ru '--exclude=__pycache__' '--exclude=*.pyc' /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_utils.py rdv/pygen/pygen_src/riscv_utils.py
+--- /home/qamar/ChipXPRT/Concordia-2/riscv-dv/pygen/pygen_src/riscv_utils.py	2026-10-02 20:04:07.654390819 +0500
++++ rdv/pygen/pygen_src/riscv_utils.py	2026-10-04 16:04:30.985924128 +0500
+@@ -24,7 +24,10 @@
+ from pygen_src.riscv_load_store_instr_lib import (riscv_load_store_rand_instr_stream,
+                                                   riscv_load_store_hazard_instr_stream,
+                                                   riscv_load_store_stress_instr_stream,
+-                                                  riscv_single_load_store_instr_stream)
++                                                  riscv_single_load_store_instr_stream,
++                                                  riscv_hazard_instr_stream,
++                                                  riscv_multi_page_load_store_instr_stream,
++                                                  riscv_mem_region_stress_test)
+ 
+ 
+ # ----------------------------------------------------------
+@@ -43,7 +46,10 @@
+         "riscv_load_store_hazard_instr_stream": riscv_load_store_hazard_instr_stream,
+         "riscv_load_store_stress_instr_stream": riscv_load_store_stress_instr_stream,
+         "riscv_single_load_store_instr_stream": riscv_single_load_store_instr_stream,
+-        "riscv_loop_instr": riscv_loop_instr
++        "riscv_loop_instr": riscv_loop_instr,
++        "riscv_hazard_instr_stream": riscv_hazard_instr_stream,
++        "riscv_multi_page_load_store_instr_stream": riscv_multi_page_load_store_instr_stream,
++        "riscv_mem_region_stress_test": riscv_mem_region_stress_test
+     }
+ 
+     try:
