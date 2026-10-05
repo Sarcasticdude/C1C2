@@ -159,6 +159,28 @@ localparam logic [63:0] RESET_VECTOR = 64'h0000000080000000;
 // WFI Timeout Wait
 localparam WFI_TIMEOUT_BIT = 32'd16;
 
+// =============================================================================
+// WARNING 2026-09-30: MOST OF THIS BLOCK IS DEAD CONFIG.
+//
+// adrdecs.sv (the PMA decoder, the only consumer) was rewritten for this SoC and
+// uses the *_BASE_ADDRESS names further down -- UART1_BASE_ADDRESS 0x20000000,
+// GPIO_BASE_ADDRESS 0x20000100, SPI2_BASE_ADDRESS 0x20000280, CLINT 0x20010000,
+// PLIC 0x21000000. The stock CVW names below (UART_BASE 0x10000000, GPIO_BASE
+// 0x10060000, SPI_BASE 0x10040000, CLINT_BASE 0x02000000, PLIC_BASE 0x0C000000,
+// DTIM/IROM/EXT_MEM/SDC) match NOTHING in this design and have no decoder.
+//
+// They are NOT deleted because parameter-defs.vh copies every field into the
+// cvw_t P struct and cvw.sv declares them, so removing one means editing three
+// files -- risk with no functional gain.
+//
+// BOOTROM_BASE/RANGE are the EXCEPTION: they ARE live, read by adrdecs.sv's
+// bootromdec. BOOTROM_BASE sat at the stock 0x00001000 for the life of this
+// project, so no PMA region covered the 0xFFFFF000 reset PC and the boot ROM
+// could never execute. Fixing that constant alone did nothing, because the stock
+// bootromdec was commented out -- both had to change. See
+// docs/BOOTROM_GATE1_RESULT.md. Before editing anything here, CHECK adrdecs.sv
+// actually reads it.
+// =============================================================================
 // Peripheral Physical Addresses
 // Peripheral memory space extends from BASE to BASE+RANGE
 // Range should be a thermometer code with 0's in the upper bits and 1s in the lower bits
@@ -169,8 +191,15 @@ localparam logic IROM_SUPPORTED = 0;
 localparam logic [63:0] IROM_BASE        = 64'h80000000;
 localparam logic [63:0] IROM_RANGE       = 64'h007FFFFF;
 localparam logic BOOTROM_SUPPORTED = 1;
-localparam logic [63:0] BOOTROM_BASE     = 64'h00001000;
-localparam logic [63:0] BOOTROM_RANGE    = 64'h00000FFF;
+// 2026-09-29: was 64'h00001000 -- the stock CVW default, never retargeted to this SoC.
+// The reset PC is 0xFFFFF000 (data_path.sv PC_inst) and soc_top decodes
+// 0xFFFFF000-0xFFFFFFFF, but no PMA execute region covered it, so every reset fetch
+// took an instruction access fault (PMA=1 PMP=0). See docs/BOOTROM_GATE1_RESULT.md.
+localparam logic [63:0] BOOTROM_BASE     = 64'hFFFFF000;
+// 2026-09-29: 0xFFF -> 0x3FF. 1 KB, matching boot_rom_axi's WORDS=256 and the AXI
+// decode rule. adrdec treats RANGE as a don't-care mask, so this is exactly
+// 0xFFFFF000-0xFFFFF3FF with no aliasing above the ROM.
+localparam logic [63:0] BOOTROM_RANGE    = 64'h000003FF;
 localparam logic BOOTROM_PRELOAD = 1'b0;
 localparam logic UNCORE_RAM_SUPPORTED = 1;
 localparam logic [63:0] UNCORE_RAM_BASE  = 64'h80000000;

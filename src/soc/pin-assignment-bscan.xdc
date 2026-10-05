@@ -76,5 +76,44 @@ set_property -dict {PACKAGE_PIN C12 IOSTANDARD LVCMOS33} [get_ports CPU_RESETN]
 set_property -dict {PACKAGE_PIN D4 IOSTANDARD LVCMOS33} [get_ports o_uart_tx]
 set_property -dict {PACKAGE_PIN C4 IOSTANDARD LVCMOS33} [get_ports i_uart_rx]
 
+## ---------------------------------------------------------------------------
+## Micro SD Connector — SPI mode (SPI2 -> SD card)
+## Added 2026-09-29. The SD socket is unaffected by which JTAG path is built, so
+## the pin/PULLUP lines below MUST stay identical to the block in
+## pin-assignment.xdc — that file carries the full commentary; this one is kept
+## short on purpose. Full mapping and plan: docs/SD_BOOT_PLAN.md
+##
+## Ports are declared in soc_top_synth_wrapper.sv (sd_sck, sd_cmd, sd_dat0,
+## sd_dat3, sd_reset, sd_cd), so every get_ports below resolves.
+##
+##   SPI2 signal    gpio bit       pin   port      card pad     SD-spec alt name
+##   o_sclk         o_gpio[2]      B1    sd_sck    sd_sck       CLK
+##   o_mosi         o_gpio[0]      C1    sd_cmd    sd_cmd       CMD / DI
+##   i_miso         i_gpio[1]      C2    sd_dat0   sd_dat[0]    DAT0 / DO
+##   o_cs_n[0]      o_gpio[3]      D2    sd_dat3   sd_dat[3]    DAT3 / CS
+##
+## Support pins are plain GPIO, not on the SPI2 datapath:
+##   sd_reset  <- o_gpio[9]   software-driven, see note below
+##   sd_cd     -> i_gpio[16]  readable at RGPIO_IN (0x20000100) bit 16
+##
+## GPIO[1] is now SPI2 MISO, so SW[1] is displaced and no longer readable.
+## DAT1 (E1) and DAT2 (F1) are unused in SPI mode and intentionally unrouted.
+## All six pins are bank 35, LVCMOS33 — same bank/standard as the working UART.
+## ---------------------------------------------------------------------------
+set_property -dict {PACKAGE_PIN B1 IOSTANDARD LVCMOS33} [get_ports sd_sck]    ;# IO_L9P_T1_DQS_AD7P_35  Sch=sd_sck
+set_property -dict {PACKAGE_PIN C1 IOSTANDARD LVCMOS33} [get_ports sd_cmd]    ;# IO_L16N_T2_35          Sch=sd_cmd    (MOSI)
+set_property -dict {PACKAGE_PIN C2 IOSTANDARD LVCMOS33} [get_ports sd_dat0]   ;# IO_L16P_T2_35          Sch=sd_dat[0] (MISO)
+set_property -dict {PACKAGE_PIN D2 IOSTANDARD LVCMOS33} [get_ports sd_dat3]   ;# IO_L14N_T2_SRCC_35     Sch=sd_dat[3] (CS)
+set_property -dict {PACKAGE_PIN E2 IOSTANDARD LVCMOS33} [get_ports sd_reset]  ;# IO_L14P_T2_SRCC_35     Sch=sd_reset
+set_property -dict {PACKAGE_PIN A1 IOSTANDARD LVCMOS33} [get_ports sd_cd]     ;# IO_L9N_T1_DQS_AD7N_35  Sch=sd_cd
+
+## MISO and CD float when no card is seated — see pin-assignment.xdc for rationale.
+set_property PULLUP true [get_ports sd_dat0]
+set_property PULLUP true [get_ports sd_cd]
+
+## SD_RESET (E2) -- RESOLVED 2026-09-30 (Nexys A7 RM s11): must be driven LOW to
+## power the microSD slot. GPIO[9] drives it and rgpio_out resets to 0, so it is
+## already correct. Software must NOT set RGPIO_OUT bit 9 or card power is cut.
+
 set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
 set_property BITSTREAM.CONFIG.CONFIGRATE 50 [current_design]

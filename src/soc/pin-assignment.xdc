@@ -180,15 +180,65 @@ set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 } [get_ports { tck_i 
 #set_property -dict { PACKAGE_PIN B11   IOSTANDARD LVCMOS33 } [get_ports { VGA_HS }]; #IO_L4P_T0_15 Sch=vga_hs
 #set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS }]; #IO_L3N_T0_DQS_AD1N_15 Sch=vga_vs
 
-##Micro SD Connector
-#set_property -dict { PACKAGE_PIN E2    IOSTANDARD LVCMOS33 } [get_ports { SD_RESET }]; #IO_L14P_T2_SRCC_35 Sch=sd_reset
-#set_property -dict { PACKAGE_PIN A1    IOSTANDARD LVCMOS33 } [get_ports { SD_CD }]; #IO_L9N_T1_DQS_AD7N_35 Sch=sd_cd
-#set_property -dict { PACKAGE_PIN B1    IOSTANDARD LVCMOS33 } [get_ports { SD_SCK }]; #IO_L9P_T1_DQS_AD7P_35 Sch=sd_sck
-#set_property -dict { PACKAGE_PIN C1    IOSTANDARD LVCMOS33 } [get_ports { SD_CMD }]; #IO_L16N_T2_35 Sch=sd_cmd
-#set_property -dict { PACKAGE_PIN C2    IOSTANDARD LVCMOS33 } [get_ports { SD_DAT[0] }]; #IO_L16P_T2_35 Sch=sd_dat[0]
-#set_property -dict { PACKAGE_PIN E1    IOSTANDARD LVCMOS33 } [get_ports { SD_DAT[1] }]; #IO_L18N_T2_35 Sch=sd_dat[1]
-#set_property -dict { PACKAGE_PIN F1    IOSTANDARD LVCMOS33 } [get_ports { SD_DAT[2] }]; #IO_L18P_T2_35 Sch=sd_dat[2]
-#set_property -dict { PACKAGE_PIN D2    IOSTANDARD LVCMOS33 } [get_ports { SD_DAT[3] }]; #IO_L14N_T2_SRCC_35 Sch=sd_dat[3]
+## ---------------------------------------------------------------------------
+## Micro SD Connector — SPI mode (SPI2 -> SD card)
+## Added 2026-09-29. Full mapping, plan and bring-up gates: docs/SD_BOOT_PLAN.md
+##
+## Ports are declared in soc_top_synth_wrapper.sv (sd_sck, sd_cmd, sd_dat0,
+## sd_dat3, sd_reset, sd_cd) — added in the same change, so every get_ports
+## below resolves. If you ever strip those ports, delete this block with them:
+## get_ports on a missing port makes the build fail here, which is deliberate.
+## A constraint that quietly does nothing is the same class of trap as a define
+## that never reaches synthesis.
+##
+## The SD card exposes four of its pads under SPI-mode alternate names. Chain:
+##   simple_spi 'spi2' (WB 0x20000280) -> io_mux -> gpio bit -> package pin -> card pad
+##
+##   SPI2 signal    gpio bit       pin   port      card pad     SD-spec alt name
+##   o_sclk         o_gpio[2]      B1    sd_sck    sd_sck       CLK
+##   o_mosi         o_gpio[0]      C1    sd_cmd    sd_cmd       CMD / DI
+##   i_miso         i_gpio[1]      C2    sd_dat0   sd_dat[0]    DAT0 / DO
+##   o_cs_n[0]      o_gpio[3]      D2    sd_dat3   sd_dat[3]    DAT3 / CS
+##
+## io_sel_reg resets to 15'h7fff (gpio_top.sv:82), so io_sel[0]/[2]/[3] already
+## select SPI2 onto those outputs at power-up — no software mux step.
+##
+## The two support pins are NOT on the SPI2 datapath; they are plain GPIO:
+##   sd_reset  <- o_gpio[9]   software-driven, see the note below the pin list
+##   sd_cd     -> i_gpio[16]  readable at RGPIO_IN (0x20000100) bit 16
+##
+## Carved out of the switch/LED block: GPIO[1] is now SPI2 MISO, so SW[1] is
+## displaced and no longer readable by software. GPIO[16] was previously tied 0.
+##
+## DAT1 (E1) and DAT2 (F1) are unused in SPI mode and intentionally unrouted.
+## All six pins are bank 35, LVCMOS33 — the same bank and standard as the
+## already-working UART on C4/D4, so no VCCO conflict. The MIG's SSTL18 pins are
+## all in a different bank. Sites quoted from the authoritative Digilent
+## Nexys-A7-100T-Master.xdc.
+##
+## No set_input_delay / set_output_delay here: this design constrains no I/O
+## delays anywhere, and SPI2 tops out at core_clk/2 = 5.08 MHz. Revisit if the
+## interface is ever clocked faster.
+## ---------------------------------------------------------------------------
+set_property -dict {PACKAGE_PIN B1 IOSTANDARD LVCMOS33} [get_ports sd_sck]    ;# IO_L9P_T1_DQS_AD7P_35  Sch=sd_sck
+set_property -dict {PACKAGE_PIN C1 IOSTANDARD LVCMOS33} [get_ports sd_cmd]    ;# IO_L16N_T2_35          Sch=sd_cmd    (MOSI)
+set_property -dict {PACKAGE_PIN C2 IOSTANDARD LVCMOS33} [get_ports sd_dat0]   ;# IO_L16P_T2_35          Sch=sd_dat[0] (MISO)
+set_property -dict {PACKAGE_PIN D2 IOSTANDARD LVCMOS33} [get_ports sd_dat3]   ;# IO_L14N_T2_SRCC_35     Sch=sd_dat[3] (CS)
+set_property -dict {PACKAGE_PIN E2 IOSTANDARD LVCMOS33} [get_ports sd_reset]  ;# IO_L14P_T2_SRCC_35     Sch=sd_reset
+set_property -dict {PACKAGE_PIN A1 IOSTANDARD LVCMOS33} [get_ports sd_cd]     ;# IO_L9N_T1_DQS_AD7N_35  Sch=sd_cd
+
+## MISO and CD float when no card is seated. Without these the SPI2 receive
+## register returns random data and CMD0 debugging is unreadable; with them a
+## missing card reads as all-ones, which is the documented "no response" case.
+set_property PULLUP true [get_ports sd_dat0]
+set_property PULLUP true [get_ports sd_cd]
+
+## SD_RESET (E2) -- POLARITY RESOLVED 2026-09-30, Nexys A7 Reference Manual s11:
+##   "the SD_RESET signal needs to be actively driven LOW by the FPGA to power
+##    the microSD card slot."
+## It is driven from GPIO[9]. rgpio_out resets to 0, so the pin is LOW and the card
+## is powered with NO software action needed. Software must NOT set bit 9 of
+## RGPIO_OUT (0x20000104) -- that would cut card power. LED[9] mirrors the pin.
 
 ##Accelerometer
 #set_property -dict { PACKAGE_PIN E15   IOSTANDARD LVCMOS33 } [get_ports { ACL_MISO }]; #IO_L11P_T1_SRCC_15 Sch=acl_miso

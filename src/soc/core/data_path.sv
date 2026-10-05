@@ -540,7 +540,11 @@ module data_path import cvw::*; #(
     
         n_bit_reg #( // TODO might need a register with clear
             .n(64),
-`ifdef VCS_SIM
+// BOOT_FROM_ROM: reset where silicon does (boot ROM base) so the ROM path can
+// be simulated. Must stay first: sim filelists already define VIVADO_SIM+tracer.
+`ifdef BOOT_FROM_ROM
+                .RESET_VALUE(64'hfffff000)
+`elsif VCS_SIM
 `ifdef tracer
                          .RESET_VALUE(64'h80000000)
                             // .RESET_VALUE(64'h10000000)
@@ -3785,7 +3789,22 @@ module data_path import cvw::*; #(
                 // DEADLOCK BREAKER:
                 // We stay here (unstalled) until the pipeline actually advances.
                 // We know it advanced if the PC changes or the request drops.
-                if ((st_comm_rob_id_o != last_serviced_pc) || !hptw_req_active) begin
+                // FIXED 2026-10-05 -- this test was DEAD and deadlocked the core.
+                // It compared st_comm_rob_id_o, which lsu_ql.sv:463 ties to a constant
+                // '0 ("superseded by CacheCommitted"); last_serviced_pc also reset to
+                // '0, so the test was 0 != 0, permanently false. That left only
+                // !hptw_req_active -- and hptw_req_active is a pure LEVEL
+                // (dcache_rd_gated | |dcache_wr_gated) that never dips between two
+                // back-to-back cacheable accesses. On an `sd`/`sd` pair with no
+                // intervening non-memory op the FSM therefore parked in REQ_DONE
+                // forever: dummy_ack stayed 0, mem_ack_mem_i never reasserted,
+                // lsu_ql's txn_q stuck at T_BUSY, lsu_stall_o stuck high. Store N had
+                // already committed; store N+1 never retired. Measured on silicon: PC
+                // parked on `sd s0,16(sp)` right after `sd ra,24(sp)` to the same page
+                // succeeded, no trap, no watchdog (l2ack only watches WAIT_ACK).
+                // rob_id_mem (= exe_mem_bus_o.rob_id) is the LIVE MEM-stage id, already
+                // fed to lsu_ql as mem_rob_id_mem_i, and is what "advanced" really means.
+                if ((rob_id_mem != last_serviced_pc) || !hptw_req_active) begin
                     state_d = IDLE;
                 end
                 // Else: Stay in REQ_DONE, keep stall = 0, wait for I-Cache to release.
@@ -3823,13 +3842,13 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n) begin
     if (~reset_n) begin
         state_q <= IDLE;
-        last_serviced_pc <= '0; // Set to all 1s (invalid ID)
+        last_serviced_pc <= '1; // Set to all 1s (invalid ID)
     end else begin
             state_q <= state_d;
             
             // Capture the PC when we receive an ACK
             if (state_q == WAIT_ACK && dcache_ack_o) begin
-                last_serviced_pc <= st_comm_rob_id_o; // Ensure 'current_pc' is the signal for the MEM stage
+                last_serviced_pc <= rob_id_mem; // Ensure 'current_pc' is the signal for the MEM stage
             end
         end
     end

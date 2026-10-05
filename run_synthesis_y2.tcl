@@ -1701,7 +1701,6 @@ read_verilog -sv $SOC_DIR/core/csr_file.sv
 read_verilog -sv $SOC_DIR/core/imm_gen.sv
 read_verilog -sv $SOC_DIR/core/decode_control.sv
 read_verilog -sv $SOC_DIR/core/reg_file.sv
-read_verilog -sv $SOC_DIR/core/rom.sv
 read_verilog -sv $SOC_DIR/core/forwarding_unit.sv
 read_verilog -sv $SOC_DIR/core/hazard_controller.sv
 read_verilog -sv $SOC_DIR/core/pipeline_controller.sv
@@ -1745,6 +1744,10 @@ read_verilog -sv $SOC_DIR/core/data_mem_cache.sv
 read_verilog -sv $SOC_DIR/core/inst_mem.sv
 read_verilog -sv $SOC_DIR/core/l2_cache.sv
 read_verilog -sv $SOC_DIR/core/axi_mem_slave.sv
+read_verilog -sv $SOC_DIR/core/boot_rom_axi.sv
+read_verilog -sv $SOC_DIR/core/spi2_axi.sv
+read_verilog -sv $SOC_DIR/core/uart_axi.sv
+read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv

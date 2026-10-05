@@ -221,7 +221,6 @@ soc/core/csr_file.sv
 soc/core/imm_gen.sv
 soc/core/decode_control.sv
 soc/core/reg_file.sv
-soc/core/rom.sv
 soc/core/forwarding_unit.sv
 soc/core/hazard_controller.sv
 soc/core/pipeline_controller.sv
@@ -300,6 +299,10 @@ soc/core/data_mem_cache.sv
 soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv
+soc/core/boot_rom_axi.sv
+soc/core/spi2_axi.sv
+soc/core/uart_axi.sv
+soc/core/wb_axi_slave.sv
 soc/core/axi_mig_id_adapter.sv
 soc/core/l2_cache_axi.sv
 soc/core/l2_cache_core_vipt.sv

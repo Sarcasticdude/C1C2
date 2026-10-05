@@ -135,6 +135,207 @@ wire  [1:0] io_rresp;
 wire        io_rlast;
 wire        io_rvalid;
 wire        io_rready;
+
+// SPI2 slave (xbar mst port 3)
+wire  [5:0] spiax_awid;
+wire [31:0] spiax_awaddr;
+wire  [7:0] spiax_awlen;
+wire  [2:0] spiax_awsize;
+wire  [1:0] spiax_awburst;
+wire        spiax_awlock;
+wire  [3:0] spiax_awcache;
+wire  [2:0] spiax_awprot;
+wire  [3:0] spiax_awregion;
+wire  [3:0] spiax_awqos;
+wire        spiax_awvalid;
+wire        spiax_awready;
+wire  [5:0] spiax_arid;
+wire [31:0] spiax_araddr;
+wire  [7:0] spiax_arlen;
+wire  [2:0] spiax_arsize;
+wire  [1:0] spiax_arburst;
+wire        spiax_arlock;
+wire  [3:0] spiax_arcache;
+wire  [2:0] spiax_arprot;
+wire  [3:0] spiax_arregion;
+wire  [3:0] spiax_arqos;
+wire        spiax_arvalid;
+wire        spiax_arready;
+wire [63:0] spiax_wdata;
+wire  [7:0] spiax_wstrb;
+wire        spiax_wlast;
+wire        spiax_wvalid;
+wire        spiax_wready;
+wire  [5:0] spiax_bid;
+wire  [1:0] spiax_bresp;
+wire        spiax_bvalid;
+wire        spiax_bready;
+wire  [5:0] spiax_rid;
+wire [63:0] spiax_rdata;
+wire  [1:0] spiax_rresp;
+wire        spiax_rlast;
+wire        spiax_rvalid;
+wire        spiax_rready;
+
+// UART1 on AXI (2026-10-01): wires mirror the SPI2 block above.
+wire  [5:0] uartax_awid;
+wire [31:0] uartax_awaddr;
+wire  [7:0] uartax_awlen;
+wire  [2:0] uartax_awsize;
+wire  [1:0] uartax_awburst;
+wire        uartax_awlock;
+wire  [3:0] uartax_awcache;
+wire  [2:0] uartax_awprot;
+wire  [3:0] uartax_awregion;
+wire  [3:0] uartax_awqos;
+wire        uartax_awvalid;
+wire        uartax_awready;
+wire  [5:0] uartax_arid;
+wire [31:0] uartax_araddr;
+wire  [7:0] uartax_arlen;
+wire  [2:0] uartax_arsize;
+wire  [1:0] uartax_arburst;
+wire        uartax_arlock;
+wire  [3:0] uartax_arcache;
+wire  [2:0] uartax_arprot;
+wire  [3:0] uartax_arregion;
+wire  [3:0] uartax_arqos;
+wire        uartax_arvalid;
+wire        uartax_arready;
+wire [63:0] uartax_wdata;
+wire  [7:0] uartax_wstrb;
+wire        uartax_wlast;
+wire        uartax_wvalid;
+wire        uartax_wready;
+wire  [5:0] uartax_bid;
+wire  [1:0] uartax_bresp;
+wire        uartax_bvalid;
+wire        uartax_bready;
+wire  [5:0] uartax_rid;
+wire [63:0] uartax_rdata;
+wire  [1:0] uartax_rresp;
+wire        uartax_rlast;
+wire        uartax_rvalid;
+wire        uartax_rready;
+wire  [5:0] clintax_awid;
+wire [31:0] clintax_awaddr;
+wire  [7:0] clintax_awlen;
+wire  [2:0] clintax_awsize;
+wire  [1:0] clintax_awburst;
+wire        clintax_awlock;
+wire  [3:0] clintax_awcache;
+wire  [2:0] clintax_awprot;
+wire  [3:0] clintax_awregion;
+wire  [3:0] clintax_awqos;
+wire        clintax_awvalid;
+wire        clintax_awready;
+wire  [5:0] clintax_arid;
+wire [31:0] clintax_araddr;
+wire  [7:0] clintax_arlen;
+wire  [2:0] clintax_arsize;
+wire  [1:0] clintax_arburst;
+wire        clintax_arlock;
+wire  [3:0] clintax_arcache;
+wire  [2:0] clintax_arprot;
+wire  [3:0] clintax_arregion;
+wire  [3:0] clintax_arqos;
+wire        clintax_arvalid;
+wire        clintax_arready;
+wire [63:0] clintax_wdata;
+wire  [7:0] clintax_wstrb;
+wire        clintax_wlast;
+wire        clintax_wvalid;
+wire        clintax_wready;
+wire  [5:0] clintax_bid;
+wire  [1:0] clintax_bresp;
+wire        clintax_bvalid;
+wire        clintax_bready;
+wire  [5:0] clintax_rid;
+wire [63:0] clintax_rdata;
+wire  [1:0] clintax_rresp;
+wire        clintax_rlast;
+wire        clintax_rvalid;
+wire        clintax_rready;
+wire  [5:0] plicax_awid;
+wire [31:0] plicax_awaddr;
+wire  [7:0] plicax_awlen;
+wire  [2:0] plicax_awsize;
+wire  [1:0] plicax_awburst;
+wire        plicax_awlock;
+wire  [3:0] plicax_awcache;
+wire  [2:0] plicax_awprot;
+wire  [3:0] plicax_awregion;
+wire  [3:0] plicax_awqos;
+wire        plicax_awvalid;
+wire        plicax_awready;
+wire  [5:0] plicax_arid;
+wire [31:0] plicax_araddr;
+wire  [7:0] plicax_arlen;
+wire  [2:0] plicax_arsize;
+wire  [1:0] plicax_arburst;
+wire        plicax_arlock;
+wire  [3:0] plicax_arcache;
+wire  [2:0] plicax_arprot;
+wire  [3:0] plicax_arregion;
+wire  [3:0] plicax_arqos;
+wire        plicax_arvalid;
+wire        plicax_arready;
+wire [63:0] plicax_wdata;
+wire  [7:0] plicax_wstrb;
+wire        plicax_wlast;
+wire        plicax_wvalid;
+wire        plicax_wready;
+wire  [5:0] plicax_bid;
+wire  [1:0] plicax_bresp;
+wire        plicax_bvalid;
+wire        plicax_bready;
+wire  [5:0] plicax_rid;
+wire [63:0] plicax_rdata;
+wire  [1:0] plicax_rresp;
+wire        plicax_rlast;
+wire        plicax_rvalid;
+wire        plicax_rready;
+
+// boot ROM slave (xbar mst port 2)
+wire  [5:0] rom_awid;
+wire [31:0] rom_awaddr;
+wire  [7:0] rom_awlen;
+wire  [2:0] rom_awsize;
+wire  [1:0] rom_awburst;
+wire        rom_awlock;
+wire  [3:0] rom_awcache;
+wire  [2:0] rom_awprot;
+wire  [3:0] rom_awregion;
+wire  [3:0] rom_awqos;
+wire        rom_awvalid;
+wire        rom_awready;
+wire  [5:0] rom_arid;
+wire [31:0] rom_araddr;
+wire  [7:0] rom_arlen;
+wire  [2:0] rom_arsize;
+wire  [1:0] rom_arburst;
+wire        rom_arlock;
+wire  [3:0] rom_arcache;
+wire  [2:0] rom_arprot;
+wire  [3:0] rom_arregion;
+wire  [3:0] rom_arqos;
+wire        rom_arvalid;
+wire        rom_arready;
+wire [63:0] rom_wdata;
+wire  [7:0] rom_wstrb;
+wire        rom_wlast;
+wire        rom_wvalid;
+wire        rom_wready;
+wire  [5:0] rom_bid;
+wire  [1:0] rom_bresp;
+wire        rom_bvalid;
+wire        rom_bready;
+wire  [5:0] rom_rid;
+wire [63:0] rom_rdata;
+wire  [1:0] rom_rresp;
+wire        rom_rlast;
+wire        rom_rvalid;
+wire        rom_rready;
 wire  [5:0] ram_awid;
 wire [31:0] ram_awaddr;
 wire  [7:0] ram_awlen;
@@ -432,6 +633,203 @@ axi_intercon axi_intercon
     .i_io_rlast     (io_rlast),
     .i_io_rvalid    (io_rvalid),
     .o_io_rready    (io_rready),
+    // SPI2 slave
+    .o_spiax_awid      (spiax_awid),
+    .o_spiax_awaddr    (spiax_awaddr),
+    .o_spiax_awlen     (spiax_awlen),
+    .o_spiax_awsize    (spiax_awsize),
+    .o_spiax_awburst   (spiax_awburst),
+    .o_spiax_awlock    (spiax_awlock),
+    .o_spiax_awcache   (spiax_awcache),
+    .o_spiax_awprot    (spiax_awprot),
+    .o_spiax_awregion  (spiax_awregion),
+    .o_spiax_awqos     (spiax_awqos),
+    .o_spiax_awvalid   (spiax_awvalid),
+    .i_spiax_awready   (spiax_awready),
+    .o_spiax_arid      (spiax_arid),
+    .o_spiax_araddr    (spiax_araddr),
+    .o_spiax_arlen     (spiax_arlen),
+    .o_spiax_arsize    (spiax_arsize),
+    .o_spiax_arburst   (spiax_arburst),
+    .o_spiax_arlock    (spiax_arlock),
+    .o_spiax_arcache   (spiax_arcache),
+    .o_spiax_arprot    (spiax_arprot),
+    .o_spiax_arregion  (spiax_arregion),
+    .o_spiax_arqos     (spiax_arqos),
+    .o_spiax_arvalid   (spiax_arvalid),
+    .i_spiax_arready   (spiax_arready),
+    .o_spiax_wdata     (spiax_wdata),
+    .o_spiax_wstrb     (spiax_wstrb),
+    .o_spiax_wlast     (spiax_wlast),
+    .o_spiax_wvalid    (spiax_wvalid),
+    .i_spiax_wready    (spiax_wready),
+    .i_spiax_bid       (spiax_bid),
+    .i_spiax_bresp     (spiax_bresp),
+    .i_spiax_bvalid    (spiax_bvalid),
+    .o_spiax_bready    (spiax_bready),
+    .i_spiax_rid       (spiax_rid),
+    .i_spiax_rdata     (spiax_rdata),
+    .i_spiax_rresp     (spiax_rresp),
+    .i_spiax_rlast     (spiax_rlast),
+    .i_spiax_rvalid    (spiax_rvalid),
+    .o_spiax_rready    (spiax_rready),
+    .o_uartax_awid      (uartax_awid),
+    .o_uartax_awaddr    (uartax_awaddr),
+    .o_uartax_awlen     (uartax_awlen),
+    .o_uartax_awsize    (uartax_awsize),
+    .o_uartax_awburst   (uartax_awburst),
+    .o_uartax_awlock    (uartax_awlock),
+    .o_uartax_awcache   (uartax_awcache),
+    .o_uartax_awprot    (uartax_awprot),
+    .o_uartax_awregion  (uartax_awregion),
+    .o_uartax_awqos     (uartax_awqos),
+    .o_uartax_awvalid   (uartax_awvalid),
+    .i_uartax_awready   (uartax_awready),
+    .o_uartax_arid      (uartax_arid),
+    .o_uartax_araddr    (uartax_araddr),
+    .o_uartax_arlen     (uartax_arlen),
+    .o_uartax_arsize    (uartax_arsize),
+    .o_uartax_arburst   (uartax_arburst),
+    .o_uartax_arlock    (uartax_arlock),
+    .o_uartax_arcache   (uartax_arcache),
+    .o_uartax_arprot    (uartax_arprot),
+    .o_uartax_arregion  (uartax_arregion),
+    .o_uartax_arqos     (uartax_arqos),
+    .o_uartax_arvalid   (uartax_arvalid),
+    .i_uartax_arready   (uartax_arready),
+    .o_uartax_wdata     (uartax_wdata),
+    .o_uartax_wstrb     (uartax_wstrb),
+    .o_uartax_wlast     (uartax_wlast),
+    .o_uartax_wvalid    (uartax_wvalid),
+    .i_uartax_wready    (uartax_wready),
+    .i_uartax_bid       (uartax_bid),
+    .i_uartax_bresp     (uartax_bresp),
+    .i_uartax_bvalid    (uartax_bvalid),
+    .o_uartax_bready    (uartax_bready),
+    .i_uartax_rid       (uartax_rid),
+    .i_uartax_rdata     (uartax_rdata),
+    .i_uartax_rresp     (uartax_rresp),
+    .i_uartax_rlast     (uartax_rlast),
+    .i_uartax_rvalid    (uartax_rvalid),
+    .o_uartax_rready    (uartax_rready),
+    .o_clintax_awid      (clintax_awid),
+    .o_clintax_awaddr    (clintax_awaddr),
+    .o_clintax_awlen     (clintax_awlen),
+    .o_clintax_awsize    (clintax_awsize),
+    .o_clintax_awburst   (clintax_awburst),
+    .o_clintax_awlock    (clintax_awlock),
+    .o_clintax_awcache   (clintax_awcache),
+    .o_clintax_awprot    (clintax_awprot),
+    .o_clintax_awregion  (clintax_awregion),
+    .o_clintax_awqos     (clintax_awqos),
+    .o_clintax_awvalid   (clintax_awvalid),
+    .i_clintax_awready   (clintax_awready),
+    .o_clintax_arid      (clintax_arid),
+    .o_clintax_araddr    (clintax_araddr),
+    .o_clintax_arlen     (clintax_arlen),
+    .o_clintax_arsize    (clintax_arsize),
+    .o_clintax_arburst   (clintax_arburst),
+    .o_clintax_arlock    (clintax_arlock),
+    .o_clintax_arcache   (clintax_arcache),
+    .o_clintax_arprot    (clintax_arprot),
+    .o_clintax_arregion  (clintax_arregion),
+    .o_clintax_arqos     (clintax_arqos),
+    .o_clintax_arvalid   (clintax_arvalid),
+    .i_clintax_arready   (clintax_arready),
+    .o_clintax_wdata     (clintax_wdata),
+    .o_clintax_wstrb     (clintax_wstrb),
+    .o_clintax_wlast     (clintax_wlast),
+    .o_clintax_wvalid    (clintax_wvalid),
+    .i_clintax_wready    (clintax_wready),
+    .i_clintax_bid       (clintax_bid),
+    .i_clintax_bresp     (clintax_bresp),
+    .i_clintax_bvalid    (clintax_bvalid),
+    .o_clintax_bready    (clintax_bready),
+    .i_clintax_rid       (clintax_rid),
+    .i_clintax_rdata     (clintax_rdata),
+    .i_clintax_rresp     (clintax_rresp),
+    .i_clintax_rlast     (clintax_rlast),
+    .i_clintax_rvalid    (clintax_rvalid),
+    .o_clintax_rready    (clintax_rready),
+    .o_plicax_awid      (plicax_awid),
+    .o_plicax_awaddr    (plicax_awaddr),
+    .o_plicax_awlen     (plicax_awlen),
+    .o_plicax_awsize    (plicax_awsize),
+    .o_plicax_awburst   (plicax_awburst),
+    .o_plicax_awlock    (plicax_awlock),
+    .o_plicax_awcache   (plicax_awcache),
+    .o_plicax_awprot    (plicax_awprot),
+    .o_plicax_awregion  (plicax_awregion),
+    .o_plicax_awqos     (plicax_awqos),
+    .o_plicax_awvalid   (plicax_awvalid),
+    .i_plicax_awready   (plicax_awready),
+    .o_plicax_arid      (plicax_arid),
+    .o_plicax_araddr    (plicax_araddr),
+    .o_plicax_arlen     (plicax_arlen),
+    .o_plicax_arsize    (plicax_arsize),
+    .o_plicax_arburst   (plicax_arburst),
+    .o_plicax_arlock    (plicax_arlock),
+    .o_plicax_arcache   (plicax_arcache),
+    .o_plicax_arprot    (plicax_arprot),
+    .o_plicax_arregion  (plicax_arregion),
+    .o_plicax_arqos     (plicax_arqos),
+    .o_plicax_arvalid   (plicax_arvalid),
+    .i_plicax_arready   (plicax_arready),
+    .o_plicax_wdata     (plicax_wdata),
+    .o_plicax_wstrb     (plicax_wstrb),
+    .o_plicax_wlast     (plicax_wlast),
+    .o_plicax_wvalid    (plicax_wvalid),
+    .i_plicax_wready    (plicax_wready),
+    .i_plicax_bid       (plicax_bid),
+    .i_plicax_bresp     (plicax_bresp),
+    .i_plicax_bvalid    (plicax_bvalid),
+    .o_plicax_bready    (plicax_bready),
+    .i_plicax_rid       (plicax_rid),
+    .i_plicax_rdata     (plicax_rdata),
+    .i_plicax_rresp     (plicax_rresp),
+    .i_plicax_rlast     (plicax_rlast),
+    .i_plicax_rvalid    (plicax_rvalid),
+    .o_plicax_rready    (plicax_rready),
+    // boot ROM slave
+    .o_rom_awid      (rom_awid),
+    .o_rom_awaddr    (rom_awaddr),
+    .o_rom_awlen     (rom_awlen),
+    .o_rom_awsize    (rom_awsize),
+    .o_rom_awburst   (rom_awburst),
+    .o_rom_awlock    (rom_awlock),
+    .o_rom_awcache   (rom_awcache),
+    .o_rom_awprot    (rom_awprot),
+    .o_rom_awregion  (rom_awregion),
+    .o_rom_awqos     (rom_awqos),
+    .o_rom_awvalid   (rom_awvalid),
+    .i_rom_awready   (rom_awready),
+    .o_rom_arid      (rom_arid),
+    .o_rom_araddr    (rom_araddr),
+    .o_rom_arlen     (rom_arlen),
+    .o_rom_arsize    (rom_arsize),
+    .o_rom_arburst   (rom_arburst),
+    .o_rom_arlock    (rom_arlock),
+    .o_rom_arcache   (rom_arcache),
+    .o_rom_arprot    (rom_arprot),
+    .o_rom_arregion  (rom_arregion),
+    .o_rom_arqos     (rom_arqos),
+    .o_rom_arvalid   (rom_arvalid),
+    .i_rom_arready   (rom_arready),
+    .o_rom_wdata     (rom_wdata),
+    .o_rom_wstrb     (rom_wstrb),
+    .o_rom_wlast     (rom_wlast),
+    .o_rom_wvalid    (rom_wvalid),
+    .i_rom_wready    (rom_wready),
+    .i_rom_bid       (rom_bid),
+    .i_rom_bresp     (rom_bresp),
+    .i_rom_bvalid    (rom_bvalid),
+    .o_rom_bready    (rom_bready),
+    .i_rom_rid       (rom_rid),
+    .i_rom_rdata     (rom_rdata),
+    .i_rom_rresp     (rom_rresp),
+    .i_rom_rlast     (rom_rlast),
+    .i_rom_rvalid    (rom_rvalid),
+    .o_rom_rready    (rom_rready),
     .o_ram_awid     (ram_awid),
     .o_ram_awaddr   (ram_awaddr),
     .o_ram_awlen    (ram_awlen),

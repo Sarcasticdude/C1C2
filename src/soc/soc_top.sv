@@ -220,9 +220,7 @@ module soc_top import cvw::*; #(
 
     logic [63:0] current_pc;                    // pc becomes 64 bit wide
     logic [31:0] inst;                          // inst remains 32
-    logic sel_boot_rom, sel_boot_rom_ff;
 
-    logic [63:0] imem_addr;                     // changed to 64 bits
 
 `ifndef PD_BUILD
         logic if_id_reg_en;
@@ -1333,10 +1331,31 @@ module soc_top import cvw::*; #(
     end
 
     // Effective (held) request: live during the STB pulse, captured copy after.
+    //
+    // keep/dont_touch on DATA and SEL (2026-10-01). MEASURED on silicon: every
+    // Wishbone write reached its register carrying ZERO DATA -- the PLIC could
+    // not be written, so Linux hung at local_irq_enable() between kfence_init()
+    // and console_init(). Synthesis reported
+    //     [Synth 8-5559] bridge_wb_data_eff[31:0] is connected to constant
+    //                    driver, other driver is ignored
+    // and the netlist confirms it: bridge_wb_adr_eff (25 nets) and
+    // bridge_wb_stb_eff (4) survive, while bridge_wb_data_eff and
+    // bridge_wb_sel_eff collapse to ZERO nets -- the same construct, optimised
+    // away only on the data and byte-select paths. bridge_wb_data_o itself is
+    // alive and correct, so the loss is purely this collapse.
+    //
+    // The build whose Linux shell worked (762a8a4, bitstream 130b5ddb) has
+    // IDENTICAL RTL here and zero multi-driven warnings, so this is a synthesis
+    // decision that changed, not a logic change.
+    (* keep = "true", dont_touch = "true" *)
     wire        bridge_wb_stb_eff  = bridge_wb_stb | bridge_wb_stb_held_q;
+    (* keep = "true", dont_touch = "true" *)
     wire [31:0] bridge_wb_adr_eff  = bridge_wb_stb ? bridge_wb_byte_addr     : bridge_wb_adr_hold_q;
+    (* keep = "true", dont_touch = "true" *)
     wire [63:0] bridge_wb_data_eff = bridge_wb_stb ? bridge_wb_data_swizzled : bridge_wb_data_hold_q;
+    (* keep = "true", dont_touch = "true" *)
     wire  [7:0] bridge_wb_sel_eff  = bridge_wb_stb ? bridge_wb_sel_swizzled  : bridge_wb_sel_hold_q;
+    (* keep = "true", dont_touch = "true" *)
     wire        bridge_wb_we_eff   = bridge_wb_stb ? bridge_wb_we            : bridge_wb_we_hold_q;
 
     // ====================================================================
@@ -1657,25 +1676,86 @@ module soc_top import cvw::*; #(
     // ============================================   
 
    wire [7:0] 		       spi_rdt_2;
-   assign wb_s2m_spi_dat = {56'd0,spi_rdt_2};
+   assign wb_s2m_spi_dat = 64'd0;   // dead: wishbone no longer reaches SPI2
+   // =====================================================================
+   // SPI2 -- MOVED OFF THE WISHBONE SIDE 2026-10-01.
+   //
+   // It used to sit behind axi2wb_bridge -> wb_intercon. That bridge is a
+   // PIPELINED Wishbone master (one-cycle STB, then it zeroes the write data);
+   // simple_spi is a CLASSIC slave that commits on its ACK cycle, one cycle
+   // later. Measured on silicon: SPCR writes never landed, SPE stayed clear and
+   // stage 0 spun in its SPSR poll forever. The hw071 STB-hold adapter above is
+   // proven only in simulation; Verilator-clean but does not work on hardware.
+   // See docs/SD_BOOT_SILICON_BLOCKER.md.
+   //
+   // simple_spi is now driven by spi2_axi, a dedicated AXI4 slave on xbar
+   // master port 3 (axi_intercon.sv AddrMap idx 3, 0x20000280..0x200002FF).
+   // Its FSM holds CYC/STB/ADR/DAT/WE from assert until ACK by construction, so
+   // the classic handshake is satisfied structurally rather than reconstructed.
+   // Base address and register offsets are UNCHANGED -- no software change.
+   // =====================================================================
+   spi2_axi #(
+       .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
+   ) spi2_axi_inst (
+       .clk       (clk),
+       .rst       (~reset_n | dbg_ndmreset),
+
+       .awvalid   (spiax_awvalid), .awready (spiax_awready),
+       .awaddr    (spiax_awaddr),  .awid    (spiax_awid),
+       .awlen     (spiax_awlen),   .awburst (spiax_awburst),
+
+       .wvalid    (spiax_wvalid),  .wready  (spiax_wready),
+       .wdata     (spiax_wdata),   .wstrb   (spiax_wstrb),
+       .wlast     (spiax_wlast),
+
+       .bvalid    (spiax_bvalid),  .bready  (spiax_bready),
+       .bresp     (spiax_bresp),   .bid     (spiax_bid),
+
+       .arvalid   (spiax_arvalid), .arready (spiax_arready),
+       .araddr    (spiax_araddr),  .arid    (spiax_arid),
+       .arlen     (spiax_arlen),   .arburst (spiax_arburst),
+
+       .rvalid    (spiax_rvalid),  .rready  (spiax_rready),
+       .rdata     (spiax_rdata),   .rid     (spiax_rid),
+       .rlast     (spiax_rlast),   .rresp   (spiax_rresp),
+
+       .wb_adr    (spi2_wb_adr),
+       .wb_dat_o  (spi2_wb_dat_o),
+       .wb_dat_i  (spi_rdt_2),
+       .wb_we     (spi2_wb_we),
+       .wb_cyc    (spi2_wb_cyc),
+       .wb_stb    (spi2_wb_stb),
+       .wb_ack    (spi2_wb_ack)
+   );
+
+   logic [2:0] spi2_wb_adr;
+   logic [7:0] spi2_wb_dat_o;
+   logic       spi2_wb_we, spi2_wb_cyc, spi2_wb_stb, spi2_wb_ack;
+
    simple_spi spi2
-     (// Wishbone slave interface
+     (// classic Wishbone slave interface, now driven by spi2_axi
       .clk_i  (clk),
       .rst_i  (wb_rst),
-      .adr_i  (wb_m2s_spi_adr[4:2]),
-      .dat_i  (wb_m2s_spi_dat[7:0]),
-      .we_i   (wb_m2s_spi_we),
-      .cyc_i  (wb_m2s_spi_cyc),
-      .stb_i  (wb_m2s_spi_stb),
+      .adr_i  (spi2_wb_adr),
+      .dat_i  (spi2_wb_dat_o),
+      .we_i   (spi2_wb_we),
+      .cyc_i  (spi2_wb_cyc),
+      .stb_i  (spi2_wb_stb),
       .dat_o  (spi_rdt_2),
-      .ack_o  (wb_s2m_spi_ack),
+      .ack_o  (spi2_wb_ack),
       .inta_o (spi2_irq),
       // SPI interface
       .sck_o  (o_sclk),
       .ss_o   (o_cs_n),
       .mosi_o (o_mosi),
       .miso_i (i_miso));
-   
+
+   // The wishbone SPI slave port is now UNREACHABLE: the AXI rule for
+   // 0x20000280..0x200002FF matches before the default master port, so
+   // wb_intercon never sees those addresses. Tie its inputs off rather than
+   // leaving them undriven. ack = 0 means an (impossible) access would hang
+   // rather than fake a completion.
+   assign wb_s2m_spi_ack = 1'b0;
    assign wb_s2m_spi_err = 1'b0;
    assign wb_s2m_spi_rty = 1'b0;
 
@@ -1686,22 +1766,83 @@ module soc_top import cvw::*; #(
     // ============================================  
 
    wire [7:0] 		       uart1_rdt;
-   assign wb_s2m_uart1_dat = {56'd0, uart1_rdt};
+   // DEAD: wishbone no longer reaches UART1 (axi_intercon AddrMap idx 4 claims
+   // 0x20000000..0x2000007F ahead of the default IO port, so wb_intercon never
+   // sees these addresses). Tied off exactly as SPI2's port was.
+   assign wb_s2m_uart1_dat = 64'd0;
+   assign wb_s2m_uart1_ack = 1'b0;
    assign wb_s2m_uart1_err = 1'b0;
    assign wb_s2m_uart1_rty = 1'b0;
+
+   // =====================================================================
+   // UART1 -- MOVED OFF THE WISHBONE SIDE 2026-10-01, same cure as SPI2.
+   //
+   // MEASURED on silicon: every WB write reached the register carrying ZERO
+   // DATA. LCR holds its reset value 0x03 and writing 0x83 left it reading
+   // 0x00 -- write-enable fired, data did not arrive. Reads were perfect
+   // (IIR=c1, LCR=03, LSR=60), and MCR (addr[2]=0) failed identically to LCR
+   // (addr[2]=1), so it is neither a read fault nor the byte-lane swizzle.
+   // The scratch-register probe is the clean control: SCR reads back 0xA5 in
+   // simulation and 0x00 on hardware -- same RTL, so a timing-dependent fault
+   // the zero-delay model cannot show, exactly like SPI2's.
+   //
+   // This is why the Linux shell still worked: bootargs are "earlycon=sbi
+   // console=hvc0" and BOTH serial nodes are status="disabled", so Linux never
+   // touches the UART -- OpenSBI does, and its writes land. Only writes issued
+   // on this path were lost.
+   //
+   // Base address and register offsets are UNCHANGED -- no software change.
+   // =====================================================================
+   logic [2:0] uart1_wb_adr;
+   logic [7:0] uart1_wb_dat_o;
+   logic       uart1_wb_we, uart1_wb_cyc, uart1_wb_stb, uart1_wb_ack;
+
+   uart_axi #(
+       .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
+   ) uart_axi_inst (
+       .clk       (clk),
+       .rst       (~reset_n | dbg_ndmreset),
+
+       .awvalid   (uartax_awvalid), .awready (uartax_awready),
+       .awaddr    (uartax_awaddr),  .awid    (uartax_awid),
+       .awlen     (uartax_awlen),   .awburst (uartax_awburst),
+
+       .wvalid    (uartax_wvalid),  .wready  (uartax_wready),
+       .wdata     (uartax_wdata),   .wstrb   (uartax_wstrb),
+       .wlast     (uartax_wlast),
+
+       .bvalid    (uartax_bvalid),  .bready  (uartax_bready),
+       .bresp     (uartax_bresp),   .bid     (uartax_bid),
+
+       .arvalid   (uartax_arvalid), .arready (uartax_arready),
+       .araddr    (uartax_araddr),  .arid    (uartax_arid),
+       .arlen     (uartax_arlen),   .arburst (uartax_arburst),
+
+       .rvalid    (uartax_rvalid),  .rready  (uartax_rready),
+       .rdata     (uartax_rdata),   .rid     (uartax_rid),
+       .rlast     (uartax_rlast),   .rresp   (uartax_rresp),
+
+       .wb_adr    (uart1_wb_adr),
+       .wb_dat_o  (uart1_wb_dat_o),
+       .wb_dat_i  (uart1_rdt),
+       .wb_we     (uart1_wb_we),
+       .wb_cyc    (uart1_wb_cyc),
+       .wb_stb    (uart1_wb_stb),
+       .wb_ack    (uart1_wb_ack)
+   );
 
    uart_top uart16550_0
      (// Wishbone slave interface
 
       .wb_clk_i	(clk),
       .wb_rst_i	(wb_rst),
-      .wb_adr_i	(wb_m2s_uart1_adr[4:2]),
-      .wb_dat_i	(wb_m2s_uart1_dat[7:0]),
-      .wb_we_i	(wb_m2s_uart1_we),
-      .wb_cyc_i	(wb_m2s_uart1_cyc),
-      .wb_stb_i	(wb_m2s_uart1_stb),
+      .wb_adr_i	(uart1_wb_adr),
+      .wb_dat_i	(uart1_wb_dat_o),
+      .wb_we_i	(uart1_wb_we),
+      .wb_cyc_i	(uart1_wb_cyc),
+      .wb_stb_i	(uart1_wb_stb),
       .wb_dat_o	(uart1_rdt),
-      .wb_ack_o	(wb_s2m_uart1_ack),
+      .wb_ack_o	(uart1_wb_ack),
 
       // Outputs
       .int_o     (uart1_irq),
@@ -1846,48 +1987,31 @@ module soc_top import cvw::*; #(
 //     );
 
 
-// TODO: revision
-logic [31:0] imem_inst;
-
-// inconsistency here wb signal is 32 bits [extend to 64], current_pc is 64 bits!
-assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : current_pc;
-          
-// `ifdef USE_SRAM
-//     sram_32k_wrapper inst_mem_inst (
-// `elsif PD_BUILD
-//     sram_32k_wrapper inst_mem_inst (
-// `else 
-//     data_mem #(
-//         .DEPTH(IMEM_DEPTH)
-//     ) inst_mem_inst (
-// `endif
-//         .clk_i       (clk            ),
-//         .rst_i       (wb_rst         ),
-//         .cyc_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_cyc : 1'b1), 
-//         .stb_i       ((sel_boot_rom | core_halted) ?  wb_m2s_imem_stb : 1'b1),
-// `ifdef USE_SRAM
-//         .adr_i       (imem_addr[14:2]),
-// `elsif PD_BUILD
-//         .adr_i       (imem_addr[14:2]),
-// `else
-//         .adr_i       (imem_addr),
-// `endif
-//         .we_i        ((sel_boot_rom | core_halted) & wb_m2s_imem_we),
-//         .sel_i       (wb_m2s_imem_sel),
-//         .dat_i       (wb_m2s_imem_dat),
-//         .dat_o       (wb_s2m_imem_dat),
-//         .ack_o       (wb_s2m_imem_ack)
-//     );
-
-    logic [31:0] imem_addr2_ff;
-
-    always_ff @(posedge clk, negedge reset_n) begin 
-        if(~reset_n)
-            imem_addr2_ff <=  'b0;
-        else 
-            imem_addr2_ff <=  imem_addr[2];
-    end
-    assign imem_inst = imem_addr2_ff ? wb_s2m_imem_dat[63:32] : wb_s2m_imem_dat[31:0];
+// =============================================================================
+// LEGACY WISHBONE IMEM -- REMOVED 2026-09-30. Was entirely dead:
+//
+//   * the memory behind the wb imem slave was never instantiated (its data_mem /
+//     sram_32k_wrapper block was commented out), so wb_s2m_imem_dat and
+//     wb_s2m_imem_ack had NO DRIVER AT ALL;
+//   * imem_addr -> imem_addr2_ff -> imem_inst fed the boot-ROM instruction mux,
+//     which went away when the ROM became an AXI slave (boot_rom_axi), so
+//     imem_inst was consumed by nothing;
+//   * sel_boot_rom's only remaining use was computing imem_addr, so it died too.
+//
+// The slave still sits in wb_intercon's MATCH_ADDR table at 0x80000000 with
+// nothing behind it. It is UNREACHABLE: the AXI crossbar's DRAM rule
+// (0x80000000-0x88000000 -> MIG) matches first and addr_decode.sv is one-hot.
+// Verified 2026-09-30 by a two-store probe -- core stores to 0x80001000 and
+// 0x80200000 both read back correctly. See SD_BOOT_PLAN.md open question 4.
+//
+// The inputs are tied off rather than left floating. ack = 0 preserves the old
+// behaviour exactly (an undriven ack read as 0): an access would hang rather
+// than fake a completion. Removing the slave from wb_intercon's table is a
+// separate change -- it means editing the slave count and the MATCH_ADDR /
+// MATCH_MASK arrays, which is interconnect surgery for no functional gain.
+// =============================================================================
+assign wb_s2m_imem_dat = 64'd0;
+assign wb_s2m_imem_ack = 1'b0;
 
     // Modules would most likely need to be updated internally to accomodate 64 bit wide _dat signals!
 
@@ -1900,19 +2024,49 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 `ifdef SIM_INT_GEN
     logic sim_meip, sim_seip;   // SIM_INT_GEN: test-only external interrupt lines (see clint_wb.sv)
 `endif
+    // CLINT moved off Wishbone 2026-10-01 -- see wb_axi_slave.sv. DW=64:
+    // clint_top is a true 64-bit slave (adr[31:0], sel[7:0], dat[63:0]).
+    logic [31:0] clint_wb_adr;
+    logic [63:0] clint_wb_dat_o;
+    logic  [7:0] clint_wb_sel;
+    logic        clint_wb_we, clint_wb_cyc, clint_wb_stb, clint_wb_ack;
+
+    wb_axi_slave #(.ID_WIDTH(6), .DW(64), .ADDR_BITS(32)) clint_axi_inst (
+        .clk (clk), .rst (~reset_n | dbg_ndmreset),
+        .awvalid(clintax_awvalid), .awready(clintax_awready),
+        .awaddr (clintax_awaddr),  .awid   (clintax_awid),
+        .awlen  (clintax_awlen),   .awburst(clintax_awburst),
+        .wvalid (clintax_wvalid),  .wready (clintax_wready),
+        .wdata  (clintax_wdata),   .wstrb  (clintax_wstrb),
+        .wlast  (clintax_wlast),
+        .bvalid (clintax_bvalid),  .bready (clintax_bready),
+        .bresp  (clintax_bresp),   .bid    (clintax_bid),
+        .arvalid(clintax_arvalid), .arready(clintax_arready),
+        .araddr (clintax_araddr),  .arid   (clintax_arid),
+        .arlen  (clintax_arlen),   .arburst(clintax_arburst),
+        .rvalid (clintax_rvalid),  .rready (clintax_rready),
+        .rdata  (clintax_rdata),   .rid    (clintax_rid),
+        .rlast  (clintax_rlast),   .rresp  (clintax_rresp),
+        .wb_adr (clint_wb_adr),    .wb_dat_o(clint_wb_dat_o),
+        .wb_dat_i(wb_s2m_clint_dat), .wb_sel(clint_wb_sel),
+        .wb_we  (clint_wb_we),     .wb_cyc (clint_wb_cyc),
+        .wb_stb (clint_wb_stb),    .wb_ack (clint_wb_ack)
+    );
+    assign wb_s2m_clint_ack = 1'b0;   // dead: wishbone no longer reaches the CLINT
+
     clint_top clint_inst (
         .clk_i       (clk            ),
         .rst_i       (wb_rst),
-        .cyc_i       (wb_m2s_clint_cyc), 
-        .stb_i       (wb_m2s_clint_stb),
-        .adr_i       (wb_m2s_clint_adr),
-        .we_i        (wb_m2s_clint_we ),
+        .cyc_i       (clint_wb_cyc),
+        .stb_i       (clint_wb_stb),
+        .adr_i       (clint_wb_adr),
+        .we_i        (clint_wb_we ),
         // wb_mux hands every slave only sel[3:0]; the CLINT takes the master's full 8-bit
         // select (only the addressed slave sees cyc/stb, so this is safe).
-        .sel_i       (wb_m2s_io_sel),
-        .dat_i       (wb_m2s_clint_dat),
+        .sel_i       (clint_wb_sel),
+        .dat_i       (clint_wb_dat_o),
         .dat_o       (wb_s2m_clint_dat),
-        .ack_o       (wb_s2m_clint_ack),
+        .ack_o       (clint_wb_ack),
         .halt        (core_halted),
         .msip_out    (msip_out),
         .timer_irq   (timer_irq),
@@ -1955,57 +2109,90 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
 
 
     // ============================================
-    //                   BOOT ROM
+    //                   BOOT ROM  (AXI slave, xbar mst port 2)
     // ============================================
+    //
+    // 2026-09-29 REWORK. The boot ROM used to be a side door into the fetch
+    // path: rom.sv -> n_bit_reg -> mux2x1 -> the core's `inst` port, selected by
+    // sel_boot_rom_ff. That path was DEAD -- rv64imac_top.sv:274 has
+    // `// assign inst_if = inst;` commented out since the I-cache moved inside
+    // the core, so `inst` is a dangling input and nothing ever read the ROM.
+    // Combined with the missing PMA region (adrdecs.sv bootromdec), the boot ROM
+    // had never executed a single instruction. See docs/BOOTROM_GATE1_RESULT.md.
+    //
+    // It is now a normal AXI slave, the way CVA6 does it: the core fetches through
+    // its usual I-cache -> AXI -> xbar path and the ROM answers at 0xFFFFF000.
+    // Three facts must agree, and now do:
+    //   reset PC        data_path.sv PC_inst  RESET_VALUE = 0xFFFFF000
+    //   PMA execute     adrdecs.sv bootromdec BOOTROM_BASE/RANGE (config.vh)
+    //   bus decode      axi_intercon.sv       AddrMap idx 2, 0xFFFFF000..0xFFFFFFFF
+    //
+    // Writes: boot_rom_axi has no write path into its storage; it answers AW/W with
+    // OKAY and discards, so a stray write can never wedge the fabric. adrdecs.sv also
+    // marks the region AccessRX, so a core store faults at the PMA check first.
+    //
+    // Cacheability: deliberately NOT in pmachecker.sv's CacheableRegion, so boot
+    // fetches issue as uncached reads straight to this slave (same as CVA6, whose
+    // boot ROM is in ExecuteRegion but not CachedRegion).
+    //
+    // NOT axi_mem_slave: its storage is `byte mem[]`, which Vivado refuses as a
+    // $readmemh target ("[Synth 8-2898] ignoring malformed $readmem task: invalid
+    // memory name"), so MEM_INIT_FILE is silently dropped and the ROM synthesises to
+    // zeros -- works in sim, traps at reset on silicon. boot_rom_axi uses rom.sv's
+    // `logic [31:0]` pattern, which the c2fix12 build log proves Vivado accepts.
+    boot_rom_axi #(
+        .WORDS     (256),           // 1 KB, matches BOOTROM_RANGE and the AddrMap rule.
+                                    // Stage 0 is budgeted at 150-250 instructions; 4 KB was
+                                    // three-quarters waste on a design at ~91% LUT.
+        .INIT_FILE ("rom.mem"),     // 32-bit words -- soc/core/rom.mem, the SAME file rom.sv uses
+        .ID_WIDTH  (6)              // AxiIdWidthSlaves = 4 + $clog2(3)
+    ) boot_rom_axi_inst (
+        .clk        (clk),
+        .rst        (~reset_n | dbg_ndmreset),
 
-	logic [31:0] rom_inst_ff;
-`ifdef PD_BUILD
-	    tsmc_rom_1k #(
-		.PreloadFilename("/home/qamar/Desktop/RivRtos/src/tb/rom.hex")		
-		)tsmc_rom_inst (
-		.Q(rom_inst_ff),
-		.ADR(current_pc[9:2]),
-		.ME(sel_boot_rom),
-		.OE(reset_n),
-		.CLK(clk)
-		);
-`else
-	    logic [31:0] rom_inst;
-	    rom rom_instance(
-		.addr     (current_pc[11:0]),
-		.inst     (rom_inst)
-	    );
+        .awvalid    (rom_awvalid),
+        .awready    (rom_awready),
+        .awaddr     (rom_awaddr),
+        .awid       (rom_awid),
+        .awlen      (rom_awlen),
+        .awburst    (rom_awburst),
 
-	    // register after boot rom (to syncronize with the pipeline and inst mem)
-	    n_bit_reg #(
-		.n(32)
-	    ) rom_inst_reg (
-		.clk(clk),
-		.reset_n(reset_n & ~dbg_ndmreset),
-		.data_i(rom_inst),
-		.data_o(rom_inst_ff),
-		.wen(if_id_reg_en)
-	    );
+        .wvalid     (rom_wvalid),
+        .wready     (rom_wready),
+        .wdata      (rom_wdata),
+        .wstrb      (rom_wstrb),
+        .wlast      (rom_wlast),
 
-`endif
+        .bvalid     (rom_bvalid),
+        .bready     (rom_bready),
+        .bresp      (rom_bresp),
+        .bid        (rom_bid),
 
-    // needs to be changed? or no? [current_pc width?]
+        .arvalid    (rom_arvalid),
+        .arready    (rom_arready),
+        .araddr     (rom_araddr),
+        .arid       (rom_arid),
+        .arlen      (rom_arlen),
+        .arburst    (rom_arburst),
 
-    // Inst selection mux
-    assign sel_boot_rom = &current_pc[31:12]; // 0xfffff000 - to - 0xffffffff 
-    always @(posedge clk, negedge reset_n) begin 
-        if(~reset_n) sel_boot_rom_ff <= 'b0;
-        else         sel_boot_rom_ff <= sel_boot_rom;
-    end
-    mux2x1 #(
-        .n(32)
-    ) rom_imem_inst_sel_mux (
-        .in0    (imem_inst      ),
-        .in1    (rom_inst_ff    ),
-        .sel    (sel_boot_rom_ff),
-        .out_   (inst           )
+        .rvalid     (rom_rvalid),
+        .rready     (rom_rready),
+        .rdata      (rom_rdata),
+        .rid        (rom_rid),
+        .rlast      (rom_rlast),
+        .rresp      (rom_rresp)
     );
 
+    // sel_boot_rom is GONE too (2026-09-30). Its last use was steering imem_addr
+    // away from the legacy wishbone imem, and that whole chain is now removed --
+    // see the LEGACY WISHBONE IMEM note further up. The ROM is decoded by the AXI
+    // crossbar (AddrMap idx 2), not by a PC comparison.
+
+    // `inst` is a dangling input on rv64imac_top (see above). Tied to a NOP rather
+    // than left floating; removing the port itself is a separate change, because
+    // the core is instantiated with .* and dropping a port there is exactly how
+    // connections have been silently lost in this codebase before (check_pins.sh).
+    assign inst = 32'h00000013; // addi x0, x0, 0
 
     // module needs to be changed internally to accomodate 64 bit _dat signals!
 
@@ -2088,20 +2275,53 @@ assign imem_addr = (sel_boot_rom | core_halted) ? {32'd0 , wb_m2s_imem_adr} : cu
     assign s_external_irq = irq_mode_vec[1]; // S-mode external interrupt to core (SEIP)
 `endif
     // Platform Level Interrupt Controller, according the riscv spec
+    // PLIC moved off Wishbone 2026-10-01. DW=32: plic_top is a 32-bit slave
+    // (adr[23:0], sel[3:0], dat[31:0]) and sees only the low word -- which is
+    // exactly why the old 64-bit Wishbone path swizzled by addr[2]. The front
+    // end picks the word out of the AXI beat, so there is no swizzle to get wrong.
+    logic [23:0] plic_wb_adr;
+    logic [31:0] plic_wb_dat_o, plic_wb_dat_i;
+    logic  [3:0] plic_wb_sel;
+    logic        plic_wb_we, plic_wb_cyc, plic_wb_stb, plic_wb_ack;
+
+    wb_axi_slave #(.ID_WIDTH(6), .DW(32), .ADDR_BITS(24)) plic_axi_inst (
+        .clk (clk), .rst (~reset_n | dbg_ndmreset),
+        .awvalid(plicax_awvalid), .awready(plicax_awready),
+        .awaddr (plicax_awaddr),  .awid   (plicax_awid),
+        .awlen  (plicax_awlen),   .awburst(plicax_awburst),
+        .wvalid (plicax_wvalid),  .wready (plicax_wready),
+        .wdata  (plicax_wdata),   .wstrb  (plicax_wstrb),
+        .wlast  (plicax_wlast),
+        .bvalid (plicax_bvalid),  .bready (plicax_bready),
+        .bresp  (plicax_bresp),   .bid    (plicax_bid),
+        .arvalid(plicax_arvalid), .arready(plicax_arready),
+        .araddr (plicax_araddr),  .arid   (plicax_arid),
+        .arlen  (plicax_arlen),   .arburst(plicax_arburst),
+        .rvalid (plicax_rvalid),  .rready (plicax_rready),
+        .rdata  (plicax_rdata),   .rid    (plicax_rid),
+        .rlast  (plicax_rlast),   .rresp  (plicax_rresp),
+        .wb_adr (plic_wb_adr),    .wb_dat_o(plic_wb_dat_o),
+        .wb_dat_i(plic_wb_dat_i), .wb_sel  (plic_wb_sel),
+        .wb_we  (plic_wb_we),     .wb_cyc  (plic_wb_cyc),
+        .wb_stb (plic_wb_stb),    .wb_ack  (plic_wb_ack)
+    );
+    assign wb_s2m_plic_dat = 64'd0;   // dead: wishbone no longer reaches the PLIC
+    assign wb_s2m_plic_ack = 1'b0;
+
     plic_top #(
         .NUM_SOURCES_P (7),
         .NUM_CONTEXTS_P(PLIC_NUM_CONTEXTS)
     ) plic_inst (
         .wb_clk_i    (clk             ),
         .wb_rst_i    (wb_rst          ),
-        .wb_cyc_i    (wb_m2s_plic_cyc),
-        .wb_stb_i    (wb_m2s_plic_stb),
-        .wb_adr_i    (wb_m2s_plic_adr[23:0]),
-        .wb_we_i     (wb_m2s_plic_we ),
-        .wb_sel_i    (wb_m2s_plic_sel),
-        .wb_dat_i    (wb_m2s_plic_dat),
-        .wb_dat_o    (wb_s2m_plic_dat),
-        .wb_ack_o    (wb_s2m_plic_ack),
+        .wb_cyc_i    (plic_wb_cyc),
+        .wb_stb_i    (plic_wb_stb),
+        .wb_adr_i    (plic_wb_adr),
+        .wb_we_i     (plic_wb_we ),
+        .wb_sel_i    (plic_wb_sel),
+        .wb_dat_i    (plic_wb_dat_o),
+        .wb_dat_o    (plic_wb_dat_i),
+        .wb_ack_o    (plic_wb_ack),
         .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}), // lsb has the small id number so high priority incase of priority clash
         .irq_pending_vec(irq_mode_vec)
     );

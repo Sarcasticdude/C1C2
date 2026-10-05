@@ -28,9 +28,33 @@ module soc_top_synth_wrapper
     output logic        tdo_o,
 `endif
 
-    // GPIO — 16 switches in, 16 LEDs out
+    // GPIO — 16 switches in, 16 LEDs out.
+    // NOTE: SW[1] is NOT routed to GPIO[1] any more — that bit is SPI2 MISO.
+    // See the microSD block below.
     input  logic [15:0] SW,
     output logic [15:0] LED,
+
+    // ------------------------------------------------------------------
+    // microSD connector — SD card driven in SPI mode by the on-chip
+    // simple_spi 'spi2' (Wishbone 0x20000280). Added 2026-09-29;
+    // see docs/SD_BOOT_PLAN.md for the full mapping.
+    //
+    // The SD card exposes four of its pads under SPI-mode alternate names:
+    //   sd_sck   <- SPI2 sck_o     card CLK
+    //   sd_cmd   <- SPI2 mosi_o    card CMD / DI
+    //   sd_dat0  -> SPI2 miso_i    card DAT0 / DO
+    //   sd_dat3  <- SPI2 ss_o[0]   card DAT3 / CS  (active low)
+    // DAT1/DAT2 are unused in SPI mode and deliberately not brought out.
+    //
+    // Pin constraints live in src/soc/pin-assignment.xdc and
+    // pin-assignment-bscan.xdc (B1/C1/C2/D2/E2/A1, bank 35, LVCMOS33).
+    // ------------------------------------------------------------------
+    output logic        sd_sck,
+    output logic        sd_cmd,     // MOSI
+    input  logic        sd_dat0,    // MISO
+    output logic        sd_dat3,    // CS, active low
+    output logic        sd_reset,   // level-shifter enable — polarity UNRESOLVED
+    input  logic        sd_cd,      // card detect
 
     // DDR2 memory interface
     inout  wire [15:0]  ddr2_dq,
@@ -247,9 +271,36 @@ module soc_top_synth_wrapper
     wire core_reset_n = y2_core_rst_sync[5];
 
     // Switches → GPIO[15:0] input; LED[14:1] ← GPIO[14:1]; LED[0] = DDR2 calib done
-    wire [31:0] i_gpio_w = {16'b0, SW};
+    //
+    // Two bits are carved out of the switch/LED block for the SD card:
+    //   GPIO[1]  input  — SPI2 MISO. io_mux.sv taps i_gpio[1] combinationally
+    //                     (`assign spi2_miso = i_gpio[1]`), bypassing the GPIO
+    //                     peripheral's 2-FF input synchroniser, so the SPI path
+    //                     takes no extra latency. SW[1] is displaced and is no
+    //                     longer readable by software.
+    //   GPIO[16] input  — sd_cd, readable at RGPIO_IN (0x20000100) bit 16.
+    //
+    // SPI2's outputs already reach o_gpio[0]/[2]/[3] through io_mux, gated by
+    // io_sel[0]/[2]/[3]. io_sel_reg resets to 15'h7fff (gpio_top.sv:82), so the
+    // mux selects SPI2 out of reset — no software step is needed to enable it.
+    wire [31:0] i_gpio_w = {15'b0, sd_cd, SW[15:2], sd_dat0, SW[0]};
     wire [31:0] o_gpio_w;
     assign LED = {o_gpio_w[15:1], init_calib_complete_w};
+
+    // SPI2 → microSD. o_gpio_w[3] is SPI2 ss_o[0], already active-low out of
+    // simple_spi (`assign ss_o = ~ss_r`), so it drives the card's CS directly.
+    assign sd_cmd  = o_gpio_w[0];   // io_sel[0] selects spi2_mosi
+    assign sd_sck  = o_gpio_w[2];   // io_sel[2] selects spi2_sclk
+    assign sd_dat3 = o_gpio_w[3];   // io_sel[3] selects spi2_ss0
+
+    // SD_RESET (E2) gates the board's level shifter and its ACTIVE POLARITY IS
+    // NOT YET CONFIRMED against the Nexys A7 schematic (SD_BOOT_PLAN.md §6.5).
+    // Rather than hardcode a guess that costs a multi-hour rebuild to flip, it
+    // is driven from GPIO[9] — an io_mux bit that passes through unconditionally
+    // (io_mux.sv:92) and is mirrored on LED[9] for a free visual check.
+    // rgpio_out resets to 0, so the pin is LOW out of reset; software flips it
+    // by writing bit 9 of RGPIO_OUT (0x20000104) if the board wants HIGH.
+    assign sd_reset = o_gpio_w[9];
 
     soc_top #(
         .P               (P),

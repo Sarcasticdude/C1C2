@@ -33,7 +33,7 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   input  logic [P.PA_BITS-1:0] PhysicalAddress,
   input  logic                 AccessRW, AccessRX, AccessRWXC,
   input  logic [1:0]           Size,
-  output logic [11:0]          SelRegions
+  output logic [12:0]          SelRegions
 );
 
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
@@ -102,8 +102,20 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) gpiodec(PhysicalAddress, P.GPIO_BASE_ADDRESS[P.PA_BITS-1:0], GPIO_MASK, P.GPIO_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[10]);
   adrdec #(P.PA_BITS) ptcdec(PhysicalAddress, P.PTC_BASE_ADDRESS[P.PA_BITS-1:0], PTC_MASK, P.PTC_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[11]);
 
+  // BOOT ROM (2026-09-29). The reset PC is 0xFFFFF000 (data_path.sv PC_inst) but no
+  // region covered it: the stock CVW bootromdec above is commented out, so every
+  // reset fetch fell through to SelRegions[0] -> PMAInstrAccessFaultF. Measured as
+  // "MMU_DBG[I]: InstrAccessFault VA=0xfffff000 PMA=1 PMP=0 TLBMiss=0"; the boot ROM
+  // had therefore never executed a single instruction. See docs/BOOTROM_GATE1_RESULT.md.
+  //
+  // AccessRX (fetch or read, never write) and P.BOOTROM_RANGE = 0xFFF -> 4 KB at
+  // 0xFFFFF000, matching soc_top's `&current_pc[31:12]` decoder and rom.sv's depth.
+  // Deliberately NOT added to CacheableRegion in pmachecker.sv: like CVA6's boot ROM
+  // it is executable but uncached, so fetches issue straight to the bus.
+  adrdec #(P.PA_BITS) bootromdec(PhysicalAddress, P.BOOTROM_BASE[P.PA_BITS-1:0], P.BOOTROM_RANGE[P.PA_BITS-1:0], P.BOOTROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[12]);
 
-  assign SelRegions[0] = ~|(SelRegions[11:1]); // none of the regions are selected
+
+  assign SelRegions[0] = ~|(SelRegions[12:1]); // none of the regions are selected
 endmodule
 
   // verilator lint_on UNOPTFLAT

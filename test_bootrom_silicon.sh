@@ -1,0 +1,1 @@
+scripts/test_bootrom_silicon.sh

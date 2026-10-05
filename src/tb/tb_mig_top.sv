@@ -496,9 +496,9 @@ module tb_mig_top;
             $display("[WB_IO_WR] t=%0t adr=%h iocap=%h dat_lo=%h", $time,
                      DUT.wb_m2s_io_adr, DUT.io_captured_addr, DUT.wb_m2s_io_dat[31:0]);
         wbio_p <= DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack;
-        if ((DUT.wb_m2s_uart1_stb & DUT.wb_m2s_uart1_we) & ~uart_p)
-            $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.wb_m2s_uart1_adr, DUT.wb_m2s_uart1_dat[7:0]);
-        uart_p <= DUT.wb_m2s_uart1_stb & DUT.wb_m2s_uart1_we;
+        if ((DUT.uart1_wb_stb & DUT.uart1_wb_we) & ~uart_p)
+            $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.uart1_wb_adr, DUT.uart1_wb_dat_o);
+        uart_p <= DUT.uart1_wb_stb & DUT.uart1_wb_we;
     end
 
     // ---- Core-store debug: where does a sw to 0x200xxxxx (UART region) go? ----
@@ -605,6 +605,46 @@ module tb_mig_top;
         end
     end
 `endif // PERIF_TEST
+
+    // =========================================================================
+    // SD CARD MODEL (sim only, +define+SD_MODEL). See tb/sd_card_spi_model.sv.
+    //
+    // PLACEMENT MATTERS: this sits at module scope, AFTER `ifdef PERIF_TEST
+    // closes above. A first attempt anchored on a comment inside that block --
+    // PERIF_TEST is not defined, so the model silently vanished from the build
+    // and stage 0 looked like it had a protocol bug. Keep it outside.
+    //
+    // Attached through REAL PORTS, no hierarchical forcing: io_mux.sv maps SPI2
+    // onto GPIO and io_sel_reg resets to 15'h7fff, so the mux already selects it.
+    //     o_gpio[0] = spi2 mosi    o_gpio[2] = spi2 sclk
+    //     o_gpio[3] = spi2 cs_n    i_gpio[1] = spi2 miso
+    // =========================================================================
+`ifdef SD_MODEL
+    wire sd_model_miso;
+    sd_card_spi_model #(
+        .DISK_IMAGE  ("sim_disk.hex"),  // built by stage1/mkdisk.py; $readmemh
+                                        // resolves against the run dir, so
+                                        // src/sim_disk.hex is a symlink to it
+        .DISK_BLOCKS (256),
+        .ACMD41_BUSY (3),    // force stage 0's retry loop to actually be taken
+        .HIGH_CAP    (1)     // 1 = SDHC (default). 0 exercises the CMD58/CCS
+                             // byte-address branch; BOTH verified 2026-09-30.
+    ) u_sd_model (
+        .sck  (o_gpio[2]),
+        .cs_n (o_gpio[3]),
+        .mosi (o_gpio[0]),
+        .miso (sd_model_miso)
+    );
+    // i_gpio is a reg set once in an initial block; drive only bit 1 from here.
+    always @(*) i_gpio[1] = sd_model_miso;
+
+    initial begin
+        #20000;
+        $display("[SD_WIRE] t=%0t cs_n=%b sclk=%b mosi=%b miso=%b", $time,
+                 o_gpio[3], o_gpio[2], o_gpio[0], sd_model_miso);
+    end
+`endif
+
 
     // ========================================================================
     // PCB Trace Delays (from sim_tb_top.v) — feed the DDR2 model with PCB
@@ -1977,10 +2017,9 @@ module tb_mig_top;
             if (s.substr(i, i + 24) == "END OF DEBUG INFORMATION") return 1'b1;
         return 1'b0;
     endfunction
-    wire uart_wr_xfer = DUT.wb_m2s_uart1_cyc && DUT.wb_m2s_uart1_stb &&
-                        DUT.wb_m2s_uart1_we  && DUT.wb_s2m_uart1_ack &&
-                        (DUT.wb_m2s_uart1_adr[3:0] == 4'h0) &&
-                        DUT.wb_m2s_uart1_sel[0];
+    wire uart_wr_xfer = DUT.uart1_wb_cyc && DUT.uart1_wb_stb &&
+                        DUT.uart1_wb_we  && DUT.uart1_wb_ack &&
+                        (DUT.uart1_wb_adr == 3'h0);
     reg uart_wr_xfer_q = 1'b0;
     always @(posedge ui_clk) uart_wr_xfer_q <= uart_wr_xfer;
     // RVCP grace window: keep running after the summary so trailing debug output is logged.
@@ -1995,7 +2034,7 @@ module tb_mig_top;
     end
     always @(posedge ui_clk) begin
         if (uart_wr_xfer && !uart_wr_xfer_q) begin
-            if (DUT.wb_m2s_uart1_dat[7:0] == 8'h0A || uart_line.len() >= 200) begin
+            if (DUT.uart1_wb_dat_o == 8'h0A || uart_line.len() >= 200) begin
                 $display("[UART] %s", uart_line); $fflush();
                 if (rvcp_grace && uart_line_has_end_of_debug(uart_line)) begin
                     $display("[TB_MIG] ACT: diagnostics complete — finishing");
@@ -2019,8 +2058,8 @@ module tb_mig_top;
                     rvcp_grace = 1;
                 end
                 uart_line = "";
-            end else if (DUT.wb_m2s_uart1_dat[7:0] != 8'h0D) begin
-                uart_line = {uart_line, $sformatf("%c", DUT.wb_m2s_uart1_dat[7:0])};
+            end else if (DUT.uart1_wb_dat_o != 8'h0D) begin
+                uart_line = {uart_line, $sformatf("%c", DUT.uart1_wb_dat_o)};
             end
         end
     end
@@ -3581,9 +3620,9 @@ module tb_mig_top;
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
                         $display("[IOCAP-R] t=%0t io_captured=%h rdata=%h", $time, DUT.io_captured_addr, `DATA_PATH.uncached_axi_rdata_i);
                     // UART config writes: which reg + what data the UART actually receives
-                    if (DUT.wb_m2s_uart1_stb && DUT.wb_m2s_uart1_we)
-                        $display("[UARTWR] t=%0t reg=%0d data=%h (full=%h)", $time,
-                                 DUT.wb_m2s_uart1_adr[4:2], DUT.wb_m2s_uart1_dat[7:0], DUT.wb_m2s_uart1_dat);
+                    if (DUT.uart1_wb_stb && DUT.uart1_wb_we)
+                        $display("[UARTWR] t=%0t reg=%0d data=%h", $time,
+                                 DUT.uart1_wb_adr, DUT.uart1_wb_dat_o);
                     // Monitor FSM state
                     if (`DATA_PATH.uncached_rd_req || `DATA_PATH.uncached_wr_req)
                         $display("[UC_AXI] t=%0t UC req: rd=%b wr=%b cacheable=%b addr=%h state=%0d",
