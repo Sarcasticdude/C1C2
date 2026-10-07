@@ -99,6 +99,10 @@ set DEFINES [list \
     HPTW_NATIVE_ACK=1 \
     HPTW_NATIVE_INTACK=1 \
 ]
+# LSU_QL_TRAPSAFE (2026-10-06): lsu_ql ghost-transaction fix (no start in a trap/flush cycle;
+# a killed in-flight store keeps its last live strobe/data; killed completions are dropped).
+# Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
+if {[info exists ::LSU_QL_TRAPSAFE] && $::LSU_QL_TRAPSAFE} { lappend DEFINES LSU_QL_TRAPSAFE=1 }
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from
 # the cache's DATA-COUPLED internal ack (inport_ack_r) instead of the skewable external
 # net -> immune to the cold-walk ack-vs-data skew that mis-captured the L2 pointer as the
