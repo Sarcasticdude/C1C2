@@ -9,7 +9,7 @@
     scripts/regress.py --max 3                  # quick smoke: 3 tests per suite
     scripts/regress.py --list [--ext ...]       # show the selected tests, run nothing
 
-Suites:  act  rvtests  dv  dtest2  trapsafe  perif  dhrystone  bootrom  sdboot  xv6
+Suites:  act  rvtests  dv  dtest2  trapsafe  perif  jtag  dhrystone  bootrom  sdboot  opensbi  xv6
          (sdboot/xv6 take hours; bootrom/sdboot use a second, BOOT_FROM_ROM simulator)
 Status:  PASS FAIL TIMEOUT ERROR | XFAIL (waived, explained failure) | NOCHECK (ran, test has
          no self-check) | SKIP (inputs missing). Exit code 1 if any FAIL / TIMEOUT / ERROR.
@@ -26,11 +26,13 @@ Pass rules are the ones used for the recorded results:
             | gp (x3 == 1) | act (TEST PASSED) | none (NOCHECK)
   trapsafe  ecall reached, a0 == 0x600D600D, x20 (mismatches) == 0
   perif     tests/directed/perif (+PERIF_TEST simulator): ecall, gp == 1, no assertion hits
+  jtag      JTAG_TEST + APB_DM_SWEEP: no [FAIL] beyond the 5 known pre-existing ones
   dhrystone every value Dhrystone prints matches its "should be" line (20 checks; the two
             "(implementation-dependent)" pointers must equal each other)
   bootrom   gate-1 ROM (src/soc/core/rom_gate1.S) from the 0xFFFFF000 reset PC: first commit in
             the ROM, ecall, markers x18..x22 == 0x111 0x222 0x20000104 0x8000 0x333
   sdboot    UART "stage1: jumping to OpenSBI" and x29 == 0x6c5 (SD model + boot ROM)
+  opensbi   UART OpenSBI banner through "Boot HART ID" (linux/ images via +boot_image_dir)
   xv6       UART "init: starting sh"; "panic" / "Assertion failed" = FAIL
 """
 import argparse
@@ -60,9 +62,11 @@ DEFAULTS = {
     "sail": "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": "/home/ali/yocto_ACT/riscv-arch-test/config/cores/concordia/concordia2-rv64ima/sail.json",
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "perif", "dhrystone", "bootrom", "sdboot", "xv6"]
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "perif", "jtag", "dhrystone", "bootrom", "sdboot",
+              "opensbi", "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
 PERIF_SUITES = {"perif"}                                # need the +PERIF_TEST simulator
+JTAG_SUITES = {"jtag"}                                  # need the +JTAG_TEST simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
 # riscv-tests "rv64<grp>-p-<test>", riscv-dv "c2_*"). Any other value X matches ACT "_X_".
 EXT = {
@@ -316,7 +320,8 @@ def suite_trapsafe(cfg, out, sims):
 
 # perif tests that need TB stimulus, or report over the UART instead of gp.
 PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject_at=2000"],
-              "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"]}
+              "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"],
+              "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"]}
 PERIF_UART = {"refcnt_collide_uart": "P"}           # pass = this UART line
 
 
@@ -350,6 +355,27 @@ def suite_perif(cfg, out, sims):
             return "FAIL", "gp=%s%s" % (hex(gp) if gp is not None else "?", note)
         tests.append(Test("perif", n, fn))
     return tests, ""
+
+
+# JTAG_TEST checks that fail on the unmodified tree too (debug-module DRAM / resume paths,
+# not the peripheral bus); measured 2026-10-07 on 336bff0 and on the APB build alike.
+JTAG_KNOWN = ["AM round-trip @0x1004", "AM round-trip @0x100C", "A4 half RB @0x80005004",
+              "B1 LOADED PROGRAM EXECUTED", "R2 RESUME redirects PC"]
+
+
+def suite_jtag(cfg, out, sims):
+    def fn(work, logf):
+        rc, _ = run_cmd([sims["jtag"], "+sim_timeout=50000000"], work, logf, 1800)
+        txt = Path(logf).read_text(errors="replace")
+        if "SoC JTAG SUMMARY" not in txt:
+            return "TIMEOUT" if rc is None else "ERROR", "no JTAG summary"
+        fails = [l.strip() for l in txt.splitlines() if l.strip().startswith("[FAIL]")]
+        new = [f for f in fails if not any(k in f for k in JTAG_KNOWN)]
+        npass = txt.count("[PASS]")
+        if new:
+            return "FAIL", "%d new failure(s): %s" % (len(new), new[0][:90])
+        return "PASS", "%d checks pass; %d known pre-existing failures" % (npass, len(fails))
+    return [Test("jtag", "jtag_dm_apb_sweep", fn)], ""
 
 
 def dhry_check(logf):
@@ -467,6 +493,41 @@ def suite_sdboot(cfg, out, sims):
     return [Test("sdboot", "sd_boot_stage0_stage1", fn)], ""
 
 
+def suite_opensbi(cfg, out, sims):
+    """OpenSBI (linux/fw_jump.bin, with linux/ kernel + DTB preloaded): UART1 must show the
+    OpenSBI banner through "Boot HART ID" -- console on UART1, CLINT and PLIC initialised
+    (APB plan §8.4 item 3). Each character costs ~10k cycles at the programmed baud rate,
+    so this takes ~1 h; the kernel's own output would take many more. Stops at the line."""
+    lx = ROOT / "linux"
+    if not (lx / "fw_jump.bin").exists():
+        return None, "missing %s" % (lx / "fw_jump.bin")
+
+    def fn(work, logf):
+        for src, dst in (("fw_jump.bin", "fw_jump.bin"), ("Image-console.bin", "Image-initramfs-my-soc.bin"),
+                         ("my-soc-custom.dtb", "my-soc-custom.dtb")):
+            (work / dst).symlink_to(lx / src)
+        for f in ("trace_core_00000001.log", "cosim_trace.log"):    # millions of retires: discard
+            (work / f).symlink_to("/dev/null")
+        t0 = time.time()
+        with open(logf, "ab") as o:
+            p = subprocess.Popen([sims["main"], "+boot_image_dir=%s" % work, "+sim_timeout=4000000000"],
+                                 cwd=work, stdout=o, stderr=subprocess.STDOUT, start_new_session=True)
+            while p.poll() is None and time.time() - t0 < 10800:
+                time.sleep(15)
+                txt = Path(logf).read_bytes()
+                if b"[UART] Platform Name" in txt and b"[UART] Boot HART ID" in txt:
+                    break
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL); p.wait()
+        txt = Path(logf).read_bytes()
+        sbi, hart = b"[UART] Platform Name" in txt, b"[UART] Boot HART ID" in txt
+        what = "Platform Name %s, Boot HART ID %s" % ("yes" if sbi else "no", "yes" if hart else "no")
+        if sbi and hart:
+            return "PASS", "OpenSBI banner to Boot HART ID (%.0f min)" % ((time.time() - t0) / 60)
+        return ("TIMEOUT" if time.time() - t0 >= 10800 else "FAIL"), what
+    return [Test("opensbi", "opensbi_banner", fn)], ""
+
+
 def suite_xv6(cfg, out, sims):
     img = Path(cfg["xv6"])
     if not img.exists():
@@ -537,8 +598,8 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "perif": suite_perif, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
-          "sdboot": suite_sdboot, "xv6": suite_xv6,
+          "trapsafe": suite_trapsafe, "perif": suite_perif, "jtag": suite_jtag, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
+          "sdboot": suite_sdboot, "opensbi": suite_opensbi, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
 
 
@@ -550,7 +611,8 @@ def build(kind, out, defines, jobs):
     cmd = ["verilator", "--binary", "--timing", "-j", str(jobs), "-Wno-fatal",
            "--top-module", "tb_mig_top", "-f", flist, "-o", "Vtb_mig_top", "--Mdir", str(mdir)]
     cmd[2:2] = ["-sv"] if kind == "bootrom" else ["--assert"]
-    cmd += ["+define+%s" % d for d in defines + (["PERIF_TEST"] if kind == "perif" else [])]
+    extra = {"perif": ["PERIF_TEST"], "jtag": ["JTAG_TEST", "APB_DM_SWEEP"]}.get(kind, [])
+    cmd += ["+define+%s" % d for d in defines + extra]
     if kind == "bootrom":
         cmd += ["-CFLAGS", "-O1"]
     logf = out / "build" / ("build_%s.log" % kind)
@@ -620,7 +682,7 @@ def main():
     log("defines: %s" % (" ".join(defines) or "(none: baseline)"))
 
     # collect tests (inputs only; builds come after so --list is instant)
-    sims_stub = {"main": "", "bootrom": "", "perif": ""}
+    sims_stub = {"main": "", "bootrom": "", "perif": "", "jtag": ""}
     plan, skipped = [], []
     for s in suites:
         tests, why = SUITES[s](cfg, out, sims_stub)
@@ -648,7 +710,7 @@ def main():
         return 0
 
     sims = {}
-    if any(t.suite not in ROM_SUITES | PERIF_SUITES for t in plan):
+    if any(t.suite not in ROM_SUITES | PERIF_SUITES | JTAG_SUITES for t in plan):
         sims["main"] = a.sim or build("main", out, defines, a.build_jobs)
         if not sims["main"]:
             return 2
@@ -663,6 +725,11 @@ def main():
         if not sims["perif"]:
             plan = [t for t in plan if t.suite not in PERIF_SUITES]
             skipped += [("perif", "PERIF_TEST build failed")]
+    if any(t.suite in JTAG_SUITES for t in plan):
+        sims["jtag"] = build("jtag", out, defines, a.build_jobs)
+        if not sims["jtag"]:
+            plan = [t for t in plan if t.suite not in JTAG_SUITES]
+            skipped += [("jtag", "JTAG_TEST build failed")]
     for k, v in sims.items():
         log("simulator %-7s: %s" % (k, v))
 
@@ -719,15 +786,17 @@ def main():
     for s, why in skipped:
         lines.append("| %s | SKIP | %s |" % (s, why))
     bad = [r for r in results if r[1] in BAD_STATUS]
+    build_fail = [s for s, why in skipped if "build failed" in why]
     lines += ["", "## Not passing", ""] + (["| Suite | Test | Status | Detail |", "|---|---|---|---|"] +
             ["| %s | %s | %s | %s |" % (r[0].suite, r[0].name, r[1], r[2]) for r in bad + [r for r in results if r[1] == "XFAIL"]]
             if (bad or any(r[1] == "XFAIL" for r in results)) else ["none"])
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     for l in lines[4:4 + 2 + len({r[0].suite for r in results}) + len(skipped)]:
         log(l)
-    verdict = "FAILED (%d not passing)" % len(bad) if bad else "PASSED"
+    verdict = ("FAILED (%d not passing%s)" % (len(bad), ", build failed: " + ",".join(build_fail) if build_fail else "")
+               if bad or build_fail else "PASSED")
     log("REGRESSION %s -- summary: %s" % (verdict, out / "summary.md"))
-    return 1 if bad else 0
+    return 1 if bad or build_fail else 0
 
 
 if __name__ == "__main__":

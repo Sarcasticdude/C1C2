@@ -23,7 +23,7 @@ ALL   := $(TESTS) $(LOCAL)
 all: $(addsuffix .elf,$(ALL))
 %.elf: $(PLAN_E)/%.S
 	$(CROSS)gcc $(CFLAGS) -o $@ $<
-apb_%.elf: apb_%.S apb_common.h
+apb_%.elf: apb_%.S apb_common.h $(wildcard *.inc)
 	$(CROSS)gcc $(CFLAGS) -o $@ $<
 list:
 	@echo $(ALL)

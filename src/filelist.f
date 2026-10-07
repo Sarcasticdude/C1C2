@@ -300,6 +300,11 @@ soc/core/boot_rom_axi.sv
 soc/core/spi2_axi.sv
 soc/core/uart_axi.sv
 soc/core/wb_axi_slave.sv
+soc/apb/axi_apb_bridge.sv
+soc/apb/apb_decoder.sv
+soc/apb/apb2wb_classic.sv
+soc/apb/apb_spi_burst.sv
+soc/apb/apb_checker.sv
 soc/core/axi_mig_id_adapter.sv
 soc/core/l2_cache_axi.sv
 soc/core/l2_cache_core_vipt.sv

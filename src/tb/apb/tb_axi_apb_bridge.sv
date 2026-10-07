@@ -44,7 +44,10 @@ module tb_axi_apb_bridge;
     logic [NSLV-1:0] s_psel, s_pready, s_pslverr;
     logic [31:0]     s_prdata [NSLV];
 
-    axi_apb_bridge #(.ID_WIDTH(IDW), .APB_WDOG_CYCLES(64)) dut (.*);
+    // 64-bit read window: slot 6, offsets 0x00..0x1F (as SPI2's burst window on the SoC).
+    localparam logic [31:0] WBASE = 32'h2000_0600, WMASK = 32'hFFFF_FFE0;
+    axi_apb_bridge #(.ID_WIDTH(IDW), .APB_WDOG_CYCLES(64), .WIDE_RD_BASE(WBASE),
+                     .WIDE_RD_MASK(WMASK)) dut (.*);
 
     localparam logic [31:0] DBASE [NSLV] = '{32'h2000_0000, 32'h2000_0100, 32'h2000_0200,
                                              32'h2000_0300, 32'h2000_0400, 32'h2000_0500,
@@ -98,6 +101,7 @@ module tb_axi_apb_bridge;
 
     // ---------------------------------------------------------------- reference
     logic [31:0] ref_mem [NSLV][64];
+    int n_wide = 0;
     int errors = 0, n_txn = 0, n_xfer = 0, n_wr = 0, n_rd = 0, n_err_resp = 0, n_split = 0, n_burst = 0;
 
     function automatic int slot_of(logic [31:0] a);
@@ -167,6 +171,25 @@ module tb_axi_apb_bridge;
     task automatic sb_read();
         logic [31:0] ra = {m_addr[31:2], 2'b00};
         bit err = err_of(ra);
+        if (((m_addr & WMASK) == WBASE) && !m_addr[2]) begin        // 64-bit window: lo, hi
+            logic [31:0] ha = {m_addr[31:3], 3'b100};
+            logic [63:0] exp = {ref_mem[slot_of(ha)][ha[7:2]], ref_mem[slot_of(ra)][ra[7:2]]};
+            expect_xfer(xfer_t'{1'b0, ra, 32'h0, 4'h0});
+            expect_xfer(xfer_t'{1'b0, ha, 32'h0, 4'h0});
+            n_wide++;
+            if (rresp !== 2'b00) fail($sformatf("RRESP %b on wide read @%h", rresp, ra));
+            if (rdata !== exp) fail($sformatf("wide RDATA %h, expected %h @%h", rdata, exp, ra));
+            if (rid !== m_id) fail("RID mismatch");
+            if (rlast !== (m_rbeat == int'(m_len))) fail("RLAST wrong on wide read");
+            m_addr = next_addr(m_addr, m_sz, m_bu);
+            if (m_rbeat == int'(m_len)) begin
+                if (apb_log.size() != 0) fail($sformatf("%0d extra APB transfers after read", apb_log.size()));
+                apb_log.delete(); n_txn++; n_rd++;
+                if (m_len != 0) n_burst++;
+            end
+            m_rbeat++;
+            return;
+        end
         expect_xfer(xfer_t'{1'b0, ra, 32'h0, 4'h0});
         if (rid !== m_id) fail("RID mismatch");
         if (rlast !== (m_rbeat == int'(m_len))) fail($sformatf("RLAST=%b on beat %0d of %0d", rlast, m_rbeat, m_len));
@@ -326,6 +349,10 @@ module tb_axi_apb_bridge;
         if (d !== 64'hCAFEF00D_CAFEF00D || r !== 0) fail($sformatf("core-style +4 read %h", d));
         // byte store at +5 (lane 5)
         wr1(32'h2000_0504, 64'h0000_AB00_0000_0000, 8'h20);
+        // 64-bit read window: two APB reads, one 64-bit beat
+        axi_write(32'h2000_0600, 0, 3, 1);
+        axi_read (32'h2000_0600, 0, 3, 1);
+        axi_read (32'h2000_0604, 0, 2, 1);     // addr[2]=1 inside the window: single read
         // 7. long back-pressure
         bp_pct = 95;
         repeat (20) begin logic [31:0] a; logic [7:0] l; logic [2:0] s; logic [1:0] b;
@@ -412,8 +439,9 @@ module tb_axi_apb_bridge;
         running = 0;
         repeat (20) tick();
 
-        $display("txn=%0d (wr %0d rd %0d) apb_xfers=%0d split_writes=%0d bursts=%0d err_resps=%0d",
-                 n_txn, n_wr, n_rd, n_xfer, n_split, n_burst, n_err_resp);
+        $display("txn=%0d (wr %0d rd %0d) apb_xfers=%0d split_writes=%0d bursts=%0d err_resps=%0d wide_reads=%0d",
+                 n_txn, n_wr, n_rd, n_xfer, n_split, n_burst, n_err_resp, n_wide);
+        if (n_wide == 0) fail("no 64-bit window read was exercised");
         if (errors == 0) $display("TB_AXI_APB_BRIDGE: PASS (seed %0d)", seed);
         else             $display("TB_AXI_APB_BRIDGE: FAIL, %0d errors (seed %0d)", errors, seed);
         $finish;

@@ -1222,6 +1222,168 @@ module soc_top import cvw::*; #(
     wire        wb_s2m_plic_rty;
 
 
+`ifdef APB_PERIPH
+    // ======================================================================
+    //  APB PERIPHERAL BUS (docs/APB_PERIPHERAL_MIGRATION_PLAN.md, Phase 2)
+    //
+    //  xbar io port -> axi_apb_bridge -> apb_decoder -> apb2wb_classic -> IP
+    //
+    //  Replaces axim2wbsp + io_captured_addr + the STB-hold/swizzle glue +
+    //  wb_intercon. Every APB output of the bridge is a flop and PENABLE drops
+    //  after each PREADY, which is the classic-Wishbone guarantee the old
+    //  pipelined bridge broke (hw071). The adapters drive the SAME
+    //  wb_m2s_<p>_* / wb_s2m_<p>_* nets as before, with the full byte address,
+    //  so every peripheral instance and its address slicing is unchanged.
+    //
+    //  Slot map (unchanged software addresses):
+    //    0 UART1 0x2000_0000 /128 B   (Phase 3; still on its own xbar port)
+    //    1 UART2 0x2000_0080 /128 B   2 GPIO  0x2000_0100 /256 B
+    //    3 SPI-flash 0x2000_0200 /128 B
+    //    4 SPI2  0x2000_0280 /128 B   (Phase 3; still on its own xbar port)
+    //    5 I2C   0x2000_0300 /256 B   6 PTC   0x2000_0400 /256 B
+    //    7 PLIC  0x2100_0000 /16 MB   (Phase 4)
+    //  Anything else that reaches the bridge gets PSLVERR -> SLVERR -> access
+    //  fault (the Wishbone window used to hang on holes).
+    // ======================================================================
+    logic        apb_psel, apb_penable, apb_pwrite, apb_pready, apb_pslverr;
+    logic [31:0] apb_paddr, apb_pwdata, apb_prdata;
+    logic  [3:0] apb_pstrb;
+    logic  [2:0] apb_pprot;
+
+    // 64-bit read window = SPI2's burst register (stage1.c SPI_BURST_REG, SPI2+0x20):
+    // one `ld` there becomes two APB reads that apb_spi_burst answers with 8 SPI bytes.
+    axi_apb_bridge #(.ID_WIDTH(6), .WIDE_RD_BASE(32'h2000_02A0), .WIDE_RD_MASK(32'hFFFF_FFE0))
+        apb_bridge_inst (
+        .clk     (clk),
+        .rst     (~reset_n | dbg_ndmreset),
+        .awvalid (io_awvalid), .awready (io_awready), .awaddr (io_awaddr), .awid (io_awid),
+        .awlen   (io_awlen),   .awsize  (io_awsize),  .awburst(io_awburst), .awprot (io_awprot),
+        .wvalid  (io_wvalid),  .wready  (io_wready),  .wdata  (io_wdata),  .wstrb (io_wstrb),
+        .wlast   (io_wlast),
+        .bvalid  (io_bvalid),  .bready  (io_bready),  .bresp  (io_bresp),  .bid   (io_bid),
+        .arvalid (io_arvalid), .arready (io_arready), .araddr (io_araddr), .arid  (io_arid),
+        .arlen   (io_arlen),   .arsize  (io_arsize),  .arburst(io_arburst), .arprot (io_arprot),
+        .rvalid  (io_rvalid),  .rready  (io_rready),  .rdata  (io_rdata),  .rid   (io_rid),
+        .rlast   (io_rlast),   .rresp   (io_rresp),
+        .psel    (apb_psel),   .penable (apb_penable), .pwrite (apb_pwrite), .paddr (apb_paddr),
+        .pprot   (apb_pprot),  .pwdata  (apb_pwdata),  .pstrb  (apb_pstrb),
+        .prdata  (apb_prdata), .pready  (apb_pready),  .pslverr(apb_pslverr)
+    );
+
+    localparam int unsigned APB_NSLV = 8;
+    localparam int unsigned APB_UART1 = 0, APB_UART2 = 1, APB_GPIO = 2, APB_SPIF = 3,
+                            APB_SPI2 = 4, APB_I2C = 5, APB_PTC = 6, APB_PLIC = 7;
+    localparam logic [31:0] APB_BASE [APB_NSLV] = '{
+        32'h2000_0000, 32'h2000_0080, 32'h2000_0100, 32'h2000_0200,
+        32'h2000_0280, 32'h2000_0300, 32'h2000_0400, 32'h2100_0000};
+    // MASK = 0 disables a slot. Phase 3 brought UART1 and SPI2 over; the PLIC
+    // (slot 7) joins under APB_PLIC (Phase 4).
+`ifdef APB_PLIC
+    localparam logic [31:0] APB_PLIC_MASK = 32'hFF00_0000;
+`else
+    localparam logic [31:0] APB_PLIC_MASK = 32'h0000_0000;
+`endif
+    localparam logic [31:0] APB_MASK [APB_NSLV] = '{
+        32'hFFFF_FF80, 32'hFFFF_FF80, 32'hFFFF_FF00, 32'hFFFF_FF80,
+        32'hFFFF_FF80, 32'hFFFF_FF00, 32'hFFFF_FF00, APB_PLIC_MASK};
+
+    logic [APB_NSLV-1:0] apb_sel, apb_rdy, apb_err;
+    logic [31:0]         apb_rd [APB_NSLV];
+
+    apb_decoder #(.N_SLV(APB_NSLV), .BASE(APB_BASE), .MASK(APB_MASK)) apb_decoder_inst (
+        .psel_i  (apb_psel),  .paddr_i (apb_paddr),
+        .prdata_o(apb_prdata), .pready_o(apb_pready), .pslverr_o(apb_pslverr),
+        .psel_o  (apb_sel),   .prdata_i(apb_rd),     .pready_i(apb_rdy), .pslverr_i(apb_err));
+
+`ifndef APB_PLIC
+    // Slot 7 is never selected (MASK = 0) until Phase 4; tie its response.
+    assign apb_rd[APB_PLIC]  = 32'h0; assign apb_rdy[APB_PLIC]  = 1'b1; assign apb_err[APB_PLIC]  = 1'b1;
+`endif
+
+    // The xbar ports SPI2 and UART1 used to have are tied off inside axi_intercon;
+    // drive their (unused) response inputs to idle.
+    assign spiax_awready  = 1'b0; assign spiax_wready  = 1'b0; assign spiax_arready = 1'b0;
+    assign spiax_bvalid   = 1'b0; assign spiax_bid     = '0;   assign spiax_bresp   = '0;
+    assign spiax_rvalid   = 1'b0; assign spiax_rid     = '0;   assign spiax_rdata   = '0;
+    assign spiax_rlast    = 1'b0; assign spiax_rresp   = '0;
+    assign uartax_awready = 1'b0; assign uartax_wready = 1'b0; assign uartax_arready = 1'b0;
+    assign uartax_bvalid  = 1'b0; assign uartax_bid    = '0;   assign uartax_bresp   = '0;
+    assign uartax_rvalid  = 1'b0; assign uartax_rid    = '0;   assign uartax_rdata   = '0;
+    assign uartax_rlast   = 1'b0; assign uartax_rresp  = '0;
+
+    // One adapter per Wishbone peripheral. ADR_LO=0/ADR_W=32: the full byte
+    // address goes out on wb_m2s_<p>_adr and each instance below keeps slicing
+    // it exactly as before (uart/spi/i2c adr[4:2], gpio {adr[4:2],2'b0}, ptc
+    // {10'b0, adr[5:2], 2'b0}).
+    wire [31:0] uart2_apb_adr, gpio_apb_adr, spif_apb_adr, i2c_apb_adr, ptc_apb_adr;
+    wire  [7:0] uart2_apb_dat, spif_apb_dat, i2c_apb_dat;
+    wire [31:0] gpio_apb_dat, ptc_apb_dat;
+    wire        uart2_apb_sel, spif_apb_sel, i2c_apb_sel;
+    wire  [3:0] gpio_apb_sel, ptc_apb_sel;
+
+    apb2wb_classic #(.DW(8), .ADR_LO(0), .ADR_W(32)) apb_uart2 (
+        .psel(apb_sel[APB_UART2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_UART2]),
+        .pready(apb_rdy[APB_UART2]), .pslverr(apb_err[APB_UART2]),
+        .wb_adr(uart2_apb_adr), .wb_dat_o(uart2_apb_dat), .wb_dat_i(wb_s2m_uart2_dat[7:0]),
+        .wb_sel(uart2_apb_sel), .wb_we(wb_m2s_uart2_we), .wb_cyc(wb_m2s_uart2_cyc),
+        .wb_stb(wb_m2s_uart2_stb), .wb_ack(wb_s2m_uart2_ack), .wb_err(wb_s2m_uart2_err));
+    assign wb_m2s_uart2_adr = uart2_apb_adr;
+    assign wb_m2s_uart2_dat = {56'd0, uart2_apb_dat};
+    assign wb_m2s_uart2_sel = {3'b000, uart2_apb_sel};
+
+    apb2wb_classic #(.DW(32), .ADR_LO(0), .ADR_W(32)) apb_gpio (
+        .psel(apb_sel[APB_GPIO]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_GPIO]),
+        .pready(apb_rdy[APB_GPIO]), .pslverr(apb_err[APB_GPIO]),
+        .wb_adr(gpio_apb_adr), .wb_dat_o(gpio_apb_dat), .wb_dat_i(wb_s2m_gpio_dat[31:0]),
+        .wb_sel(gpio_apb_sel), .wb_we(wb_m2s_gpio_we), .wb_cyc(wb_m2s_gpio_cyc),
+        .wb_stb(wb_m2s_gpio_stb), .wb_ack(wb_s2m_gpio_ack), .wb_err(wb_s2m_gpio_err));
+    assign wb_m2s_gpio_adr = gpio_apb_adr;
+    assign wb_m2s_gpio_dat = {32'd0, gpio_apb_dat};
+    assign wb_m2s_gpio_sel = gpio_apb_sel;
+
+    apb2wb_classic #(.DW(8), .ADR_LO(0), .ADR_W(32)) apb_spif (
+        .psel(apb_sel[APB_SPIF]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_SPIF]),
+        .pready(apb_rdy[APB_SPIF]), .pslverr(apb_err[APB_SPIF]),
+        .wb_adr(spif_apb_adr), .wb_dat_o(spif_apb_dat), .wb_dat_i(wb_s2m_spi_flash_dat[7:0]),
+        .wb_sel(spif_apb_sel), .wb_we(wb_m2s_spi_flash_we), .wb_cyc(wb_m2s_spi_flash_cyc),
+        .wb_stb(wb_m2s_spi_flash_stb), .wb_ack(wb_s2m_spi_flash_ack), .wb_err(wb_s2m_spi_flash_err));
+    assign wb_m2s_spi_flash_adr = spif_apb_adr;
+    assign wb_m2s_spi_flash_dat = {56'd0, spif_apb_dat};
+    assign wb_m2s_spi_flash_sel = {3'b000, spif_apb_sel};
+
+    apb2wb_classic #(.DW(8), .ADR_LO(0), .ADR_W(32)) apb_i2c (
+        .psel(apb_sel[APB_I2C]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_I2C]),
+        .pready(apb_rdy[APB_I2C]), .pslverr(apb_err[APB_I2C]),
+        .wb_adr(i2c_apb_adr), .wb_dat_o(i2c_apb_dat), .wb_dat_i(wb_s2m_i2c_dat[7:0]),
+        .wb_sel(i2c_apb_sel), .wb_we(wb_m2s_i2c_we), .wb_cyc(wb_m2s_i2c_cyc),
+        .wb_stb(wb_m2s_i2c_stb), .wb_ack(wb_s2m_i2c_ack), .wb_err(wb_s2m_i2c_err));
+    assign wb_m2s_i2c_adr = i2c_apb_adr;
+    assign wb_m2s_i2c_dat = {56'd0, i2c_apb_dat};
+    assign wb_m2s_i2c_sel = {3'b000, i2c_apb_sel};
+
+    // PTC: the instance already forces sel = 4'b1111 (§6.5); FORCE_SEL matches it.
+    apb2wb_classic #(.DW(32), .ADR_LO(0), .ADR_W(32), .FORCE_SEL(4'b1111)) apb_ptc (
+        .psel(apb_sel[APB_PTC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_PTC]),
+        .pready(apb_rdy[APB_PTC]), .pslverr(apb_err[APB_PTC]),
+        .wb_adr(ptc_apb_adr), .wb_dat_o(ptc_apb_dat), .wb_dat_i(wb_s2m_ptc_dat[31:0]),
+        .wb_sel(ptc_apb_sel), .wb_we(wb_m2s_ptc_we), .wb_cyc(wb_m2s_ptc_cyc),
+        .wb_stb(wb_m2s_ptc_stb), .wb_ack(wb_s2m_ptc_ack), .wb_err(wb_s2m_ptc_err));
+    assign wb_m2s_ptc_adr = ptc_apb_adr;
+    assign wb_m2s_ptc_dat = {32'd0, ptc_apb_dat};
+    assign wb_m2s_ptc_sel = ptc_apb_sel;
+
+`ifndef SYNTHESIS
+    apb_checker #(.NAME("apb_bridge")) apb_chk (
+        .clk(clk), .rst(~reset_n | dbg_ndmreset), .psel(apb_psel), .penable(apb_penable),
+        .pwrite(apb_pwrite), .paddr(apb_paddr), .pwdata(apb_pwdata), .pstrb(apb_pstrb),
+        .pprot(apb_pprot), .pready(apb_pready), .pslverr(apb_pslverr), .abort(1'b0));
+`endif
+`else  // !APB_PERIPH: legacy axim2wbsp + wb_intercon path
     // ============================================
     //  AXI-to-WB Bridge (replaces wishbone_controller)
     //  IO slave of AXI interconnect -> axim2wbsp -> wb_intercon
@@ -1338,6 +1500,8 @@ module soc_top import cvw::*; #(
     // Use captured full byte address
     wire [31:0] bridge_wb_byte_addr = io_captured_addr;
 
+`endif // APB_PERIPH
+
     // ============================================
     //  Debug Unit WB Access (when core_halted)
     //  MUX between AXI bridge WB master and debug WB master
@@ -1357,6 +1521,7 @@ module soc_top import cvw::*; #(
         .aligned_data(dbg_wb_aligned_wdata)
     );
 
+`ifndef APB_PERIPH
     // hw043/hw045 fix: DM-path swizzle. store_aligner places data per AXI byte-lane;
     // peripherals (UART 8-bit, GPIO 32-bit) read low-bits. Without this swizzle,
     // DM writes at addr[2]=1 (LCR, LSR, etc.) put data at bits[63:32] but UART
@@ -1485,6 +1650,7 @@ module soc_top import cvw::*; #(
     assign bridge_wb_data_i = wb_rdata_deswizzled;
     assign bridge_wb_ack    = wb_s2m_io_ack;
     assign bridge_wb_err    = wb_s2m_io_err;
+`endif // !APB_PERIPH
 
     // Debug AXI single-beat FSM. Drives dbg_sb_* (muxed onto sb_* in the .vh
     // when core_halted); reads xbar outputs sb_{awready,wready,bvalid,arready,
@@ -1596,6 +1762,7 @@ module soc_top import cvw::*; #(
     end
 
 
+`ifndef APB_PERIPH
     // wishbone interconnect, // later we should use interfaces to reduces number of lines
     wb_intercon wb_intercon0
    (.wb_clk_i           (wb_clk),
@@ -1738,6 +1905,7 @@ module soc_top import cvw::*; #(
     .wb_plic_ack_i       (wb_s2m_plic_ack),
     .wb_plic_err_i       (wb_s2m_plic_err),
     .wb_plic_rty_i       (wb_s2m_plic_rty));
+`endif // !APB_PERIPH
 
 
     assign wb_s2m_imem_err  = 1'b0;
@@ -1802,6 +1970,23 @@ module soc_top import cvw::*; #(
    // the classic handshake is satisfied structurally rather than reconstructed.
    // Base address and register offsets are UNCHANGED -- no software change.
    // =====================================================================
+
+   logic [2:0] spi2_wb_adr;
+   logic [7:0] spi2_wb_dat_o;
+   logic       spi2_wb_we, spi2_wb_cyc, spi2_wb_stb, spi2_wb_ack;
+
+`ifdef APB_PERIPH
+   // SPI2 on the APB bus (Phase 3): APB slot 4, 0x20000280. Registers at +0x00..+0x1F
+   // (stage 0 boots through these) and spi2_axi's 8-byte burst read window at +0x20..
+   // (stage 1's SD payload copy) -- see apb_spi_burst.sv.
+   apb_spi_burst apb_spi2 (
+       .clk(clk), .rst(~reset_n | dbg_ndmreset),
+       .psel(apb_sel[APB_SPI2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_SPI2]),
+       .pready(apb_rdy[APB_SPI2]), .pslverr(apb_err[APB_SPI2]),
+       .wb_adr(spi2_wb_adr), .wb_dat_o(spi2_wb_dat_o), .wb_dat_i(spi_rdt_2),
+       .wb_we(spi2_wb_we), .wb_cyc(spi2_wb_cyc), .wb_stb(spi2_wb_stb), .wb_ack(spi2_wb_ack));
+`else
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) spi2_axi_inst (
@@ -1835,10 +2020,7 @@ module soc_top import cvw::*; #(
        .wb_stb    (spi2_wb_stb),
        .wb_ack    (spi2_wb_ack)
    );
-
-   logic [2:0] spi2_wb_adr;
-   logic [7:0] spi2_wb_dat_o;
-   logic       spi2_wb_we, spi2_wb_cyc, spi2_wb_stb, spi2_wb_ack;
+`endif
 
    simple_spi spi2
      (// classic Wishbone slave interface, now driven by spi2_axi
@@ -1905,6 +2087,17 @@ module soc_top import cvw::*; #(
    logic [7:0] uart1_wb_dat_o;
    logic       uart1_wb_we, uart1_wb_cyc, uart1_wb_stb, uart1_wb_ack;
 
+`ifdef APB_PERIPH
+   // UART1 on the APB bus (Phase 3): APB slot 0, 0x20000000, register index addr[4:2].
+   // uart1_wb_* keep their names: tb_mig_top's [UART] console decoder probes them.
+   apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) apb_uart1 (
+       .psel(apb_sel[APB_UART1]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_UART1]),
+       .pready(apb_rdy[APB_UART1]), .pslverr(apb_err[APB_UART1]),
+       .wb_adr(uart1_wb_adr), .wb_dat_o(uart1_wb_dat_o), .wb_dat_i(uart1_rdt), .wb_sel(),
+       .wb_we(uart1_wb_we), .wb_cyc(uart1_wb_cyc), .wb_stb(uart1_wb_stb),
+       .wb_ack(uart1_wb_ack), .wb_err(1'b0));
+`else
    uart_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) uart_axi_inst (
@@ -1938,6 +2131,7 @@ module soc_top import cvw::*; #(
        .wb_stb    (uart1_wb_stb),
        .wb_ack    (uart1_wb_ack)
    );
+`endif
 
    uart_top uart16550_0
      (// Wishbone slave interface
@@ -2392,6 +2586,22 @@ assign wb_s2m_imem_ack = 1'b0;
     logic  [3:0] plic_wb_sel;
     logic        plic_wb_we, plic_wb_cyc, plic_wb_stb, plic_wb_ack;
 
+`ifdef APB_PLIC
+    // PLIC on the APB bus (Phase 4): APB slot 7, 0x21000000/16 MB. plic_top takes the
+    // byte address adr[23:0], exactly as wb_axi_slave passed it.
+    apb2wb_classic #(.DW(32), .ADR_LO(0), .ADR_W(24)) apb_plic (
+        .psel(apb_sel[APB_PLIC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_PLIC]),
+        .pready(apb_rdy[APB_PLIC]), .pslverr(apb_err[APB_PLIC]),
+        .wb_adr(plic_wb_adr), .wb_dat_o(plic_wb_dat_o), .wb_dat_i(plic_wb_dat_i), .wb_sel(plic_wb_sel),
+        .wb_we(plic_wb_we), .wb_cyc(plic_wb_cyc), .wb_stb(plic_wb_stb),
+        .wb_ack(plic_wb_ack), .wb_err(1'b0));
+    // its old xbar port is tied off inside axi_intercon
+    assign plicax_awready = 1'b0; assign plicax_wready = 1'b0; assign plicax_arready = 1'b0;
+    assign plicax_bvalid  = 1'b0; assign plicax_bid    = '0;   assign plicax_bresp   = '0;
+    assign plicax_rvalid  = 1'b0; assign plicax_rid    = '0;   assign plicax_rdata   = '0;
+    assign plicax_rlast   = 1'b0; assign plicax_rresp  = '0;
+`else
     wb_axi_slave #(.ID_WIDTH(6), .DW(32), .ADDR_BITS(24)) plic_axi_inst (
         .clk (clk), .rst (~reset_n | dbg_ndmreset),
         .awvalid(plicax_awvalid), .awready(plicax_awready),
@@ -2413,6 +2623,7 @@ assign wb_s2m_imem_ack = 1'b0;
         .wb_we  (plic_wb_we),     .wb_cyc  (plic_wb_cyc),
         .wb_stb (plic_wb_stb),    .wb_ack  (plic_wb_ack)
     );
+`endif
     assign wb_s2m_plic_dat = 64'd0;   // dead: wishbone no longer reaches the PLIC
     assign wb_s2m_plic_ack = 1'b0;
 

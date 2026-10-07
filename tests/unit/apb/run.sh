@@ -7,9 +7,9 @@ cd "$(dirname "$0")"
 ROOT=../../..
 NSEEDS=${1:-20}; NTXN=${2:-10000}
 SRCS="$ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb_checker.sv $ROOT/src/tb/apb/tb_axi_apb_bridge.sv"
-LINT="$ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb2wb_classic.sv"
+LINT="$ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb2wb_classic.sv $ROOT/src/soc/apb/apb_spi_burst.sv"
 echo "== lint (-Wall) of the RTL blocks"
-for top in axi_apb_bridge apb_decoder apb2wb_classic; do
+for top in axi_apb_bridge apb_decoder apb2wb_classic apb_spi_burst; do
     verilator --lint-only -Wall --top-module $top $LINT
     verilator --lint-only -Wall +define+APB_PREADY_WDOG --top-module $top $LINT
 done

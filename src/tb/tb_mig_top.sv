@@ -492,14 +492,27 @@ module tb_mig_top;
         if ((`DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i) & ~unc_ar_p)
             $display("[UNC_AR] t=%0t araddr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
         unc_ar_p <= `DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i;
+`ifndef APB_PERIPH
         if ((DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack) & ~wbio_p)
             $display("[WB_IO_WR] t=%0t adr=%h iocap=%h dat_lo=%h", $time,
                      DUT.wb_m2s_io_adr, DUT.io_captured_addr, DUT.wb_m2s_io_dat[31:0]);
         wbio_p <= DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack;
+`endif
         if ((DUT.uart1_wb_stb & DUT.uart1_wb_we) & ~uart_p)
             $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.uart1_wb_adr, DUT.uart1_wb_dat_o);
         uart_p <= DUT.uart1_wb_stb & DUT.uart1_wb_we;
     end
+
+`ifdef APB_PERIPH
+    // APB peripheral bus: one line per completed transfer (plan §5 Phase 2 step 6).
+    // Sampled on the bus's own clock (the core clock), not ui_clk.
+    always @(posedge DUT.clk)
+        if (DUT.apb_psel & DUT.apb_penable & DUT.apb_pready)
+            $display("[APB_%s] t=%0t paddr=%h %s=%h strb=%b%s", DUT.apb_pwrite ? "WR" : "RD", $time,
+                     DUT.apb_paddr, DUT.apb_pwrite ? "pwdata" : "prdata",
+                     DUT.apb_pwrite ? DUT.apb_pwdata : DUT.apb_prdata, DUT.apb_pstrb,
+                     DUT.apb_pslverr ? " PSLVERR" : "");
+`endif
 
     // ---- Core-store debug: where does a sw to 0x200xxxxx (UART region) go? ----
     reg cst_p;
@@ -605,6 +618,29 @@ module tb_mig_top;
         end
     end
 `endif // PERIF_TEST
+
+    // =========================================================================
+    // Opt-in peripheral stimulus for the APB interrupt test (tests/directed/perif/apb_irq.S).
+    //   +i2c_pullup         open-drain I2C bus with pull-ups: SCL/SDA (gpio 13/14) read 0
+    //                       only while the master drives 0 (padoen = 0, pad = 0).
+    //   +gpio_toggle_bit=N  toggle i_gpio[N] every 1000 clocks (an otherwise unused pin)
+    //                       so gpio_top's edge detector can raise its interrupt.
+    // =========================================================================
+    bit i2c_pullup = 0;
+    int gpio_toggle_bit = -1;
+    initial begin
+        i2c_pullup = $test$plusargs("i2c_pullup");
+        void'($value$plusargs("gpio_toggle_bit=%d", gpio_toggle_bit));
+    end
+    always @(*) if (i2c_pullup) begin
+        i_gpio[13] = (en_gpio[13] === 1'b0 && o_gpio[13] === 1'b0) ? 1'b0 : 1'b1;
+        i_gpio[14] = (en_gpio[14] === 1'b0 && o_gpio[14] === 1'b0) ? 1'b0 : 1'b1;
+    end
+    int gpio_toggle_cnt = 0;
+    always @(posedge ui_clk) if (gpio_toggle_bit >= 0) begin
+        gpio_toggle_cnt <= (gpio_toggle_cnt == 999) ? 0 : gpio_toggle_cnt + 1;
+        if (gpio_toggle_cnt == 999) i_gpio[gpio_toggle_bit] = ~i_gpio[gpio_toggle_bit];
+    end
 
     // =========================================================================
     // SD CARD MODEL (sim only, +define+SD_MODEL). See tb/sd_card_spi_model.sv.
@@ -4585,6 +4621,46 @@ module tb_mig_top;
     end
     jcheck("DMSTATUS allhalted (real core)", st[9], 1'b1);
     jcheck("core_halted (DUT probe)", DUT.core_halted, 1'b1);
+
+`ifdef APB_DM_SWEEP
+    // ============================================================
+    // T10 (docs/APB_PERIPHERAL_MIGRATION_PLAN.md §8.3): the T1 register sweep
+    // through the DEBUG MODULE (abstract Access Memory -> dbga FSM -> sb AXI
+    // master -> xbar -> APB), not the core. Byte and word sizes; for GPIO OUT
+    // every byte lane. Run: +define+JTAG_TEST +define+APB_DM_SWEEP (+APB_PERIPH).
+    // ============================================================
+    begin : apb_dm_sweep
+      logic [31:0] amrd;
+      logic [31:0] pats [4] = '{32'h0000_00A5, 32'h0000_005A, 32'h0000_00FF, 32'h0000_0000};
+      logic [31:0] r8 [9]   = '{32'h2000_001C, 32'h2000_009C, 32'h2000_020C, 32'h2000_028C,
+                                32'h2000_0300, 32'h2000_0304, 32'h2000_0408, 32'h2000_0404,
+                                32'h2100_0004};
+      logic [31:0] m8 [9]   = '{32'hFF, 32'hFF, 32'hFF, 32'hFF, 32'hFF, 32'hFF,
+                                32'hFFFF_FFFF, 32'hFFFF_FFFF, 32'h7};
+      $display("================================================================");
+      $display(" APB DM SWEEP (T10): peripheral registers via the debug module");
+      $display("================================================================");
+      for (int r = 0; r < 9; r++)
+        for (int p = 0; p < 4; p++) begin
+          jam_write_sz(r8[r], pats[p], 3'd2);
+          jam_read_sz (r8[r], 3'd2, amrd);
+          jcheck($sformatf("DM word %08h <- %02h", r8[r], pats[p]), amrd & m8[r], pats[p] & m8[r]);
+          jam_write_sz(r8[r], ~pats[p], 3'd0);
+          jam_read_sz (r8[r], 3'd0, amrd);
+          jcheck($sformatf("DM byte %08h <- %02h", r8[r], (~pats[p]) & 8'hFF),
+                 amrd & 32'hFF & m8[r], (~pats[p]) & 32'hFF & m8[r]);
+        end
+      // GPIO OUT (32-bit, byte strobes): build a word one byte lane at a time
+      jam_write_sz(32'h2000_0104, 32'h0, 3'd2);
+      for (int b = 0; b < 4; b++) jam_write_sz(32'h2000_0104 + b, 32'h11 * (b + 1), 3'd0);
+      jam_read_sz(32'h2000_0104, 3'd2, amrd);
+      jcheck("DM GPIO OUT byte lanes", amrd, 32'h4433_2211);
+      for (int b = 0; b < 4; b++) begin
+        jam_read_sz(32'h2000_0104 + b, 3'd0, amrd);
+        jcheck($sformatf("DM GPIO OUT byte %0d", b), amrd & 32'hFF, 32'h11 * (b + 1));
+      end
+    end
+`endif
 
 `ifdef MMIO_DMRESUME_TEST
     // ============================================================

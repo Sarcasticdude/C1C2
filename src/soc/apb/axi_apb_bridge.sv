@@ -29,12 +29,20 @@
 //   * PENABLE falls the cycle after PREADY, so Wishbone adapters see STB low for
 //     at least one cycle between transfers: no double write, no double pop.
 //
+// 64-BIT READ WINDOW (WIDE_RD_BASE / WIDE_RD_MASK; MASK = 0 disables it): a read
+// at addr[2] = 0 whose address matches the window becomes TWO APB reads, low word
+// then high word, returned as one 64-bit RDATA. Only registers that are 64 bits
+// wide by design belong here -- on this SoC, SPI2's burst read (apb_spi_burst.sv),
+// which stage 1 loads with one `ld` to get eight SPI bytes.
+//
 // `APB_PREADY_WDOG: a transfer still waiting for PREADY after APB_WDOG_CYCLES
 // cycles completes with an error instead of wedging the core. Off by default.
 // =============================================================================
 
 module axi_apb_bridge #(
     parameter int unsigned ID_WIDTH        = 6,
+    parameter logic [31:0] WIDE_RD_BASE    = 32'h0,
+    parameter logic [31:0] WIDE_RD_MASK    = 32'h0,   // 0: no 64-bit read window
     /* verilator lint_off UNUSEDPARAM */  // used only under `APB_PREADY_WDOG
     parameter int unsigned APB_WDOG_CYCLES = 4096
     /* verilator lint_on UNUSEDPARAM */
@@ -117,7 +125,13 @@ module axi_apb_bridge #(
     logic                hi_pend_q;     // upper-half write still to do
     logic                err_q;         // any PSLVERR in this write burst
     logic                rerr_q;        // PSLVERR of the current read beat
-    logic [31:0]         rword_q;
+    logic [63:0]         rdata_q;
+    logic                rd_wide_q;     // this read beat is a two-transfer 64-bit read
+    logic                rd_hi_q;       // ... and its low word is done
+
+    function automatic logic wide(input logic [31:0] a);
+        return (WIDE_RD_MASK != 32'h0) && ((a & WIDE_RD_MASK) == WIDE_RD_BASE) && !a[2];
+    endfunction
 
     // ---- next beat address (AXI A3.4.1) ----
     logic [31:0] nbytes, next_addr;
@@ -135,7 +149,7 @@ module axi_apb_bridge #(
     assign bresp   = err_q ? RESP_SLVERR : RESP_OKAY;
     assign bid     = id_q;
     assign rvalid  = (state == S_RD_RESP);
-    assign rdata   = {rword_q, rword_q};
+    assign rdata   = rdata_q;
     assign rresp   = rerr_q ? RESP_SLVERR : RESP_OKAY;
     assign rlast   = (beat_q == len_q);
     assign rid     = id_q;
@@ -171,7 +185,9 @@ module axi_apb_bridge #(
             hi_pend_q  <= 1'b0;
             err_q      <= 1'b0;
             rerr_q     <= 1'b0;
-            rword_q    <= '0;
+            rdata_q    <= '0;
+            rd_wide_q  <= 1'b0;
+            rd_hi_q    <= 1'b0;
             psel       <= 1'b0;
             penable    <= 1'b0;
             pwrite     <= 1'b0;
@@ -204,6 +220,8 @@ module axi_apb_bridge #(
                         psel    <= 1'b1;
                         pwrite  <= 1'b0;
                         paddr   <= {araddr[31:2], 2'b00};
+                        rd_wide_q <= wide(araddr);
+                        rd_hi_q   <= 1'b0;
                         pstrb   <= 4'b0000;
                         state   <= S_SETUP;
                     end
@@ -259,10 +277,16 @@ module axi_apb_bridge #(
                                 state  <= S_WR_W;
                             end
                         end
+                    end else if (rd_wide_q && !rd_hi_q) begin   // low word of a 64-bit read
+                        rd_hi_q       <= 1'b1;
+                        rdata_q[31:0] <= prdata;
+                        rerr_q        <= done_err;
+                        paddr         <= {paddr[31:3], 3'b100};
+                        state         <= S_SETUP;                  // psel stays high
                     end else begin
                         psel    <= 1'b0;
-                        rword_q <= prdata;
-                        rerr_q  <= done_err;
+                        rdata_q <= rd_wide_q ? {prdata, rdata_q[31:0]} : {prdata, prdata};
+                        rerr_q  <= rd_wide_q ? (rerr_q | done_err) : done_err;
                         state   <= S_RD_RESP;
                     end
                 end
@@ -276,6 +300,8 @@ module axi_apb_bridge #(
                         addr_q <= next_addr;
                         psel   <= 1'b1;
                         paddr  <= {next_addr[31:2], 2'b00};
+                        rd_wide_q <= wide(next_addr);
+                        rd_hi_q   <= 1'b0;
                         state  <= S_SETUP;
                     end
                 end
