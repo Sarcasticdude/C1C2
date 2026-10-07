@@ -520,4 +520,22 @@ module lsu_ql #(
                      rob_head_is_store_i, rob_n_i, rob_flush_rob_id_i,
                      mem_rd_mem_i, mem_err_mem_i};
 
+
+`ifdef AXKU5_ILA
+    // AXKU5 freeze-capture taps (debug build only). Names start ila_ for insert_ila_axku5core.tcl.
+    (* mark_debug = "true" *) wire [1:0] ila_txn_q       = txn_q;
+    (* mark_debug = "true" *) wire       ila_start_plain = start_plain;
+    (* mark_debug = "true" *) wire       ila_trap_i      = trap_i;
+    (* mark_debug = "true" *) wire       ila_rob_flush_i = rob_flush_i;
+    (* mark_debug = "true" *) wire       ila_mem_write_i = mem_write_i;
+    (* mark_debug = "true" *) wire       ila_mem_read_i  = mem_read_i;
+    (* mark_debug = "true" *) wire       ila_ctx_is_st   = ctx_q.is_st;
+    (* mark_debug = "true" *) wire       ila_ctx_is_ld   = ctx_q.is_ld;
+    (* mark_debug = "true" *) wire [7:0] ila_st_bsel     = st_bsel;
+    (* mark_debug = "true" *) wire       ila_mem_hold_i  = mem_hold_i;
+    (* mark_debug = "true" *) wire       ila_ld_done_q   = ld_done_q;
+    (* mark_debug = "true" *) wire       ila_txn_resolve = txn_resolve;
+    (* mark_debug = "true" *) wire       ila_mem_err_i   = mem_err_mem_i;
+`endif
+
 endmodule

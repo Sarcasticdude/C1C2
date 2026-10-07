@@ -48,6 +48,31 @@ module soc_top import cvw::*; #(
 `endif
 
 `ifdef USE_MIG_DDR2
+`ifdef DDR4_AXKU5
+    // Alinx AXKU5: DDR4 IP (ddr4_v2_2, src/axku5/create_ddr4_ip.tcl) replaces the
+    // 7-series MIG behind the SAME axi_mig_id_adapter / axi_cdc path.
+    ,
+    output wire         c0_ddr4_act_n,
+    output wire [16:0]  c0_ddr4_adr,
+    output wire [1:0]   c0_ddr4_ba,
+    output wire [0:0]   c0_ddr4_bg,
+    output wire [0:0]   c0_ddr4_cke,
+    output wire [0:0]   c0_ddr4_odt,
+    output wire [0:0]   c0_ddr4_cs_n,
+    output wire [0:0]   c0_ddr4_ck_t,
+    output wire [0:0]   c0_ddr4_ck_c,
+    output wire         c0_ddr4_reset_n,
+    inout  wire [3:0]   c0_ddr4_dm_dbi_n,
+    inout  wire [31:0]  c0_ddr4_dq,
+    inout  wire [3:0]   c0_ddr4_dqs_t,
+    inout  wire [3:0]   c0_ddr4_dqs_c,
+
+    // 200 MHz differential reference (K22/K23); the IP owns the IBUFDS.
+    input  wire         c0_sys_clk_p,
+    input  wire         c0_sys_clk_n,
+    // ACTIVE-HIGH. The MIG's sys_rst below is active-LOW; the DDR4 IP's is not.
+    input  wire         ddr4_sys_rst,
+`else
     // DDR2 physical interface (directly to DDR2 model in testbench)
     ,
     inout  wire [15:0]  ddr2_dq,
@@ -75,6 +100,7 @@ module soc_top import cvw::*; #(
     input  wire         sys_clk_i,
     input  wire         clk_ref_i,
     input  wire         sys_rst,
+`endif // DDR4_AXKU5
 
     // MIG status
     output wire         init_calib_complete,
@@ -797,6 +823,87 @@ module soc_top import cvw::*; #(
         .rresp       (mig_rresp)
     );
 `else
+`ifdef DDR4_AXKU5
+    // Alinx AXKU5 DDR4 controller (ddr4_v2_2, OOC IP). Same AXI slave contract
+    // as the MIG below: 64-bit data, 6-bit IDs, no narrow bursts. 31-bit AXI
+    // address (2 GB); axi_mig_id_adapter still masks to the 128 MB window.
+    // The IP has no mmcm_locked or self-refresh/ZQ request ports: ui_clk_sync_rst
+    // is held until its MMCM locks, so its inverse stands in for mmcm_locked.
+    assign mmcm_locked   = ~ui_clk_sync_rst;
+    assign app_sr_active = 1'b0;
+    assign app_ref_ack   = 1'b0;
+    assign app_zq_ack    = 1'b0;
+
+    ddr4_0 u_ddr4 (
+        .c0_ddr4_act_n             (c0_ddr4_act_n),
+        .c0_ddr4_adr               (c0_ddr4_adr),
+        .c0_ddr4_ba                (c0_ddr4_ba),
+        .c0_ddr4_bg                (c0_ddr4_bg),
+        .c0_ddr4_cke               (c0_ddr4_cke),
+        .c0_ddr4_odt               (c0_ddr4_odt),
+        .c0_ddr4_cs_n              (c0_ddr4_cs_n),
+        .c0_ddr4_ck_t              (c0_ddr4_ck_t),
+        .c0_ddr4_ck_c              (c0_ddr4_ck_c),
+        .c0_ddr4_reset_n           (c0_ddr4_reset_n),
+        .c0_ddr4_dm_dbi_n          (c0_ddr4_dm_dbi_n),
+        .c0_ddr4_dq                (c0_ddr4_dq),
+        .c0_ddr4_dqs_t             (c0_ddr4_dqs_t),
+        .c0_ddr4_dqs_c             (c0_ddr4_dqs_c),
+        .c0_init_calib_complete    (init_calib_complete),
+
+        .c0_sys_clk_p              (c0_sys_clk_p),
+        .c0_sys_clk_n              (c0_sys_clk_n),
+        .sys_rst                   (ddr4_sys_rst),      // active HIGH
+        .dbg_clk                   (),
+        .dbg_bus                   (),
+
+        .c0_ddr4_ui_clk            (ui_clk),
+        .c0_ddr4_ui_clk_sync_rst   (ui_clk_sync_rst),
+        .c0_ddr4_aresetn           (aresetn),
+
+        .c0_ddr4_s_axi_awid        (mig_awid),
+        .c0_ddr4_s_axi_awaddr      (mig_awaddr[30:0]),
+        .c0_ddr4_s_axi_awlen       (mig_awlen),
+        .c0_ddr4_s_axi_awsize      (mig_awsize),
+        .c0_ddr4_s_axi_awburst     (mig_awburst),
+        .c0_ddr4_s_axi_awlock      (mig_awlock),
+        .c0_ddr4_s_axi_awcache     (mig_awcache),
+        .c0_ddr4_s_axi_awprot      (mig_awprot),
+        .c0_ddr4_s_axi_awqos       (mig_awqos),
+        .c0_ddr4_s_axi_awvalid     (mig_awvalid),
+        .c0_ddr4_s_axi_awready     (mig_awready),
+
+        .c0_ddr4_s_axi_wdata       (mig_wdata),
+        .c0_ddr4_s_axi_wstrb       (mig_wstrb),
+        .c0_ddr4_s_axi_wlast       (mig_wlast),
+        .c0_ddr4_s_axi_wvalid      (mig_wvalid),
+        .c0_ddr4_s_axi_wready      (mig_wready),
+
+        .c0_ddr4_s_axi_bid         (mig_bid),
+        .c0_ddr4_s_axi_bresp       (mig_bresp),
+        .c0_ddr4_s_axi_bvalid      (mig_bvalid),
+        .c0_ddr4_s_axi_bready      (mig_bready),
+
+        .c0_ddr4_s_axi_arid        (mig_arid),
+        .c0_ddr4_s_axi_araddr      (mig_araddr[30:0]),
+        .c0_ddr4_s_axi_arlen       (mig_arlen),
+        .c0_ddr4_s_axi_arsize      (mig_arsize),
+        .c0_ddr4_s_axi_arburst     (mig_arburst),
+        .c0_ddr4_s_axi_arlock      (mig_arlock),
+        .c0_ddr4_s_axi_arcache     (mig_arcache),
+        .c0_ddr4_s_axi_arprot      (mig_arprot),
+        .c0_ddr4_s_axi_arqos       (mig_arqos),
+        .c0_ddr4_s_axi_arvalid     (mig_arvalid),
+        .c0_ddr4_s_axi_arready     (mig_arready),
+
+        .c0_ddr4_s_axi_rid         (mig_rid),
+        .c0_ddr4_s_axi_rdata       (mig_rdata),
+        .c0_ddr4_s_axi_rresp       (mig_rresp),
+        .c0_ddr4_s_axi_rlast       (mig_rlast),
+        .c0_ddr4_s_axi_rvalid      (mig_rvalid),
+        .c0_ddr4_s_axi_rready      (mig_rready)
+    );
+`else
     // MIG 7-Series DDR2 Controller
     mig_7series_0 u_mig (
         // DDR2 Physical Interface
@@ -880,6 +987,7 @@ module soc_top import cvw::*; #(
         .clk_ref_i              (clk_ref_i),
         .sys_rst                (sys_rst)
     );
+`endif // DDR4_AXKU5
 `endif
 
 `else

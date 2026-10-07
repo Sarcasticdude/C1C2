@@ -23,6 +23,11 @@ source $SOC_DIR/warning_waivers.tcl
 
 ## ---- FPGA Part (Nexys A7-100T, upgraded from 50T) ----
 set PART xc7a100tcsg324-1
+## ---- Alinx AXKU5 board variant (::BOARD_AXKU5, set by wrap_axku5.tcl) ----
+## Kintex UltraScale+ xcku5p + DDR4 IP instead of the 7-series MIG. Every AXKU5
+## difference in this script is behind $AXKU5; with it 0 the Nexys flow is unchanged.
+set AXKU5 [expr {[info exists ::BOARD_AXKU5] && $::BOARD_AXKU5}]
+if {$AXKU5} { set PART xcku5p-ffvb676-2-i }
 
 ## ---- Top module ----
 set TOP soc_top_synth_wrapper
@@ -99,6 +104,12 @@ set DEFINES [list \
     HPTW_NATIVE_ACK=1 \
     HPTW_NATIVE_INTACK=1 \
 ]
+# DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
+if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
+# AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
+if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
+# AXKU5_ILA: data_path freeze-capture taps for insert_ila_axku5core.tcl (debug builds only).
+if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # LSU_QL_TRAPSAFE (2026-10-06): lsu_ql ghost-transaction fix (no start in a trap/flush cycle;
 # a killed in-flight store keeps its last live strobe/data; killed completions are dropped).
 # Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
@@ -1863,8 +1874,10 @@ read_verilog -sv $SOC_DIR/soc_top.sv
 
 ## =============================================================================
 ## MIG 7-Series DDR2 Controller RTL (synthesis version, NOT sim)
+## (AXKU5: skipped; the DDR4 IP is read below instead.)
 ## =============================================================================
 
+if {!$AXKU5} {
 # -- clocking --
 read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_clk_ibuf.v
 read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_infrastructure.v
@@ -1980,15 +1993,33 @@ read_verilog $MIG_DIR/rtl/axi/mig_7series_v4_1_ddr_w_upsizer.v
 # -- MIG top wrappers (SYNTHESIS version — NOT sim) --
 read_verilog $MIG_DIR/rtl/mig_7series_0.v
 read_verilog $MIG_DIR/rtl/mig_7series_0_mig.v
+} else {
+## AXKU5 DDR4 IP (src/axku5/create_ddr4_ip.tcl -> ip/ddr4_0/ddr4_0.xci), synthesized
+## out-of-context and linked into the top as a black box. Same CONFIG as the
+## board-proven stage-2 example except Debug_Signal.
+set_part $PART
+set DDR4_XCI $SRC_DIR/axku5/ip/ddr4_0/ddr4_0.xci
+if {![file exists $DDR4_XCI]} { error "AXKU5: $DDR4_XCI missing -- run src/axku5/create_ddr4_ip.tcl" }
+read_ip $DDR4_XCI
+generate_target all [get_ips ddr4_0]
+synth_ip [get_ips ddr4_0]
+}
 
 ## ---------- Synthesis Wrapper (top-level) ----------
+if {$AXKU5} {
+    read_verilog -sv $SRC_DIR/axku5/soc_top_synth_wrapper_axku5.sv
+} else {
 read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
+}
 
 ## =============================================================================
 ## STEP 2: Read Constraints
 ## =============================================================================
 
 # MIG DDR2 pin/timing constraints
+if {$AXKU5} {
+    read_xdc $SRC_DIR/axku5/axku5_pins.xdc
+} else {
 read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 
 # SoC-level pin constraints (UART, JTAG, GPIO, reset).
@@ -1998,6 +2029,7 @@ if {$ONBOARD_JTAG} {
     read_xdc $SOC_DIR/pin-assignment-bscan.xdc
 } else {
     read_xdc $SOC_DIR/pin-assignment.xdc
+}
 }
 
 # (warning_waivers.tcl already sourced at top of script — zero-warning policy)

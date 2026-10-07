@@ -4746,4 +4746,68 @@ module data_path import cvw::*; #(
 
 
 
+
+`ifdef AXKU5_ILA
+    // ------------------------------------------------------------------------
+    // AXKU5 freeze-capture taps (debug build only; absent unless AXKU5_ILA).
+    // Read by insert_ila_axku5core.tcl. ila_store qualifies ILA storage to
+    // handshake EVENTS, so a frozen pipeline stops filling the buffer;
+    // ila_freeze (no D$ handshake for 2^23 core_clk cycles = 0.83 s) triggers it.
+    // ------------------------------------------------------------------------
+    (* mark_debug = "true" *) logic [31:0] ila_cyc;
+    (* mark_debug = "true" *) wire         ila_store;
+    (* mark_debug = "true" *) logic        ila_freeze;
+    (* mark_debug = "true" *) wire  [1:0]  ila_state_q        = state_q;
+    (* mark_debug = "true" *) wire  [5:0]  ila_last_serviced  = last_serviced_pc;
+    (* mark_debug = "true" *) wire  [5:0]  ila_rob_id_mem     = rob_id_mem;
+    (* mark_debug = "true" *) wire         ila_dc_accept      = dcache_cpu_accept_o;
+    (* mark_debug = "true" *) wire         ila_dc_ack         = dcache_ack_o;
+    (* mark_debug = "true" *) wire         ila_dummy_ack      = dummy_ack;
+    (* mark_debug = "true" *) wire         ila_uc_ack_q       = uc_ack_q;
+    (* mark_debug = "true" *) wire         ila_sel_hptw       = sel_hptw;
+    (* mark_debug = "true" *) wire         ila_req_active     = hptw_req_active;
+    (* mark_debug = "true" *) wire         ila_rd_gated       = dcache_rd_gated;
+    (* mark_debug = "true" *) wire  [7:0]  ila_wr_gated       = dcache_wr_gated;
+    (* mark_debug = "true" *) wire         ila_dprecheck_hold = dprecheck_hold;
+    (* mark_debug = "true" *) wire         ila_hptw_pl_stall  = hptw_pipeline_stall;
+    (* mark_debug = "true" *) wire         ila_hptw_stall     = hptw_stall;
+    (* mark_debug = "true" *) wire         ila_uncached_stall = uncached_stall;
+    (* mark_debug = "true" *) wire         ila_sfence_drain   = sfence_drain_stall;
+    (* mark_debug = "true" *) wire         ila_fencei_drain   = fencei_drain_stall;
+    (* mark_debug = "true" *) wire         ila_wfi_stall      = wfi_wait_stall;
+    (* mark_debug = "true" *) wire         ila_atomic_stall   = atomic_unit_stall;
+    (* mark_debug = "true" *) wire         ila_lsu_stall      = lsu_stall;
+    (* mark_debug = "true" *) wire         ila_lsu_busy       = lsu_txn_busy;
+    (* mark_debug = "true" *) wire         ila_dtlb_miss      = DTLBMissM;
+    (* mark_debug = "true" *) wire         ila_dmmu_serve     = dmmu_serve_mem;
+    (* mark_debug = "true" *) wire         ila_trap           = trap;
+    (* mark_debug = "true" *) wire         ila_flush_stale    = flush_stale_mem;
+    (* mark_debug = "true" *) wire         ila_inst_valid_mem = inst_valid_mem;
+    // dcache_cpu_accept_o is a LEVEL (adapter idle), so only an accept WITH a request is an event.
+    // (The first version used the bare level: ila_freeze could never fire.)
+    wire ila_event = (dcache_cpu_accept_o & hptw_req_active) | dcache_ack_o | dummy_ack | uc_ack_q
+                   | trap | flush_rst;
+    logic [1:0]  ila_state_prev;
+    logic        ila_busy_prev, ila_lsu_stall_prev;
+    logic [23:0] ila_idle;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            ila_cyc <= '0; ila_idle <= '0;
+            ila_state_prev <= '0; ila_busy_prev <= 1'b0; ila_lsu_stall_prev <= 1'b0;
+        end else begin
+            ila_cyc            <= ila_cyc + 32'd1;
+            ila_state_prev     <= state_q;
+            ila_busy_prev      <= lsu_txn_busy;
+            ila_lsu_stall_prev <= lsu_stall;
+            if (ila_event)            ila_idle <= '0;
+            else if (!ila_idle[23])   ila_idle <= ila_idle + 24'd1;
+        end
+    end
+    // Combinational: the qualified sample IS the event cycle (all probes share the ILA's
+    // input pipeline, so they stay aligned).
+    assign ila_store  = ila_event | (state_q != ila_state_prev) | (lsu_txn_busy != ila_busy_prev)
+                      | (lsu_stall != ila_lsu_stall_prev);
+    assign ila_freeze = ila_idle[23];
+`endif
+
 endmodule

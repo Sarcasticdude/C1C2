@@ -15,14 +15,21 @@ set PROJ_DIR  [file normalize [file dirname [info script]]]
 if {[info exists ::OUT_DIR]} { set OUT_DIR $::OUT_DIR } else { set OUT_DIR $PROJ_DIR/src/vivado_synth_output_a7100t }
 set TOP       soc_top_synth_wrapper
 
-## sys_clk_i IOSTANDARD fix
+## Alinx AXKU5 board variant (::BOARD_AXKU5): every difference below is behind $AXKU5.
+set AXKU5 [expr {[info exists ::BOARD_AXKU5] && $::BOARD_AXKU5}]
+
+## sys_clk_i IOSTANDARD fix (Nexys only; the AXKU5 top has no sys_clk_i)
+if {!$AXKU5} {
 set_property IOSTANDARD LVCMOS33 [get_ports sys_clk_i]
 puts "INFO: sys_clk_i IOSTANDARD forced to LVCMOS33"
+}
 
 ## core_clk generated-clock. CORE_CLK_MMCM: derive from the dedicated MMCM
 ## (ui_clk * 8/64 = ui_clk/8); else from the fabric /8 BUFG counter divider.
 if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
-    set mmcm_cells [get_cells -hier -filter "REF_NAME =~ MMCME2* && NAME =~ *u_core_clk_mmcm*"]
+    ## AXKU5: MMCME4 (UltraScale+); Nexys: MMCME2.
+    set _mmcm_ref [expr {$AXKU5 ? "MMCME4*" : "MMCME2*"}]
+    set mmcm_cells [get_cells -hier -filter "REF_NAME =~ $_mmcm_ref && NAME =~ *u_core_clk_mmcm*"]
     if {[llength $mmcm_cells] == 0} {
         puts "ERROR: core MMCM (u_core_clk_mmcm) not found."
         exit 2
@@ -35,11 +42,19 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
     } else {
         set MMCM_CDIV 64
     }
+    ## AXKU5: 200 MHz ui_clk * 6.5 / 128 = 13/256 -> 10.15625 MHz (same as the Nexys 8/64).
+    set MMCM_MUL 8
+    ## core = ui * 6.5/CDIV = ui * 13/(2*CDIV); CDIV defaults to 128 (::AXKU5_CORE_CDIV).
+    if {$AXKU5} {
+        set MMCM_MUL 13
+        set MMCM_CDIV [expr {2 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)}]
+    }
     create_generated_clock -name core_clk \
         -source [get_pins $MMCM_INST/CLKIN1] \
-        -multiply_by 8 -divide_by $MMCM_CDIV \
+        -multiply_by $MMCM_MUL -divide_by $MMCM_CDIV \
         [get_pins $MMCM_INST/CLKOUT0]
-    puts "INFO: core_clk = ui_clk * 8/$MMCM_CDIV via dedicated MMCM $MMCM_INST ([expr {81.25*8.0/$MMCM_CDIV}] MHz)."
+    set _ui_mhz [expr {$AXKU5 ? 200.0 : 81.25}]
+    puts "INFO: core_clk = ui_clk * $MMCM_MUL/$MMCM_CDIV via dedicated MMCM $MMCM_INST ([expr {$_ui_mhz*$MMCM_MUL/$MMCM_CDIV}] MHz)."
 } else {
     ## core_clk generated-clock from the soft /8 BUFG (fabric divider)
     set BUFG_CELL "u_core_clk_bufg"
@@ -69,7 +84,21 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
 ## silicon fetch-hang banner blocker. REAL names: i_src/i_dst subhier, sync FFs
 ## at gen_sync[*].i_sync/reg_q_reg[0], data at i_src/gen_word[*].data_q_reg;
 ## data dst = the mig clock clk_pll_i (data is captured outside i_dst).
-set min_period_ns 12.3
+## AXKU5: the DDR4 ui_clk is 200 MHz, so the pointer/data bound is its 5.0 ns period.
+set min_period_ns [expr {$AXKU5 ? 5.0 : 12.3}]
+## Memory-side clock: MIG clk_pll_i (Nexys) or the DDR4 IP's ui_clk (AXKU5, mmcm_clkout0
+## in the board-proven example). Resolved ONCE; every site below uses $MEMCLK_NAME.
+if {$AXKU5} {
+    set MEMCLK_NAME [get_property NAME [get_clocks -quiet -of_objects \
+        [get_pins -quiet -hier -filter {NAME =~ *u_ddr4/c0_ddr4_ui_clk}]]]
+    if {$MEMCLK_NAME eq ""} { set MEMCLK_NAME [get_property NAME [get_clocks -quiet mmcm_clkout0]] }
+} else {
+    set MEMCLK_NAME clk_pll_i
+}
+if {[llength $MEMCLK_NAME] != 1 || [llength [get_clocks -quiet $MEMCLK_NAME]] == 0} {
+    error "memory-side clock not found (MEMCLK_NAME='$MEMCLK_NAME') -- CDC/JTAG clock groups would be wrong"
+}
+puts "INFO: memory-side clock = $MEMCLK_NAME"
 ## FIX A (CDC_DATA_MEMFIFO, 2026-07-26): the R/W FIFOs now use the memory-based
 ## read-sync path. Confirmed post-synth cell names (from soc_top_synth_wrapper_synth.dcp):
 ##   baseline gray FIFO (AW/AR/B): .../i_cdc_fifo_gray_aw/gen_gray.i_src/wptr_q_reg[n]
@@ -111,7 +140,7 @@ set rptr_dst [get_cells -quiet -hier -filter "NAME =~ *i_cdc_fifo_gray_*i_src/ge
 ## gen_word (mig->core). '.'-scoped gen_gray wrapper handled by the '*' before i_src.
 set data_src_awwar [get_cells -quiet -hier -filter "NAME =~ *i_cdc_fifo_gray_aw*i_src/gen_word*data_q_reg* || NAME =~ *i_cdc_fifo_gray_ar*i_src/gen_word*data_q_reg*"]
 set data_src_br    [get_cells -quiet -hier -filter "NAME =~ *i_cdc_fifo_gray_b*i_src/gen_word*data_q_reg*"]
-set data_dst       [get_clocks -quiet clk_pll_i]
+set data_dst       [get_clocks -quiet $MEMCLK_NAME]
 set data_dst_core  [get_clocks -quiet core_clk]
 puts "INFO: CDC cells: wptr_src=[llength $wptr_src] wptr_dst=[llength $wptr_dst] rptr_src=[llength $rptr_src] rptr_dst=[llength $rptr_dst] data_src_awwar=[llength $data_src_awwar] data_src_br=[llength $data_src_br]"
 if {[llength $wptr_src] > 0 && [llength $wptr_dst] > 0} {
@@ -177,10 +206,31 @@ if {[llength $data_src_br] > 0 && [llength $data_dst_core] > 0} {
 
 ## JTAG ↔ core/mig async clock groups
 ## Auto-detect Pmod soft-DTM (tck_clk_pin exists) vs onboard BSCAN build.
+## AXKU5: the core-reset synchronizer is a TRUE async crossing here (200 MHz ui_clk vs
+## 10.15625 MHz core_clk, ratio 256/13). On the Nexys the 8:1 ratio let these paths time as
+## synchronous and pass; on the AXKU5 they time against ~0.4 ns edge separations and fail
+## (opt checkpoint, 2026-10-06: 7 endpoints, all y2_core_rst_sync_reg[*]). Constrain them as
+## what they are: D of stage 0 = datapath-only bound, CLR = async reset (assert async; at
+## deassert the chain input init_calib_settled is held 0 by the same reset).
+if {$AXKU5} {
+    ## Select by cell type + pin name (no bracket patterns in -filter).
+    set _rs_ff  [get_cells -quiet -hier -filter {NAME =~ *y2_core_rst_sync_reg* && IS_SEQUENTIAL}]
+    set _rs_d   [get_pins -quiet -of_objects $_rs_ff -filter {REF_PIN_NAME == D}]
+    set _rs_clr [get_pins -quiet -of_objects $_rs_ff -filter {REF_PIN_NAME == CLR}]
+    set _settle [get_cells -quiet -hier -filter {NAME =~ *init_calib_settled_reg && IS_SEQUENTIAL}]
+    if {[llength $_rs_ff] != 6 || [llength $_rs_d] != 6 || [llength $_rs_clr] != 6 || [llength $_settle] != 1} {
+        error "AXKU5 reset-sync constraint: expected 6 FF / 6 D / 6 CLR / 1 src, got [llength $_rs_ff]/[llength $_rs_d]/[llength $_rs_clr]/[llength $_settle]"
+    }
+    set_max_delay -datapath_only $min_period_ns -from $_settle -to $_rs_d
+    set_false_path -hold -from $_settle -to $_rs_d
+    set_false_path -to $_rs_clr
+    puts "INFO: AXKU5 core-reset synchronizer constrained (stage-0 D datapath-only, 6 CLR async)."
+}
+
 if {[llength [get_clocks -quiet tck_clk_pin]]} {
     set_clock_groups -asynchronous \
         -group [get_clocks tck_clk_pin] \
-        -group [get_clocks {clk_pll_i core_clk}]
+        -group [get_clocks [list $MEMCLK_NAME core_clk]]
     puts "INFO: tck_clk_pin async to {clk_pll_i, core_clk}."
 } else {
     ## Onboard BSCAN build (USE_FPGA_JTAG) — see run_impl_y2.tcl for rationale.
@@ -190,7 +240,7 @@ if {[llength [get_clocks -quiet tck_clk_pin]]} {
         if {[llength $bscan_clks]} {
             set_clock_groups -asynchronous \
                 -group $bscan_clks \
-                -group [get_clocks {clk_pll_i core_clk}]
+                -group [get_clocks [list $MEMCLK_NAME core_clk]]
             puts "INFO: BSCAN clocks async to {clk_pll_i, core_clk}: [get_property NAME $bscan_clks]"
         } else {
             puts "INFO: no BSCANE2 clock objects found (Pmod-DTM branch active); relying on datapath max_delay below."
@@ -212,15 +262,32 @@ if {[llength [get_clocks -quiet tck_clk_pin]]} {
 ## JTAG PLCK-12 demotion — TCK fabric-routed by design (see pin-assignment.xdc
 ## comment block + CLAUDE.md Issue #28). Vivado 2018.2 valid severities:
 ## ERROR / CRITICAL_WARNING / WARNING / ADVISORY (INFO is NOT accepted).
+if {!$AXKU5} {
 set_property SEVERITY {Advisory} [get_drc_checks PLCK-12]
 puts "INFO: PLCK-12 demoted to ADVISORY (JTAG TCK fabric-routed by design)."
+} elseif {[llength [get_drc_checks -quiet PLCK-12]]} {
+set_property SEVERITY {Advisory} [get_drc_checks PLCK-12]
+puts "INFO: PLCK-12 demoted to ADVISORY (JTAG TCK fabric-routed by design)."
+}
 
 ## Bank-0 configuration voltage. Nexys A7-100T runs bank 0 at 3.3V from the
 ## on-board supply (Digilent reference manual + master XDC). Without these,
 ## DRC CFGBVS-1 fires at route end.
+if {!$AXKU5} {
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 puts "INFO: CFGBVS = VCCO, CONFIG_VOLTAGE = 3.3 V (Nexys A7-100T bank 0)."
+} else {
+## AXKU5: the xcku5p-ffvb676 package has no CFGBVS pin; JTAG configuration only.
+## Hard check that the two clocks every software constant depends on are right.
+set _cp [get_property PERIOD [get_clocks core_clk]]
+set _mp [get_property PERIOD [get_clocks $MEMCLK_NAME]]
+set _cp_exp [expr {5.0 * $MMCM_CDIV / 13.0}]
+puts "INFO: AXKU5 clock check: core_clk=$_cp ns (expect [format %.3f $_cp_exp]), $MEMCLK_NAME=$_mp ns (expect 5.000)"
+if {abs($_cp - $_cp_exp) > 0.01 || abs($_mp - 5.0) > 0.001} {
+    error "AXKU5 clock check FAILED: core_clk=$_cp $MEMCLK_NAME=$_mp"
+}
+}
 
 set_param general.maxThreads 8
 
@@ -238,6 +305,12 @@ if {![info exists ::ROUTE_DIRECTIVE]}      { set ::ROUTE_DIRECTIVE  Default }
 if {![info exists ::EXTRA_PLACE_PHYSOPT]}  { set ::EXTRA_PLACE_PHYSOPT 0 }
 puts "INFO: impl directives: opt=$::OPT_DIRECTIVE place=$::PLACE_DIRECTIVE physopt=$::PHYSOPT_DIRECTIVE route=$::ROUTE_DIRECTIVE extra_place_physopt=$::EXTRA_PLACE_PHYSOPT"
 
+## axku5core ILA is inserted BEFORE opt_design (Xilinx-recommended point): post-opt insertion
+## left mark_debug alias nets driverless (NDRV-1). opt_design then implements the cores.
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD && [info exists ::ILA_TARGET] && $::ILA_TARGET eq "axku5core"} {
+    source [file normalize [file join $PROJ_DIR insert_ila_axku5core.tcl]]
+    set ::_ILA_PREOPT_DONE 1
+}
 puts "INFO: Running opt_design..."
 set t0 [clock seconds]
 # SKIP_PWROPT (2026-07-29, additive/gated, default-off = unchanged): run PLAIN opt_design
@@ -287,7 +360,7 @@ if {[info exists ::HOLD_UNCERTAINTY] && $::HOLD_UNCERTAINTY > 0} {
 # Set ::ILA_TARGET to "icache" to use the original bug-#4 icache ILA.
 # Set ::ILA_TARGET to "commit" to use the slow-clock-N4 commit-stage ILA
 #   (regfile WE / wdata / ROB complete[*] / ld_q_reg[3] addr / core_halted).
-if {[info exists ::ILA_BUILD] && $::ILA_BUILD} {
+if {[info exists ::ILA_BUILD] && $::ILA_BUILD && ![info exists ::_ILA_PREOPT_DONE]} {
     set ila_tcl insert_ila_dbg_sb.tcl
     if {[info exists ::ILA_TARGET] && $::ILA_TARGET eq "uncstore"} {
         # 2026-09-03: this case was MISSING, so ILA_TARGET=uncstore silently fell
@@ -346,6 +419,8 @@ if {[info exists ::ILA_BUILD] && $::ILA_BUILD} {
         set ila_tcl insert_ila_auipc_fetch.tcl
     } elseif {[info exists ::ILA_TARGET] && $::ILA_TARGET eq "auipc_execwb"} {
         set ila_tcl insert_ila_auipc_execwb.tcl
+    } elseif {[info exists ::ILA_TARGET] && $::ILA_TARGET eq "axku5core"} {
+        set ila_tcl insert_ila_axku5core.tcl
     }
     puts "INFO: sourcing $ila_tcl"
     source [file normalize [file join [file dirname [info script]] $ila_tcl]]
