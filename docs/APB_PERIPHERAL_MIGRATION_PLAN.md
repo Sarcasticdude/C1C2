@@ -1,6 +1,6 @@
 # Peripheral Bus Migration Plan: Wishbone / per-port AXI → APB
 
-Status: IN PROGRESS · Branch: `linux_boot_apb` (cut from `imac_main` @ `336bff0`) · Written 2026-10-07
+Status: **DONE in simulation (Phases 0-5)**; silicon gates (§8.6) and deferred formal (Phase 5b) open · Branch: `linux_boot_apb` (cut from `imac_main` @ `336bff0`) · Written 2026-10-07
 
 > Branch note: earlier drafts said `linux_boot_ahb`. That was a typo; that branch was deleted.
 > All of this work is on `linux_boot_apb`.
@@ -553,15 +553,76 @@ for the first bitstream of every phase.
 
 Critical path: Phases 1 → 2 → 3, about 2 weeks including silicon turnarounds.
 
-## Appendix A: Area/timing results (fill in)
+## 10. Execution record (2026-10-07)
 
-| Block | Phase 0 LUT / FF | Phase 3 LUT / FF | Phase 5 LUT / FF |
-|---|---|---|---|
-| `axi_intercon` (xbar) | | | |
-| `axim2wbsp` + glue / `axi_apb_bridge` | | | |
-| `wb_intercon` / `apb_decoder` | | | |
-| Peripheral shims (`uart_axi`, `spi2_axi`, `wb_axi_slave`×2 / `apb2wb_classic`×N) | | | |
-| Core-clock WNS | | | |
+All commits on `linux_boot_apb`. Simulator: Verilator 5.028 unless noted. Regression runs are
+under `regress_runs/` (not in git).
+
+| Phase | Commit | Result |
+|---|---|---|
+| 0 | `0900070` | Baseline on the unmodified RTL: act 310 + 2 waived, rvtests 109 + 5 waived, dv 13/13, dtest2 8/8 self-checking, trapsafe 10/10, Dhrystone 20/20, boot ROM pass; new `perif` suite 36/37; SD boot pass; OpenSBI -> `Linux version` pass. Area: Appendix A. |
+| 1 | `0900070` | Bridge, decoder, adapter, checker: `-Wall` lint clean; unit TB 20 seeds x 10k random transactions, with and without `APB_PREADY_WDOG`, plus VCS 3 seeds each: all pass, 0 SVA failures. Five injected bridge bugs (dropped high half, stuck PENABLE, wrong lane, `addr[2]` ignored on reads, BRESP ignoring errors) are each caught. |
+| 2 | `26688b4` | `APB_PERIPH` (5 peripherals): every suite identical to Phase 0; perif 47/48 (`mmio_bus_test` waits for Phase 3). |
+| 3 | `26688b4` | UART1/SPI2 on APB, xbar 7 -> 5: every suite identical; perif 48/48; jtag (T10) pass; **SD boot pass** (stage 0 over APB SPI2, stage 1 burst copy of OpenSBI/kernel/DTB all `ok`); **OpenSBI full banner -> `Linux version`** at the same commit count and sim time as the baseline. |
+| 4 | `26688b4` | `APB_PLIC`, xbar 5 -> 4: every suite identical; perif 48/48; jtag pass. |
+| 5 | `a0d1bb1` | Wishbone fabric and shims deleted, defines removed. **Final run (`5765cd3`, 573 tests): act 310 + 2 waived, rvtests 109 + 5 waived, dv 13/13, dtest2 8/8 (61 no-check), trapsafe 10/10, perif 49/49, jtag pass, Dhrystone, boot ROM, SD boot, OpenSBI, xv6 (`init: starting sh`) all pass; 0 FAIL / TIMEOUT / ERROR.** |
+
+**Deviations from the plan, and why**
+
+1. **§4.1 rule 3 amended** (no read split on `size`): `AxSIZE` is always 3 on this SoC, so splitting
+   would read neighbouring registers with side effects. Writes split by `wstrb` half; reads are one
+   transfer replicated into both halves.
+2. **8-bit reads zero-extend**, not replicate. `uart_axi.sv` replicated the byte, so `lwu` of UART1
+   SCR read `0x42424242` and `mmio_bus_test` failed on the baseline; it passes now.
+3. **SPI2 burst window kept.** `spi2_axi.sv` had a burst read (SPI2+0x20, one 64-bit load = 8 SPI
+   bytes) that `stage1.c` uses for the whole SD payload copy; dropping it broke the SD boot sim
+   (CRC mismatch). `apb_spi_burst.sv` ports that FSM cycle for cycle, and the bridge has an
+   optional 64-bit read window (`WIDE_RD_BASE/MASK`, two APB reads) used only for it.
+4. **Phase 3 shares `APB_PERIPH`** with Phase 2 instead of its own define; `APB_PLIC` gated Phase 4.
+5. **`axi_intercon.vh` hand-edited**: `axi_intercon_gen` is not available here. The file says so.
+6. **T10** runs in the existing `JTAG_TEST` bench (`+define+APB_DM_SWEEP`), regress suite `jtag`.
+   That bench has 5 failures on the unmodified tree too (debug-module DRAM/resume checks, not the
+   bus); they are listed by name in `regress.py` and any other failure fails the suite.
+7. **OpenSBI gate** (`opensbi` suite) passes on `Platform Name`, printed after OpenSBI's PLIC and
+   CLINT init; the console is polled at the real baud rate, so the full boot to the kernel's first
+   line takes ~2 h of simulation.
+
+**Defects found along the way**
+
+- *Old Wishbone path, GPIO byte stores lost:* `apb_lane_sweep` fails on the legacy build (sb to GPIO
+  OUT does not land); passes on APB.
+- *Old netlist had peripherals optimised away:* in the Phase 0 synthesis UART2 is 32 LUT / 46 FF
+  and SPI-flash 4 LUT / 5 FF (a full 16550 is ~420 / 545): consistent with the silicon "every
+  Wishbone write carries zero data" history. On APB they synthesise in full (Appendix A).
+- *Test bug:* `mmio_during_irq_test.S` compared a 3-bit PLIC priority against values up to 200.
+- *Runner bugs:* `regress.py` never created its build directory; a relative `--out` broke Verilator's
+  `--Mdir`; a skipped suite after a failed build reported PASSED.
+
+**Not done here (needs hardware or is deferred)**
+
+- §8.6 silicon gates 1-8 (bitstream, ILA, OpenOCD `mww/mdw`, Linux shell, soak). The ILA probe set
+  in `ila_mark_debug.xdc` is already switched to the APB nets.
+- Phase 5b formal (deferred by decision, after this regression).
+- §8.5 timing after implementation: only post-synthesis estimates below.
+
+## Appendix A: Area/timing results (AXKU5 xcku5p, Vivado 2018.2, synthesis only)
+
+`scripts/synth_area_axku5.tcl`, `wrap_axku5.tcl` flag set. Phase 3/4 were not synthesised
+separately; Phase 5 is the final APB-only netlist.
+
+| Block | Phase 0 LUT / FF | Phase 5 LUT / FF |
+|---|---|---|
+| `axi_intercon` (xbar) | 5393 / 4763 | 4451 / 4350 |
+| `axim2wbsp` (+ glue in soc_top) / `axi_apb_bridge` | 527 / 337 | 542 / 237 |
+| `wb_intercon` / `apb_decoder` + `apb2wb_classic` | 1 / 1 (flattened) | in soc_top (flattened) |
+| `uart_axi` + `spi2_axi` + PLIC `wb_axi_slave` / `apb_spi_burst` | 776 / 349 | 97 / 121 |
+| CLINT `wb_axi_slave` (kept) | 97 / 196 | 175 / 198 |
+| UART2 / SPI-flash / GPIO / I2C (were partly optimised away) | 32/46, 4/5, 98/71, 75/65 | 416/546, 93/133, 107/240, 126/139 |
+| **Total** | **64056 / 54172** | **65080 / 53863** |
+| Post-synth WNS / TNS (core clock path, not the bus) | -0.929 / -102.2 ns | -0.929 / -102.2 ns |
+
+Bus fabric alone (xbar + bridge + shims): 6,696 LUT / 5,449 FF -> 5,090 LUT / 4,708 FF. The total
+rises by ~1k LUT only because UART2, SPI-flash, GPIO and I2C are no longer optimised away.
 
 ## Appendix C: Tool inventory (checked 2026-10-07)
 
