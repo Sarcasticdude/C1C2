@@ -1,165 +1,79 @@
-# Booting Linux from the SD card — Concordia-2
+# Boot Linux from the SD card (AXKU5)
 
-Everything you need, in order. Takes ~5 min of work plus ~25 min of boot.
+Run everything from `/home/ali/yocto_ACT/Concordia-2-axku5`. About 22 min to login.
 
----
+## 1. Write the card
 
-## 1. What you need
+Card in the PC's reader:
 
-| | |
+```bash
+sudo tools/write_slot.sh kernel linux/Image-console-noRSA.bin
+```
+
+Expect `VERIFIED`. Then put the card in the board.
+
+If `linux/Image-console-noRSA.bin` is missing (it is not in git), make it:
+`linux/make_image_norsa.py linux/Image-console.bin linux/Image-console-noRSA.bin`
+
+## 2. Boot
+
+```bash
+WAIT_LOGIN=1 scripts/boot_sd.sh       # LOGIN=1 also logs in as root
+```
+
+## 3. Watch
+
+```bash
+tail -f "$(ls -dt sdboot_axku5_*/console.log | head -1)"
+```
+
+| Minute | Line |
 |---|---|
-| Board | Nexys A7-100T, serial `210292BFA3E3` |
-| Console | `/dev/ttyUSB1` @ 57600 8N1 |
-| Bitstream | `src/out_bootrom/soc_top_synth_wrapper_y2.bit` (`96cbb1ad…`) |
-| Card | any ≥256 MB SD card, already GPT-partitioned (see §6 if not) |
+| 0.4 | `=== Concordia-2 stage 1 ===` |
+| 4.6 | `OpenSBI v1.4` |
+| 7.7 | `Run /sbin/init as init process` |
+| 19.6 | `INIT: Entering runlevel: 5` |
+| ~20.5 | `generating ssh ECDSA host key...` |
+| ~22.4 | `my-soc login:` |
 
----
+Gaps of a few minutes with no output are normal.
 
-## 2. Write the card
+## 4. Log in
 
-Put the card in the **host** reader, then:
-
-```bash
-cd /home/ali/yocto_ACT/Concordia-2
-sudo tools/write_sd_full.sh
-```
-
-That writes all four slots and verifies each one. Put the card back in the board.
-
-**Want a shell in ~8 min instead of a full boot in ~25?** Write this one extra slot —
-it skips every init script (no udev, no SSH key generation):
+User `root`, empty password. Type with `board/axku5/slowtype.sh` (the console drops fast input):
 
 ```bash
-sudo tools/write_slot.sh opensbi /home/ali/yocto-riscv/concordia-boot/img/fw_jump-shell.bin
+board/axku5/slowtype.sh root
+board/axku5/slowtype.sh "uname -a"
 ```
 
-To go back to the full boot, write `fw_jump.bin` to the same slot.
-
----
-
-## 3. Boot
+Or use `screen` (stop the capture first, it holds the console):
 
 ```bash
-./boot_sd.sh
+fuser -k /dev/serial/by-id/usb-Silicon_Labs_CP2102N_*
+screen /dev/serial/by-id/usb-Silicon_Labs_CP2102N_* 57600
 ```
 
-It programs the FPGA and starts capturing the console. Stage 0 runs straight after.
+Press Enter, log in, and type slowly. `Ctrl-A d` detaches, `screen -r` reattaches.
 
----
+## Other options
 
-## 4. Watch it
+| Want | Command |
+|---|---|
+| Original kernel (RSA key, 36–90 min boot) | `sudo tools/write_slot.sh kernel linux/Image-console.bin` |
+| Rewrite all slots | `sudo tools/write_sd_full.sh` then step 1 |
+| Blank card | `sudo scripts/prepare_sd_card.sh /dev/sdc` (**erases**; check `lsblk` shows the card as `sdc`) then step 1 |
+| Nexys A7 | `BOARD=nexys scripts/boot_sd.sh` |
 
-```bash
-tail -f "$(ls -dt sdboot_*/uart.log | head -1)"
-```
+## Troubleshooting
 
-Use that exact command — `tail -f sdboot_*/uart.log` tails every historical log at once.
+- **Long silence:** wait at least 1 hour before calling it a hang.
+- **Don't use JTAG to check a hang:** an OpenOCD halt can freeze a healthy core by itself.
+- **Programming fails:** `pkill -x openocd; pkill -x hw_server; sleep 8`
+- **`read-only`:** turn off the SD card's write-protect switch.
+## Why noRSA
 
-Expected milestones:
-
-```
-=== Concordia-2 stage 1 ===
-OpenSBI -> 80000000 . ok
-kernel  -> 80200000 ....(80 dots).... ok      ~4 min
-dtb     -> 87f00000 . ok
-OpenSBI v1.4                                   ~5 min
-Linux version 6.6.123-yocto-standard           ~6 min
-cpu0: Ratio of byte access time ...            ~7 min   <- timer/CLINT healthy
-Run /sbin/init as init process                 ~13 min
-INIT: Entering runlevel: 5                     ~14 min
-  generating ssh RSA host key...               ~12 min of silence, NORMAL
-my-soc login:                                  ~25 min
-```
-
----
-
-## 5. Log in
-
-```bash
-screen /dev/ttyUSB1 57600
-```
-
-Press Enter, then:
-
-* user `root`
-* password **empty** — just press Enter
-
-Detach without killing it: `Ctrl-A` then `d`. Reattach: `screen -r`.
-
-> The rootfs is an initramfs in **RAM**. Nothing you change survives a reboot, and
-> there is no network interface, so the serial console is the only way in or out.
-
----
-
-## 6. If the card has never been prepared
-
-`write_sd_full.sh` refreshes an existing layout; it does not create the GPT.
-For a blank card, this repartitions it **destructively**, then write as in §2:
-
-```bash
-sudo ./prepare_sd_card.sh /dev/sdX     # replace sdX with the real device
-```
-
-Find the device first and check it is the card, not a disk:
-
-```bash
-lsblk -o NAME,RM,SIZE,TYPE,MOUNTPOINT
-```
-
----
-
-## 7. Troubleshooting
-
-**`stty: /dev/ttyUSB1: Device or resource busy`**
-Something owns the console. Usually a `screen` session or a leftover `cat`:
-
-```bash
-screen -ls                      # if a session is listed:
-screen -S <pid>.<tty> -X quit
-fuser -k /dev/ttyUSB1           # or kill whatever holds it
-```
-
-**Programming fails / board keeps the old image**
-`openocd` or `gdb` holding the FTDI blocks Vivado, and the failure is easy to miss.
-Always clear them first:
-
-```bash
-pkill -x openocd; pkill -x gdb; pkill -x hw_server; sleep 8
-```
-
-**Console silent after programming**
-Confirm the board, not the console, is the problem — write a byte straight to the
-UART over JTAG and see if it reaches the host. If `Z` appears, the console is fine.
-
-**A write "verified" but the card did not change**
-Never verify a block write with a plain `dd | md5sum`: the read comes back out of
-the buffer cache and matches even if the card rejected the write. `write_slot.sh`
-already uses `iflag=direct` on both sides and compares against a before-sample.
-
-**Boot stops partway with no output**
-Check whether the core is actually executing, not just quiet:
-
-```bash
-tools/dump_state.sh probe       # mcycle must advance between samples
-```
-
-`mcycle` frozen at the same value means the core is stalled, not slow.
-
----
-
-## 8. Card layout (reference)
-
-| Slot | LBA | Size | Contents |
-|---|---|---|---|
-| stage 1 | 64 (absolute) | 64 sec | `stage1/stage1.bin` — read by `rom_stage0.S` |
-| OpenSBI | part1 + 0 | 1024 sec | `fw_jump.bin` → `0x80000000` |
-| kernel | part1 + 1024 | 81920 sec | `Image-console.bin` → `0x80200000` |
-| dtb | part1 + 82944 | 64 sec | `my-soc-custom.dtb` → `0x87F00000` |
-
-Partition 1 starts at LBA 2048.
-
-> **The kernel command line does NOT come from the card's dtb slot.** `fw_jump.bin`
-> has its own device tree compiled in (FDT magic at offset 155648) and hands that
-> to Linux, overriding whatever stage 1 loaded. To change `bootargs`, patch the FDT
-> inside `fw_jump.bin` and write the **opensbi** slot — editing the dtb slot has no
-> effect. This is why `fw_jump-shell.bin` exists.
+The rootfs is in RAM, so sshd makes new host keys every boot. The RSA key is a random
+prime search: 14–67 min at 10 MHz. `Image-console-noRSA.bin` (built by
+`linux/make_image_norsa.py`) only makes the ECDSA and Ed25519 keys (~0.7 min). Nothing else
+changes.
