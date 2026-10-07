@@ -238,9 +238,6 @@ soc/core/data_path.sv
 soc/core/control_unit.sv
 soc/core/core_dbg_fsm.sv
 soc/core/rv64imac_top.sv
-soc/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
-soc/WishboneInterconnect/wb_intercon.sv
-soc/WishboneInterconnect/wishbone_controller.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/axi_pkg.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/cf_math_pkg.sv
 soc/AxiInterconnect/pulp-platform.org__axi_0.25.0/src/dependencies/delta_counter.sv
@@ -297,8 +294,6 @@ soc/core/inst_mem.sv
 soc/core/l2_cache.sv
 soc/core/axi_mem_slave.sv
 soc/core/boot_rom_axi.sv
-soc/core/spi2_axi.sv
-soc/core/uart_axi.sv
 soc/core/wb_axi_slave.sv
 soc/apb/axi_apb_bridge.sv
 soc/apb/apb_decoder.sv
@@ -328,13 +323,6 @@ soc/core/cvw_cache/cvw_cache_wrap.sv
 # AXI egress used by cvw_icache_wrap (CVW_ICACHE)
 soc/core/l2_cache_outport_32.v
 soc/core/cvw_cache/cvw_icache_wrap.sv
-soc/axi2wb_bridge/skidbuffer.v
-soc/axi2wb_bridge/sfifo.v
-soc/axi2wb_bridge/axi_addr.v
-soc/axi2wb_bridge/aximrd2wbsp.v
-soc/axi2wb_bridge/aximwr2wbsp.v
-soc/axi2wb_bridge/wbarbiter.v
-soc/axi2wb_bridge/axim2wbsp.v
 soc/io_mux.sv
 soc/soc_top.sv
 tb/core_logger.sv

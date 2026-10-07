@@ -29,8 +29,7 @@ set_msg_config -id "Synth 8-6104" -string "mig_7series" -suppress
 ## flops. Verified by 70/70 Verilator + Phase 7-VM MMU tests.
 set_msg_config -id "Synth 8-3332" -suppress
 ## "Found unconnected internal register, trimmed" — MIG-internal AND own-RTL
-## (axi2wb_bridge AXI burst-length/size regs trimmed because the WB side only
-## uses the low bits).
+## (e.g. axi_apb_bridge AXI burst-length/size regs trimmed where unused).
 set_msg_config -id "Synth 8-3936" -suppress
 ## MIG: "RAM ... 3D from struct ... not supported, implemented in registers" —
 ## small internal MIG state RAMs that fit fine in flip-flops. (No path in
@@ -86,7 +85,7 @@ set_msg_config -id "Synth 8-3331" -suppress
 set_msg_config -id "Synth 8-3295" -suppress
 
 ## "Net has no driver" — covers axi_intercon AXI USER bits, parameterized
-## wb_intercon/data_path ports that are unused at the current configuration.
+## data_path ports that are unused at the current configuration.
 set_msg_config -id "Synth 8-3848" -suppress
 
 ## "Port driven by constant 0" — outputs of optimized-away submodule

@@ -27,6 +27,24 @@ Earlier bitstreams kept locally for bisection: `.bit.96cbb1ad.bak` (fixes 1+2,
 hangs in sshd keygen), `.bit.959aee7a.bak` (fix 1 only), `.bit.eb58c88a.bak`,
 `.bit.d1f1191f.bak`.
 
+## Peripheral bus (branch `linux_boot_apb`, 2026-10-07)
+
+Every register-mapped peripheral now sits behind **one** crossbar port and an APB bus:
+
+```
+xbar idx0 -> axi_apb_bridge -> apb_decoder -+- UART1 0x20000000   +- SPI2 0x20000280 (+burst window)
+                                            +- UART2 0x20000080   +- I2C  0x20000300
+                                            +- GPIO  0x20000100   +- PTC  0x20000400
+                                            +- SPI-flash 0x20000200  +- PLIC 0x21000000
+xbar idx1 DRAM (MIG)   idx2 boot ROM   idx3 CLINT (own 64-bit port)
+```
+
+It replaced `axim2wbsp` + `wb_intercon` + the STB-hold/swizzle glue and the per-device
+`uart_axi` / `spi2_axi` / PLIC `wb_axi_slave` shims (crossbar 7 -> 4 slaves). The address
+map is unchanged, so no software changes; an access to a hole in the APB windows now
+faults instead of hanging. RTL in `src/soc/apb/`; plan, results and area in
+[`docs/APB_PERIPHERAL_MIGRATION_PLAN.md`](docs/APB_PERIPHERAL_MIGRATION_PLAN.md).
+
 ## What this branch fixes
 
 **`wb_axi_slave.sv` (DW=64, CLINT).** The 64-bit branch passed the AXI beat

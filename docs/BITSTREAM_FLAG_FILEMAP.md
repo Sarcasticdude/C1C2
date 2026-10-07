@@ -22,7 +22,7 @@ guarded BEFORE the cleanup (xN = number of `ifdef sites).
 | `L2_OUTPORT_WDOG_RETRIES` | yes | l2_cache_outport.sv | review |
 | `MMIO_HPTW_WDOG` | yes | tb_mig_top.sv | only the testbench branches on it now |
 | `USE_FPGA_JTAG` | **no** | debug_top.sv x2, soc_top.sv x2, soc_top_synth_wrapper.sv x2 | synth-only: the two builds diverge |
-| `WB_SEL_WIDTH_FIX` | yes | wb_intercon.sv, wb_mux.v | upstream/vendored file, left untouched |
+| `WB_SEL_WIDTH_FIX` | yes | (none since 2026-10-07: wb_intercon.sv / wb_mux.v removed by the APB migration) | dead flag, harmless |
 | `Y2_DUAL_CLOCK` | yes | axi_intercon.sv | upstream/vendored file, left untouched |
 
 ## Now unconditional (inlined as default behaviour) -- 101 flags

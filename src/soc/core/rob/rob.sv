@@ -531,9 +531,9 @@ end       // close always_ff
   end
   final $display("[LSU_STALE_ASSERT] TOTAL stale lsu completions = %0d", lsu_stale_cnt);
 `endif
-`ifdef ROB_ASSERT   // was `FORMAL: that macro is ALSO used by soc/axi2wb_bridge/*.v,
-                    // whose formal harness does not compile under Verilator, so these
-                    // four ROB invariants could never be enabled. Own macro now.
+`ifdef ROB_ASSERT   // was `FORMAL: that macro was ALSO used by soc/axi2wb_bridge/*.v
+                    // (removed 2026-10-07), whose formal harness never compiled under
+                    // the simulator, so these four ROB invariants could not be enabled.
   // ---- num_entries <-> head/tail coherence (the interface invariant AEP pointed at) ----
   // If this can be violated, the completion guard misjudges liveness: it either accepts a STALE
   // completion (corruption) or discards a LEGITIMATE one (the silent wedge).

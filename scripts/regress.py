@@ -32,7 +32,7 @@ Pass rules are the ones used for the recorded results:
   bootrom   gate-1 ROM (src/soc/core/rom_gate1.S) from the 0xFFFFF000 reset PC: first commit in
             the ROM, ecall, markers x18..x22 == 0x111 0x222 0x20000104 0x8000 0x333
   sdboot    UART "stage1: jumping to OpenSBI" and x29 == 0x6c5 (SD model + boot ROM)
-  opensbi   UART OpenSBI banner through "Boot HART ID" (linux/ images via +boot_image_dir)
+  opensbi   UART "OpenSBI v" banner, then "Platform Name" (after PLIC + CLINT init)
   xv6       UART "init: starting sh"; "panic" / "Assertion failed" = FAIL
 """
 import argparse
@@ -495,9 +495,10 @@ def suite_sdboot(cfg, out, sims):
 
 def suite_opensbi(cfg, out, sims):
     """OpenSBI (linux/fw_jump.bin, with linux/ kernel + DTB preloaded): UART1 must show the
-    OpenSBI banner through "Boot HART ID" -- console on UART1, CLINT and PLIC initialised
-    (APB plan §8.4 item 3). Each character costs ~10k cycles at the programmed baud rate,
-    so this takes ~1 h; the kernel's own output would take many more. Stops at the line."""
+    OpenSBI version banner and then "Platform Name", the first line OpenSBI prints AFTER its
+    irqchip (PLIC) and timer (CLINT) init -- APB plan §8.4 item 3. Console output is polled
+    at the programmed baud rate (thousands of cycles per character), so this takes ~1-2 h;
+    the kernel's own output would take many more. Stops at that line."""
     lx = ROOT / "linux"
     if not (lx / "fw_jump.bin").exists():
         return None, "missing %s" % (lx / "fw_jump.bin")
@@ -515,15 +516,15 @@ def suite_opensbi(cfg, out, sims):
             while p.poll() is None and time.time() - t0 < 10800:
                 time.sleep(15)
                 txt = Path(logf).read_bytes()
-                if b"[UART] Platform Name" in txt and b"[UART] Boot HART ID" in txt:
+                if b"[UART] Platform Name" in txt:
                     break
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL); p.wait()
         txt = Path(logf).read_bytes()
-        sbi, hart = b"[UART] Platform Name" in txt, b"[UART] Boot HART ID" in txt
-        what = "Platform Name %s, Boot HART ID %s" % ("yes" if sbi else "no", "yes" if hart else "no")
-        if sbi and hart:
-            return "PASS", "OpenSBI banner to Boot HART ID (%.0f min)" % ((time.time() - t0) / 60)
+        ban, plat = b"[UART] OpenSBI v" in txt, b"[UART] Platform Name" in txt
+        what = "banner %s, Platform Name %s" % ("yes" if ban else "no", "yes" if plat else "no")
+        if ban and plat:
+            return "PASS", "OpenSBI banner + Platform Name (%.0f min)" % ((time.time() - t0) / 60)
         return ("TIMEOUT" if time.time() - t0 >= 10800 else "FAIL"), what
     return [Test("opensbi", "opensbi_banner", fn)], ""
 

@@ -114,11 +114,6 @@ if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # a killed in-flight store keeps its last live strobe/data; killed completions are dropped).
 # Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
 if {[info exists ::LSU_QL_TRAPSAFE] && $::LSU_QL_TRAPSAFE} { lappend DEFINES LSU_QL_TRAPSAFE=1 }
-# APB_PERIPH (2026-10-07): peripherals on axi_apb_bridge -> apb_decoder instead of
-# axim2wbsp -> wb_intercon. docs/APB_PERIPHERAL_MIGRATION_PLAN.md.
-if {[info exists ::APB_PERIPH] && $::APB_PERIPH} { lappend DEFINES APB_PERIPH }
-# APB_PLIC (Phase 4): the PLIC on the APB bus too (needs APB_PERIPH).
-if {[info exists ::APB_PLIC] && $::APB_PLIC} { lappend DEFINES APB_PLIC }
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from
 # the cache's DATA-COUPLED internal ack (inport_ack_r) instead of the skewable external
 # net -> immune to the cold-walk ack-vs-data skew that mis-captured the L2 pointer as the
@@ -1765,10 +1760,8 @@ read_verilog -sv $SOC_DIR/core/inst_mem.sv
 read_verilog -sv $SOC_DIR/core/l2_cache.sv
 read_verilog -sv $SOC_DIR/core/axi_mem_slave.sv
 read_verilog -sv $SOC_DIR/core/boot_rom_axi.sv
-read_verilog -sv $SOC_DIR/core/spi2_axi.sv
-read_verilog -sv $SOC_DIR/core/uart_axi.sv
 read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
-## APB peripheral bus (docs/APB_PERIPHERAL_MIGRATION_PLAN.md); used under ::APB_PERIPH.
+## APB peripheral bus (docs/APB_PERIPHERAL_MIGRATION_PLAN.md): replaced axim2wbsp + wb_intercon.
 read_verilog -sv $SOC_DIR/apb/axi_apb_bridge.sv
 read_verilog -sv $SOC_DIR/apb/apb_decoder.sv
 read_verilog -sv $SOC_DIR/apb/apb2wb_classic.sv
@@ -1821,18 +1814,8 @@ read_verilog     $SOC_DIR/core/l2_cache_tag_ram_32.v
 read_verilog -sv $SOC_DIR/core/sram_32k_wrapper.sv
 
 ## ---------- Wishbone interconnect ----------
-read_verilog     $SOC_DIR/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
-read_verilog -sv $SOC_DIR/WishboneInterconnect/wb_intercon.sv
-read_verilog -sv $SOC_DIR/WishboneInterconnect/wishbone_controller.sv
 
 ## ---------- AXI-to-Wishbone bridge (ZipCPU) ----------
-read_verilog     $SOC_DIR/axi2wb_bridge/skidbuffer.v
-read_verilog     $SOC_DIR/axi2wb_bridge/sfifo.v
-read_verilog     $SOC_DIR/axi2wb_bridge/axi_addr.v
-read_verilog     $SOC_DIR/axi2wb_bridge/aximrd2wbsp.v
-read_verilog     $SOC_DIR/axi2wb_bridge/aximwr2wbsp.v
-read_verilog     $SOC_DIR/axi2wb_bridge/wbarbiter.v
-read_verilog     $SOC_DIR/axi2wb_bridge/axim2wbsp.v
 
 ## ---------- Peripherals ----------
 read_verilog     $SOC_DIR/uncore/gpio/gpio_defines.v

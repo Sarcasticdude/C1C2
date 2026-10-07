@@ -470,8 +470,8 @@ module tb_mig_top;
 `endif
 
     // ---- Uncached MMIO path monitor (reproduce silicon core-MMIO bug in sim) ----
-    // Chain: UNC_AW (core AXI store) -> WB_IO_WR (bridge out) -> UART1_WR (UART reg write).
-    // If UNC_AW fires but WB_IO_WR doesn't -> dies in xbar/bridge. etc.
+    // Chain: UNC_AW (core AXI store) -> APB_WR (bridge out) -> UART1_WR (UART reg write).
+    // If UNC_AW fires but APB_WR doesn't -> dies in xbar/bridge. etc.
     reg unc_aw_p, unc_ar_p, wbio_p, uart_p, uwr_p, urd_p;
     always @(posedge ui_clk) begin
         // core-side via data_path PORTS (kept by verilator, unlike soc_top wires)
@@ -492,18 +492,11 @@ module tb_mig_top;
         if ((`DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i) & ~unc_ar_p)
             $display("[UNC_AR] t=%0t araddr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
         unc_ar_p <= `DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i;
-`ifndef APB_PERIPH
-        if ((DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack) & ~wbio_p)
-            $display("[WB_IO_WR] t=%0t adr=%h iocap=%h dat_lo=%h", $time,
-                     DUT.wb_m2s_io_adr, DUT.io_captured_addr, DUT.wb_m2s_io_dat[31:0]);
-        wbio_p <= DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack;
-`endif
         if ((DUT.uart1_wb_stb & DUT.uart1_wb_we) & ~uart_p)
             $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.uart1_wb_adr, DUT.uart1_wb_dat_o);
         uart_p <= DUT.uart1_wb_stb & DUT.uart1_wb_we;
     end
 
-`ifdef APB_PERIPH
     // APB peripheral bus: one line per completed transfer (plan §5 Phase 2 step 6).
     // Sampled on the bus's own clock (the core clock), not ui_clk.
     always @(posedge DUT.clk)
@@ -512,7 +505,6 @@ module tb_mig_top;
                      DUT.apb_paddr, DUT.apb_pwrite ? "pwdata" : "prdata",
                      DUT.apb_pwrite ? DUT.apb_pwdata : DUT.apb_prdata, DUT.apb_pstrb,
                      DUT.apb_pslverr ? " PSLVERR" : "");
-`endif
 
     // ---- Core-store debug: where does a sw to 0x200xxxxx (UART region) go? ----
     reg cst_p;
@@ -3649,12 +3641,9 @@ module tb_mig_top;
                         $display("[UC_AXI] t=%0t AR handshake: addr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
                         $display("[UC_AXI] t=%0t R response: data=%h resp=%b", $time, `DATA_PATH.uncached_axi_rdata_i, `DATA_PATH.uncached_axi_rresp_i);
-                    // io_captured_addr (public): the bridge reg-select. On AR/R, is it the
-                    // read's 0x14, or stale (prior write's addr -> reads wrong reg)?
-                    if (`DATA_PATH.uncached_axi_arvalid_o && `DATA_PATH.uncached_axi_arready_i)
-                        $display("[IOCAP-AR] t=%0t araddr=%h io_captured=%h", $time, `DATA_PATH.uncached_axi_araddr_o, DUT.io_captured_addr);
+                    // APB address the bridge presents for this access (was io_captured_addr).
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
-                        $display("[IOCAP-R] t=%0t io_captured=%h rdata=%h", $time, DUT.io_captured_addr, `DATA_PATH.uncached_axi_rdata_i);
+                        $display("[APB-R] t=%0t paddr=%h rdata=%h", $time, DUT.apb_paddr, `DATA_PATH.uncached_axi_rdata_i);
                     // UART config writes: which reg + what data the UART actually receives
                     if (DUT.uart1_wb_stb && DUT.uart1_wb_we)
                         $display("[UARTWR] t=%0t reg=%0d data=%h", $time,
@@ -4627,7 +4616,7 @@ module tb_mig_top;
     // T10 (docs/APB_PERIPHERAL_MIGRATION_PLAN.md §8.3): the T1 register sweep
     // through the DEBUG MODULE (abstract Access Memory -> dbga FSM -> sb AXI
     // master -> xbar -> APB), not the core. Byte and word sizes; for GPIO OUT
-    // every byte lane. Run: +define+JTAG_TEST +define+APB_DM_SWEEP (+APB_PERIPH).
+    // every byte lane. Run: +define+JTAG_TEST +define+APB_DM_SWEEP.
     // ============================================================
     begin : apb_dm_sweep
       logic [31:0] amrd;
