@@ -364,7 +364,7 @@ assign sb_rready    = uncached_axi_rready_o;
 `endif
 
 // ============================================
-// IO slave port — driven by axi2wb_bridge in soc_top.sv (lines ~899-...).
+// IO slave port — driven by axi_apb_bridge (APB peripheral bus) in soc_top.sv.
 // (Was previously tied off here, which double-drove these signals against
 // the bridge's outputs once the IO port became reachable. Removed so the
 // bridge is the sole driver.)
