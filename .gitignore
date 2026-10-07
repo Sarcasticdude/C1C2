@@ -176,3 +176,11 @@ board/axku5/ddr4/example/
 board/axku5/ddr4/out/
 board/axku5/smoke/out/
 usage_statistics_webtalk.*
+
+# ---- regression runner output and directed-test build products ----
+regress_runs/
+tests/directed/**/*.elf
+tests/directed/**/*.bin
+tests/benchmarks/**/*.o
+tests/benchmarks/**/*.elf
+tests/benchmarks/**/*.bin
