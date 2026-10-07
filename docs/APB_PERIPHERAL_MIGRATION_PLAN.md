@@ -135,9 +135,18 @@ S_RD_RESP   : rvalid, rresp = pslverr_of_beat ? SLVERR : OKAY, rlast=(beat==len)
      halves, as `wb_axi_slave` DW=32 does, is also legal and simpler; pick one and test it.
    - This is the exact class of bug that hit the CLINT at `+4` (see the `g_dw64` comment in
      `wb_axi_slave.sv`). Cover every offset in tests.
-3. **8-byte accesses (`size==3`) become two APB transfers**, low word then high word, and
-   `rdata` is assembled from both. Nothing in software should issue them to these peripherals,
-   but the debug module can, and a split is safer than SLVERR.
+3. **~~8-byte accesses (`size==3`) become two APB transfers~~ — AMENDED 2026-10-07.** `AxSIZE`
+   does not carry the access width on this SoC: the core's uncached master and the debug-module
+   FSM drive `size = 3` for *every* access (`UC_AXSIZE_REAL` is undefined in
+   `axi_intercon.vh`) and encode the real width in `wstrb` and the real word in `addr[2]`.
+   Splitting on `size` would turn every `lw` at a `+0` offset into two reads, and reads have
+   side effects (MCR at `+0x10` would drag LSR at `+0x14` along and clear its error bits). So:
+   - **write:** one APB write per 32-bit half whose `wstrb` nibble is non-zero, low half first
+     (an `sd` gives two; a beat with no strobes gives none);
+   - **read:** one APB read of the word `addr[2]` selects, returned in **both** halves of
+     `rdata` (the old Wishbone path never read two registers either).
+   - **8-bit slaves:** read data is zero-extended (not replicated as `uart_axi.sv` did, which
+     made `lwu` of SCR return `0x42424242`); write data is the lowest strobed byte.
 4. **`paddr`, `pwrite`, `pwdata`, `pstrb` and `pprot` are registered** and stay stable from SETUP
    until the `pready` cycle. Do not drive them combinationally from AXI inputs. The silicon-only
    zero-data failures all came from paths whose outputs could move mid-transfer.
@@ -162,6 +171,7 @@ WRAP burst gets noticed.
 - **Response mux:** `prdata`, `pready` and `pslverr` come from the hit slave.
 - **No hit (hole):** answer `pready=1, pslverr=1, prdata=0` immediately.
 - **Assert** that `hit` is one-hot-or-zero.
+- A slot with `MASK = 0` is disabled, so a slot can be reserved before it is wired.
 
 PULP's `axi_lite_to_apb` does this as well, but it needs struct types and equal AXI-Lite/APB
 widths. A ~40-line plain-port decoder fits `soc_top`'s style and is trivial to verify.
@@ -416,6 +426,11 @@ AXI side of the bridge:
 - No WRAP bursts (warning assertion).
 
 Enable these in every sim (VCS `bind`, Verilator `--assert`).
+
+Implementation notes (Phase 1): `PENABLE` is broadcast, so a checker on decoder output *i*
+takes `.penable(penable && psel_o[i])`. The checker has an `abort` input: an
+`APB_PREADY_WDOG` time-out deliberately ends a transfer without `PREADY`, and the checker skips
+that cycle and the next.
 
 ### 8.2 Unit level (`tb/apb/tb_axi_apb_bridge.sv`)
 

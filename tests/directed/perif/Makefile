@@ -1,0 +1,32 @@
+# Peripheral / MMIO directed tests (docs/APB_PERIPHERAL_MIGRATION_PLAN.md §8.3).
+# Sources: the existing riscv-dv/custom_tests/plan_e tests listed in TESTS, plus every
+# apb_*.S in this directory. Pass rule (regress.py suite "perif"): gp == 1 at ecall.
+CROSS   ?= /opt/riscv/bin/riscv64-unknown-linux-gnu-
+RV_ARCH ?= rv64imac_zicsr_zifencei
+PLAN_E  := ../../../riscv-dv/custom_tests/plan_e
+LDS     := ../../../riscv-dv/scripts/link.ld
+CFLAGS  := -march=$(RV_ARCH) -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
+           -I$(PLAN_E) -I. -T$(LDS)
+
+TESTS := perif_uart_cfg perif_uart2_cfg perif_uart_tx_test perif_gpio_rw perif_gpio_test \
+         perif_spi_tx_test perif_spi2_tx_test perif_i2c_cfg perif_ptc_timer \
+         st_uart_min st_uart_rb st_uart_2sw st_v_uart_off0 st_v_uart_same refcnt_collide_uart \
+         mmio_bus_test mmio_during_irq_test smode_uncached_mmio_test \
+         st_plic_min st_plic_rb st_plic_2sw st_plic_pri plic_en_read_repro_test \
+         plic_irq_inject_test plic_smode_decode_test st_v_plic_off4 vm_int_plic_during_walk \
+         clint_mtime_simple clint_mtime_test clint_mtimecmp_test clint_msip_ipi_test \
+         clint_two_stores clint_sw_then_lwu clint_5li_2sw clint_mtime_bne st_v_clint_same \
+         test_clint_sd
+LOCAL := $(basename $(wildcard apb_*.S))
+ALL   := $(TESTS) $(LOCAL)
+
+all: $(addsuffix .elf,$(ALL))
+%.elf: $(PLAN_E)/%.S
+	$(CROSS)gcc $(CFLAGS) -o $@ $<
+apb_%.elf: apb_%.S apb_common.h
+	$(CROSS)gcc $(CFLAGS) -o $@ $<
+list:
+	@echo $(ALL)
+clean:
+	rm -f *.elf
+.PHONY: all clean list

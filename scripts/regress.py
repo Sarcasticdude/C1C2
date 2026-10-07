@@ -9,7 +9,7 @@
     scripts/regress.py --max 3                  # quick smoke: 3 tests per suite
     scripts/regress.py --list [--ext ...]       # show the selected tests, run nothing
 
-Suites:  act  rvtests  dv  dtest2  trapsafe  dhrystone  bootrom  sdboot  xv6
+Suites:  act  rvtests  dv  dtest2  trapsafe  perif  dhrystone  bootrom  sdboot  xv6
          (sdboot/xv6 take hours; bootrom/sdboot use a second, BOOT_FROM_ROM simulator)
 Status:  PASS FAIL TIMEOUT ERROR | XFAIL (waived, explained failure) | NOCHECK (ran, test has
          no self-check) | SKIP (inputs missing). Exit code 1 if any FAIL / TIMEOUT / ERROR.
@@ -25,6 +25,7 @@ Pass rules are the ones used for the recorded results:
   --bin     --check x20 (default: ecall + x20 == 0) | magic (a0 == 0x600D600D, x20 == 0)
             | gp (x3 == 1) | act (TEST PASSED) | none (NOCHECK)
   trapsafe  ecall reached, a0 == 0x600D600D, x20 (mismatches) == 0
+  perif     tests/directed/perif (+PERIF_TEST simulator): ecall, gp == 1, no assertion hits
   dhrystone every value Dhrystone prints matches its "should be" line (20 checks; the two
             "(implementation-dependent)" pointers must equal each other)
   bootrom   gate-1 ROM (src/soc/core/rom_gate1.S) from the 0xFFFFF000 reset PC: first commit in
@@ -59,8 +60,9 @@ DEFAULTS = {
     "sail": "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": "/home/ali/yocto_ACT/riscv-arch-test/config/cores/concordia/concordia2-rv64ima/sail.json",
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "dhrystone", "bootrom", "sdboot", "xv6"]
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "perif", "dhrystone", "bootrom", "sdboot", "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
+PERIF_SUITES = {"perif"}                                # need the +PERIF_TEST simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
 # riscv-tests "rv64<grp>-p-<test>", riscv-dv "c2_*"). Any other value X matches ACT "_X_".
 EXT = {
@@ -312,6 +314,44 @@ def suite_trapsafe(cfg, out, sims):
     return tests, ""
 
 
+# perif tests that need TB stimulus, or report over the UART instead of gp.
+PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject_at=2000"],
+              "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"]}
+PERIF_UART = {"refcnt_collide_uart": "P"}           # pass = this UART line
+
+
+def suite_perif(cfg, out, sims):
+    d = ROOT / "tests/directed/perif"
+    if not d.is_dir():
+        return None, "missing %s" % d
+    r = subprocess.run(["make", "-s", "-j8", "-C", str(d)], capture_output=True, text=True)
+    if r.returncode:
+        return None, "make failed: %s" % (r.stderr.strip()[:200])
+    names = subprocess.run(["make", "-s", "-C", str(d), "list"], capture_output=True,
+                           text=True).stdout.split()
+    tests = []
+    for n in names:
+        def fn(work, logf, elf=d / (n + ".elf")):
+            binf = work / "t.bin"; objcopy(elf, binf)
+            rc, _ = run_cmd([sims["perif"], "+verilator+error+limit+100000", "+act_bin=%s" % binf,
+                             "+sim_timeout=20000000"] + PERIF_ARGS.get(elf.stem, []), work, logf, 900)
+            txt = Path(logf).read_bytes()
+            asserts = len(re.findall(rb"%Error.*[Aa]ssert", txt))
+            note = " (assertion hits: %d)" % asserts if asserts else ""
+            if not has(logf, "Test ECALL detected"):
+                return "TIMEOUT", ("wall limit" if rc is None else "no ecall") + note
+            if elf.stem in PERIF_UART:
+                ok = bool(re.search(rb"\[UART\] [\x00-\x1f]*" + re.escape(PERIF_UART[elf.stem].encode()) + rb"\r?\n",
+                                    txt)) and not asserts
+                return ("PASS", "") if ok else ("FAIL", "no UART verdict '%s'%s" % (PERIF_UART[elf.stem], note))
+            gp = reg(logf, 3)
+            if gp == 1 and not asserts:
+                return "PASS", ""
+            return "FAIL", "gp=%s%s" % (hex(gp) if gp is not None else "?", note)
+        tests.append(Test("perif", n, fn))
+    return tests, ""
+
+
 def dhry_check(logf):
     """Pair each value Dhrystone prints with the "should be" line after it."""
     uart = [l[7:].rstrip() for l in Path(logf).read_text(errors="replace").splitlines()
@@ -497,7 +537,7 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
+          "trapsafe": suite_trapsafe, "perif": suite_perif, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
           "sdboot": suite_sdboot, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
 
@@ -506,11 +546,11 @@ SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": 
 def build(kind, out, defines, jobs):
     mdir = out / "build" / ("obj_" + kind)
     (out / "build").mkdir(parents=True, exist_ok=True)
-    flist = "filelist_ver.f" if kind == "main" else "verilator_bootrom.f"
+    flist = "verilator_bootrom.f" if kind == "bootrom" else "filelist_ver.f"
     cmd = ["verilator", "--binary", "--timing", "-j", str(jobs), "-Wno-fatal",
            "--top-module", "tb_mig_top", "-f", flist, "-o", "Vtb_mig_top", "--Mdir", str(mdir)]
-    cmd[2:2] = ["--assert"] if kind == "main" else ["-sv"]
-    cmd += ["+define+%s" % d for d in defines]
+    cmd[2:2] = ["-sv"] if kind == "bootrom" else ["--assert"]
+    cmd += ["+define+%s" % d for d in defines + (["PERIF_TEST"] if kind == "perif" else [])]
     if kind == "bootrom":
         cmd += ["-CFLAGS", "-O1"]
     logf = out / "build" / ("build_%s.log" % kind)
@@ -580,7 +620,7 @@ def main():
     log("defines: %s" % (" ".join(defines) or "(none: baseline)"))
 
     # collect tests (inputs only; builds come after so --list is instant)
-    sims_stub = {"main": "", "bootrom": ""}
+    sims_stub = {"main": "", "bootrom": "", "perif": ""}
     plan, skipped = [], []
     for s in suites:
         tests, why = SUITES[s](cfg, out, sims_stub)
@@ -608,7 +648,7 @@ def main():
         return 0
 
     sims = {}
-    if any(t.suite not in ROM_SUITES for t in plan):
+    if any(t.suite not in ROM_SUITES | PERIF_SUITES for t in plan):
         sims["main"] = a.sim or build("main", out, defines, a.build_jobs)
         if not sims["main"]:
             return 2
@@ -618,6 +658,11 @@ def main():
         if not sims["bootrom"]:
             plan = [t for t in plan if t.suite not in ROM_SUITES]
             skipped += [(s, "boot-ROM build failed") for s in rom]
+    if any(t.suite in PERIF_SUITES for t in plan):
+        sims["perif"] = build("perif", out, defines, a.build_jobs)
+        if not sims["perif"]:
+            plan = [t for t in plan if t.suite not in PERIF_SUITES]
+            skipped += [("perif", "PERIF_TEST build failed")]
     for k, v in sims.items():
         log("simulator %-7s: %s" % (k, v))
 
