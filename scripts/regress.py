@@ -14,6 +14,10 @@ Suites:  act  rvtests  dv  dtest2  trapsafe  dhrystone  bootrom  sdboot  xv6
 Status:  PASS FAIL TIMEOUT ERROR | XFAIL (waived, explained failure) | NOCHECK (ran, test has
          no self-check) | SKIP (inputs missing). Exit code 1 if any FAIL / TIMEOUT / ERROR.
 
+Needs: verilator (5.x), a RISC-V GCC toolchain ($CROSS, default riscv64-unknown-linux-gnu-),
+python3; the dv suite also needs Sail (sail_riscv_sim on PATH or $SAIL / --sail).
+Test data is all under tests/ (see docs/REGRESSION_SUITES.md).
+
 Output (default regress_runs/<timestamp>/): run.log (everything printed), results.csv,
 summary.md, build/*.log, <suite>/<test>.log (+ .trace/.sail/.cmp for dv).
 
@@ -48,16 +52,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
-MAIN = Path("/home/ali/yocto_ACT/Concordia-2")          # untracked inputs live in the main tree
-CROSS = "/opt/riscv/bin/riscv64-unknown-linux-gnu-"
+TESTS = ROOT / "tests"                                  # all test data is in the repo
+# Toolchain prefix: $CROSS, else this host's install, else riscv64-unknown-linux-gnu-* on PATH.
+# Exported so the stage1 / tests Makefiles (CROSS ?= ...) use the same one.
+_OPT = "/opt/riscv/bin/riscv64-unknown-linux-gnu-"
+CROSS = os.environ.get("CROSS") or (_OPT if os.path.exists(_OPT + "gcc") else "riscv64-unknown-linux-gnu-")
+os.environ["CROSS"] = CROSS
 DEFAULTS = {
-    "act_elfs": "/home/ali/yocto_ACT/riscv-arch-test/work/concordia2-rv64ima/elfs",
-    "rvtests": "/home/ali/yocto_ACT/riscv-tests/isa",
-    "dv_dir": str(MAIN / "scratchpad/dvout3/asm_test"),
-    "dtest2": str(MAIN / "scratchpad/dtest2"),
-    "xv6": str(MAIN / "board/xv6_uartpoll.bin"),
-    "sail": "/opt/riscv/bin/sail_riscv_sim",
-    "sail_cfg": "/home/ali/yocto_ACT/riscv-arch-test/config/cores/concordia/concordia2-rv64ima/sail.json",
+    "act_elfs": str(TESTS / "act/elfs"),
+    "rvtests": str(TESTS / "riscv-tests/isa"),
+    "dv_dir": str(TESTS / "dv"),
+    "dtest2": str(TESTS / "directed/dtest2"),
+    "xv6": str(TESTS / "xv6/xv6_uartpoll.bin"),
+    "sail": os.environ.get("SAIL") or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
+    "sail_cfg": str(TESTS / "dv/sail.json"),
 }
 ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "dhrystone", "bootrom", "sdboot", "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
@@ -505,6 +513,7 @@ SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": 
 # ------------------------------------------------------------------------- build
 def build(kind, out, defines, jobs):
     mdir = out / "build" / ("obj_" + kind)
+    mdir.parent.mkdir(parents=True, exist_ok=True)
     flist = "filelist_ver.f" if kind == "main" else "verilator_bootrom.f"
     cmd = ["verilator", "--binary", "--timing", "-j", str(jobs), "-Wno-fatal",
            "--top-module", "tb_mig_top", "-f", flist, "-o", "Vtb_mig_top", "--Mdir", str(mdir)]

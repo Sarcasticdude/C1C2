@@ -31,8 +31,25 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 | AXKU5 | SD boot + 3× RSA-2048 (`d3abb18f`, fix) | login 4/4, stress 2/2 (10-07) |
 
 ## Running
-`scripts/regress.py` runs rows 1–3, 5–7 (Dhrystone) and 9–11 (523 tests) with per-test logs and status
+`scripts/regress.py` runs rows 1–3, 5–7 (Dhrystone) and 9–11 (522 tests) with per-test logs and status
 (PASS / FAIL / TIMEOUT / ERROR / XFAIL waived / NOCHECK / SKIP).
+
+**Needs:** Verilator 5.x (5.028 used), a RISC-V GCC toolchain (`$CROSS`, default
+`riscv64-unknown-linux-gnu-`), Python 3. The dv suite also needs Sail 0.13.1 (`sail_riscv_sim` on
+`PATH`, or `$SAIL`).
+
+**Test data** is all in the repo, so a clone runs everything:
+
+| Folder | Contents |
+|---|---|
+| `tests/act/elfs` | 312 ACT ELFs (riscv-arch-test `7aa9c22d`) |
+| `tests/riscv-tests/isa` | 114 riscv-tests `-p` ELFs (`793a5ff`) |
+| `tests/dv` | 13 riscv-dv programs (`.S` / `.bin` / `.o`) + Sail config `sail.json` |
+| `tests/directed/dtest2` | 69 directed binaries + 61 sources |
+| `tests/directed/lsu_ql_trapsafe` | 10 TRAPSAFE tests (sources; built by `make`) |
+| `tests/benchmarks/dhrystone` | Dhrystone sources (built by `make`) |
+| `tests/xv6` | xv6 boot image |
+| `src/soc/core/rom_gate1.S`, `stage1/` | boot-ROM and SD-boot inputs |
 ```
 scripts/regress.py                    # all suites (builds the simulator, +LSU_QL_TRAPSAFE)
 scripts/regress.py --ext M            # one extension (--ext list for the map)
@@ -51,5 +68,5 @@ Exit 1 on any FAIL / TIMEOUT / ERROR.
 - riscv-dv: 13 programs, one seed set, no PMP/debug/interrupt tests.
 - Interrupts unverifiable against Sail (no msip/PLIC model).
 - No riscv-tests `-v`, debug/Sdtrig or CSR-access suites.
-- Directed suite has no testlist; drivers and results are untracked (scratchpad).
+- dtest2: 8 of the 69 tests self-check; some binaries have no single source file.
 - `LSU_QL_TRAPSAFE` is not in `filelist_ver.f` (sim default ≠ AXKU5 bitstream).

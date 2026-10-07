@@ -184,3 +184,10 @@ tests/directed/**/*.bin
 tests/benchmarks/**/*.o
 tests/benchmarks/**/*.elf
 tests/benchmarks/**/*.bin
+
+# Regression test DATA (prebuilt inputs, not build products) -- see docs/REGRESSION_SUITES.md
+!tests/act/elfs/**/*.elf
+!tests/dv/*.bin
+!tests/dv/*.o
+!tests/directed/dtest2/*.bin
+!tests/xv6/*.bin
