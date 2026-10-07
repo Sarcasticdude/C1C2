@@ -1,0 +1,29 @@
+--- example_top.sv.orig
++++ example_top.sv
+@@ -131,6 +131,12 @@
+ 
+     output                  c0_init_calib_complete,
+     output                  c0_data_compare_error,
++    // AXKU5 bring-up taps (added; see board/axku5/ddr4/README)
++    output                  c0_ui_clk_o,
++    output                  c0_ui_rst_o,
++    output                  c0_tg_boot_done_o,
++    output                  c0_tg_prbs_done_o,
++    output                  c0_tg_mismatch_o,
+     input                   c0_sys_clk_p,
+     input                   c0_sys_clk_n,
+     output                  c0_ddr4_act_n,
+@@ -614,6 +620,13 @@
+ `ifdef VIO_ATG_EN
+ 
+ `endif
++  // AXKU5 bring-up taps
++  assign c0_ui_clk_o       = c0_ddr4_clk;
++  assign c0_ui_rst_o       = c0_ddr4_rst;
++  assign c0_tg_boot_done_o = boot_mode_done;
++  assign c0_tg_prbs_done_o = prbs_mode_done;
++  assign c0_tg_mismatch_o  = c0_ddr4_data_msmatch_err;
++
+ endmodule
+ 
+ 

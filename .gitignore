@@ -168,3 +168,11 @@ sdboot_*/
 #      done automatically by scripts/build_axku5.sh) and the IP generation log ----
 src/axku5/ip/
 src/axku5/create_ddr4_ip.log
+
+# ---- Alinx AXKU5 bring-up kit (board/axku5): run logs, generated projects, build outputs ----
+board/axku5/runs/
+board/axku5/ddr4/ip/
+board/axku5/ddr4/example/
+board/axku5/ddr4/out/
+board/axku5/smoke/out/
+usage_statistics_webtalk.*

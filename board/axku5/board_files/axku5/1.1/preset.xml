@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<ip_presets schema="1.0">
+  <!-- Same settings as ../../ddr4/create_ddr4_ip.tcl (validated on the board in stage 2). -->
+  <ip_preset preset_proc_name="ddr4_sdram_preset">
+    <ip vendor="xilinx.com" library="ip" name="ddr4">
+      <user_parameters>
+        <user_parameter name="CONFIG.C0.DDR4_MemoryType" value="Components"/>
+        <user_parameter name="CONFIG.C0.DDR4_MemoryPart" value="MT40A512M16HA-075E"/>
+        <user_parameter name="CONFIG.C0.DDR4_DataWidth" value="32"/>
+        <user_parameter name="CONFIG.C0.DDR4_DataMask" value="DM_NO_DBI"/>
+        <user_parameter name="CONFIG.C0.DDR4_TimePeriod" value="1250"/>
+        <user_parameter name="CONFIG.C0.DDR4_InputClockPeriod" value="5000"/>
+        <user_parameter name="CONFIG.C0.DDR4_CasLatency" value="11"/>
+        <user_parameter name="CONFIG.C0.DDR4_CasWriteLatency" value="9"/>
+        <user_parameter name="CONFIG.System_Clock" value="Differential"/>
+        <user_parameter name="CONFIG.C0.DDR4_AxiAddressWidth" value="31"/>
+      </user_parameters>
+    </ip>
+  </ip_preset>
+  <ip_preset preset_proc_name="sys_clk_ddr4_preset">
+    <ip vendor="xilinx.com" library="ip" name="clk_wiz" ip_interface="CLK_IN1_D">
+      <user_parameters>
+        <user_parameter name="CONFIG.PRIM_IN_FREQ" value="200"/>
+        <user_parameter name="CONFIG.PRIM_SOURCE" value="Differential_clock_capable_pin"/>
+      </user_parameters>
+    </ip>
+    <ip vendor="xilinx.com" library="ip" name="util_ds_buf">
+      <user_parameters>
+        <user_parameter name="CONFIG.C_BUF_TYPE" value="IBUFDS"/>
+        <user_parameter name="CONFIG.C_SIZE" value="1"/>
+      </user_parameters>
+    </ip>
+  </ip_preset>
+  <ip_preset preset_proc_name="led_4bits_preset">
+    <ip vendor="xilinx.com" library="ip" name="axi_gpio" ip_interface="GPIO">
+      <user_parameters>
+        <user_parameter name="CONFIG.C_GPIO_WIDTH" value="4"/>
+        <user_parameter name="CONFIG.C_ALL_OUTPUTS" value="1"/>
+        <user_parameter name="CONFIG.C_ALL_INPUTS" value="0"/>
+      </user_parameters>
+    </ip>
+  </ip_preset>
+  <ip_preset preset_proc_name="push_buttons_3bits_preset">
+    <ip vendor="xilinx.com" library="ip" name="axi_gpio" ip_interface="GPIO">
+      <user_parameters>
+        <user_parameter name="CONFIG.C_GPIO_WIDTH" value="3"/>
+        <user_parameter name="CONFIG.C_ALL_INPUTS" value="1"/>
+        <user_parameter name="CONFIG.C_ALL_OUTPUTS" value="0"/>
+      </user_parameters>
+    </ip>
+  </ip_preset>
+</ip_presets>
