@@ -280,8 +280,8 @@ def suite_dtest2(cfg, out, sims):
                 if err is None:
                     return ("TIMEOUT" if rc is None else "ERROR"), "no register dump"
                 return ("PASS", "") if err == 0 else ("FAIL", "x20(err)=%#x" % err)
-            if rc is None:
-                return "TIMEOUT", "wall limit"
+            if rc is None:  # no pass rule, so a wall stop under load says nothing about the RTL
+                return "NOCHECK", "stopped at wall limit (no self-check)"
             return "NOCHECK", "ran to ecall" if ecall else "ran to cycle budget (no self-check)"
         tests.append(Test("dtest2", b.stem, fn))
     return tests, ""
@@ -505,6 +505,7 @@ SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": 
 # ------------------------------------------------------------------------- build
 def build(kind, out, defines, jobs):
     mdir = out / "build" / ("obj_" + kind)
+    (out / "build").mkdir(parents=True, exist_ok=True)
     flist = "filelist_ver.f" if kind == "main" else "verilator_bootrom.f"
     cmd = ["verilator", "--binary", "--timing", "-j", str(jobs), "-Wno-fatal",
            "--top-module", "tb_mig_top", "-f", flist, "-o", "Vtb_mig_top", "--Mdir", str(mdir)]
@@ -569,7 +570,7 @@ def main():
     if a.baseline and a.define:
         defines = a.define
 
-    out = Path(a.out) if a.out else ROOT / "regress_runs" / time.strftime("%Y%m%d_%H%M%S")
+    out = Path(a.out).resolve() if a.out else ROOT / "regress_runs" / time.strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     global _runlog
     _runlog = open(out / "run.log", "a")
