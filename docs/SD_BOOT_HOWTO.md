@@ -56,6 +56,20 @@ screen /dev/serial/by-id/usb-Silicon_Labs_CP2102N_* 57600
 
 Press Enter, log in, and type slowly. `Ctrl-A d` detaches, `screen -r` reattaches.
 
+## 5. Release the UART and reboot
+
+A `screen` on the console blocks it even when detached, and `fuser` cannot see it (screen
+is setgid), so `boot_sd.sh` cannot free it: the capture dies with `Device or resource busy`.
+Quit it by name, then stop the capture:
+
+```bash
+screen -ls                                              # e.g. 1751512.pts-2.localhost (Detached)
+screen -S 1751512 -X quit                               # use the number from screen -ls
+fuser -k /dev/serial/by-id/usb-Silicon_Labs_CP2102N_*   # stop the capture
+```
+
+Then reboot with step 2. `boot_sd.sh` reprograms the FPGA, which restarts the board.
+
 ## Other options
 
 | Want | Command |
