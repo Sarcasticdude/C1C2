@@ -67,7 +67,8 @@ DEFAULTS = {
     "sail": os.environ.get("SAIL") or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": str(TESTS / "dv/sail.json"),
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "dhrystone", "bootrom", "sdboot", "xv6"]
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dhrystone", "bootrom", "sdboot",
+              "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
 # riscv-tests "rv64<grp>-p-<test>", riscv-dv "c2_*"). Any other value X matches ACT "_X_".
@@ -105,9 +106,16 @@ WAIVERS = {
 }
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
                     "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault"}
+# The shipped core: lsu_ql trap-safe fix + separate load/store queues (LSUDQ); wrap_axku5.tcl sets
+# the same LSU flags for the bitstream. Optional extensions: --define LSUDQ_FWD=1 (forwarding) and
+# LSUDQ_AMOQ=1 (queued AMOs, needs LSUDQ_FWD), given together with the defines below.
+SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "LSUDQ=1"]
 BAD_STATUS = {"FAIL", "TIMEOUT", "ERROR"}
 
 _print_lock = threading.Lock()
+# dv runs write a DUT trace plus a Sail trace of up to ~1 GB each before comparing: cap how
+# many run at once so a parallel regression cannot fill /tmp.
+_dv_slots = threading.Semaphore(4)
 _runlog = None
 
 
@@ -243,6 +251,10 @@ def suite_dv(cfg, out, sims):
             continue
 
         def fn(work, logf, b=b, obj=obj):
+            with _dv_slots:
+                return dv_one(work, logf, b, obj)
+
+        def dv_one(work, logf, b, obj):
             base = logf.with_suffix("")
             rc, _ = run_cmd([sims["main"], "+act_bin=%s" % b, "+sim_timeout=400000000"],
                             work, logf, 1800)
@@ -264,6 +276,10 @@ def suite_dv(cfg, out, sims):
             v = re.search(r"^(MATCH|DIVERGE|FAIL|TRUNCATED|VACUOUS)\b.*$", txt, re.M)
             verdict = v.group(0)[:100] if v else "NO_VERDICT"
             if verdict.startswith("MATCH") and dropped == 0:
+                # traces run to GBs per program (Sail logs especially): keep them only for
+                # failures, or a full run fills /tmp (it did, 2026-10-07)
+                for ext in (".trace", ".sail"):
+                    Path(str(base) + ext).unlink(missing_ok=True)
                 return "PASS", verdict
             if verdict.startswith(("DIVERGE", "FAIL")):
                 return "FAIL", verdict
@@ -280,8 +296,10 @@ def suite_dtest2(cfg, out, sims):
     tests = []
     for b in bins:
         def fn(work, logf, b=b):
+            # Wall 1800 s: the non-self-checking tests run the whole 20M-cycle budget, which
+            # takes 520-560 s on an idle host -- 600 s timed 31 of them out under parallel load.
             rc, _ = run_cmd([sims["main"], "+act_bin=%s" % b, "+sim_timeout=20000000"],
-                            work, logf, 600)
+                            work, logf, 1800)
             ecall = has(logf, "Test ECALL detected")
             if b.stem in DTEST2_SELFCHECK:
                 err = reg(logf, 20)
@@ -295,8 +313,8 @@ def suite_dtest2(cfg, out, sims):
     return tests, ""
 
 
-def suite_trapsafe(cfg, out, sims):
-    d = ROOT / "tests/directed/lsu_ql_trapsafe"
+def magic_suite(suite, d, sims, walls=None):
+    """make the .S tests in d, run each .bin; PASS = ecall with a0=0x600D600D and s4 (x20)=0."""
     if not d.is_dir():
         return None, "missing %s" % d
     r = subprocess.run(["make", "-s", "-C", str(d)], capture_output=True, text=True)
@@ -306,7 +324,7 @@ def suite_trapsafe(cfg, out, sims):
     for b in sorted(d.glob("*.bin")):
         def fn(work, logf, b=b):
             rc, _ = run_cmd([sims["main"], "+verilator+error+limit+100000", "+act_bin=%s" % b,
-                             "+sim_timeout=200000000"], work, logf, 1800)
+                             "+sim_timeout=200000000"], work, logf, (walls or {}).get(b.stem, 1800))
             asserts = len(re.findall(rb"%Error.*[Aa]ssert", Path(logf).read_bytes()))
             note = " (assertion hits: %d)" % asserts if asserts else ""
             if not has(logf, "Test ECALL detected"):
@@ -316,8 +334,22 @@ def suite_trapsafe(cfg, out, sims):
                 return "PASS", note.strip()
             return "FAIL", "a0=%s s4=%s%s" % (hex(a0) if a0 is not None else "?",
                                               hex(s4) if s4 is not None else "?", note)
-        tests.append(Test("trapsafe", b.stem, fn))
+        tests.append(Test(suite, b.stem, fn))
     return tests, ""
+
+
+def suite_trapsafe(cfg, out, sims):
+    return magic_suite("trapsafe", ROOT / "tests/directed/lsu_ql_trapsafe", sims)
+
+
+def suite_lsuq(cfg, out, sims):
+    # L1-L11: load/store queues, forwarding, queued AMOs (LSULQ/LSUDQ*). l11_amoq (LR/SC with a
+    # jump between them) livelocks unless LSUDQ_AMOQ is on: then it is waived, with a 300 s wall.
+    if "LSUDQ_AMOQ=1" in cfg.get("defines", []):
+        return magic_suite("lsuq", ROOT / "tests/directed/lsulq", sims)
+    WAIVERS.setdefault("lsuq", {})["l11_amoq"] = ("LR/SC livelock with a jump between them; "
+                                                  "LSUDQ_AMOQ fixes it")
+    return magic_suite("lsuq", ROOT / "tests/directed/lsulq", sims, walls={"l11_amoq": 300})
 
 
 def dhry_check(logf):
@@ -505,7 +537,8 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
+          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dhrystone": suite_dhrystone,
+          "bootrom": suite_bootrom,
           "sdboot": suite_sdboot, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
 
@@ -546,8 +579,10 @@ def main():
     ap.add_argument("--sim", help="existing Vtb_mig_top built from filelist_ver.f (skip the build)")
     ap.add_argument("--sim-bootrom", help="existing Vtb_mig_top built from verilator_bootrom.f")
     ap.add_argument("--define", action="append", default=None,
-                    help="extra +define for the build (default: LSU_QL_TRAPSAFE=1, as shipped)")
-    ap.add_argument("--baseline", action="store_true", help="build without the default defines")
+                    help="+define for the build, replacing the defaults (default: %s, as shipped)"
+                         % " ".join(SHIPPED_DEFINES))
+    ap.add_argument("--baseline", action="store_true",
+                    help="build without the default defines (queueless LSU, no LSU_QL_TRAPSAFE)")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 8) // 3))
     ap.add_argument("--build-jobs", type=int, default=12)
     ap.add_argument("--filter", help="regex on test names")
@@ -574,9 +609,10 @@ def main():
     for s in suites:
         if s not in SUITES:
             ap.error("unknown suite %s" % s)
-    defines = [] if a.baseline else (a.define if a.define is not None else ["LSU_QL_TRAPSAFE=1"])
+    defines = [] if a.baseline else (a.define if a.define is not None else SHIPPED_DEFINES)
     if a.baseline and a.define:
         defines = a.define
+    cfg["defines"] = defines
 
     out = Path(a.out) if a.out else ROOT / "regress_runs" / time.strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)

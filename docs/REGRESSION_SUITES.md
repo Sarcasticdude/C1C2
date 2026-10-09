@@ -2,6 +2,9 @@
 
 DUT sim: Verilator, `src/tb/tb_mig_top.sv` + `src/filelist_ver.f`. Reference model: Sail.
 Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VERIFICATION_CHECKLIST.md`.
+**2026-10-08:** branch `axku5-lsudq-amoq`, 0 FAIL and 0 TIMEOUT in both builds:
+- **Default core (LSUDQ: load + store queues):** rows 1–3, 5–6, 8 and 10–12, plus L1–L9 of row 7, 531 tests.
+- **Optional AMOQ build:** all 533 tests.
 
 ## Simulation
 
@@ -13,11 +16,12 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 | 4 | generated (legacy) | riscv-dv vs Spike CSV | 7 families × 10 | trace match | 14/14 run (09-09); inputs lost, not reproducible |
 | 5 | custom / issue | `dtest2` directed | 61 `.S`, 8 self-checking | x20 == 0 / Sail match | 8/8 self-check; Sail: 16 match, 3 diverge, 49 other of 70 (09-26) |
 | 6 | issue | `LSU_QL_TRAPSAFE` directed (`tests/directed/lsu_ql_trapsafe`) | IRQ / exception vs `sd` bursts, divu | magic + 0 mismatches, no hang | Baseline hangs 6/9 run; fix passes 10/10 (10-06) |
-| 7 | benchmark | Dhrystone (`tests/benchmarks/dhrystone`), CoreMark | -O3, RVC | every "should be" value / CRC | **Dhrystone 20/20** (10-07); CoreMark unverified, not in `regress.py` |
-| 8 | coverage | isacov (cosim traces) | opcodes, traps, CSRs | report | 98/98 opcodes (doc only, unverified) |
-| 9 | smoke | Boot ROM gate 1 (`src/soc/core/rom_gate1.S`) | reset at 0xFFFFF000 → ROM fetch, store, ecall | first commit in ROM, markers x18–x22 | **PASS** (10-07) |
-| 10 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones | PASS (10-02) |
-| 11 | linux / OS | xv6 | boot to shell | `init: starting sh` | PASS, 6.3M commits (09-26) |
+| 7 | issue | LSU queues directed (`tests/directed/lsulq`), suite `lsuq` | L1–L11: load/store queues, Sv39 S/U, IRQ/exception, forwarding, queued AMO/LR/SC | magic + 0 mismatches, no hang | **11/11** with `LSUDQ_AMOQ` (10-08). Without it, `l11_amoq` (LR/SC with a jump between them) livelocks and is waived (XFAIL) |
+| 8 | benchmark | Dhrystone (`tests/benchmarks/dhrystone`), CoreMark | -O3, RVC | every "should be" value / CRC | **Dhrystone 20/20** (10-07); CoreMark unverified, not in `regress.py` |
+| 9 | coverage | isacov (cosim traces) | opcodes, traps, CSRs | report | 98/98 opcodes (doc only, unverified) |
+| 10 | smoke | Boot ROM gate 1 (`src/soc/core/rom_gate1.S`) | reset at 0xFFFFF000 → ROM fetch, store, ecall | first commit in ROM, markers x18–x22 | **PASS** (10-07) |
+| 11 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones | PASS (10-02) |
+| 12 | linux / OS | xv6 | boot to shell | `init: starting sh` | PASS, 6.3M commits (09-26) |
 
 ## Silicon
 
@@ -29,9 +33,11 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 | AXKU5 | DDR4 example (PRBS) | CAL PASS, err=0 |
 | AXKU5 | SD boot, unfixed | froze in ssh-keygen (ILA: lsu_ql ghost store) |
 | AXKU5 | SD boot + 3× RSA-2048 (`d3abb18f`, fix) | login 4/4, stress 2/2 (10-07) |
+| AXKU5 | SD boot, LSUDQ default (`4f422eb1`) | login 2/2, lmbench complete (10-08, 10-09) |
+| AXKU5 | SD boot, LSUDQ + FWD + AMOQ (`d8f34d81`) | login 2/2, lmbench complete (10-08, 10-09) |
 
 ## Running
-`scripts/regress.py` runs rows 1–3, 5–7 (Dhrystone) and 9–11 (522 tests) with per-test logs and status
+`scripts/regress.py` runs rows 1–3, 5–8 (Dhrystone) and 10–12 (533 tests) with per-test logs and status
 (PASS / FAIL / TIMEOUT / ERROR / XFAIL waived / NOCHECK / SKIP).
 
 **Needs:** Verilator 5.x (5.028 used), a RISC-V GCC toolchain (`$CROSS`, default
@@ -47,11 +53,13 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 | `tests/dv` | 13 riscv-dv programs (`.S` / `.bin` / `.o`) + Sail config `sail.json` |
 | `tests/directed/dtest2` | 69 directed binaries + 61 sources |
 | `tests/directed/lsu_ql_trapsafe` | 10 TRAPSAFE tests (sources; built by `make`) |
+| `tests/directed/lsulq` | 11 LSU-queue tests L1–L11 (sources; built by `make`) |
 | `tests/benchmarks/dhrystone` | Dhrystone sources (built by `make`) |
 | `tests/xv6` | xv6 boot image |
 | `src/soc/core/rom_gate1.S`, `stage1/` | boot-ROM and SD-boot inputs |
 ```
-scripts/regress.py                    # all suites (builds the simulator, +LSU_QL_TRAPSAFE)
+scripts/regress.py                    # all suites (builds the simulator with the shipped defines)
+scripts/regress.py --baseline --define LSU_QL_TRAPSAFE=1   # same, queueless LSU
 scripts/regress.py --ext M            # one extension (--ext list for the map)
 scripts/regress.py --test t2_exc      # one test by name (globs ok)
 scripts/regress.py --suites dhrystone,bootrom   # one or more suites

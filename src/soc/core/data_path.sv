@@ -581,6 +581,21 @@ module data_path import cvw::*; #(
 
         //csr_file signals
         bit [63 : 0] SATP_REGW;
+`ifdef LSUDQ
+`ifndef LSULQ
+        `error "LSUDQ (lsudq.sv) builds on the LSULQ hooks: define LSULQ too."
+`endif
+`endif
+`ifdef LSULQ
+        // lsulq (load request queue) <-> data_path: queued load on the D$ port / queue
+        // non-empty / MEM-stage access is cacheable (bare-mode PMA).
+        logic lsulq_bg_req, lsulq_busy, lsulq_cacheable;
+        logic lsulq_exc_mem;   // exception in MEM, excluding the CSR illegal-access term
+`ifdef LSULQ_SV39
+        logic        lsulq_en_w;   // MEM load may be queued (Bare, or Sv39 pre-check passed)
+        logic [63:0] lsulq_pa_w;   // its PHYSICAL address
+`endif
+`endif
         bit STATUS_MXR;
         bit STATUS_SUM;
         bit STATUS_TW;   // mstatus.TW
@@ -1342,8 +1357,16 @@ module data_path import cvw::*; #(
         // bubble, so the load reads its base from the settled MEM-forward next cycle.
         logic stfwd_ld_base_hazard;
         assign stfwd_ld_base_hazard = mem_to_reg_id & (forward_rd1_id == 3'b001);
+`ifdef LSULQ
+        // LSULQ: a CSR instruction (satp, pmp*, mstatus, ...) must not overtake a queued
+        // load: the queue issues under the translation state its loads were checked under.
+        // lsulq_busy also covers a trap-killed load still finishing on the D$ port.
+        assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy)) | rob_read_stall | stfwd_auipc_hazard
+                            | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+`else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+`endif
         assign rob_id_id   = next_rob_id;
 
 
@@ -1916,7 +1939,16 @@ module data_path import cvw::*; #(
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
+`ifdef LSULQ_SV39
+      // LSULQ_SV39: a queued (background) load already carries its PHYSICAL address
+      // (translated by the MEM-stage pre-check), so it must not be translated again: no
+      // second lookup, no TLB miss, no walk on its behalf. The pre-check and background
+      // issue are mutually exclusive (lsu_txn_busy / mem_hold_i); ~dmmu_serve_mem is belt
+      // and braces so a pre-check can never be passed untranslated.
+      .PrivilegeModeW(dmmu_priv_eff), .DisableTranslation(sel_hptw | (lsulq_bg_req & ~dmmu_serve_mem)),
+`else
       .PrivilegeModeW(dmmu_priv_eff), .DisableTranslation(sel_hptw),
+`endif
       .VAdr(dmmu_vaddr),
       .Size(fun3_mem[1 : 0]),
       .PTE(PTE), 
@@ -2189,7 +2221,28 @@ module data_path import cvw::*; #(
     wire         giveup_lsu_suppress = giveup_fault_q;
     // Queueless LSU (docs/LSU_QUEUE_REMOVAL_PLAN.md). Port-identical to `lsu`,
     // so the connection list below is shared verbatim between both variants.
+`ifdef LSULQ
+    // LSULQ: lsu_ql + a load request queue (lsu/lsulq.sv): cacheable loads with satp=Bare
+    // leave MEM after one cycle and complete into the ROB later. Same connections + lq_*.
+`ifdef LSUDQ
+    // LSUDQ: lsulq + STORES in the same in-order queue (lsu/lsudq.sv); a store retires from
+    // the ROB head only after its D$ ack. Same ports as lsulq.
+    lsudq lsu_inst (
+`else
+    lsulq lsu_inst (
+`endif
+`ifdef LSULQ_SV39
+        .lq_en_i         (lsulq_en_w),             // Bare, or Sv39 S/U with the pre-check passed
+        .lq_pa_i         (lsulq_pa_w),
+`else
+        .lq_en_i         (~(|SATP_REGW[63:60])),   // satp.MODE == Bare: PA == VA, no walk
+`endif
+        .mem_cacheable_i (lsulq_cacheable),
+        .lq_bg_req_o     (lsulq_bg_req),
+        .lq_busy_o       (lsulq_busy),
+`else
     lsu_ql lsu_inst (
+`endif
         .st_cancel_i(store_fault_cancel_mem),
         .st_cancel_rob_id_i(rob_id_mem),
         .clk(clk),
@@ -2334,6 +2387,11 @@ module data_path import cvw::*; #(
         .PMPStoreAmoAccessFaultM(pmp_bare_store_fault)
     );
     assign pma_load_fault_mem      = pma_load_fault_pma      | pmp_bare_load_fault;
+`ifdef LSULQ
+`ifndef LSULQ_SV39
+    assign lsulq_cacheable = mem_stage_cacheable;
+`endif
+`endif
     assign pma_store_amo_fault_mem = pma_store_amo_fault_pma | pmp_bare_store_fault;
 
     // Zicclsm: when ZICCLSM_SUPPORTED and address is cacheable, misaligned
@@ -2469,6 +2527,23 @@ module data_path import cvw::*; #(
             if (dmmu_serve_mem & `DMMU_SAF) precheck_saf_q <= 1'b1;
         end
     end
+`ifdef LSULQ_SV39
+    // LSULQ_SV39: the D-MMU output is the MEM load's own translation only while the pre-check
+    // serves it, and precheck_resolved is the last such cycle. Latch the PA and its PMA
+    // cacheability there; the load is pushed on the next (precheck_done_q) cycle. Valid for
+    // the MEM instruction until it leaves MEM, exactly like precheck_done_q.
+    logic [63:0] lsulq_pa_q;
+    logic        lsulq_pa_cacheable_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)               begin lsulq_pa_q <= '0;           lsulq_pa_cacheable_q <= 1'b0; end
+        else if (precheck_resolved) begin lsulq_pa_q <= mem_addr_mem; lsulq_pa_cacheable_q <= is_dcacheable; end
+    // Bare: PA == VA (bare PMA checker). Sv39 S/U: only after a clean pre-check. Effective-M
+    // loads with satp != Bare (memop_in_mem = 0) are not queued: their D-MMU fault checks run
+    // on the live LSU output, which a background request would occupy.
+    assign lsulq_en_w      = ~mmu_active_w | (memop_in_mem & precheck_done_q & ~precheck_fault_q);
+    assign lsulq_pa_w      = mmu_active_w ? lsulq_pa_q : mem_addr;
+    assign lsulq_cacheable = mmu_active_w ? lsulq_pa_cacheable_q : mem_stage_cacheable;
+`endif
     assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
                           & ~precheck_fault_now & ~precheck_fault_q;
     assign dprecheck_st_pending = dprecheck_hold & mem_write_req_mem;
@@ -4014,7 +4089,30 @@ module data_path import cvw::*; #(
     // makes any store-vs-walk same-row collision return fresh data, so this Layer 1
     // is belt-and-suspenders for the drain-then-walk ordering.)
     wire sfence_drain_stall = sfencevmaM & ~(lsu_store_drained & l2_store_settled);
+`ifdef LSULQ
+    // LSULQ: a queued load on the D$ port (lsulq_bg_req) does not belong to the MEM-stage
+    // instruction, so the per-access hold (hptw_pipeline_stall) must not freeze the pipeline
+    // for it -- removing that hold is the point of the queue.
+    // lsulq_exc_hold: an excepting instruction in MEM traps only when it reaches the ROB head,
+    // i.e. after the older QUEUED loads complete. Until then hold the pipeline, or wrong-path
+    // instructions behind it reach MEM and act (an sret there skipped the ROB count update in
+    // a commit cycle -> rob.sv fml_occupancy_matches_pointers, ACT InterruptsU-00). The trap
+    // needs only rob_entries[head].exception, not the instruction leaving MEM, so no deadlock.
+    // Uses lsulq_exc_mem, NOT exception_mem: exception_mem includes csr_illegal_access, which
+    // depends on csr_en = ... & mem_wb_reg_en, so the hold would close a combinational loop
+    // through this stall. A CSR instruction never sits in MEM with loads queued (rob_stall_id
+    // holds it in ID until the ROB and the queue are empty), so the term is not needed here.
+    wire lsulq_exc_hold = lsulq_exc_mem & inst_valid_mem & lsulq_busy;
+`ifdef LSULQ_SV39
+    // dprecheck_hold is OR'd into hptw_pipeline_stall; it belongs to the MEM instruction, so
+    // it must survive the background-request mask (a Sv39 load's pre-check holds MEM).
+    assign atomic_unit_stall = ((hptw_stall | (hptw_pipeline_stall & ~lsulq_bg_req) | dprecheck_hold) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
+`else
+    assign atomic_unit_stall = ((hptw_stall | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
+`endif
+`else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
+`endif
 
 
 
@@ -4153,6 +4251,32 @@ module data_path import cvw::*; #(
         .load_page_fault         (lpf_mem_eff & ~atomic_malign_mem),
         .store_amo_page_fault    (spf_mem_eff & ~atomic_malign_mem)
     );
+`ifdef LSULQ
+    // Same encoder without the CSR illegal-access term (see lsulq_exc_hold). Only exception_o
+    // is used; synthesis keeps just that OR.
+    exception_encoder lsulq_exc_nocsr_inst (
+        .ecall                   (ecall_mem),
+        .ebreak                  (ebreak_inst_mem),
+        .inst_addr_malign        (inst_addr_malign_mem),
+        .inst_access_fault       (inst_access_fault_mem | instr_af_mem),
+        .load_addr_malign        (load_addr_malign_mem),
+        .load_access_fault       (gaf_final_load_af),
+        .store_amo_addr_malign   (store_amo_addr_malign_mem),
+        .store_amo_access_fault  (gaf_final_store_af),
+        .illegal_inst            (exe_mem_bus_o.illegal_inst & inst_valid_mem),
+        .faulting_inst_addr      (current_pc_mem),
+        .faulting_lsu_addr       (gaf_final_lsu_addr),
+        .faulting_instr          (inst_mem),
+        .exception_o             (lsulq_exc_mem),
+        .exception_code_o        (),
+        .mtval_value_o           (),
+        .stval_value_o           (),
+        .current_priv_mode       (current_priv_mode)
+        ,.instr_page_fault       (instr_pf_mem),
+        .load_page_fault         (lpf_mem_eff & ~atomic_malign_mem),
+        .store_amo_page_fault    (spf_mem_eff & ~atomic_malign_mem)
+    );
+`endif
 
 
     // ============================================

@@ -242,6 +242,8 @@ soc/core/lsu/load_unit.sv
 soc/core/lsu/store_unit.sv
 soc/core/lsu/lsu_controller.sv
 soc/core/lsu/lsu_ql.sv
+soc/core/lsu/lsulq.sv
+soc/core/lsu/lsudq.sv
 soc/core/lsu/lsu.sv
 soc/core/exception_encoder.sv
 soc/core/crypto/crypto_bitmanip_lib.sv

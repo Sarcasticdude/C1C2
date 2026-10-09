@@ -285,6 +285,16 @@ set ::LSU_QL_TRAPSAFE 1
 ## close on UltraScale+ (worst core_clk hold -0.23..-0.25 vs guard = +0.05..+0.07 ns real).
 ## The board-tested bitstream d3abb18f was built with it off.
 set ::HOLD_CLEAN_GATE 0
+## ---- LSU load/store queues (LSUDQ): DEFAULT on branch axku5-lsudq-amoq (see README.md) ----
+## Board-tested as bitstream 4f422eb1 (2026-10-08). Other builds for A/B: wrap_axku5_queueless.tcl,
+## wrap_axku5_lsulq.tcl, and the optional extensions wrap_axku5_lsudq_fwd.tcl (+ forwarding) and
+## wrap_axku5_lsudq_amoq.tcl (+ forwarding + queued AMOs).
+## LSULQ + LSULQ_SV39 (2026-10-07): load-queue hooks (stages 1+2), used by lsudq as well.
+set ::LSULQ 1
+set ::LSULQ_SV39 1
+## LSUDQ (2026-10-08): lsu/lsudq.sv -- separate load and store queues, no forwarding; stores
+## issue at the ROB head and retire after their D$ ack.
+set ::LSUDQ 1
 set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_axku5]]
 file mkdir $::OUT_DIR
 

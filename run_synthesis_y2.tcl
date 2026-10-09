@@ -114,6 +114,22 @@ if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # a killed in-flight store keeps its last live strobe/data; killed completions are dropped).
 # Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
 if {[info exists ::LSU_QL_TRAPSAFE] && $::LSU_QL_TRAPSAFE} { lappend DEFINES LSU_QL_TRAPSAFE=1 }
+# LSULQ (2026-10-07): select lsu/lsulq.sv = lsu_ql + load request queue (cacheable loads with
+# satp=Bare leave MEM at once; data_path drops the per-access hold for them). On in wrap_axku5.tcl.
+if {[info exists ::LSULQ] && $::LSULQ} { lappend DEFINES LSULQ=1 }
+# LSULQ_SV39 (2026-10-07): stage 2 of lsulq -- also queue loads under Sv39 (PA latched by the MEM
+# pre-check, background requests bypass the D-MMU). Needs LSULQ. On in wrap_axku5.tcl.
+if {[info exists ::LSULQ_SV39] && $::LSULQ_SV39} { lappend DEFINES LSULQ_SV39=1 }
+# LSUDQ (2026-10-08): select lsu/lsudq.sv = lsulq + stores in the same queue (address, strobe,
+# data); a store retires from the ROB head only after its D$ ack. Needs LSULQ. On in wrap_axku5.tcl.
+if {[info exists ::LSUDQ] && $::LSUDQ} { lappend DEFINES LSUDQ=1 }
+# LSUDQ_FWD (2026-10-08): lsudq store->load and store->AMO-read forwarding. Needs LSUDQ. Off by
+# default; set in wrap_axku5_lsudq_fwd.tcl and wrap_axku5_lsudq_amoq.tcl.
+if {[info exists ::LSUDQ_FWD] && $::LSUDQ_FWD} { lappend DEFINES LSUDQ_FWD=1 }
+# LSUDQ_AMOQ (2026-10-08): AMO/LR/SC queued in the lsudq store queue, executed at the ROB head,
+# forwarding their new value to younger loads. Needs LSUDQ_FWD. Off by default; set in
+# wrap_axku5_lsudq_amoq.tcl.
+if {[info exists ::LSUDQ_AMOQ] && $::LSUDQ_AMOQ} { lappend DEFINES LSUDQ_AMOQ=1 }
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from
 # the cache's DATA-COUPLED internal ack (inport_ack_r) instead of the skewable external
 # net -> immune to the cold-walk ack-vs-data skew that mis-captured the L2 pointer as the
@@ -1735,6 +1751,8 @@ read_verilog -sv $SOC_DIR/core/lsu/load_unit.sv
 read_verilog -sv $SOC_DIR/core/lsu/store_unit.sv
 read_verilog -sv $SOC_DIR/core/lsu/lsu_controller.sv
 read_verilog -sv $SOC_DIR/core/lsu/lsu_ql.sv
+read_verilog -sv $SOC_DIR/core/lsu/lsulq.sv
+read_verilog -sv $SOC_DIR/core/lsu/lsudq.sv
 read_verilog -sv $SOC_DIR/core/lsu/lsu.sv
 
 ## ---------- ROB ----------

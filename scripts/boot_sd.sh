@@ -26,6 +26,19 @@ BOARD=${BOARD:-axku5}
 [ "${STRESS:-0}" = 1 ] && LOGIN=1
 [ "${LOGIN:-0}" = 1 ] && WAIT_LOGIN=1
 
+# A `screen` on the console holds it even when DETACHED, and fuser cannot see it (screen is
+# setgid, so its /proc fds are unreadable): the capture then dies with "Device or resource
+# busy" (hit twice on 2026-10-07). Quit every screen session whose command names the console.
+release_screen() {
+    local real p
+    real=$(readlink -f "$1")
+    for p in $(ps -eo pid=,args= | awk -v a="$1" -v b="$real" \
+                 '$2 == "SCREEN" && (index($0, a) || index($0, b)) {print $1}'); do
+        echo "releasing console: quitting screen session $p"
+        screen -S "$p" -X quit 2>/dev/null || kill "$p" 2>/dev/null
+    done
+}
+
 case "$BOARD" in
 # ----------------------------------------------------------------------------------------
 nexys)
@@ -52,6 +65,7 @@ echo "console:   $TTY @ 57600 8N1"
 echo "logs:      $OUT"
 
 # free the console, then configure it
+release_screen "$TTY"
 for p in $(fuser "$TTY" 2>/dev/null); do kill "$p" 2>/dev/null; done
 pkill -9 -x openocd 2>/dev/null
 sleep 1
@@ -80,12 +94,10 @@ axku5) ;;
 esac
 
 # ---------------------------------- Alinx AXKU5 ------------------------------------------
-# Default bitstream: the production build (wrap_axku5.tcl -> src/out_axku5), else the
-# board-tested LSU_QL_TRAPSAFE build d3abb18f (src/out_axku5_fix).
-if [ -n "${1:-}" ]; then BIT=$1
-elif [ -s "$ROOT/src/out_axku5/soc_top_synth_wrapper_y2.bit" ]; then BIT=$ROOT/src/out_axku5/soc_top_synth_wrapper_y2.bit
-else BIT=$ROOT/src/out_axku5_fix/soc_top_synth_wrapper_y2.bit; fi
-[ -s "$BIT" ] || { echo "no bitstream: $BIT"; exit 1; }
+# Default bitstream: the production build (wrap_axku5.tcl -> src/out_axku5: LSU queues,
+# forwarding, queued AMOs). No silent fallback to an older (queueless) build.
+BIT=${1:-$ROOT/src/out_axku5/soc_top_synth_wrapper_y2.bit}
+[ -s "$BIT" ] || { echo "no bitstream: $BIT (build it with scripts/build_axku5.sh, or pass a .bit)"; exit 1; }
 BIT=$(readlink -f "$BIT")
 if [ -z "${TTY:-}" ]; then
     TTY=$(ls /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_* 2>/dev/null | head -1)
@@ -99,6 +111,7 @@ echo "console:   $TTY -> $(readlink -f "$TTY") @ 57600 8N1"
 echo "logs:      $OUT  (console.log is timestamped)"
 
 # free the console and the JTAG cable
+release_screen "$TTY"
 for p in $(fuser "$TTY" 2>/dev/null); do kill "$p" 2>/dev/null; done
 pkill -9 -x openocd 2>/dev/null
 sleep 1
