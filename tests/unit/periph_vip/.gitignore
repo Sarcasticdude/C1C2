@@ -1,0 +1,4 @@
+obj_*/
+build_*.log
+*_golden.txt
+mut/

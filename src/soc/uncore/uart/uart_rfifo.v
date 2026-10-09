@@ -190,11 +190,19 @@ reg				overrun;
 
 wire [fifo_pointer_w-1:0] top_plus_1 = top + 4'h1;
 
+// 2026-10-09 (docs/PERIPHERAL_VERIFICATION.md): the RAM write was ungated (.we(push)).
+// The pointer/count logic below refuses a push when the FIFO is full, but the RAM was
+// still written at `top`, which equals `bottom` when full -- so every character that
+// arrived while full OVERWROTE THE OLDEST entry (UART16550 spec §4.7 OE: "the FIFO will
+// remain intact"). Measured: 18 chars into the 16-deep RX FIFO read back as
+// 0x41,0x31..0x3F instead of 0x30..0x3F; on TX the 20th char replaced the 2nd on the
+// line. Now the RAM is written only when the push is accepted: room, or a pop in the
+// same cycle (the read port is asynchronous, so the popped byte is read first).
 raminfr #(fifo_pointer_w,8,fifo_depth) rfifo  
         (   
 			.clk(clk), 
 			.reset_n(~wb_rst_i),
-			.we(push), 
+			.we(push & ((count < fifo_depth) | pop)), // 2026-10-09: was .we(push)
 			.a(top), 
 			.dpra(bottom), 
 			.di(data_in[fifo_width-1:fifo_width-8]), 

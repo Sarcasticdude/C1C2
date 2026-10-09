@@ -17,9 +17,10 @@ migration, `docs/APB_PERIPHERAL_MIGRATION_PLAN.md`); supersedes `VERIFICATION_CH
 | 7 | benchmark | Dhrystone (`tests/benchmarks/dhrystone`), CoreMark | -O3, RVC | every "should be" value / CRC | **Dhrystone 20/20** (10-07); CoreMark unverified, not in `regress.py` |
 | 8 | coverage | isacov (cosim traces) | opcodes, traps, CSRs | report | 98/98 opcodes (doc only, unverified) |
 | 9 | smoke | Boot ROM gate 1 (`src/soc/core/rom_gate1.S`) | reset at 0xFFFFF000 → ROM fetch, store, ecall | first commit in ROM, markers x18–x22 | **PASS** (10-07) |
-| 10 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones | **PASS** (10-07, APB) |
+| 10 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones + SPI2 MISO pin = APB read data (`+sd_spi_check`) | **PASS** (10-09, 37503 bytes compared) |
 | 11 | linux / OS | xv6 | boot to shell | `init: starting sh` | PASS, 6.3M commits (09-26) |
-| 12 | peripheral / issue | `perif` (`tests/directed/perif`, +PERIF_TEST) | 37 plan_e MMIO/UART/SPI/I2C/GPIO/PTC/PLIC/CLINT tests + 12 `apb_*` (APB plan T1-T9, T11, SPI2 burst) | gp == 1 (UART verdict for refcnt) | **49/49** (10-07) |
+| 12 | peripheral / issue | `perif` (`tests/directed/perif`, +PERIF_TEST) | 49 register-level tests (plan_e + `apb_*`) + 66 pin-level scoreboard tests `sb_*` / `apb_uart*_txovr` (UART/SPI/I2C/GPIO/PTC, docs/PERIPHERAL_VERIFICATION.md) | gp == 1, and every `[SB]` verdict PASS (INTENT = BUS = PIN) | **111/115 + 4 XFAIL** (F3, F7) (10-09) |
+| 12a | checker self-test | `sbfault` | 14 fault injections (APB write/read data, UART pin TX/RX) into scoreboard tests | the test must FAIL | **14/14 detected** (10-09) |
 | 13 | debug | `jtag` (JTAG_TEST + APB_DM_SWEEP) | DTM/DM checks + T10 peripheral sweep via the debug module | no [FAIL] beyond 5 known pre-existing | **PASS**, 106 checks (10-07) |
 | 14 | system | `opensbi` (`linux/` images) | OpenSBI on UART1 after PLIC + CLINT init | `OpenSBI v` + `Platform Name` | **PASS** (10-07); full run to `Linux version` also passes (~2 h) |
 
@@ -35,7 +36,7 @@ migration, `docs/APB_PERIPHERAL_MIGRATION_PLAN.md`); supersedes `VERIFICATION_CH
 | AXKU5 | SD boot + 3× RSA-2048 (`d3abb18f`, fix) | login 4/4, stress 2/2 (10-07) |
 
 ## Running
-`scripts/regress.py` runs rows 1–3, 5–7 (Dhrystone) and 9–14 (573 tests) with per-test logs and status
+`scripts/regress.py` runs rows 1–3, 5–7 (Dhrystone) and 9–14 (653 tests, 10-09) with per-test logs and status
 (PASS / FAIL / TIMEOUT / ERROR / XFAIL waived / NOCHECK / SKIP).
 ```
 scripts/regress.py                    # all suites (builds the simulator, +LSU_QL_TRAPSAFE)
@@ -44,6 +45,8 @@ scripts/regress.py --test t2_exc      # one test by name (globs ok)
 scripts/regress.py --suites dhrystone,bootrom   # one or more suites
 scripts/regress.py --suites perif,jtag          # peripheral bus (builds the PERIF_TEST / JTAG_TEST sims)
 tests/unit/apb/run.sh                          # APB bridge unit TB (20 seeds x 10k, Verilator + VCS)
+tests/unit/periph_vip/run.sh                   # peripheral TB models vs spec golden/hand vectors (+ mutate_*.sh)
+scripts/regress.py --suites perif,sbfault      # pin-level scoreboard + its fault-injection self-test
 scripts/regress.py --bin my.elf --check x20   # ad-hoc directed test
 scripts/regress.py --list --suites act,rvtests # show tests only
 BOARD=axku5 STRESS=1 scripts/boot_sd.sh       # silicon

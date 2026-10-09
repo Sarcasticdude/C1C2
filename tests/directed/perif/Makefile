@@ -18,15 +18,22 @@ TESTS := perif_uart_cfg perif_uart2_cfg perif_uart_tx_test perif_gpio_rw perif_g
          clint_two_stores clint_sw_then_lwu clint_5li_2sw clint_mtime_bne st_v_clint_same \
          test_clint_sd
 LOCAL := $(basename $(wildcard apb_*.S))
-ALL   := $(TESTS) $(LOCAL)
+SB    := $(basename $(wildcard sb_*.S))
+ALL   := $(TESTS) $(LOCAL) $(SB)
 
-all: $(addsuffix .elf,$(ALL))
+# sb_* tests also get <test>.sbi: their scoreboard INTENT, extracted from the ELF
+# (docs/PERIPHERAL_VERIFICATION.md §2.1).
+all: $(addsuffix .elf,$(ALL)) $(addsuffix .sbi,$(SB))
 %.elf: $(PLAN_E)/%.S
 	$(CROSS)gcc $(CFLAGS) -o $@ $<
 apb_%.elf: apb_%.S apb_common.h $(wildcard *.inc)
 	$(CROSS)gcc $(CFLAGS) -o $@ $<
+sb_%.elf: sb_%.S apb_common.h sb_intent.h $(wildcard *.inc)
+	$(CROSS)gcc $(CFLAGS) -o $@ $<
+sb_%.sbi: sb_%.elf ../../../scripts/sb_extract.py
+	CROSS=$(CROSS) python3 ../../../scripts/sb_extract.py $< $@
 list:
 	@echo $(ALL)
 clean:
-	rm -f *.elf
+	rm -f *.elf *.sbi
 .PHONY: all clean list

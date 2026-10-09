@@ -95,8 +95,11 @@ always @(posedge wb_clk_i or posedge wb_rst_i) begin
       if (wb_sel_i[3]) rgpio_oe[31:24] <= wb_dat_i[31:24];
 
     end else if (io_sel_sel) begin
-      if (wb_sel_i[1]) io_sel_reg[ 7: 0] <= wb_dat_i[ 7: 0];
-      if (wb_sel_i[2]) io_sel_reg[NO_OF_SHARED_PINS-1:8] <= wb_dat_i[NO_OF_SHARED_PINS-1:8];
+      // 2026-10-09 (docs/PERIPHERAL_VERIFICATION.md F9): byte lanes were shifted by one
+      // (sel[1] wrote [7:0], sel[2] wrote [14:8]), so a byte store to io_sel was lost or hit the
+      // wrong bits; a full-word store (sel = 1111) behaved, and still behaves, the same.
+      if (wb_sel_i[0]) io_sel_reg[ 7: 0] <= wb_dat_i[ 7: 0];
+      if (wb_sel_i[1]) io_sel_reg[NO_OF_SHARED_PINS-1:8] <= wb_dat_i[NO_OF_SHARED_PINS-1:8];
 
     end else if (rgpio_ie_sel) begin
       if (wb_sel_i[0]) rgpio_ie[ 7: 0] <= wb_dat_i[ 7: 0];

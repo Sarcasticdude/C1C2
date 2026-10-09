@@ -314,6 +314,17 @@ soc/apb/apb_decoder.sv
 soc/apb/apb2wb_classic.sv
 soc/apb/apb_spi_burst.sv
 soc/apb/apb_checker.sv
+tb/periph_vip/uart_pin_drv.sv
+tb/periph_vip/uart_pin_mon.sv
+tb/periph_vip/spi_pin_mon.sv
+tb/periph_vip/spi_miso_model.sv
+tb/periph_vip/i2c_bus_mon.sv
+tb/periph_vip/i2c_slave_vip.sv
+tb/periph_vip/oc_i2c_slave_model.v
+tb/periph_vip/periph_sb.sv
+tb/periph_vip/gpio_pin_chk.sv
+tb/periph_vip/pwm_mon.sv
+tb/periph_vip/sd_spi_check.sv
 soc/core/axi_mig_id_adapter.sv
 soc/core/l2_cache_axi.sv
 soc/core/l2_cache_core_vipt.sv

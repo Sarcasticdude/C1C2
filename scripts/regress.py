@@ -62,10 +62,10 @@ DEFAULTS = {
     "sail": "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": "/home/ali/yocto_ACT/riscv-arch-test/config/cores/concordia/concordia2-rv64ima/sail.json",
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "perif", "jtag", "dhrystone", "bootrom", "sdboot",
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "perif", "sbfault", "jtag", "dhrystone", "bootrom", "sdboot",
               "opensbi", "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
-PERIF_SUITES = {"perif"}                                # need the +PERIF_TEST simulator
+PERIF_SUITES = {"perif", "sbfault"}                                # need the +PERIF_TEST simulator
 JTAG_SUITES = {"jtag"}                                  # need the +JTAG_TEST simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
 # riscv-tests "rv64<grp>-p-<test>", riscv-dv "c2_*"). Any other value X matches ACT "_X_".
@@ -99,6 +99,15 @@ WAIVERS = {
         "rv64ua-p-amocas_w": "no Zacas", "rv64ua-p-amocas_d": "no Zacas",
         "rv64ua-p-amocas_q": "no Zacas", "rv64ui-p-ma_data": "misaligned access traps by design",
         "rv64mi-p-breakpoint": "no Sdtrig triggers",
+    },
+    # simple_spi.sv clkcnt table deviates from the Simple SPI datasheet §3.5.2 for three codes
+    # (RTL /8 /64 /16 vs spec /16 /8 /64). Not changed: stage 0 (mask ROM) and stage 1 pick SD
+    # clock dividers from these codes. docs/PERIPHERAL_VERIFICATION.md §9 finding F3; decision pending.
+    "perif": {
+        "sb_spif_div02": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0010 gives /8, spec /16",
+        "sb_spif_div04": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0100 gives /64, spec /8",
+        "sb_spif_div05": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0101 gives /16, spec /64",
+        "sb_gpio_irq_spec": "in-house gpio_top raises interrupts only for OE=1 pins; spec: input pins (F7)",
     },
 }
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
@@ -321,7 +330,20 @@ def suite_trapsafe(cfg, out, sims):
 # perif tests that need TB stimulus, or report over the UART instead of gp.
 PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject_at=2000"],
               "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"],
-              "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"]}
+              "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"],
+              "sb_u1_extloop":           ["+uart_ext_loop=1"],
+              "sb_i2c_ocref":            ["+i2c_ocref"],
+              "sb_gpio_out":             ["+gpio_check"],
+              "sb_gpio_in":              ["+gpio_check", "+gpio_loop"],
+              "sb_gpio_iosel":           ["+gpio_check"],
+              "sb_gpio_iosel_byte":      ["+gpio_check"],
+              "sb_gpio_irq_spec":        ["+gpio_toggle_bit=20"],
+              "sb_ptc_pwm_a":            ["+pwm_hi=30", "+pwm_per=40"],
+              "sb_ptc_pwm_b":            ["+pwm_hi=99", "+pwm_per=100"],
+              "sb_ptc_pwm_c":            ["+pwm_hi=10", "+pwm_per=60"],
+              "apb_uart1_txovr":         ["+uart_ext_loop=1"],
+              "apb_uart2_txovr":         ["+uart_ext_loop=2"],
+              "sb_u2_extloop":           ["+uart_ext_loop=2"]}
 PERIF_UART = {"refcnt_collide_uart": "P"}           # pass = this UART line
 
 
@@ -336,10 +358,15 @@ def suite_perif(cfg, out, sims):
                            text=True).stdout.split()
     tests = []
     for n in names:
-        def fn(work, logf, elf=d / (n + ".elf")):
+        def fn(work, logf, elf=d / (n + ".elf"), fault=None):
             binf = work / "t.bin"; objcopy(elf, binf)
+            sbi = elf.with_suffix(".sbi")
+            extra = ["+sb_intent=%s" % sbi] if sbi.exists() else []
+            if fault:
+                extra.append("+sb_fault=%s" % fault)
             rc, _ = run_cmd([sims["perif"], "+verilator+error+limit+100000", "+act_bin=%s" % binf,
-                             "+sim_timeout=20000000"] + PERIF_ARGS.get(elf.stem, []), work, logf, 900)
+                             "+sim_timeout=40000000"] + PERIF_ARGS.get(elf.stem, []) + extra,
+                            work, logf, 1200)
             txt = Path(logf).read_bytes()
             asserts = len(re.findall(rb"%Error.*[Aa]ssert", txt))
             note = " (assertion hits: %d)" % asserts if asserts else ""
@@ -350,11 +377,60 @@ def suite_perif(cfg, out, sims):
                                     txt)) and not asserts
                 return ("PASS", "") if ok else ("FAIL", "no UART verdict '%s'%s" % (PERIF_UART[elf.stem], note))
             gp = reg(logf, 3)
+            sbl = re.findall(rb"^\[SB\] \S+ (?:TX|RX) s\d+ .*?(PASS|FAIL)\s*$", txt, re.M)
+            if sbi.exists():
+                want = int(open(sbi).readline().split()[1], 16)
+                sb_ok = len(sbl) == want and all(v == b"PASS" for v in sbl)
+                if fault:                                   # the scoreboard must catch it
+                    return (("PASS", "fault %s detected by the scoreboard" % fault)
+                            if any(v == b"FAIL" for v in sbl)
+                            else ("FAIL", "fault %s NOT detected (%d SB lines)" % (fault, len(sbl))))
+                if not sb_ok:
+                    return "FAIL", "scoreboard: %d/%d streams PASS; gp=%s%s" % (
+                        sum(v == b"PASS" for v in sbl), want, hex(gp) if gp is not None else "?", note)
+            if fault:                                       # no INTENT: program or checker must catch it
+                caught = gp != 1 or re.search(rb"^\[SB\] (GPIO|PWM) .*FAIL", txt, re.M)
+                return (("PASS", "fault %s detected (gp=%s)" % (fault, hex(gp) if gp is not None else "?"))
+                        if caught else ("FAIL", "fault %s NOT detected" % fault))
+            # any other scoreboard verdict line (GPIO / PWM checkers) must not say FAIL, and one
+            # must exist when the test enabled that checker
+            other = re.findall(rb"^\[SB\] (GPIO|PWM) .*?(PASS|FAIL)\s*$", txt, re.M)
+            need = [k for k, flag in (("GPIO", "+gpio_check"), ("PWM", "+pwm_hi"))
+                    if any(a.startswith(flag) for a in PERIF_ARGS.get(elf.stem, []))]
+            for k in need:
+                if not any(o[0].decode() == k for o in other):
+                    return "FAIL", "%s checker produced no verdict" % k
+            if any(o[1] == b"FAIL" for o in other):
+                return "FAIL", "; ".join("%s %s" % (o[0].decode(), o[1].decode()) for o in other)
             if gp == 1 and not asserts:
-                return "PASS", ""
+                return "PASS", ("%d SB streams PASS" % len(sbl) if sbl else "") + \
+                    "".join(" %s PASS" % o[0].decode() for o in other)
             return "FAIL", "gp=%s%s" % (hex(gp) if gp is not None else "?", note)
         tests.append(Test("perif", n, fn))
     return tests, ""
+
+
+# Scoreboard fault-injection runs: each must be REPORTED as a scoreboard failure
+# (docs/PERIPHERAL_VERIFICATION.md §4 "Proof the checker can fail").
+SB_FAULTS = [(t, f) for u in (1, 2) for t, f in
+             (("sb_u%d_tx_8n1" % u, "apbw:5"), ("sb_u%d_tx_8n1" % u, "pintx:7"),
+              ("sb_u%d_rx_8n1" % u, "apbr:3"), ("sb_u%d_rx_8n1" % u, "pinrx:4"))] + \
+            [("sb_spif_tx_m0", "apbw:4"), ("sb_spif_rx_m1", "apbr:6"), ("sb_spi2_tx_m2", "apbw:9"),
+             ("sb_i2c", "apbw:7"), ("sb_i2c", "apbr:3"), ("sb_gpio_in", "apbw:20:16")]
+
+
+def suite_sbfault(cfg, out, sims):
+    tests, why = suite_perif(cfg, out, sims)
+    if tests is None:
+        return None, why
+    byname = {t.name: t for t in tests}
+    res = []
+    for name, fault in SB_FAULTS:
+        if name in byname:
+            base = byname[name].fn
+            res.append(Test("sbfault", "%s@%s" % (name, fault.replace(":", "_")),
+                            lambda w, l, base=base, fault=fault: base(w, l, fault=fault)))
+    return res, ""
 
 
 # JTAG_TEST checks that fail on the unmodified tree too (debug-module DRAM / resume paths,
@@ -485,10 +561,14 @@ def suite_sdboot(cfg, out, sims):
             if rc != 0:
                 return "ERROR", "stage1 sim-disk build failed: %s" % " ".join(cmd)
         shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
-        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=90000000"], work, logf, 10800)
+        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=90000000", "+sd_spi_check"], work, logf, 10800)
         x29 = reg(logf, 29)
+        m = re.search(rb"\[SB\] SPI2-SD RX .*?(PASS|FAIL)", Path(logf).read_bytes())
+        spi = m.group(0).decode() if m else "[SB] SPI2-SD: no verdict"
         if has(logf, "jumping to OpenSBI") and x29 == 0x6C5:
-            return "PASS", "stage1 handed off to OpenSBI"
+            if not (m and m.group(1) == b"PASS"):
+                return "FAIL", "boot OK but " + spi
+            return "PASS", "stage1 handed off to OpenSBI; " + spi[5:]
         return ("TIMEOUT" if rc is None else "FAIL"), "x29=%s" % (hex(x29) if x29 is not None else "?")
     return [Test("sdboot", "sd_boot_stage0_stage1", fn)], ""
 
@@ -599,7 +679,7 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "perif": suite_perif, "jtag": suite_jtag, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
+          "trapsafe": suite_trapsafe, "perif": suite_perif, "sbfault": suite_sbfault, "jtag": suite_jtag, "dhrystone": suite_dhrystone, "bootrom": suite_bootrom,
           "sdboot": suite_sdboot, "opensbi": suite_opensbi, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
 
@@ -756,6 +836,9 @@ def main():
         except Exception as e:                        # harness problem, not a core verdict
             status, detail = "ERROR", "harness: %s" % e
         dt = time.time() - t0
+        for side in ("periph_sb.log", "sd_spi_check.log"):      # keep the byte-level records
+            if (work / side).exists():
+                shutil.copy(work / side, sdir / ("%s.%s" % (t.name, side)))
         w = WAIVERS.get(t.suite, {}).get(t.name)
         if w and status in BAD_STATUS:
             status, detail = "XFAIL", "%s [waived: %s]" % (detail, w)
