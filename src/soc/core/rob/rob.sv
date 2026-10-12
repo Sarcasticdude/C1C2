@@ -173,6 +173,22 @@ module rob #(
 `endif
   } rob_entry_t;
 
+`ifdef ROB_CLR_CTRL
+`ifndef ROB_ALLOC_FREE
+  `error "ROB_CLR_CTRL requires ROB_ALLOC_FREE (it zeroes mtval_value in the tail payload write)"
+`endif
+  // ROB_CLR_CTRL (2026-10-12): trap_flush / younger-flush / commit clear only the control bits.
+  // Every payload field is read only under .valid (or exception/pc_select), and the payload of a
+  // newly allocated entry is written by the ROB_ALLOC_FREE tail write (mtval_value zeroed there).
+  // trap_mret/sret are not re-initialised at dispatch, so they stay in the clear set. Cuts the
+  // trap/commit nets from ~22k flop loads to ~400 (150 MHz family F2).
+  `define ROB_CLR_CTRL_ENTRY(ix) begin \
+      rob_entries[ix].valid <= 1'b0;     rob_entries[ix].complete  <= 1'b0; \
+      rob_entries[ix].pc_select <= 1'b0; rob_entries[ix].exception <= 1'b0; \
+      rob_entries[ix].trap_mret <= 1'b0; rob_entries[ix].trap_sret <= 1'b0; \
+  end
+`endif
+
 
   logic rob_full;
   logic commit_store_ff;
@@ -263,10 +279,42 @@ module rob #(
       num_entries <= '0;
       head <= '0;
       for (int i = 0; i < DEPTH; i++) begin
+`ifdef ROB_CLR_CTRL
+        `ROB_CLR_CTRL_ENTRY(i)
+`else
         rob_entries[i] <= '0;
+`endif
       end
     end else begin
       // --- Dispatch: allocate the tail entry, mark valid & incomplete ---
+`ifdef ROB_ALLOC_FREE
+      // ROB_ALLOC_FREE (2026-10-09): write the payload into the free tail slot whenever the ROB is
+      // not full, independent of valid_id (= rob_insert_id, which carries id_exe_reg_en and so the
+      // whole stall network). The slot is not valid until valid_id allocates it, every reader is
+      // qualified by .valid / num_entries, and later statements in this block (flush, commit)
+      // still win. Takes the stall -> 132-fanout payload clock enable off the critical path.
+      if (!rob_full) begin
+`ifdef ROB_CLR_CTRL
+        rob_entries[tail].mtval_value <= '0;   // no longer zeroed by the clears; an interrupt reads it
+`endif
+        rob_entries[tail].rd <= rd_id;
+        rob_entries[tail].pc <= pc_id;
+        rob_entries[tail].seq_next_pc <= seq_next_pc_id;
+        rob_entries[tail].reg_write <= reg_write_id;
+        rob_entries[tail].is_store  <= is_store_id;
+        rob_entries[tail].is_atomic <= is_atomic_id;
+`ifdef tracer
+        rob_entries[tail].inst <= inst_id;
+`endif
+      end
+      if (valid_id && !rob_full) begin
+        rob_entries[tail].valid <= 1'b1;
+        rob_entries[tail].complete <= 1'b0;
+        rob_entries[tail].pc_select <= 1'b0;
+        rob_entries[tail].exception <= 1'b0;
+        tail <= (tail + 1) % DEPTH;
+      end
+`else
       if (valid_id && !rob_full) begin
         rob_entries[tail].valid <= 1'b1;
         rob_entries[tail].complete <= 1'b0;
@@ -283,6 +331,7 @@ module rob #(
 `endif
         tail <= (tail + 1) % DEPTH;
       end
+`endif
 
       // --- MEM stage: record branch/trap outcome on the instruction's own entry ---
       // Requires a LIVE entry, and is skipped for one cycle after a trap (trap_flush_prev),
@@ -303,7 +352,11 @@ module rob #(
         // Entry i is younger if its circular distance from head > rob_id_mem's distance from head
         for (int i = 0; i < DEPTH; i++) begin
           if ((i[PTR_WIDTH-1:0] - head) > (rob_id_mem - head))
+`ifdef ROB_CLR_CTRL
+            `ROB_CLR_CTRL_ENTRY(i)
+`else
             rob_entries[i] <= '0;
+`endif
         end
         tail <= (rob_id_mem + 1) % DEPTH;
         num_entries <= flush_valid_count;
@@ -353,7 +406,11 @@ module rob #(
 
       // --- Commit: retire the head entry ---
       if (commit) begin
+`ifdef ROB_CLR_CTRL
+        `ROB_CLR_CTRL_ENTRY(head)
+`else
         rob_entries[head] <= '0;
+`endif
         head <= (head + 1) % DEPTH;
       end else begin
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed instruction should move onwards

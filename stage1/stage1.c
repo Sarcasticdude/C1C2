@@ -74,7 +74,14 @@
 // core_clk = 81.25 MHz / 8 = 10.15625 MHz; 16550 divisor = clk / (16 * baud).
 // 57600 baud (BOOT_LINUX_RUNBOOK.md) -> 10156250 / 921600 = 11.02 -> 11,
 // giving 57706 baud, 0.18% error.
+#ifdef CORE_HZ
+// Non-production core clock (`make CORE_HZ=<Hz>`; CORE46=1 means 46428571). Same rounding as
+// OpenSBI's uart8250 on the FDT clock-frequency: (clk + 8*baud) / (16*baud). 46.43 MHz -> 50,
+// 72.22 MHz -> 78 (57870 baud, +0.47%).
+#define UART_DIV    ((CORE_HZ + 460800u) / 921600u)
+#else
 #define UART_DIV    11u
+#endif
 
 #define GPIO_OUT    (*(volatile uint32_t *)0x20000104u)
 
@@ -544,9 +551,29 @@ static uint8_t xfer(uint8_t b)
 //   espr 0b0011 -> clkcnt 0x0f -> /32 = 317 kHz   (SD spec: init must be <=400 kHz)
 //   espr 0b0010 -> clkcnt 0x03 -> /8  = 1.27 MHz
 //   espr 0b0000 -> clkcnt 0x00 -> /2  = 5.08 MHz  (measured on silicon)
+#ifdef CORE_HZ
+// Bits [9:8] carry SPER (spi_reset writes it); stage 0 leaves SPER=1. SD init must be <= 400 kHz.
+//   init: SPER=1 espr 0110 /128 up to 51.2 MHz (46.43 MHz -> 363 kHz), else espr 0111 /256
+//         (72.22 MHz -> 282 kHz)
+//   GPT:  SPER=0 espr 0010 /8   (46.43 -> 5.80 MHz, 72.22 -> 9.03 MHz)
+//   bulk: SPER=0 espr 0001 /4 while that is <= 20 MHz (46.43 -> 11.6, 72.22 -> 18.1 MHz), else /8.
+//         Margin under the 25 MHz SD limit: CRC checking switches itself off on a 0x0000 CRC.
+#if CORE_HZ <= 51200000u
+#define SPCR_DIV32 0x142u
+#else
+#define SPCR_DIV32 0x143u
+#endif
+#define SPCR_DIV8  0x042u
+#if (CORE_HZ / 4u) <= 20000000u
+#define SPCR_DIV2  0x041u
+#else
+#define SPCR_DIV2  0x042u
+#endif
+#else
 #define SPCR_DIV32 0x43u
 #define SPCR_DIV8  0x42u
 #define SPCR_DIV2  0x40u
+#endif
 
 #if SPI_BATCH
 static void xfer_n(const uint8_t *tx, uint8_t *rx, unsigned n)
@@ -658,7 +685,12 @@ static int sd_crc_provided = 1;   // until a block proves otherwise
 static void spi_reset(uint32_t spcr)
 {
     SPCR = 0x00;                           // SPE low: clears TX+RX FIFOs, resets FSM
+#ifdef CORE_HZ
+    *(volatile uint32_t *)(uintptr_t)(SPI_BASE + 0x0C) = (spcr >> 8) & 3u;  // SPER
+    SPCR = spcr & 0xffu;
+#else
     SPCR = spcr;
+#endif
 }
 
 // Full card re-initialisation -- the fix for the silicon GPT failure.

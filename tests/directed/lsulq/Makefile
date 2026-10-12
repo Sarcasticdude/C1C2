@@ -1,6 +1,6 @@
 # lsulq (load request queue) directed tests. M-mode, satp=Bare.
 CROSS ?= /opt/riscv/bin/riscv64-unknown-linux-gnu-
-RV_ARCH ?= rv64ima_zicsr
+RV_ARCH ?= rv64ima_zicsr_zifencei
 SRCS  := $(wildcard *.S)
 all: $(SRCS:.S=.bin)
 %.elf: %.S common.h link.ld

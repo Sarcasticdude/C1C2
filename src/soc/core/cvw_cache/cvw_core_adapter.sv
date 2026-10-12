@@ -24,7 +24,9 @@
 module cvw_core_adapter #(
   parameter int PA_BITS = 32,
   parameter int WORDLEN = 64,
-  parameter int SETIDX  = 12   // NextSet width (low VA index bits used by CVW $)
+  parameter int SETIDX  = 12,  // NextSet width (low VA index bits used by CVW $)
+  parameter bit IDLE_PADR_Q = 1'b0, // ICACHE_PADR_Q / DCACHE_PADR_Q: PAdr from addr_q in C_IDLE
+  parameter bit IDLE_WR_Q   = 1'b0  // DCACHE_PADR_Q: ByteMask/WriteData from registers in C_IDLE
 )(
   input  logic                  clk,
   input  logic                  reset,          // active-high
@@ -75,7 +77,22 @@ module cvw_core_adapter #(
   // the cache's own CacheStall sequences multi-cycle misses.
   assign Stall          = 1'b0;
   assign FlushStage     = 1'b0;
+  // ICACHE_PADR_Q: with PAdr taken from addr_q in C_IDLE, SelHPTW=1 would index the PREVIOUS
+  // request's set (cache.sv:112-121). Tie it off: NextSet already carries the same set bits
+  // as PAdr in every state, so SelHPTW is a functional no-op here today.
+  // The D$ (DCACHE_PADR_Q, 2026-10-08) uses the same mechanism: its SelHPTW_i is
+  // dcache_mode_pipt, 1 for all M-mode/bare work, and its set bits [11:5] equal NextSet's too.
+`ifdef ICACHE_PADR_Q
+ `define CVW_ADAPTER_IDLE_PADR
+`endif
+`ifdef DCACHE_PADR_Q
+ `define CVW_ADAPTER_IDLE_PADR
+`endif
+`ifdef CVW_ADAPTER_IDLE_PADR
+  assign SelHPTW        = IDLE_PADR_Q ? 1'b0 : SelHPTW_i;
+`else
   assign SelHPTW        = SelHPTW_i;
+`endif
   assign inport_error_o = 1'b0;
 
   // ---- state + request latch ----
@@ -138,9 +155,30 @@ module cvw_core_adapter #(
     end else begin
       CacheRW   = 2'b00;                              // no commit during setup
       NextSet   = inport_addr_i[SETIDX-1:0];
+      // ICACHE_PADR_Q (2026-10-07): the live inport_addr_i on PAdr closed all 5 combinational
+      // loops of the fmax50 netlist (current_pc -> tag compare / word select -> inst_if ->
+      // iadu is_comp -> corrected_pc_if1 -> immu -> current_pc). PAdr is functionally unused
+      // here: CacheRW=00 gates Hit/AnyMiss (cachefsm.sv:97), ack and read data are only taken
+      // in C_ACTIVE, and SelAdr* is 0 in STATE_ACCESS without CacheRW (cachefsm.sv:206-215)
+      // except the first post-reset cycle, when every valid bit is 0. NextSet stays live so
+      // the registered SRAM read keeps its latency.
+`ifdef CVW_ADAPTER_IDLE_PADR
+      PAdr      = IDLE_PADR_Q ? addr_q[PA_BITS-1:0] : inport_addr_i[PA_BITS-1:0];
+`else
       PAdr      = inport_addr_i[PA_BITS-1:0];
+`endif
+      // DCACHE_PADR_Q: ByteMask/WriteData reach the RAMs only through SetValid/SetDirty, which
+      // need a C_ACTIVE operation (FETCH/WRITEBACK/WRITE_LINE hold CacheStall, so the adapter is
+      // still C_ACTIVE there). The live D$ byte mask carries dcache_wr_gated (DTLBMissM,
+      // is_dcacheable, dmmu_serve_mem) to the BRAM write enables; registered copies cut that.
+`ifdef DCACHE_PADR_Q
+      ByteMask  = IDLE_WR_Q ? (wr_q ? bmask_q : {(WORDLEN/8){1'b1}})
+                            : (wrreq ? inport_wr_i : {(WORDLEN/8){1'b1}});
+      WriteData = IDLE_WR_Q ? wdata_q : inport_data_wr_i;
+`else
       ByteMask  = wrreq ? inport_wr_i : {(WORDLEN/8){1'b1}};
       WriteData = inport_data_wr_i;
+`endif
     end
   end
 

@@ -47,7 +47,7 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
     ## core = ui * 6.5/CDIV = ui * 13/(2*CDIV); CDIV defaults to 128 (::AXKU5_CORE_CDIV).
     if {$AXKU5} {
         set MMCM_MUL 13
-        set MMCM_CDIV [expr {2 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)}]
+        set MMCM_CDIV [expr {int(round(2 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)))}]   ;# int: 0.5-step CDIV (8.5 -> 17) needs an integer -divide_by
     }
     create_generated_clock -name core_clk \
         -source [get_pins $MMCM_INST/CLKIN1] \

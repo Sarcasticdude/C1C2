@@ -123,6 +123,9 @@ module data_path import cvw::*; #(
 
     // inst mem access (pc was changed to 64 bits!)
     output logic [63:0] current_pc_if,
+`ifdef SPAN_VA_CMP
+    output logic [63:0] fetch_va_o,     // SPAN_VA_CMP: pre-translation fetch VA (= hptw_pcspill)
+`endif
     input logic [31:0] inst_if,
     // FIX #1b: icache refill give-up / AXI bus-error on the delivered
     // fetch (inport_error_o was unconnected). Routed into the instruction-access-
@@ -571,7 +574,14 @@ module data_path import cvw::*; #(
             .data_i(next_pc_if1),
             .data_o(current_pc_if1)
         );
+`ifdef PC_CORR_BIT1
+        // PC_CORR_BIT1 (2026-10-12): increment_pc_by_2 only ever fires with current_pc_if1[1]=1
+        // (iadu: upper-half parcel), so "-2" never borrows past bit 1 -- it just clears it. Drops
+        // the 64-bit carry chain from fetch VA -> I-TLB / I$ index (150 MHz family F1).
+        assign corrected_pc_if1 = {current_pc_if1[63:2], current_pc_if1[1] & ~increment_pc_by_2, current_pc_if1[0]};
+`else
         assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1);
+`endif
         // assign current_pc_if = corrected_pc_if1;
 
 
@@ -586,11 +596,21 @@ module data_path import cvw::*; #(
         `error "LSUDQ (lsudq.sv) builds on the LSULQ hooks: define LSULQ too."
 `endif
 `endif
+`ifdef LSUDQ_CQ
+`ifndef LSUDQ
+        `error "LSUDQ_CQ (committed store queue) is part of lsudq.sv: define LSUDQ too."
+`endif
+`endif
 `ifdef LSULQ
         // lsulq (load request queue) <-> data_path: queued load on the D$ port / queue
         // non-empty / MEM-stage access is cacheable (bare-mode PMA).
         logic lsulq_bg_req, lsulq_busy, lsulq_cacheable;
         logic lsulq_exc_mem;   // exception in MEM, excluding the CSR illegal-access term
+`ifdef LSUDQ_CQ
+        // LSUDQ_CQ: LQ + speculative stores empty (interrupt boundary) / committed stores
+        // still to be written (CSRs wait for them too)
+        logic lsulq_spec_drained, lsulq_cq_busy;
+`endif
 `ifdef LSULQ_SV39
         logic        lsulq_en_w;   // MEM load may be queued (Bare, or Sv39 pre-check passed)
         logic [63:0] lsulq_pa_w;   // its PHYSICAL address
@@ -1249,6 +1269,16 @@ module data_path import cvw::*; #(
             // .rob_id_id(next_rob_id),
             .rd_exe(rd_exe),
             .valid_exe(valid_exe_to_rst),
+`ifdef RST_BYP_EXE
+`ifdef RST_BYP_NOCLR
+            // RST_BYP_NOCLR (2026-10-12): drop ~exe_mem_reg_clr (trap/branch/sfence/fence.i/
+            // div_conflict/halt): in those cycles every reader of the bypass is masked or the ID
+            // instruction is squashed with clear/trap_flush/forced-PC priority (family F2).
+            .valid_exe_byp(inst_valid_exe & ~exe_inserted),
+`else
+            .valid_exe_byp(inst_valid_exe & ~exe_mem_reg_clr & ~exe_inserted),
+`endif
+`endif
             .reg_write_exe(reg_write_exe),
             .rob_id_exe(rob_id_exe),
     
@@ -1361,8 +1391,15 @@ module data_path import cvw::*; #(
         // LSULQ: a CSR instruction (satp, pmp*, mstatus, ...) must not overtake a queued
         // load: the queue issues under the translation state its loads were checked under.
         // lsulq_busy also covers a trap-killed load still finishing on the D$ port.
+`ifdef LSUDQ_CQ
+        // LSUDQ_CQ: stores retire before they are written; a CSR also waits for those.
+        assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy | lsulq_cq_busy))
+                            | rob_read_stall | stfwd_auipc_hazard
+                            | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+`else
         assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy)) | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+`endif
 `else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard;
@@ -1712,6 +1749,9 @@ module data_path import cvw::*; #(
     
 
     bit hptw_stall;       // Stalls pipeline during page walk
+`ifdef DSTALL_NO_DTLB
+    logic hptw_stall_pipe;  // HPTWStall without the IDLE & DTLBMissOrUpdateDAM term (pipeline enables only)
+`endif
     wire  dmmu_serve_mem;
     wire  lsu_txn_busy;
     wire  dprecheck_hold;
@@ -1722,8 +1762,12 @@ module data_path import cvw::*; #(
     // isolates the walker-originated half and leaves the existing LSU path untouched.
     wire  hptw_load_page_fault_mux, hptw_store_page_fault_mux;
     wire  hptw_load_access_fault_mux, hptw_store_access_fault_mux;
+`ifdef HPTW_OWN_Q
+    wire  hptw_lpf_own, hptw_spf_own;   // driven by hptw (TakeHPTWFault & the walker's *Delay flops)
+`else
     wire  hptw_lpf_own = hptw_load_page_fault_mux   & sel_hptw;
     wire  hptw_spf_own = hptw_store_page_fault_mux  & sel_hptw;
+`endif
     logic precheck_done_q, precheck_clean_q, precheck_lpf_q, precheck_spf_q, precheck_fault_q;
     logic precheck_laf_q, precheck_saf_q;
     logic atomic_malign_mem;   // forward decl (driven below)
@@ -1762,11 +1806,28 @@ module data_path import cvw::*; #(
     // that DTLBMissOrUpdateDAM fires.
     logic [63:0] hptw_vaddr_stable;
 
+`ifdef DMMU_VA_REG
+`ifndef TRAP_DMMU_CUT
+  `error "DMMU_VA_REG requires TRAP_DMMU_CUT: the non-cut precise_block_w reads is_dcacheable ungated"
+`endif
+    // DMMU_VA_REG (2026-10-08): select the D-TLB lookup / walker VA with REGISTERED state
+    // (lsu_txn_busy = lsu_ql txn_q/amo_q, sel_hptw = walker state) instead of dmmu_serve_mem,
+    // whose dsettle / precheck / uncached_stall terms headed every failing path of the cut3
+    // 50 MHz build (dsettle_q merged with ifault_settle_q). serve=1 implies busy=0 and busy=1
+    // implies serve=0, so the selects differ only when serve=0 & busy=0 & sel_hptw=0: then
+    // core_mem_read/write are 0, every TLB/PMA/PMP output is access-gated to 0, and the
+    // ungated ones (PA -> idle D$ set-up read, is_dcacheable) are unused under TRAP_DMMU_CUT.
+    wire [63:0] dmmu_core_va = lsu_txn_busy ? mem_addr_mem_virt : mem_addr;
+`endif
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             hptw_vaddr_stable <= '0;
         else if (DTLBMissOrUpdateDAM && !sel_hptw)
+`ifdef DMMU_VA_REG
+            hptw_vaddr_stable <= dmmu_core_va;
+`else
             hptw_vaddr_stable <= dmmu_serve_mem ? mem_addr : mem_addr_mem_virt;
+`endif
     end
 
     // I-side analogue of the stable-VA latch above. The instruction-side walk was fed
@@ -1800,6 +1861,9 @@ module data_path import cvw::*; #(
     // VCS-XZ-FIX: plain continuous assign; the net is forward-declared above. Continuous
     // assignments are order-independent, so only the NET DECLARATION had to precede first use.
     assign hptw_pcspill = (sel_hptw && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
+`ifdef SPAN_VA_CMP
+    assign fetch_va_o   = hptw_pcspill;    // the VA the I-MMU translates into current_pc_if
+`endif
 
     // the fix12c silicon ring showed the
     // walker starting on EVERY 32-byte fetch block with no I-TLB write (transient I-TLB miss per fetch
@@ -1876,14 +1940,42 @@ module data_path import cvw::*; #(
     // 20260120 §3.1.15: LR raises load exceptions; SC and AMO raise store/AMO exceptions.
     // (ACT sv39_exceptions_Zalrsc_Smode: sc @VA 0x140000000 -> cause 5, Sail 7.)
     wire dmmu_wr_req_mem = mem_write_req_mem | (is_atomic_mem & (fun5_mem != 5'b00010));
-    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(dmmu_serve_mem ? {mem_to_reg_req_mem, dmmu_wr_req_mem} : hptw_memrw_in), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
+    // HPTW_WALKPC_Q (2026-10-07): the walker reads PCSpillF only through vadrmux ->
+    // VPN/HPTWReadAdr in non-IDLE states (sel_hptw=1), where hptw_pcspill is already
+    // iptw_vaddr_stable; that latch fires on exactly the I-walk StartWalk condition. Feeding the
+    // live corrected_pc_if1 in IDLE only built a path PC -> walker -> IHAdrM -> dmmu_vaddr ->
+    // D-PMP -> exception_mem (fmax50 top-10 rows 5-10). The IMMU VAdr keeps the live PC.
+`ifdef HPTW_WALKPC_Q
+    wire [63:0] hptw_walk_pcspill = iptw_vaddr_stable;
+`else
+    wire [63:0] hptw_walk_pcspill = hptw_pcspill;
+`endif
+`ifdef DMMU_VA_REG
+    // MemRWM / IEUAdrExtM only matter while the walker runs (sel_hptw=1): IEUAdrExtM's idle arm
+    // reaches nothing (IHAdrM is consumed only under sel_hptw; UpperBitsUnequalD is read in
+    // LEAF), and during a walk serve and ~busy agree (MEM is held by mem_hold_i, a PTE fault
+    // drives the walker to FAULT before any own-ack). MemRWM must change too: it feeds
+    // SetDirty/UpdatePTE -> HPTWWriteAdrMux -> IHAdrM -> dmmu_vaddr's sel_hptw leg.
+    wire [1:0]  hptw_memrw_sel = lsu_txn_busy ? hptw_memrw_in : {mem_to_reg_req_mem, dmmu_wr_req_mem};
+    wire [63:0] hptw_ieuadr    = hptw_vaddr_stable;
+`else
+    wire [1:0]  hptw_memrw_sel = dmmu_serve_mem ? {mem_to_reg_req_mem, dmmu_wr_req_mem} : hptw_memrw_in;
+    wire [63:0] hptw_ieuadr    = sel_hptw ? hptw_vaddr_stable : (dmmu_serve_mem ? mem_addr : hptw_idle_addr);
+`endif
+    hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_sel), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
-      .FlushW(mem_wb_reg_clr | inj_abort), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_pcspill}),
+      .FlushW(mem_wb_reg_clr | inj_abort), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_walk_pcspill}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
-      .IEUAdrExtM({2'b00, (sel_hptw ? hptw_vaddr_stable : (dmmu_serve_mem ? mem_addr : hptw_idle_addr))}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw_raw), .LSUAtomicM(LSUAtomicM),
+      .IEUAdrExtM({2'b00, hptw_ieuadr}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw_raw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr_raw), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
+`ifdef DSTALL_NO_DTLB
+      .HPTWStallNoD(hptw_stall_pipe),
+`endif
+`ifdef HPTW_OWN_Q
+      .HPTWLoadPageFaultOwn(hptw_lpf_own), .HPTWStoreAmoPageFaultOwn(hptw_spf_own),
+`endif
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       // these four were left DANGLING, so every HPTW-originated
       // DATA-side fault was silently discarded -- only the instruction-side pair was wired.
@@ -1907,8 +1999,12 @@ module data_path import cvw::*; #(
     // and write the right DTLB entry while the lookup still used the LSU's (idle = 0) VA ->
     // miss -> walk -> miss forever ([DTLB_WR] key 0x80400 / [DTLB_LK] VAdr=0, u_fetch stuck
     // at its 2nd trip). The D$ keeps hptw_muxed_addr; only the DMMU sees the pre-check VA.
+`ifdef DMMU_VA_REG
+    wire [65:0] dmmu_vaddr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, dmmu_core_va};
+`else
     wire [65:0] dmmu_vaddr = sel_hptw ? hptw_muxed_addr_raw
                            : (dmmu_serve_mem ? {2'b00, mem_addr} : {2'b00, mem_addr_mem_virt});
+`endif
 
     // ILA companion: low 16 bits of the load/store virtual address (the wedge
     // is on `ld s0,8(sp)` at VA ...80008296 — low bits pin the offending access).
@@ -2157,8 +2253,15 @@ module data_path import cvw::*; #(
     // bits as one tightly-placed net and stops the synthesizer re-absorbing it. Pure identity
     // pass-through: value-exact for every operand class, inert in zero-delay simulation.
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_src;
+`ifdef WDATA_SRC_LIVE
+    // WDATA_SRC_LIVE (2026-10-12): every consumer (lsu_ql T_BUSY store data / ctx_q, amo_rs2_q at
+    // amo_start) samples only while lsu_stall=1, i.e. mem_wb_reg_en=0, where the rise select is 0.
+    // Takes mem_wb_reg_en (the whole stall network) off the store-data path (family F1).
+    assign mem_wdata_src = mem_wdata_frw_mem_tmp;
+`else
     assign mem_wdata_src = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff
                                               : mem_wdata_frw_mem_tmp;
+`endif
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_stable_buf;
     assign mem_wdata_stable_buf = mem_wdata_src;       // identity; dont_touch holds it
     assign mem_wdata_frw_mem    = mem_wdata_stable_buf;
@@ -2240,6 +2343,10 @@ module data_path import cvw::*; #(
         .mem_cacheable_i (lsulq_cacheable),
         .lq_bg_req_o     (lsulq_bg_req),
         .lq_busy_o       (lsulq_busy),
+`ifdef LSUDQ_CQ
+        .spec_drained_o  (lsulq_spec_drained),
+        .cq_busy_o       (lsulq_cq_busy),
+`endif
 `else
     lsu_ql lsu_inst (
 `endif
@@ -2282,7 +2389,13 @@ module data_path import cvw::*; #(
         .mem_ack_mem_i      ((dummy_ack | uc_ack_q) & ~sel_hptw),     //was changed from .mem_ack_mem_i(mem_ack_mem & ~sel_hptw),
         .mem_err_mem_i      (mem_err_mem),
         .lsu_txn_busy_o     (lsu_txn_busy),
+`ifdef DSTALL_NO_DTLB
+        // DSTALL_NO_DTLB: in T_IDLE / A_IDLE without serving, the dmmu access type is 0, so
+        // DTLBMissM is 0 there; in every other state the FSM itself blocks a start.
+        .mem_hold_i         (sel_hptw | uncached_stall | dmmu_serve_mem),
+`else
         .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall | dmmu_serve_mem),
+`endif
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
         .lsu_comm_rob_id_o  (st_comm_rob_id_o),
@@ -2429,11 +2542,24 @@ module data_path import cvw::*; #(
     // VCS single-pass fwd-decl: net driven by the .inport_error_o port connection later.
     wire dcache_giveup_error_w;
     wire l2_giveup_err_mem = dcache_giveup_error_w & dcache_ack_o & ~sel_hptw;
+`ifdef DFAULT_Q
+    // DFAULT_Q (2026-10-08): D-MMU faults reach the MEM stage only through the precheck flops,
+    // never live. The live D-TLB -> PA -> PMP -> fault cone headed every failing path of the
+    // 81.25 MHz cut4b build (-> exception_mem / LSU request gating / dfault arming -> ROB).
+    // dprecheck_hold holds MEM through the detect cycle, so the fault is delivered one cycle
+    // later from the flop instead: +1 cycle on a faulting paged access, nothing otherwise.
+    assign load_access_fault_mem      = (mmu_active_w ? precheck_laf_q : pma_load_fault_mem)
+`else
     assign load_access_fault_mem      = (mmu_active_w ? ((`DMMU_LAF & dmmu_serve_mem) | precheck_laf_q) : pma_load_fault_mem)
+`endif
                                         | (l2_giveup_err_mem & mem_to_reg_req_mem)
                                         | atomic_malign_laf
                                         ;
+`ifdef DFAULT_Q
+    assign store_amo_access_fault_mem = (mmu_active_w ? precheck_saf_q : pma_store_amo_fault_mem)
+`else
     assign store_amo_access_fault_mem = (mmu_active_w ? ((`DMMU_SAF & dmmu_serve_mem) | precheck_saf_q) : pma_store_amo_fault_mem)
+`endif
                                         | (l2_giveup_err_mem & (mem_write_req_mem | is_atomic_mem))
                                         | atomic_malign_saf
                                         ;
@@ -2484,10 +2610,34 @@ module data_path import cvw::*; #(
     // resolves and holding it is a circular wait. Release on fault DELIVERY, not detection;
     // exactly one of precheck_done_q, dfault_delivered_q or mem_wb_reg_clr always arrives.
     logic dfault_delivered_q;   // assigned below, after dfault_fire is declared
+`ifdef TRAP_DMMU_CUT
+    // TRAP_DMMU_CUT (2026-10-07): the live is_dcacheable put the whole dmmu (TLB CAM, PMA, PMP
+    // on mem_addr) into rob head_blocked -> commit_exception / rob_head_commit -> `trap`, the
+    // front half of every fmax50 top-10 path. pb_uc_q is the same discriminator proven by a
+    // clean pre-check of THIS MEM instruction (precheck_clean implies dmmu_serve_mem), cleared
+    // on the precheck_done_q condition, so it never outlives the instruction. Until it sets the
+    // store is held, a superset of today's hold; an uncached store cannot issue before its
+    // pre-check anyway (dprecheck_uc_block), so the extra hold is at most ~1 cycle on MMIO.
+    //
+    // pb_exc_q releases on ANY exception stamped for this MEM instruction. Needed because a
+    // walker-owned page fault (hptw_*_own, e.g. a non-leaf PTE with D/A/U set) reaches the ROB
+    // through exception_mem with dfault_fire=0, so neither precheck_done_q nor
+    // dfault_delivered_q ever arrives; the flag-off design only trapped because the live
+    // is_dcacheable happened to read 0 in that cycle. Holding it re-walked forever
+    // (ACT sv39_nleaf_pte_DAU_{S,U}mode). Registered, so the head releases on the cycle the
+    // stamped entry is first visible -- the same cycle the flag-off design traps.
+    logic pb_uc_q, pb_exc_q;   // assigned after precheck_clean below
+    wire precise_block_w = memop_in_mem & mem_write_req_mem
+                         & ~pb_uc_q
+                         & ~pb_exc_q
+                         & ~precheck_done_q
+                         & ~dfault_delivered_q;
+`else
     wire precise_block_w = memop_in_mem & mem_write_req_mem
                          & is_dcacheable
                          & ~precheck_done_q
                          & ~dfault_delivered_q;
+`endif
     assign dmmu_serve_mem = memop_in_mem & ~precheck_done_q & ~precheck_fault_q
                           & ~uncached_stall & ~dsettle & ~lsu_txn_busy;
     wire  dfault_any_now = LSULoadPageFaultM | LSUStoreAmoPageFaultM
@@ -2497,11 +2647,33 @@ module data_path import cvw::*; #(
         if (!reset_n)                            precheck_clean_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_clean_q <= 1'b0;
         else                                     precheck_clean_q <= precheck_clean;
+`ifdef TRAP_DMMU_CUT
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                              pb_uc_q <= 1'b0;
+        else if (mem_wb_reg_en | mem_wb_reg_clr)   pb_uc_q <= 1'b0;
+        else if (precheck_clean & ~is_dcacheable)  pb_uc_q <= 1'b1;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                              pb_exc_q <= 1'b0;
+        else if (mem_wb_reg_en | mem_wb_reg_clr)   pb_exc_q <= 1'b0;
+        else if (exception_mem & inst_valid_mem)   pb_exc_q <= 1'b1;
+`endif
     wire  precheck_resolved = precheck_clean & precheck_clean_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            precheck_done_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_done_q <= 1'b0;
+`ifdef PRECHK_1CLEAN
+`ifndef PRECHK_HOLD_Q
+  `error "PRECHK_1CLEAN requires PRECHK_HOLD_Q"
+`endif
+        // PRECHK_1CLEAN (2026-10-12): one clean cycle resolves the pre-check. While MEM holds the
+        // op its translation inputs cannot change (satp/status/priv/PMP only via MEM instructions,
+        // traps or flushes, which clear these flops; D-TLB written only by a D-walk). The one
+        // second-cycle hazard, a Svadu A/D update, is excluded by ~DTLBMissOrUpdateDAM.
+        // -1 cycle per paged S/U memop.
+        else if (precheck_clean & ~DTLBMissOrUpdateDAM) precheck_done_q <= 1'b1;
+`else
         else if (precheck_resolved)              precheck_done_q <= 1'b1;
+`endif
     wire  precheck_fault_now = dmmu_serve_mem & dfault_any_now;
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)                            begin precheck_fault_q <= 1'b0; precheck_lpf_q <= 1'b0; precheck_spf_q <= 1'b0; end
@@ -2544,8 +2716,26 @@ module data_path import cvw::*; #(
     assign lsulq_pa_w      = mmu_active_w ? lsulq_pa_q : mem_addr;
     assign lsulq_cacheable = mmu_active_w ? lsulq_pa_cacheable_q : mem_stage_cacheable;
 `endif
+`ifdef PRECHK_HOLD_Q
+`ifndef DFAULT_Q
+  `error "PRECHK_HOLD_Q requires DFAULT_Q"
+`endif
+    // PRECHK_HOLD_Q (2026-10-09): release on "this MEM op was clean LAST cycle" (precheck_clean_q)
+    // instead of the live precheck_resolved = clean & clean_q, taking the D-TLB -> PA -> PMP
+    // verdict off hptw_pipeline_stall -> atomic_unit_stall -> every pipeline enable (the 81 MHz
+    // limiter). The two forms differ only when clean_q & ~clean, which for a held MEM op is
+    // reachable only with sel_hptw=1 (an I-walk start); hptw_stall is then 1 in the same OR, so
+    // atomic_unit_stall is unchanged. precheck_done_q still needs two clean cycles.
+    assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_fault_q & ~precheck_clean_q;
+`elsif DFAULT_Q
+    // DFAULT_Q: no ~precheck_fault_now -- hold through the detect cycle; the fault is delivered
+    // from precheck_*_q the next cycle, when precheck_fault_q releases the hold.
+    assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
+                          & ~precheck_fault_q;
+`else
     assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
                           & ~precheck_fault_now & ~precheck_fault_q;
+`endif
     assign dprecheck_st_pending = dprecheck_hold & mem_write_req_mem;
     // The store commits BEFORE it is translated (proved: gating that commit starves the page
     // walker — the LSU then has no address, lsu_va=0, and the walk loops forever). So let it
@@ -2573,8 +2763,15 @@ module data_path import cvw::*; #(
     // pre-checked store's ROB entry can retire before the fault is known, so a plain
     // MEM-stage exception has no live entry and is dropped. They use the deferred path too.
     // Misaligned faults stay excluded: they are not DMMU faults.
+`ifdef DFAULT_Q
+    // DFAULT_Q: arm from the registered fault (a level until MEM advances; dfault_armed_q stops a
+    // re-arm). MEM still holds the faulting access on this cycle (dprecheck_hold above), so
+    // current_pc_mem / rob_id_mem are still its own.
+    wire         pf_now      = precheck_lpf_q | precheck_spf_q | precheck_laf_q | precheck_saf_q;
+`else
     wire         pf_now      = dmmu_serve_mem & (LSULoadPageFaultM | LSUStoreAmoPageFaultM
                                                 | `DMMU_LAF | `DMMU_SAF);
+`endif
     logic        pf_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            pf_q <= 1'b0;
@@ -2661,8 +2858,13 @@ module data_path import cvw::*; #(
                                   & (LSUStoreAmoPageFaultM | `DMMU_SAF);
     // The HPTW-originated terms are NOT gated by dmmu_serve_mem: during a walk the DMMU is
     // not serving the MEM stage, which is exactly why these faults were being dropped.
+`ifdef DFAULT_Q
+    assign lpf_mem_eff = precheck_lpf_q | hptw_lpf_own;   // hptw_*_own come from the walker's Delay flops
+    assign spf_mem_eff = precheck_spf_q | hptw_spf_own;
+`else
     assign lpf_mem_eff = (LSULoadPageFaultM     & dmmu_serve_mem) | precheck_lpf_q | hptw_lpf_own;
     assign spf_mem_eff = (LSUStoreAmoPageFaultM & dmmu_serve_mem) | precheck_spf_q | hptw_spf_own;
+`endif
 
     // Determine VIPT usage
     logic dcache_use_vipt;
@@ -3897,11 +4099,18 @@ module data_path import cvw::*; #(
 
         case (state_q)
             IDLE: begin
+`ifdef DSTALL_NO_DTLB
+                // DSTALL_NO_DTLB: hptw_req_active (dcache_rd_gated: ~DTLBMissM & is_dcacheable) is
+                // only ever 1 while lsu_ql is in T_BUSY / an AMO state, where lsu_stall is already
+                // 1, so this arm adds nothing to the enables -- it only carried the live D-TLB.
+                hptw_pipeline_stall = 1'b0;
+`else
                 // Stall if active request, UNLESS we already serviced this PC
                 if (hptw_req_active)
                     hptw_pipeline_stall = 1'b1;
                 else
                     hptw_pipeline_stall = 1'b0;
+`endif
             end
             WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;
             WAIT_ACK:    hptw_pipeline_stall = ~dummy_ack; 
@@ -4103,6 +4312,19 @@ module data_path import cvw::*; #(
     // through this stall. A CSR instruction never sits in MEM with loads queued (rob_stall_id
     // holds it in ID until the ROB and the queue are empty), so the term is not needed here.
     wire lsulq_exc_hold = lsulq_exc_mem & inst_valid_mem & lsulq_busy;
+`ifdef DSTALL_NO_DTLB
+    // DSTALL_NO_DTLB + LSULQ (merged 2026-10-12): hptw_stall_pipe drops HPTWStall's IDLE &
+    // DTLBMissOrUpdateDAM term. A D-TLB access happens only while the pre-check serves
+    // (dprecheck_hold) or the LSU blocking path runs (T_BUSY / AMO: lsu_stall); queued requests
+    // bypass the D-MMU (DisableTranslation), so the argument carries over -- checked by a
+    // sim-only assertion below. The ~lsulq_bg_req mask, the explicit dprecheck_hold and
+    // lsulq_exc_hold are kept exactly as without the cut.
+`ifdef LSULQ_SV39
+    assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req) | dprecheck_hold) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
+`else
+    assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
+`endif
+`else
 `ifdef LSULQ_SV39
     // dprecheck_hold is OR'd into hptw_pipeline_stall; it belongs to the MEM instruction, so
     // it must survive the background-request mask (a Sv39 load's pre-check holds MEM).
@@ -4110,6 +4332,13 @@ module data_path import cvw::*; #(
 `else
     assign atomic_unit_stall = ((hptw_stall | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
 `endif
+`endif
+`elsif DSTALL_NO_DTLB
+    // DSTALL_NO_DTLB: hptw_stall_pipe = HPTWStall without its IDLE & DTLBMissOrUpdateDAM term. A
+    // D-TLB access happens only while the pre-check serves (dprecheck_hold=1) or lsu_ql is in
+    // T_BUSY / an AMO state (lsu_stall=1), so that term never decided an enable; it only put the
+    // live D-TLB on the enable network. hptw_stall_o (I$ request gate) keeps the full HPTWStall.
+    assign atomic_unit_stall = ((hptw_stall_pipe | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `else
     assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `endif
@@ -4314,8 +4543,45 @@ module data_path import cvw::*; #(
     // to be globally visible, so a just-committed store is not double-issued by a
     // mid-flight ROB reset. The synchronous-exception path is unchanged (already
     // ROB-commit-gated).
+`ifdef LSUDQ_CQ
+    // committed stores survive the trap, so an interrupt waits only for the speculative side
+    wire int_store_busy = ~lsulq_spec_drained;
+`else
     wire int_store_busy = ~lsu_store_drained;
+`endif
+`ifdef TRAP_DMMU_CUT
+    // TRAP_DMMU_CUT: atomic_unit_stall carries LIVE dmmu/immu terms into `trap` (HPTWStall's
+    // IDLE&TLBMiss, hptw_req_active, dprecheck_hold, WAIT_ACK's dummy_ack). Use only FSM state
+    // and flops: sel_hptw for a walk in flight, the D$ request FSM for an in-flight access,
+    // lsu_txn_busy for a request being presented (lsu_ql only requests from T_BUSY/AMO), plus
+    // atomic_unit_stall_q for anything the live terms flagged last cycle. It can only ADD busy
+    // cycles, so an interrupt may be taken at most one cycle later, never wrongly. What it no
+    // longer blocks is an interrupt in the first cycle of a walk start or pre-check, which the
+    // trap's own FlushW / mem_wb_reg_clr aborts -- the same collision an exception trap takes.
+    // Unlike M3c (main tree INT_BOUNDARY_CUT), this removes the cone at its source together
+    // with precise_block_w above, instead of registering int_boundary_ok downstream of it.
+    logic atomic_unit_stall_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) atomic_unit_stall_q <= 1'b0;
+        else          atomic_unit_stall_q <= atomic_unit_stall;
+    wire int_walk_busy = (sel_hptw | (state_q == WAIT_ACCEPT) | (state_q == WAIT_ACK))
+                       & ~hptw_wdog_release & ~l2ack_wdog_release;
+`ifdef INTB_SFENCE_Q
+    // INTB_SFENCE_Q (2026-10-08): sfence_drain_stall carries l2_store_settled = ~D$ CacheStall
+    // (cvw_cache_wrap.sv:350), the one live D-side term left in `trap` after TRAP_DMMU_CUT --
+    // it headed every failing path of the cut3 50 MHz build. sfencevmaM is the MEM-register
+    // decode the drain stall is ANDed from, so this only ADDS busy cycles: an interrupt waits
+    // while an sfence / satp write sits in MEM, at most ~1 cycle past the drain.
+    wire int_sfence_busy = sfencevmaM;
+`else
+    wire int_sfence_busy = sfence_drain_stall;
+`endif
+    wire int_committed_busy = int_walk_busy | lsu_txn_busy | uncached_stall | int_sfence_busy
+                            | fencei_drain_stall | wfi_wait_stall | atomic_unit_stall_q
+                            | int_store_busy;
+`else
     wire int_committed_busy = atomic_unit_stall | int_store_busy;
+`endif
     wire int_boundary_ok    = rob_head_commit & ~int_committed_busy;
 
     logic dbg_csr_write;
@@ -4352,6 +4618,13 @@ module data_path import cvw::*; #(
         .exe_mem_reg_clr (exe_mem_reg_clr),
         .dont_trap       (dont_trap     ),
         .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en & ~exception_inflight)),
+`ifdef CSR_ILL_NOSTALL
+        // CSR_ILL_NOSTALL (2026-10-08): the illegal-instruction check uses the decoded write
+        // intent WITHOUT mem_wb_reg_en. Legality does not depend on whether MEM advances this
+        // cycle; the stall enable only gates the WRITE. Takes lsu_stall / atomic_unit_stall ->
+        // mem_wb_reg_en -> illegal_inst_mem -> exception_mem -> ROB off the critical path.
+        .csr_chk_en      (core_halted ? dbg_csr_write   : (csr_en_mem & ~exception_inflight)),
+`endif
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
@@ -4932,6 +5205,55 @@ module data_path import cvw::*; #(
     assign ila_store  = ila_event | (state_q != ila_state_prev) | (lsu_txn_busy != ila_busy_prev)
                       | (lsu_stall != ila_lsu_stall_prev);
     assign ila_freeze = ila_idle[23];
+`endif
+
+
+`ifndef SYNTHESIS
+`ifdef PRECHK_HOLD_Q
+    // PRECHK_HOLD_Q equivalence: the new hold may differ from the DFAULT_Q form only while the
+    // walker owns the pipeline (hptw_stall=1 in the same atomic_unit_stall OR).
+    a_prechk_hold_equiv: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        (dprecheck_hold != (memop_in_mem & ~precheck_done_q & ~precheck_resolved & ~precheck_fault_q))
+        |-> hptw_stall
+    );
+`endif
+`ifdef DSTALL_NO_DTLB
+    // DSTALL_NO_DTLB equivalence: every dropped stall term must be covered by lsu_stall or the
+    // pre-check hold in the same cycle.
+`ifdef LSULQ
+    // With LSULQ (merged 2026-10-12) the reference -- the LSULQ atomic_unit_stall without the
+    // cut -- already masks hptw_pipeline_stall with ~lsulq_bg_req: a queued (background) request
+    // never stalled the pipeline, so only MEM-owned requests must be covered. The dropped D-TLB
+    // term (clause 1) is checked on its own.
+    a_dstall_nodtlb_dtlb: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        (hptw_stall & ~hptw_stall_pipe) |-> (lsu_stall | dprecheck_hold)
+    );
+    a_dstall_nodtlb_covered: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        ((state_q == IDLE) & hptw_req_active & ~lsulq_bg_req) |-> (lsu_stall | dprecheck_hold)
+    );
+`else
+    a_dstall_nodtlb_covered: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        ((hptw_stall & ~hptw_stall_pipe) | ((state_q == IDLE) & hptw_req_active))
+        |-> (lsu_stall | dprecheck_hold)
+    );
+`endif
+`endif
+`endif
+
+
+`ifndef SYNTHESIS
+`ifdef PC_CORR_BIT1
+    a_pc_corr_bit1: assert property (@(posedge clk) disable iff (!reset_n)
+        increment_pc_by_2 |-> current_pc_if1[1]);
+`endif
+`ifdef WDATA_SRC_LIVE
+    a_wdata_src_live: assert property (@(posedge clk) disable iff (!reset_n)
+        (lsu_txn_busy | lsu_inst.amo_start) |-> !mem_wb_reg_en);
+`endif
 `endif
 
 endmodule

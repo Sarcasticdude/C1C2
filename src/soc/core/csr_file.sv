@@ -22,6 +22,9 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         reset_n,
 
     input  logic         csr_en,
+`ifdef CSR_ILL_NOSTALL
+    input  logic         csr_chk_en,   // csr_en without the MEM->WB stall enable (illegal check only)
+`endif
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
     input  logic [63:0]  csr_wdata,
@@ -399,6 +402,11 @@ end
 
     logic [63:0] csrdata;
     
+`ifdef CSR_ILL_NOSTALL
+    wire csr_ill_en = csr_chk_en;
+`else
+    wire csr_ill_en = csr_en;
+`endif
     logic illegal_decode, illegal_exec;
 
     
@@ -1175,6 +1183,33 @@ logic valid_m_soft_M, valid_m_timer_M, valid_m_ext_M;
 // Last letter show which mode it should trap into like valid_s_soft_S <-- this S show it should trap to S mode
 // -----------------------------
 // S-mode interrupts (only from U or S-mode)
+`ifdef IRQ_PEND_3WAY
+// IRQ_PEND_3WAY (2026-10-12): evaluate the nine interrupt-valid terms for the three possible
+// post-commit states (no xRET / after mret / after sret) from flops only, and let the committing
+// xRET (xret_m_now / xret_s_now, from the ROB head) pick one at the very end. Bit-identical to the
+// priv_x / mstatus_x form, but the ROB -> trap_*ret -> priv -> pending chain becomes one mux
+// (150 MHz family F2). Bit order: {m_ext_M, m_timer_M, m_soft_M, s_ext_M, s_timer_M, s_soft_M,
+// s_ext_S, s_timer_S, s_soft_S}.
+function automatic logic [8:0] irq_vec(input priv_lvl_t pv, input logic mie, input logic sie);
+    logic u, s, m;
+    u = (pv == PRIV_U); s = (pv == PRIV_S); m = (pv == PRIV_M);
+    irq_vec[0] = (u || (s && sie)) && deleg_s_soft  && ssie && ssip;
+    irq_vec[1] = (u || (s && sie)) && deleg_s_timer && stie && stip;
+    irq_vec[2] = (u || (s && sie)) && deleg_s_ext   && seie && seip;
+    irq_vec[3] = ~deleg_s_soft  && ssie && ssip && (m ? mie : 1'b1);
+    irq_vec[4] = ~deleg_s_timer && stie && stip && (m ? mie : 1'b1);
+    irq_vec[5] = ~deleg_s_ext   && seie && seip && (m ? mie : 1'b1);
+    irq_vec[6] = msie && msip && (m ? mie : 1'b1);
+    irq_vec[7] = mtie && mtip && (m ? mie : 1'b1);
+    irq_vec[8] = meie && meip && (m ? mie : 1'b1);
+endfunction
+wire [8:0] irq_v0 = irq_vec(priv_lvl, mstatus_reg[3], mstatus_reg[1]);
+wire [8:0] irq_vm = irq_vec(priv_lvl_t'(mstatus_reg[12:11]), mstatus_reg[7], mstatus_reg[1]);  // MIE<=MPIE, priv<=MPP
+wire [8:0] irq_vs = irq_vec(priv_lvl_t'({1'b0, mstatus_reg[8]}), mstatus_reg[3], mstatus_reg[5]); // SIE<=SPIE, priv<=SPP
+wire [8:0] irq_vsel = xret_m_now ? irq_vm : (xret_s_now ? irq_vs : irq_v0);
+assign {valid_m_ext_M, valid_m_timer_M, valid_m_soft_M, valid_s_ext_M, valid_s_timer_M,
+        valid_s_soft_M, valid_s_ext_S, valid_s_timer_S, valid_s_soft_S} = irq_vsel;
+`else
 assign valid_s_soft_S  = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_soft  && ssie && ssip;
 assign valid_s_timer_S = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_timer && stie && stip;
 assign valid_s_ext_S   = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_ext   && seie && seip;
@@ -1186,6 +1221,7 @@ assign valid_s_ext_M   =  ~deleg_s_ext   && seie && seip && ((int_is_m_mode) ? i
 assign valid_m_soft_M  = msie && msip && (int_is_m_mode ? int_glb_MIE : 1'b1);
 assign valid_m_timer_M = mtie && mtip && (int_is_m_mode ? int_glb_MIE : 1'b1);
 assign valid_m_ext_M   = meie && meip && (int_is_m_mode ? int_glb_MIE : 1'b1);
+`endif
 
 logic delegated_exception;
 // Exception is delegated only if from U/S mode AND bit set in medeleg
@@ -1354,7 +1390,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             // so this naturally excludes the spec-allowed "read with no write".
             // Debug-side abstract CSR access does not set csr_inst, so this
             // gate does not block OpenOCD reads of RO CSRs.
-            if (csr_en && csr_addr[11:10] == 2'b11)
+            if (csr_ill_en && csr_addr[11:10] == 2'b11)
                 illegal_decode = 1'b1;
             // Priv 1.12 §3.1.11/§4.1.5: below M-mode, cycle/time/instret are accessible only
             // when the matching counter-enable bit is set — mcounteren for S-mode, and both
@@ -1383,8 +1419,9 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     end
    always_comb begin
         illegal_exec = 1'b0;
+        // (csr_ill_en replaces csr_en for the legality check below; see CSR_ILL_NOSTALL)
         // Extract required privilege from address
-        if(csr_en) begin
+        if(csr_ill_en) begin
             if((csr_addr == ADDR_MSCRATCH && priv_lvl < PRIV_M)
                 | (csr_addr == ADDR_SSCRATCH && priv_lvl < PRIV_S)
                 | (csr_addr == ADDR_SATP && (priv_lvl == PRIV_U || (priv_lvl == PRIV_S && mstatus_reg[20])))

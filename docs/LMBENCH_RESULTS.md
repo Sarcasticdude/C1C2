@@ -118,6 +118,30 @@ one, so no queue can overlap them.
    on a miss in every build. The queues cost dependent loads nothing.
 5. `wr` and `cp` do not move in any build: something other than the LSU limits them (not measured).
 
+## Boot progress (2026-10-09)
+
+Same board, card and kernel (`Image-console-noRSA-lmb.bin`) for every build; one boot each, so
+differences of about ±1% are within boot-to-boot noise. LSUDQ+CQ is the committed store queue
+(`LSUDQ_CQ`, bitstream `6a69529e`, branch `lsudq-cq`): stores retire without waiting for their D$
+write.
+
+| Phase (s) | Queueless | LSULQ | LSUDQ | AMOQ | LSUDQ+CQ |
+|---|---:|---:|---:|---:|---:|
+| SD load (stage 1 → OpenSBI) | 253 | 252 | 234 | 234 | 234 |
+| Kernel boot (→ init) | 188 | 185 | 181 | 181 | 180 |
+| Init → `crng init done` (includes the entropy wait) | 298 | 298 | 297 | 296 | 296 |
+| `crng init done` → runlevel 5 | 414 | 405 | 399 | 399 | 393 |
+| Runlevel 5 → login (sshd, host keys) | 158 | 155 | 151 | 151 | 149 |
+| **Stage 1 → login** | **1313** | **1298** | **1264** | **1264** | **1254** |
+| Change vs queueless | — | −1.1% | −3.7% | −3.8% | −4.5% |
+
+1. The store queue (LSUDQ) gives most of the gain, mainly in the SD load (−7.5%), where stage 1
+   stores every byte it reads.
+2. The committed queue saves another 10 s (−0.8% vs LSUDQ), in the CPU-bound init scripts and
+   key generation.
+3. About 256 s of every boot is udev waiting for kernel entropy (`crng init done`); it does not
+   depend on the LSU or the core clock (also 256 s at 46 and 76 MHz), so no LSU change moves it.
+
 ## Reproduce
 
 ```bash

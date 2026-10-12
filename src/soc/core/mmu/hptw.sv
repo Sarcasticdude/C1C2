@@ -63,6 +63,13 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   output logic              HPTWFlushW,
   output logic              SelHPTW,
   output logic              HPTWStall,
+`ifdef DSTALL_NO_DTLB
+  output logic              HPTWStallNoD,   // HPTWStall minus the IDLE & DTLBMissOrUpdateDAM term
+`endif
+`ifdef HPTW_OWN_Q
+  output logic              HPTWLoadPageFaultOwn,      // TakeHPTWFault & the registered walker fault
+  output logic              HPTWStoreAmoPageFaultOwn,
+`endif
   input  logic              LSULoadAccessFaultM, LSUStoreAmoAccessFaultM,
   input  logic              LSULoadPageFaultM, LSUStoreAmoPageFaultM,
   output logic              LoadAccessFaultM, StoreAmoAccessFaultM, HPTWInstrAccessFaultF,
@@ -142,6 +149,14 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   assign HPTWInstrAccessFaultF = TakeHPTWFault ? HPTWInstrAccessFaultDelay : 1'b0;
   assign LoadPageFaultM        = TakeHPTWFault ? HPTWLoadPageFaultDelay : LSULoadPageFaultM;
   assign StoreAmoPageFaultM    = TakeHPTWFault ? HPTWStoreAmoPageFaultDelay : LSUStoreAmoPageFaultM;
+`ifdef HPTW_OWN_Q
+  // HPTW_OWN_Q (2026-10-09): data_path qualifies the muxes above with sel_hptw, which is the same
+  // condition as TakeHPTWFault (WalkerState != IDLE), so the live LSU*PageFaultM leg can never be
+  // selected there -- but STA saw D-TLB -> TLBPageFault -> mux -> exception/LSU gating (the
+  // 100 MHz limiter). These give data_path the registered walker fault without that leg.
+  assign HPTWLoadPageFaultOwn     = TakeHPTWFault & HPTWLoadPageFaultDelay;
+  assign HPTWStoreAmoPageFaultOwn = TakeHPTWFault & HPTWStoreAmoPageFaultDelay;
+`endif
   assign HPTWInstrPageFaultF   = TakeHPTWFault ? HPTWInstrPageFaultDelay : 1'b0;
 
   // Extract bits from CSRs and inputs
@@ -328,6 +343,9 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
 
   assign SelHPTW = WalkerState != IDLE;
   assign HPTWStall = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & TLBMissOrUpdateDA);
+`ifdef DSTALL_NO_DTLB
+  assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissOrUpdateAF);
+`endif
 
   // HTPW address/data/control muxing
 

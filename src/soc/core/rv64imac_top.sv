@@ -259,6 +259,9 @@ module rv64imac_top import cvw::*; #(
 
     // inst mem access
     logic [63:0] current_pc_if;             // changed to 64
+`ifdef SPAN_VA_CMP
+    logic [63:0] fetch_va_o;                // from data_path (.*): VA that current_pc_if translates
+`endif
     logic [31:0] inst_if;
 
     logic mem_to_reg_mem;
@@ -530,8 +533,25 @@ module rv64imac_top import cvw::*; #(
     // current_pc[1] cannot spuriously trip it (the old, removed full-[31:0]
     // compare deadlocked precisely because the ±2 wiggle broke it during stalls).
     logic span_stale_ack;
+`ifdef SPAN_VA_CMP
+    // SPAN_VA_CMP (2026-10-08): compare the fetch VA latched at accept with the live fetch VA,
+    // instead of the post-I-TLB PA, taking the I-TLB CAM / addressmux off icache_stall (cut3
+    // 50 MHz critical chain). Same VA -> same PA while the translation is stable, and every
+    // translation change (satp write, sfence, trap, xRET privilege change, dbg_ret) sets
+    // redirect_pending_q, which masks this check. The one behavioural difference: two VAs
+    // aliasing one PA now cost a stale-ack refetch, which is self-healing. Compare against
+    // hptw_pcspill, not corrected_pc_if1: during a D-walk the I$ fetches iptw_vaddr_stable.
+    logic [63:0] outstanding_va_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)                          outstanding_va_q <= 64'b0;
+        else if (icache_req && icache_accept)  outstanding_va_q <= fetch_va_o;
+    end
+    assign span_stale_ack = icache_ack && !redirect_active &&
+                            (outstanding_va_q[63:2] != fetch_va_o[63:2]);
+`else
     assign span_stale_ack = icache_ack && !redirect_active &&
                             (outstanding_addr_q[31:2] != current_pc[31:2]);
+`endif
 
     // Sequential Block
     always_ff @(posedge clk or negedge reset_n) begin
@@ -870,12 +890,29 @@ module rv64imac_top import cvw::*; #(
             inst_if_hold <= icache_rdata;
     end
 
+`ifdef IF2_HOLD_ONLY
+    // IF2_HOLD_ONLY (2026-10-08): inst_if's only consumers are data_path's if2_reg (wen =
+    // if_id_reg_en_ff) and the inst_if2 mux (select = if_id_reg_en_ff). if_id_reg_en_ff=1 means
+    // icache_stall was 0 last cycle, so the I$ adapter is in C_IDLE and icache_ack =
+    // (C_ACTIVE & ~CacheStall) = 0: the pass-through branch is never consumed. Dropping it takes
+    // trap / redirect_active and the I$ tag compare (icache_ack) off the iadu -> PC-2 -> I-MMU
+    // leg of the cut3 50 MHz critical chain. a_if2_hold_equiv checks the equivalence in sim.
+    assign inst_if = inst_if_hold;
+`ifndef SYNTHESIS
+    wire [31:0] inst_if_passthru = (icache_ack && !redirect_active) ? icache_rdata : inst_if_hold;
+    a_if2_hold_equiv: assert property (
+        @(posedge clk) disable iff (!reset_n)
+        data_path_inst.if_id_reg_en_ff |-> (inst_if_passthru == inst_if_hold)
+    );
+`endif
+`else
     always_comb begin
         if (icache_ack && !redirect_active)
             inst_if = icache_rdata;     // Combinational pass-through on valid ACK
         else
             inst_if = inst_if_hold;     // Hold previous value otherwise
     end
+`endif
 
 
 

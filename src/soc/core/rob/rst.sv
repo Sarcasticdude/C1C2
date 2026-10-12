@@ -18,6 +18,9 @@ module rst #(
 
     input logic [4:0] rd_exe,
     input logic valid_exe,
+`ifdef RST_BYP_EXE
+    input logic valid_exe_byp,   // RST_BYP_EXE: valid_exe without the exe_mem_reg_en term
+`endif
     input logic [$clog2(ROB_DEPTH)-1:0] rob_id_exe,
     input logic reg_write_exe,
 
@@ -51,6 +54,20 @@ module rst #(
     localparam PTR_W = $clog2(ROB_DEPTH);
 
     assign insert_exe = reg_write_exe && valid_exe && rd_exe;
+
+    // RST_BYP_EXE (2026-10-08): the read-port bypass only needs to be right when ID can
+    // consume it, and every consumer (if_id/id_exe/pc enables, rob_insert_id, the
+    // id_exe_reg_clr rob_stall_id term) is already off whenever exe_mem_reg_en=0
+    // (pipeline_controller.sv:64-68; icache_stall_pc follows icache_stall when
+    // ~redirect_override). Dropping that term takes icache_stall / lsu_stall /
+    // atomic_unit_stall off rs*_rob_id -> forwarding -> rob_stall_id -> enables. The table
+    // WRITE keeps insert_exe.
+    logic byp_exe;
+`ifdef RST_BYP_EXE
+    assign byp_exe = reg_write_exe && valid_exe_byp && rd_exe;
+`else
+    assign byp_exe = insert_exe;
+`endif
 
     // Age of the flushing instruction, measured from the ROB head. Explicit width so the
     // subtraction keeps its modular wrap-around instead of being promoted.
@@ -103,10 +120,10 @@ module rst #(
     // this cycle is reported as in-flight against the new rob_id, since the table itself does
     // not update until the clock edge.
     always_comb begin
-        rs1_rob_id = rs1_id ? (insert_exe & (rs1_id == rd_exe) ? rob_id_exe : rst_entries[rs1_id].rob_id) : 'b0; 
-        rs1_valid  = rs1_id ? (insert_exe & (rs1_id == rd_exe) ? 1'b0 : rst_entries[rs1_id].valid) : 'b1;
-        rs2_rob_id = rs2_id ? (insert_exe & (rs2_id == rd_exe) ? rob_id_exe : rst_entries[rs2_id].rob_id) : 'b0;
-        rs2_valid  = rs2_id ? (insert_exe & (rs2_id == rd_exe) ? 1'b0 : rst_entries[rs2_id].valid) : 'b1;
+        rs1_rob_id = rs1_id ? (byp_exe & (rs1_id == rd_exe) ? rob_id_exe : rst_entries[rs1_id].rob_id) : 'b0; 
+        rs1_valid  = rs1_id ? (byp_exe & (rs1_id == rd_exe) ? 1'b0 : rst_entries[rs1_id].valid) : 'b1;
+        rs2_rob_id = rs2_id ? (byp_exe & (rs2_id == rd_exe) ? rob_id_exe : rst_entries[rs2_id].rob_id) : 'b0;
+        rs2_valid  = rs2_id ? (byp_exe & (rs2_id == rd_exe) ? 1'b0 : rst_entries[rs2_id].valid) : 'b1;
     end
 
 

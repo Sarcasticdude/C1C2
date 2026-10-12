@@ -130,6 +130,29 @@ if {[info exists ::LSUDQ_FWD] && $::LSUDQ_FWD} { lappend DEFINES LSUDQ_FWD=1 }
 # forwarding their new value to younger loads. Needs LSUDQ_FWD. Off by default; set in
 # wrap_axku5_lsudq_amoq.tcl.
 if {[info exists ::LSUDQ_AMOQ] && $::LSUDQ_AMOQ} { lappend DEFINES LSUDQ_AMOQ=1 }
+# LSUDQ_CQ (2026-10-09): committed store queue -- a store retires as soon as it is the ROB head
+# and is written to the D$ afterwards, in order. Needs LSUDQ; not with LSUDQ_AMOQ. Off by
+# default; set in wrap_axku5_lsudq_cq.tcl.
+if {[info exists ::LSUDQ_CQ] && $::LSUDQ_CQ} { lappend DEFINES LSUDQ_CQ=1 }
+# AXI_BURST_DFILL / AXI_BURST_DWB / AXI_BURST_IFILL (2026-10-09): one INCR4 AXI burst per 32-byte
+# line instead of 4 single-beat transactions -- D$ refill / D$ writeback (+ axi_mig_id_adapter AW
+# hold-off) / I$ refill of DRAM lines. The single-beat workaround dates from the DDR2 MIG (bug#4,
+# never root-caused; the later CDC R-data fixes are the likelier cause). Off by default; set in
+# wrap_axku5_lsudq_cq_burst.tcl. Silicon validates them: the behavioral DDR model is lossless.
+if {[info exists ::AXI_BURST_DFILL] && $::AXI_BURST_DFILL} { lappend DEFINES AXI_BURST_DFILL=1 }
+if {[info exists ::AXI_BURST_DWB]   && $::AXI_BURST_DWB}   { lappend DEFINES AXI_BURST_DWB=1 }
+if {[info exists ::AXI_BURST_IFILL] && $::AXI_BURST_IFILL} { lappend DEFINES AXI_BURST_IFILL=1 }
+# fmax cuts (2026-10-07, plan: fix the fmax50 top-10 critical paths). Default off.
+# ICACHE_PADR_Q: I$ adapter drives PAdr from addr_q in C_IDLE -- breaks all 5 combinational loops.
+if {[info exists ::ICACHE_PADR_Q] && $::ICACHE_PADR_Q} { lappend DEFINES ICACHE_PADR_Q=1 }
+# HPTW_WALKPC_Q: walker PCSpillF = iptw_vaddr_stable (removes PC -> walker -> dmmu_vaddr).
+if {[info exists ::HPTW_WALKPC_Q] && $::HPTW_WALKPC_Q} { lappend DEFINES HPTW_WALKPC_Q=1 }
+# TRAP_DMMU_CUT: precise_block_w / int_committed_busy from registered terms (dmmu out of `trap`).
+if {[info exists ::TRAP_DMMU_CUT] && $::TRAP_DMMU_CUT} { lappend DEFINES TRAP_DMMU_CUT=1 }
+# fmax cuts, round 2 (2026-10-08): next chain after cut3 (dsettle -> D-TLB -> D$ -> trap -> front end -> ROB).
+foreach _f {INTB_SFENCE_Q DCACHE_PADR_Q DMMU_VA_REG IF2_HOLD_ONLY SPAN_VA_CMP RST_BYP_EXE DFAULT_Q CSR_ILL_NOSTALL PRECHK_HOLD_Q DSTALL_NO_DTLB ROB_ALLOC_FREE HPTW_OWN_Q PC_CORR_BIT1 WDATA_SRC_LIVE RST_BYP_NOCLR IRQ_PEND_3WAY ROB_CLR_CTRL PRECHK_1CLEAN} {
+    if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
+}
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from
 # the cache's DATA-COUPLED internal ack (inport_ack_r) instead of the skewable external
 # net -> immune to the cold-walk ack-vs-data skew that mis-captured the L2 pointer as the

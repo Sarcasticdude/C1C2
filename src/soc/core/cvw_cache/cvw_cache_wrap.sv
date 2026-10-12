@@ -139,6 +139,12 @@ module cvw_cache_wrap #(
   cvw_core_adapter #(
     .PA_BITS(PA_BITS),
     .WORDLEN(WORDLEN),
+`ifdef DCACHE_PADR_Q
+    // DCACHE_PADR_Q (2026-10-08): PAdr/ByteMask/WriteData from registers while the adapter is
+    // idle, cutting dmmu -> PA -> tag compare -> CacheStall (cut3 50 MHz critical chain).
+    .IDLE_PADR_Q(1'b1),
+    .IDLE_WR_Q  (1'b1),
+`endif
     .SETIDX (12)
   ) u_core_adapter (
     .clk              (clk_i),

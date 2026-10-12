@@ -24,6 +24,15 @@ ifeq ($(SIM),1)
 CFLAGS += -DSIM_SMALL
 endif
 
+# CORE_HZ=<Hz>: UART and SD-SPI dividers for a non-production core clock (1300 MHz / CDIV).
+# CORE46=1 is shorthand for the 46.428571 MHz build (AXKU5_CORE_CDIV 28).
+ifeq ($(CORE46),1)
+CORE_HZ = 46428571
+endif
+ifneq ($(CORE_HZ),)
+CFLAGS += -DCORE_HZ=$(CORE_HZ)u
+endif
+
 
 all: stage1.bin
 	@echo "--- stage 1 size ---"

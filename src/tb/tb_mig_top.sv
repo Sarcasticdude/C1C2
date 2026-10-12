@@ -160,7 +160,13 @@ module tb_mig_top;
     always @(posedge ui_clk or posedge ui_clk_sync_rst)
         if (ui_clk_sync_rst) y2_div4_q_tb <= 3'd0;
         else                 y2_div4_q_tb <= y2_div4_q_tb + 3'd1;
+`ifdef TB_CORE_DIV2
+    // TB_CORE_DIV2 (sim-only, 2026-10-12): core = ui/2, close to the 100 MHz AXKU5 build's
+    // ~2:1 ui:core ratio, so burst beats cross the axi_cdc as densely as on silicon.
+    wire core_clk_tb = y2_div4_q_tb[0];
+`else
     wire core_clk_tb = y2_div4_q_tb[2];   // /8 with 50% duty (no BUFG in sim)
+`endif
 `ifdef COSIM_TRACE
     // COSIM_TRACE (2026-09-25): one line per RETIRED instruction, on the CORE clock.
     // The existing `tracer`/`[RF-RET]` probes sample on ui_clk while the core commits on

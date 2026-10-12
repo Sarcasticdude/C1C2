@@ -215,7 +215,11 @@ if (rst_i)
     write_active_q <= 1'b0;
 else if (wr_line_start_w)
     write_active_q <= 1'b1;
+`ifdef AXI_BURST_DWB
+else if (wr_beat_done_w || wr_giveup_w)          // burst: one B per line
+`else
 else if ((wr_beat_done_w && wr_beat_last_w) || wr_giveup_w)
+`endif
     write_active_q <= 1'b0;
 
 // Beat index 0..3 (which 64-bit doubleword of the line).
@@ -224,8 +228,13 @@ if (rst_i)
     write_beat_q <= 2'b0;
 else if (!write_active_q)
     write_beat_q <= 2'b0;
+`ifdef AXI_BURST_DWB
+else if (outport_wvalid_o && outport_wready_i && !wr_beat_last_w)
+    write_beat_q <= write_beat_q + 2'b1;         // burst: next W beat of the same AW
+`else
 else if (wr_beat_done_w && !wr_beat_last_w)
     write_beat_q <= write_beat_q + 2'b1;
+`endif
 
 // AW valid: assert for beat 0 at line start, then for each next beat the cycle
 // its predecessor's B lands; clear on its own awready.
@@ -238,8 +247,10 @@ else if (wr_giveup_w)
     awvalid_q <= 1'b0;
 else if (outport_awready_i && awvalid_q)
     awvalid_q <= 1'b0;
+`ifndef AXI_BURST_DWB                             // burst: ONE AW per line, no re-arm
 else if (wr_beat_done_w && !wr_beat_last_w)
     awvalid_q <= 1'b1;
+`endif
 
 // Write pending: set when the current beat's single W is accepted, cleared when
 // its B returns (beat done) or at the start of a new line. Doubles as the
@@ -249,8 +260,13 @@ if (rst_i)
     write_pending_q <= 1'b0;
 else if (wr_line_start_w)
     write_pending_q <= 1'b0;
+`ifdef AXI_BURST_DWB
+else if (write_active_q && outport_wvalid_o && outport_wready_i && outport_wlast_o)
+    write_pending_q <= 1'b1;                     // burst: all 4 W beats sent, wait for B
+`else
 else if (write_active_q && outport_wvalid_o && outport_wready_i)
     write_pending_q <= 1'b1;
+`endif
 else if (wr_beat_done_w || wr_giveup_w)
     write_pending_q <= 1'b0;
 
@@ -262,7 +278,11 @@ always @ (posedge clk_i)
 if (rst_i)
     write_done_q <= 1'b0;
 else
+`ifdef AXI_BURST_DWB
+    write_done_q <= wr_beat_done_w || wr_giveup_w;
+`else
     write_done_q <= (wr_beat_done_w && wr_beat_last_w) || wr_giveup_w;
+`endif
 
 // Write data mux - select 64-bit chunk based on beat counter
 reg [63:0] write_data_mux_r;
@@ -276,14 +296,22 @@ always @ (*) begin
 end
 
 assign outport_awvalid_o = awvalid_q;
+`ifdef AXI_BURST_DWB
+// AXI_BURST_DWB: the whole 32-byte line is ONE INCR4 write burst (one AW, 4 W beats, one B).
+// awaddr is the line base and must not move while awvalid is high (W may complete first).
+assign outport_awaddr_o  = write_addr_q;
+assign outport_awlen_o   = 8'd3;       // 4 beats
+assign outport_wlast_o   = wr_beat_last_w;
+`else
 assign outport_awaddr_o  = write_addr_q + {27'd0, write_beat_q, 3'd0};
-assign outport_awid_o    = AXI_ID;
 assign outport_awlen_o   = 8'd0;       // SINGLE beat (per-doubleword write)
+assign outport_wlast_o   = 1'b1;       // single beat -> always last
+`endif
+assign outport_awid_o    = AXI_ID;
 assign outport_awburst_o = 2'b01;      // INCR
 assign outport_wvalid_o  = write_active_q && !write_pending_q;
 assign outport_wdata_o   = write_data_mux_r;
 assign outport_wstrb_o   = 8'hFF;      // All 8 bytes enabled
-assign outport_wlast_o   = 1'b1;       // single beat -> always last
 
 //-----------------------------------------------------------------
 // L2_OUTPORT_WDOG — write-side lost-B recovery counter (macro-gated)
@@ -580,8 +608,13 @@ else if (outport_arvalid_o && outport_arready_i)
 // the rvalid term — but a true lost beat (no rvalid) trips here.
 else if (read_active_q && rd_wdog_to_w)
     read_active_q <= 1'b0;
+`ifdef AXI_BURST_DFILL
+else if (read_active_q && outport_rvalid_i && outport_rlast_i)
+    read_active_q <= 1'b0;                       // burst: one AR, active until rlast
+`else
 else if (read_active_q && outport_rvalid_i)
     read_active_q <= 1'b0;
+`endif
 
 // Beat index 0-3, persists across the 4 single-beat ARs of one line fill.
 always @ (posedge clk_i)
@@ -624,8 +657,13 @@ if (rst_i)
 // the 4-beat branch's give-up at the read_giveup_q term.
 else if (read_giveup_q)
     read_done_q <= 1'b1;
+`ifdef AXI_BURST_DFILL
+else                                             // burst: the SAME term that ends read_active_q
+    read_done_q <= (read_active_q && outport_rvalid_i && outport_rlast_i);
+`else
 else
     read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
+`endif
 
 // Error tracking: sticky across the 4 beats of one fill, cleared at idle.
 always @ (posedge clk_i)
@@ -644,9 +682,15 @@ else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
 
 // AR for the NEXT beat: re-issue when not active and the line isn't done.
 assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
+`ifdef AXI_BURST_DFILL
+// AXI_BURST_DFILL: the whole 32-byte line is ONE INCR4 read burst from the line base.
+assign outport_araddr_o  = request_addr_w;
+assign outport_arlen_o   = 8'd3;       // 4 beats
+`else
 assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
-assign outport_arid_o    = AXI_ID;
 assign outport_arlen_o   = 8'd0;       // SINGLE beat
+`endif
+assign outport_arid_o    = AXI_ID;
 assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
 
 //-----------------------------------------------------------------
@@ -687,6 +731,54 @@ assign inport_read_data_o = read_data_q;
 `ifdef GIVEUP_DETECT
 assign gd_wdog_retry_o     = read_retry_q;
 assign gd_wdog_retry_cnt_o = read_retry_cnt_q[3:0];
+`endif
+
+`ifdef VERILATOR
+// Sim-only AXI burst checks (pulp's own xbar assertions are compiled out under Verilator).
+`ifdef AXI_BURST_DFILL
+reg        sva_arv_q;
+reg [31:0] sva_ara_q;
+always @ (posedge clk_i)
+if (rst_i) begin
+    sva_arv_q <= 1'b0; sva_ara_q <= 32'b0;
+end else begin
+    if (outport_rvalid_i && !read_active_q)
+        $error("l2_cache_outport: R beat with no read burst outstanding");
+    if (read_active_q && outport_rvalid_i && (outport_rlast_i != (read_beat_q == 2'd3)))
+        $error("l2_cache_outport: rlast=%0d on beat %0d (a line is exactly 4 beats)", outport_rlast_i, read_beat_q);
+    if (outport_arvalid_o && read_active_q)
+        $error("l2_cache_outport: AR while a read burst is outstanding");
+    if (outport_arvalid_o && (outport_araddr_o[4:0] != 5'd0))
+        $error("l2_cache_outport: AR %h not line-aligned", outport_araddr_o);
+    if (sva_arv_q && !(outport_arvalid_o && outport_araddr_o == sva_ara_q))
+        $error("l2_cache_outport: AR dropped or changed before arready");
+    sva_arv_q <= outport_arvalid_o && !outport_arready_i;
+    sva_ara_q <= outport_araddr_o;
+end
+`endif
+`ifdef AXI_BURST_DWB
+reg        sva_awv_q;
+reg [31:0] sva_awa_q;
+reg [2:0]  sva_wcnt_q;
+always @ (posedge clk_i)
+if (rst_i) begin
+    sva_awv_q <= 1'b0; sva_awa_q <= 32'b0; sva_wcnt_q <= 3'd0;
+end else begin
+    if (outport_wvalid_o && outport_wready_i) begin
+        if (outport_wlast_o != (sva_wcnt_q == 3'd3))
+            $error("l2_cache_outport: wlast=%0d on W beat %0d (a line is exactly 4 beats)", outport_wlast_o, sva_wcnt_q);
+        sva_wcnt_q <= outport_wlast_o ? 3'd0 : sva_wcnt_q + 3'd1;
+    end
+    if (outport_bvalid_i && outport_bready_o && !write_pending_q)
+        $error("l2_cache_outport: B before the burst's last W");
+    if (outport_awvalid_o && (outport_awaddr_o[4:0] != 5'd0))
+        $error("l2_cache_outport: AW %h not line-aligned", outport_awaddr_o);
+    if (sva_awv_q && !(outport_awvalid_o && outport_awaddr_o == sva_awa_q))
+        $error("l2_cache_outport: AW dropped or changed before awready");
+    sva_awv_q <= outport_awvalid_o && !outport_awready_i;
+    sva_awa_q <= outport_awaddr_o;
+end
+`endif
 `endif
 
 `ifdef TRACE_RTL
