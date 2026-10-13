@@ -214,6 +214,7 @@ soc/core/mul_unit.sv
 soc/core/mul_full_result.sv
 soc/core/div_unit.sv
 soc/core/branch_controller.sv
+soc/core/perf/c2_perf_events.sv
 soc/core/csr_file.sv
 soc/core/imm_gen.sv
 soc/core/decode_control.sv

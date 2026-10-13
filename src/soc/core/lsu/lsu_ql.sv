@@ -166,17 +166,32 @@ module lsu_ql #(
     // data_path.sv).
     logic                amo_active;
 
+    // The guards mean "the instruction NOW in MEM has completed its access", so they apply only to
+    // the ROB id they were set for. Unqualified, a memory instruction entering MEM in the cycle right
+    // after another one completed saw the stale guard: neither stalled nor started, it passed MEM
+    // without its access (the load never completed, the ROB hung). The original 2-cycle fetch always
+    // left a bubble in MEM between memory ops, which cleared the guard first; back-to-back issue
+    // (decoupled fetch, docs/FETCH_PIPELINE_PLAN.md) exposed it. Reproducer:
+    // verif/tests/fetch/b2b_store_load.S.
+    wire ld_done_here  = ld_done_q  & (mem_rob_id_mem_i == done_rob_id_q);
+    wire amo_done_here;
 `ifdef LSU_QL_TRAPSAFE
     // LSU_QL_TRAPSAFE (2026-10-06, AXKU5 ssh-keygen freeze): exe_mem_reg is cleared by a trap
     // or flush in the SAME edge that would latch a start, so a start in a kill cycle leaves a
     // "ghost" transaction whose MEM-stage strobe/data are already gone -> no D$ request, no ack,
     // txn_q stuck in T_BUSY, lsu_stall high forever, no watchdog. Never start in a kill cycle.
     wire kill_now    = trap_i | rob_flush_i;
-    wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_q
+    wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_here
                      & (req_ld_raw | req_st_raw) & ~amo_active & ~kill_now;
     logic ctx_killed_q;   // this transaction's instruction was flushed while in flight
 `else
-    wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_q
+    // perf/fetch-pipeline F14 (merged 2026-10-13): LSU_QL_TRAPSAFE above is the superset
+    // (trap OR flush, plus the kill-in-flight handling); without it, at least no start on a trap.
+    // No start in a trap cycle: a trap is taken at the ROB head, so the memory instruction in MEM is
+    // younger and is being flushed; a transaction started now is never answered (the request is
+    // squashed downstream) and txn_q stayed T_BUSY for ever (lsu_stall stuck, core hung). Exposed by
+    // the decoupled fetch timing (a store entering MEM in the trap cycle), riscv-dv illegal_instr_78.
+    wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_here & ~trap_i
                      & (req_ld_raw | req_st_raw) & ~amo_active;
 `endif
     wire txn_resolve = mem_ack_mem_i | mem_err_mem_i;
@@ -255,7 +270,8 @@ module lsu_ql #(
     // amo_wdata_latched; same requirement here.
     logic [DATA_WIDTH-1:0] amo_wdata_q;
 
-    wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_q
+    assign amo_done_here = amo_done_q & (mem_rob_id_mem_i == amo_done_id_q);
+    wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_here & ~trap_i   // same as start_plain
                    & ~mem_hold_i & (txn_q == T_IDLE);
 
     assign amo_active = (amo_q != A_IDLE);
@@ -480,10 +496,10 @@ module lsu_ql #(
     // next instruction's request is dropped on the floor because start_plain is
     // then blocked by txn_q != T_IDLE. Symptom: a load silently never writes
     // back (x14=0 -> `jalr x0,x14,0` spinning at PA 0).
-    assign lsu_stall_o = ((req_ld_raw | req_st_raw) & ~ld_done_q)
+    assign lsu_stall_o = ((req_ld_raw | req_st_raw) & ~ld_done_here)
                        | (txn_q == T_BUSY)
                        | amo_active
-                       | (req_amo_raw & ~amo_done_q);
+                       | (req_amo_raw & ~amo_done_here);
 
     // Re-sourced from load_in_progress|store_in_progress|amo_active (§2d 1b).
     assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active;

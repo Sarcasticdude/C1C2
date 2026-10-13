@@ -227,6 +227,7 @@ soc/core/mul_unit.sv
 soc/core/mul_full_result.sv
 soc/core/div_unit.sv
 soc/core/branch_controller.sv
+soc/core/perf/c2_perf_events.sv
 soc/core/csr_file.sv
 soc/core/imm_gen.sv
 soc/core/decode_control.sv
@@ -236,6 +237,7 @@ soc/core/hazard_controller.sv
 soc/core/pipeline_controller.sv
 soc/core/decompressor.sv
 soc/core/iadu.sv
+soc/core/ifu/ifu_v2b.sv
 soc/core/lsu/amo_unit.sv
 soc/core/lsu/load_bsel_decoder.sv
 soc/core/lsu/load_unit.sv

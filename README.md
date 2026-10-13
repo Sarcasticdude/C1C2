@@ -1,19 +1,49 @@
-# Concordia-2 — branch `lsudq-cq-m100`
+# Concordia-2 — branch `lsudq-cq-m100-fetch`
 
-Concordia-2 (RV64IMAC, Sv39, in-order with a ROB) on the Alinx AXKU5 board. On top of the
-board port, this branch combines three things:
+Concordia-2 (RV64IMAC, Sv39, in-order with a ROB) on the Alinx AXKU5 board at **100 MHz**. This
+branch is `lsudq-cq-m100` plus the **fetch pipeline and PMU** of `perf/fetch-pipeline`
+(commit 21397c3, Qamar Moavia), ported onto our LSU and AXKU5 flow:
 
 1. **LSUDQ**: a non-blocking load/store unit with a load queue and a separate store queue.
 2. **Committed store queue (`LSUDQ_CQ`)**: a store retires as soon as it reaches the ROB head
    and is written to the D$ afterwards.
-3. **AXI bursts (`AXI_BURST_*`)**: each 32-byte cache line moves as one 4-beat INCR burst
-   instead of four single-beat transactions.
-
-It also merges the **100 MHz** timing cuts (`m100_c7` set) from the `Concordia-2-axku5-cut3`
-work, and adds a fast-boot Linux image.
+3. **AXI bursts (`AXI_BURST_*`)**: each 32-byte cache line moves as one 4-beat INCR burst.
+4. **100 MHz timing cuts** (`m100_c7` set) from the `Concordia-2-axku5-cut3` work.
+5. **`ifu_v2b` fetch unit**: decoupled fetch with a pipelined I$ lookup (one lookup per cycle on
+   hits, 4-word FIFO, aligner for RVC/straddles); fetch no longer freezes the pipeline.
+6. **PMU**: real `mcycle`/`minstret`, 16 Zihpm counters, and a 24-category cycle classifier
+   (read-only M-mode CSRs `0xFD0`-`0xFE7`).
 
 Earlier branch notes (CLINT swizzle, default AXI routing, `REQ_DONE` fix) still apply; see
 `git show 88e077f:README.md`.
+
+## The fetch-pipeline port
+
+Fetch side and PMU are taken unchanged from 21397c3: `rv64imac_top.sv`, `cvw_icache_wrap.sv`, the
+CVW cache, `mmu.sv` and `c2_perf_events.sv` are byte-identical; `ifu_v2b.sv` adds only a sim-only
+`BOOT_FROM_ROM` reset arm. Our back end, LSU and AXKU5 flow are kept; their directory restructure
+is not taken. Their `verif/` tree (fetch unit/formal/random/halt tests, Spike lock-step) is included.
+
+Integration changes needed on our side:
+- **Debug resume** also kills the LSU queues (`trap_i = rob_flush_all`), since the ROB is reset.
+- **Debug halt** (their F11 drain-then-halt) also waits for committed stores to reach the D$.
+- **AMOs** never start in a trap cycle (their F14) in `lsulq`/`lsudq`.
+- **ROB** writes the PMU instruction class under `ROB_ALLOC_FREE`.
+- Obsolete 100 MHz fetch cuts dropped: `ICACHE_PADR_Q`, `IF2_HOLD_ONLY`, `SPAN_VA_CMP`
+  (synthesis now errors if a wrap sets the last two, or `PC_CORR_BIT1`).
+- `C2_SAIL_COUNTER_COMPAT` is in the regression defaults (Sail-matching counters for ACT/dv only;
+  the bitstream has the real PMU).
+
+Two latent LSU bugs, hidden by the old front end's bubbles, were exposed and fixed:
+- **LR/SC hang:** with `lr.w`/`sc.w` back-to-back in MEM, the SC saw the LR's leftover AMO-done
+  guard and left MEM unexecuted. The guard is now ROB-id-qualified (`amo_done_here`, their F1).
+- **Interrupt starvation:** a load loop kept the load queue full, and interrupts wait for it to be
+  empty (`l6_irqlive`: 2 of 20 interrupts). While an interrupt is pending, ID now stops
+  dispatching until the queue drains (`int_drain_stall`, new `csr_file` port `int_pending_o`).
+
+Known: a debug halt request does not wake WFI (same as 21397c3), so halting an idle Linux waits
+for the next interrupt. Under LSUDQ a few PMU categories are attributed differently (LSU exception
+hold counts as ITLB, CSR waits for the queue count as OTHER).
 
 ## Builds
 
@@ -22,7 +52,8 @@ files are not in git; their md5s are listed so a rebuild can be checked.
 
 | Wrap | Contents | Core clock | Bitstream md5 | Setup WNS | Silicon |
 |---|---|---|---|---:|---|
-| **`wrap_axku5_m100_cq_burst.tcl`** | 100 MHz cuts + LSUDQ + CQ + bursts | **100 MHz** | `233a2c7d` | 0.000 ns | not booted yet |
+| **`wrap_axku5_m100_cq_burst_fetch.tcl`** | 100 MHz cuts + LSUDQ + CQ + bursts + ifu_v2b + PMU | **100 MHz** | `6d2e9586` | +0.001 ns | **login in 117.6 s** |
+| `wrap_axku5_m100_cq_burst.tcl` | 100 MHz cuts + LSUDQ + CQ + bursts (pre-merge; old fetch cuts, does not build on this branch) | 100 MHz | `233a2c7d` | 0.000 ns | login in 137.6 s |
 | `wrap_axku5_m100_cq.tcl` | 100 MHz cuts + LSUDQ + CQ, no bursts (bisect build) | 100 MHz | not built | — | — |
 | `wrap_m100_c7.tcl` | 100 MHz cuts, queueless LSU (the cut3 reference) | 100 MHz | `6ea67581` | +0.151 ns | boots (cut3 tree) |
 | `wrap_axku5_lsudq_cq_burst.tcl` | LSUDQ + CQ + bursts | 10.16 MHz | `1578176f` | +1.769 ns | login in 1094 s |
@@ -30,8 +61,8 @@ files are not in git; their md5s are listed so a rebuild can be checked.
 | `wrap_axku5.tcl` (default) | LSUDQ | 10.16 MHz | `4f422eb1` | +0.774 ns | login in 1264 s |
 
 Hold numbers (WHS about −0.23 ns) include 0.30 ns of injected uncertainty; true hold slack is positive.
-The 100 MHz build closes timing with **zero margin**, after post-route physical optimisation.
-Its worst path runs from the fetch hold register to the uncached store data.
+The 100 MHz builds close timing with **zero margin**, after post-route physical optimisation.
+The fetch build's worst path runs from the page-walker state register to a PMU `hpm_cnt` enable.
 
 ## The LSU, in short
 
@@ -78,6 +109,20 @@ Design and measurements:
 
 The fast-boot image below takes off about another 350 s on top of that (estimate).
 
+**Silicon, 100 MHz, fast-boot image, capture start → `login:` (seconds):**
+
+| Phase | Pre-merge (`233a2c7d`) | This branch (`6d2e9586`) | Change |
+|---|---:|---:|---:|
+| Boot ROM → stage 1 | 24.5 | 23.5 | −1.0 s |
+| Stage 1 → OpenSBI (SD copy) | 44.6 | 39.1 | −12% |
+| Linux → `/sbin/init` | 24.5 | 20.0 | −18% |
+| `/sbin/init` → `login:` | 43.5 | 34.5 | −21% |
+| **Total** | **137.6** | **117.6** | **−14.5%** |
+
+PMU classifier over the whole boot (JTAG read after login; 94.6 s of non-WFI cycles, CPI 6.83):
+MMIO 33.9%, LSU hit 17.9%, retire 14.6%, I$ miss 10.9%, **taken-branch redirect 7.8%**, D$ miss
+7.5%. The 24 categories sum to `mcycle` exactly.
+
 ## Verification (`scripts/regress.py`, Verilator)
 
 | Config | Result |
@@ -85,7 +130,8 @@ The fast-boot image below takes off about another 350 s on top of that (estimate
 | LSUDQ + CQ | 538 tests, 0 FAIL / 0 TIMEOUT |
 | LSUDQ + FWD + CQ | 538, 0 FAIL |
 | LSUDQ + CQ + bursts | 538, 0 FAIL; DDR fault-injection stress 75/75 |
-| **100 MHz cuts + LSUDQ + CQ + bursts** | 537 / 538. `sdboot` fails in sim with the new ROM, as it does in the cut3 tree itself; see below. |
+| 100 MHz cuts + LSUDQ + CQ + bursts | 537 / 538. `sdboot` fails in sim with the new ROM, as it does in the cut3 tree itself; see below. |
+| **+ ifu_v2b + PMU (this branch)** | 537 / 538, same `sdboot` failure. Fetch gates from `verif/`: ifu unit 20/20 seeds, fetch random lock-step vs Spike 160/160, directed 4/4, debug-halt stress 18/18 (with `PMU_ASSERT`). |
 
 The `lsuq` suite has 16 directed tests (L1–L16): queues, Sv39 S/U, traps and interrupts, forwarding,
 committed-store RAW, bursts with dirty evictions, fence.i/sfence and MMIO/AMO ordering. Sim-only
@@ -123,7 +169,7 @@ on the card have no effect.
 
 ```bash
 sudo tools/write_slot.sh kernel /path/to/Image-console-fast.bin    # plus the 3 clock-matched slots
-WAIT_LOGIN=1 scripts/boot_sd.sh src/out_axku5_m100_cq_burst/soc_top_synth_wrapper_y2.bit
+WAIT_LOGIN=1 scripts/boot_sd.sh src/out_axku5_m100_cq_burst_fetch/soc_top_synth_wrapper_y2.bit
 ```
 
 More: [docs/SD_BOOT_HOWTO.md](docs/SD_BOOT_HOWTO.md), [docs/AXKU5_BUILD_GUIDE.md](docs/AXKU5_BUILD_GUIDE.md),
@@ -133,8 +179,9 @@ More: [docs/SD_BOOT_HOWTO.md](docs/SD_BOOT_HOWTO.md), [docs/AXKU5_BUILD_GUIDE.md
 
 - **Bursts on silicon.** They booted Linux at 10 MHz, but the md5 data-integrity check against a
   non-burst build has not been run.
-- **The 100 MHz merged build** has not been booted. If it fails, bisect with `wrap_axku5_m100_cq.tcl`
-  (no bursts) and with a build that has more timing margin.
+- **Debug halt during WFI** waits for the next interrupt (inherited from 21397c3).
+- **Branch prediction:** none yet; plan in [docs/BRANCH_PREDICTOR_PLAN.md](docs/BRANCH_PREDICTOR_PLAN.md)
+  (on branch `bp-predictor`).
 - **`sdboot` sim at 100 MHz:** the new ROM leaves SPER=1, and the default stage 1 (no `CORE_HZ`) does
   not reset it, so the sim SD copy is too slow. `stage1-100m.bin` resets it on the board.
 - **Known sim assertions:**

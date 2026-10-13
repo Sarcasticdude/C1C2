@@ -150,7 +150,11 @@ if {[info exists ::HPTW_WALKPC_Q] && $::HPTW_WALKPC_Q} { lappend DEFINES HPTW_WA
 # TRAP_DMMU_CUT: precise_block_w / int_committed_busy from registered terms (dmmu out of `trap`).
 if {[info exists ::TRAP_DMMU_CUT] && $::TRAP_DMMU_CUT} { lappend DEFINES TRAP_DMMU_CUT=1 }
 # fmax cuts, round 2 (2026-10-08): next chain after cut3 (dsettle -> D-TLB -> D$ -> trap -> front end -> ROB).
-foreach _f {INTB_SFENCE_Q DCACHE_PADR_Q DMMU_VA_REG IF2_HOLD_ONLY SPAN_VA_CMP RST_BYP_EXE DFAULT_Q CSR_ILL_NOSTALL PRECHK_HOLD_Q DSTALL_NO_DTLB ROB_ALLOC_FREE HPTW_OWN_Q PC_CORR_BIT1 WDATA_SRC_LIVE RST_BYP_NOCLR IRQ_PEND_3WAY ROB_CLR_CTRL PRECHK_1CLEAN} {
+## perf/fetch-pipeline merge (2026-10-13): these cut the old IF1/IF2 front end, which ifu_v2b replaced.
+foreach _f {IF2_HOLD_ONLY SPAN_VA_CMP PC_CORR_BIT1} {
+    if {[info exists ::$_f] && [set ::$_f]} { error "$_f cuts the pre-ifu_v2b fetch path and no longer exists; drop it from the wrap" }
+}
+foreach _f {INTB_SFENCE_Q DCACHE_PADR_Q DMMU_VA_REG RST_BYP_EXE DFAULT_Q CSR_ILL_NOSTALL PRECHK_HOLD_Q DSTALL_NO_DTLB ROB_ALLOC_FREE HPTW_OWN_Q WDATA_SRC_LIVE RST_BYP_NOCLR IRQ_PEND_3WAY ROB_CLR_CTRL PRECHK_1CLEAN} {
     if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
 }
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from
@@ -563,6 +567,10 @@ if {[info exists ::CVW_ICACHE] && $::CVW_ICACHE} { lappend DEFINES CVW_ICACHE=1 
 # untouched). Set via ::CVW_DATA_DOREG. Verify [Synth 8-4480] DISAPPEARS for both
 # CacheDataMem instances in the synth log, else the merge failed and the skew survives.
 if {[info exists ::CVW_DATA_DOREG] && $::CVW_DATA_DOREG} { lappend DEFINES CVW_DATA_DOREG=1 }
+## perf/fetch-pipeline: the I$ runs in PIPE mode (ifu_v2b drives NextSet/PAdr directly), which needs the
+## latency-1 data read; DOREG would pair tags and data of different lookups. The RTL check is simulation-only.
+if {[info exists ::CVW_DATA_DOREG] && $::CVW_DATA_DOREG} {
+    error "CVW_DATA_DOREG is incompatible with the ifu_v2b I\$ (cvw_icache_wrap PIPE=1)" }
 # CVW_COMB_READ (2026-09-17): restore UPSTREAM CVW's exact cache-RAM read structure --
 # register the ADDRESS and read out combinationally (`flopen adrreg; assign dout =
 # RAM[addrd]`) instead of our registered-DATA read (`dout <= RAM[addr]`). This is the
@@ -1751,6 +1759,7 @@ read_verilog -sv $SOC_DIR/core/mul_unit.sv
 read_verilog -sv $SOC_DIR/core/mul_full_result.sv
 read_verilog -sv $SOC_DIR/core/div_unit.sv
 read_verilog -sv $SOC_DIR/core/branch_controller.sv
+read_verilog -sv $SOC_DIR/core/perf/c2_perf_events.sv
 read_verilog -sv $SOC_DIR/core/csr_file.sv
 read_verilog -sv $SOC_DIR/core/imm_gen.sv
 read_verilog -sv $SOC_DIR/core/decode_control.sv
@@ -1760,6 +1769,8 @@ read_verilog -sv $SOC_DIR/core/hazard_controller.sv
 read_verilog -sv $SOC_DIR/core/pipeline_controller.sv
 read_verilog -sv $SOC_DIR/core/decompressor.sv
 read_verilog -sv $SOC_DIR/core/iadu.sv
+## Front end (perf/fetch-pipeline 21397c3, merged 2026-10-13): ifu_v2b, decoupled + pipelined I$ lookup.
+read_verilog -sv $SOC_DIR/core/ifu/ifu_v2b.sv
 read_verilog -sv $SOC_DIR/core/exception_encoder.sv
 read_verilog -sv $SOC_DIR/core/alu.sv
 read_verilog -sv $SOC_DIR/core/data_path.sv

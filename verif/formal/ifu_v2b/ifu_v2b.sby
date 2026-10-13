@@ -1,0 +1,28 @@
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 30
+prove: mode prove
+prove: depth 12
+cover: mode cover
+cover: depth 25
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --top ifu_v2b_fv -D FORMAL -U SYNTHESIS lib.sv decompressor.sv ifu_v2b.sv ifu_v2b_fv.sv
+prep -top ifu_v2b_fv
+memory_map
+opt -fast
+
+[files]
+../../../src/soc/core/lib.sv
+../../../src/soc/core/decompressor.sv
+../../../src/soc/core/ifu/ifu_v2b.sv
+ifu_v2b_fv.sv

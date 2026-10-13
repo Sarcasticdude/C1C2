@@ -109,7 +109,10 @@ DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc"
 # The shipped core: lsu_ql trap-safe fix + separate load/store queues (LSUDQ); wrap_axku5.tcl sets
 # the same LSU flags for the bitstream. Optional extensions: --define LSUDQ_FWD=1 (forwarding) and
 # LSUDQ_AMOQ=1 (queued AMOs, needs LSUDQ_FWD), given together with the defines below.
-SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "LSUDQ=1"]
+# C2_SAIL_COUNTER_COMPAT (perf/fetch-pipeline PMU, merged 2026-10-13): mcycle/minstret count like
+# Sail so ACT and riscv-dv traces still match. Sim only; the bitstream has the real PMU. Pass
+# --define without it to simulate the silicon counters.
+SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "LSUDQ=1", "C2_SAIL_COUNTER_COMPAT"]
 BAD_STATUS = {"FAIL", "TIMEOUT", "ERROR"}
 
 _print_lock = threading.Lock()

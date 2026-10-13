@@ -112,7 +112,10 @@ module control_unit(
     input logic icache_stall_pc,
     input logic trap_ret_delay,  // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
     input logic sfencevmaM,      // SFENCE.VMA in MEM stage
-    input logic fenceiM          // FENCE.I in MEM stage
+    input logic fenceiM,         // FENCE.I in MEM stage
+    // PMU diagnostics (docs/PERF_COUNTERS.md event set 4):
+    // {div_conflict, div_hazard, mul_rd_exe_only, mul_hazard, load_hazard (LSU), load_hazard_id}
+    output logic [5:0] pmu_haz
 );
 
     decode_control dec_ctrl_inst (
@@ -180,5 +183,19 @@ module control_unit(
     pipeline_controller pipeline_controller_inst(
         .*
     );
+
+    // PMU: hazard terms. mul_rd_exe_only = mul_hazard asserted ONLY because of its first term,
+    // which compares rd_exe with the ID sources without checking that the EXE instruction is a
+    // multiply (hazard_controller.sv). Stalls counted here are the ones a MUL-qualified term
+    // would not have caused (minus genuine load-use, which load_hazard_id covers separately).
+    wire pmu_mul_t_exe   = (rd_exe != 0) & ((rd_exe == rs2_id) | (rd_exe == rs1_id));
+    wire pmu_mul_t_other = ((mul_rd_stage2 != 0) & ((mul_rd_stage2 == rs2_id) | (mul_rd_stage2 == rs1_id)))
+                         | ((mul_rd_stage3 != 0) & ((mul_rd_stage3 == rs2_id) | (mul_rd_stage3 == rs1_id)))
+                         | ((mul_rd_stage4 != 0) & ((mul_rd_stage4 == rs2_id) | (mul_rd_stage4 == rs1_id)))
+                         | ((mul_rd        != 0) & ((mul_rd        == rs2_id) | (mul_rd        == rs1_id)))
+                         | ((mul_rd_wb     != 0) & ((mul_rd_wb     == rs2_id) | (mul_rd_wb     == rs1_id)))
+                         | (is_mul_exe & mul_busy);
+    wire pmu_mul_exe_only = pmu_mul_t_exe & ~is_mul_exe & ~pmu_mul_t_other & ~load_hazard_id;
+    assign pmu_haz = {div_conflict, div_hazard, pmu_mul_exe_only, mul_hazard, load_hazard, load_hazard_id};
 
 endmodule

@@ -181,6 +181,7 @@ module rv64imac_top import cvw::*; #(
     // Re-invalidate the I$ when the fence.i D$ drain releases: the I$ refilled stale DRAM
     // during the drain (see data_path.sv). Bound via .* from data_path_inst.
     logic fencei_icache_reinval;
+    logic ifu_icache_inval;          // from data_path (fetch unit): extra I$ invalidate (v2a)
     logic lsu_stall;
     logic atomic_unit_stall;
     logic is_atomic_mem;
@@ -259,10 +260,6 @@ module rv64imac_top import cvw::*; #(
 
     // inst mem access
     logic [63:0] current_pc_if;             // changed to 64
-`ifdef SPAN_VA_CMP
-    logic [63:0] fetch_va_o;                // from data_path (.*): VA that current_pc_if translates
-`endif
-    logic [31:0] inst_if;
 
     logic mem_to_reg_mem;
     logic mem_to_reg_pipl_mem;  // pipelined version from exe_mem register for forwarding
@@ -282,6 +279,7 @@ module rv64imac_top import cvw::*; #(
     logic [63:0] next_pc_if1;
     logic        ebreak_inst_mem;
     logic        dont_trap;
+    logic        halt_drain, core_quiet;   // debug drain-halt (core_dbg_fsm <-> data_path, .*)
     logic        rob_stall_id;
 
     logic [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd;
@@ -394,11 +392,19 @@ module rv64imac_top import cvw::*; #(
     logic [31:0] icache_rdata;   // 64-bit line from cache
     logic [31:0] icache_inst;    // The final 32-bit instruction
     logic        icache_req;     // Read request to cache
+    logic [11:0] icache_nextset; // fetch step 3: stage A index (PIPE mode)
+    logic [31:0] icache_pa;      // fetch step 3: stage C physical address (PIPE mode)
+    logic        icache_cstall;  // fetch step 3: I$ CacheStall (PIPE mode)
     logic        icache_stall;   // Stall signal to pipeline
+    logic [4:0]  ic_perf;        // PMU: I$ {CacheMiss, CacheAccess, CacheStall, refill req, 0} -> data_path
+    logic [1:0]  ic_axi_perf;    // PMU: I-side AXI {AR handshake, last-R handshake} -> data_path
+    logic [5:0]  pmu_haz;        // PMU: control_unit hazard terms -> data_path
     logic        icache_fetch_err_i; // I$ fetch/bus error -> instr access fault (data_path.sv:1121, .* connected). Restored with CVW I$ swap (2026-07-29).
     logic [31:0] icache_fetch_err_addr_i; // C-2: address of the erroring fetch (.* connected)
     logic        imem_addr2_ff; //for selecting the 32 bits out of 64 bits instruction
     logic        icache_stall_pc;   //Stall signal for the PC
+    assign ic_axi_perf = {icache_axi_arvalid_o & icache_axi_arready_i,
+                          icache_axi_rvalid_i & icache_axi_rready_o & icache_axi_rlast_i};
     logic branch_hazard;
     assign branch_hazard = pc_sel_mem;
 
@@ -407,301 +413,11 @@ module rv64imac_top import cvw::*; #(
     // If ITLB misses or Walker is walking, DO NOT Request Cache.
     assign icache_req_gated = icache_req & ~ITLBMissF_o & ~hptw_stall_o;
 
-    // ============================================================
-    // I-Cache FSM (Instruction Fetch Handler)
-    // ============================================================
-    
-    // Track the address of the request currently being processed by the cache
-    logic [31:0] outstanding_addr_q;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            outstanding_addr_q <= 32'b0;
-        end
-        // Update ONLY when a NEW request is accepted by the cache
-        else if (icache_req && icache_accept) begin
-            outstanding_addr_q <= current_pc[31:0];
-        end
-    end
-
-
-    typedef enum logic [1:0] {
-        IC_IDLE,
-        IC_WAIT_ACCEPT,
-        IC_WAIT_ACK
-    } ic_state_t;
-
-    ic_state_t ic_state_q, ic_state_d;
-
-    // ============================================================
-    // Redirect-pending flag for stale ACK detection
-    // ============================================================
-    // Set when a branch/trap/debug redirect changes the PC while
-    // the IC FSM is waiting for an ACK.  Cleared when the FSM
-    // returns to IC_IDLE (ready for a fresh request).
-    logic redirect_pending_q;
-
-    // Combinational redirect signal: catches same-cycle branch+ACK
-    // that the registered redirect_pending_q would miss by one cycle.
-    logic redirect_now;
-    assign redirect_now = branch_hazard || trap || trap_ret || dbg_ret || sfencevmaM || fenceiM || satp_wr_mem;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            redirect_pending_q <= 1'b0;
-        else if (redirect_now)
-            redirect_pending_q <= 1'b1;
-        else if (ic_state_q == IC_IDLE)
-            redirect_pending_q <= 1'b0;
-    end
-
-    // ============================================================
-    // Privilege-mode update delay for MRET/SRET
-    // ============================================================
-    // MRET/SRET redirects the PC at the MEM stage, but the privilege
-    // mode (priv_lvl) updates at the WB/commit stage — one cycle later.
-    // Without this guard, the first instruction fetch after MRET uses
-    // the OLD privilege mode (M-mode), causing the IMMU to bypass Sv39
-    // translation and fetch from the wrong physical address.
-    // This one-cycle registered flag blocks I-cache requests and stalls
-    // the PC until the privilege mode has been updated.
-    logic trap_ret_delay_q1, trap_ret_delay_q2;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            trap_ret_delay_q1 <= 1'b0;
-            trap_ret_delay_q2 <= 1'b0;
-        end else begin
-            trap_ret_delay_q1 <= trap_ret;
-            trap_ret_delay_q2 <= trap_ret_delay_q1;
-        end
-    end
-    // Block I-cache for TWO cycles after MRET/SRET:
-    //   Cycle N:   trap_ret fires (MEM stage)
-    //   Cycle N+1: trap_ret_delay_q1=1, commit_trap_mret fires (ROB WB)
-    //   Cycle N+2: trap_ret_delay_q2=1, priv_lvl registers new value at clock edge
-    //   Cycle N+3: both delay regs clear, priv_lvl now stable → safe to fetch
-    logic trap_ret_delay;
-    // Same 2-cycle hold after a satp write: the CSR is written when MEM->WB advances, so the
-    // pc+4 refetch must not translate until the new satp is live (mirrors trap_ret_delay).
-    logic satp_wr_delay_q1, satp_wr_delay_q2;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin satp_wr_delay_q1 <= 1'b0; satp_wr_delay_q2 <= 1'b0; end
-        else begin satp_wr_delay_q1 <= satp_wr_mem; satp_wr_delay_q2 <= satp_wr_delay_q1; end
-    end
-    assign trap_ret_delay = trap_ret_delay_q1 | trap_ret_delay_q2 | satp_wr_delay_q1 | satp_wr_delay_q2;
-
-    // Combined stale-ACK check (registered flag OR same-cycle redirect)
-    logic redirect_active;
-    assign redirect_active = redirect_pending_q || redirect_now;
-
-    // ============================================================
-    // IC_WAIT_ACK no-ACK watchdog (silicon create_linear fetch hang)
-    // ============================================================
-    // On silicon, when a redirect (sfence.vma/fence.i/branch/trap) supersedes an
-    // in-flight fetch, the superseded request's icache_ack can NEVER arrive
-    // (core_wedge.csv: ic_state_q=IC_WAIT_ACK, redirect_pending_q=1,
-    // icache_accept=1, icache_ack=0, PC frozen >80M cycles at __set_fixmap's
-    // post-sfence return). IC_WAIT_ACK's only exit is icache_ack, so it hangs
-    // forever. A naive "abort the moment a redirect is pending and no ack this
-    // cycle" is WRONG: in normal operation the ack is merely a cycle or two late,
-    // so it would abandon an outstanding transaction the cache still owns and
-    // desync the req/ack handshake (riscv-dv: 1-instruction stall). Instead a
-    // bounded counter distinguishes a PERMANENT hang from a normal multi-cycle
-    // miss: it only trips after IC_WAIT_ACK_TIMEOUT cycles of no-ack while a
-    // redirect is pending. A real L2(+MIG) fetch acks in far fewer cycles than
-    // the threshold, so the watchdog never fires in normal operation — behavior
-    // is byte-identical (riscv-dv unaffected) and it fires only on the true
-    // silicon deadlock. Same philosophy as L2_OUTPORT_WDOG.
-    localparam int unsigned IC_WAIT_ACK_TIMEOUT_BIT = 10;  // trips at 1024 cyc
-    logic [IC_WAIT_ACK_TIMEOUT_BIT:0] ic_wait_cnt_q;
-    logic                             ic_wait_timeout;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            ic_wait_cnt_q <= '0;
-        else if (ic_state_q != IC_WAIT_ACK || icache_ack)
-            ic_wait_cnt_q <= '0;                                // reset out of state / on ack
-        else if (!ic_wait_cnt_q[IC_WAIT_ACK_TIMEOUT_BIT])
-            ic_wait_cnt_q <= ic_wait_cnt_q + 1'b1;              // saturate, don't wrap
-    end
-    // Never abandon an outstanding fetch on a slow ack (a late ack could be taken
-    // for the redirected PC); wait for the real ack. Counter kept for diagnostics.
-    assign ic_wait_timeout = 1'b0;
-
-    // Stale-address-ACK detector: the cache acked a word whose in-flight
-    // fetch address (outstanding_addr_q) does not word-match the live fetch PC.
-    // Word-aligned compare ([31:2]) so the IADU's ±2 increment_pc_by_2 wiggle on
-    // current_pc[1] cannot spuriously trip it (the old, removed full-[31:0]
-    // compare deadlocked precisely because the ±2 wiggle broke it during stalls).
-    logic span_stale_ack;
-`ifdef SPAN_VA_CMP
-    // SPAN_VA_CMP (2026-10-08): compare the fetch VA latched at accept with the live fetch VA,
-    // instead of the post-I-TLB PA, taking the I-TLB CAM / addressmux off icache_stall (cut3
-    // 50 MHz critical chain). Same VA -> same PA while the translation is stable, and every
-    // translation change (satp write, sfence, trap, xRET privilege change, dbg_ret) sets
-    // redirect_pending_q, which masks this check. The one behavioural difference: two VAs
-    // aliasing one PA now cost a stale-ack refetch, which is self-healing. Compare against
-    // hptw_pcspill, not corrected_pc_if1: during a D-walk the I$ fetches iptw_vaddr_stable.
-    logic [63:0] outstanding_va_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)                          outstanding_va_q <= 64'b0;
-        else if (icache_req && icache_accept)  outstanding_va_q <= fetch_va_o;
-    end
-    assign span_stale_ack = icache_ack && !redirect_active &&
-                            (outstanding_va_q[63:2] != fetch_va_o[63:2]);
-`else
-    assign span_stale_ack = icache_ack && !redirect_active &&
-                            (outstanding_addr_q[31:2] != current_pc[31:2]);
-`endif
-
-    // Sequential Block
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) 
-            ic_state_q <= IC_IDLE;
-        else          
-            ic_state_q <= ic_state_d;
-    end
-
-    // Combinational Logic
-    always_comb begin
-        ic_state_d = ic_state_q;
-        icache_req = 1'b0;      // Default 0
-        icache_stall = 1'b0;    // Default 0
-
-        case (ic_state_q)
-            IC_IDLE: begin
-                // Always try to fetch instructions if core is running.
-                // Block requests for two cycles after MRET/SRET (trap_ret_delay)
-                // to let the privilege mode update propagate from WB to the CSR file,
-                // so the IMMU translates the first fetch at the new PC correctly.
-                if (core_running && !core_halted && !ITLBMissF_o && !trap_ret_delay) begin
-                    icache_req = 1'b1;
-                    
-                    if (icache_accept) begin
-                        ic_state_d = IC_WAIT_ACK;
-                        // If accepted immediately, we still wait for ACK.
-                        // Stall if ACK doesn't come in the same cycle.
-                        icache_stall = ~icache_ack; 
-                    end else begin
-                        ic_state_d = IC_WAIT_ACCEPT;
-                        icache_stall = 1'b1;
-                    end
-                end
-            end
-
-            IC_WAIT_ACCEPT: begin
-                icache_req   = 1'b1; // Keep requesting
-                icache_stall = 1'b1; // Freeze pipeline
-                
-                if (icache_accept) begin
-                    ic_state_d = IC_WAIT_ACK;
-                end
-            end
-
-            IC_WAIT_ACK: begin
-                // 1. Allow the FSM to finish the stale transaction
-                // Even if the data is wrong, the cache hardware is done, so we must
-                // go to IDLE to be ready for the *next* (correct) request.
-                if (icache_ack) begin
-                    ic_state_d = IC_IDLE;
-                end
-                // FETCH DEADLOCK FIX (silicon create_linear hang, core_wedge.csv).
-                // A redirect (sfence.vma/fence.i/branch/trap) superseded this in-flight
-                // fetch; on silicon the superseded request's icache_ack NEVER arrives, so
-                // IC_WAIT_ACK (whose only other exit is icache_ack) hangs forever (frozen
-                // >80M cycles). Only abandon the wait once the no-ack watchdog has elapsed
-                // (>=1024 cycles) AND a redirect is pending — far longer than any real
-                // L2/MIG fetch, so normal operation never trips this and stays
-                // byte-identical (riscv-dv unaffected). The icache_ack branch above takes
-                // priority, so a genuine (late) ack is never dropped; the stall logic below
-                // holds the pipeline frozen until the re-fetch lands.
-                else if (redirect_active && ic_wait_timeout) begin
-                    ic_state_d = IC_IDLE;
-                end
-
-                // 2. CONTROL THE STALL
-                // Use redirect_active (registered flag OR same-cycle redirect)
-                // to detect stale ACKs. This catches the case where
-                // branch_hazard and icache_ack fire on the SAME cycle.
-                if (icache_ack && redirect_active) begin
-                    // STALE ACK: branch/trap redirect happened while waiting
-                    icache_stall = 1'b1;
-                end
-                // Silicon spanning-instruction parcel corruption
-                // An ACK whose in-flight fetch address (outstanding_addr_q) no
-                // longer word-matches the live fetch PC (current_pc) is a STALE
-                // word. On silicon a fetch can complete after the PC/icache have
-                // desynced (deep-capture: outstanding=0x80bbdad0, current_pc=
-                // 0x80bbea84, icache_ack=1, no redirect) and the IADU would pair
-                // this stale word's lower parcel into the upper half of a spanning
-                // 32-bit instruction. Refuse to release the pipeline on such an
-                // ACK: keep stalling so the IC FSM re-issues a fetch for the
-                // (frozen) current_pc and the matching word arrives. Word-aligned
-                // [31:2] compare so the IADU's combinational increment_pc_by_2 ±2
-                // wiggle (bit[1]) never trips it. INERT in event-driven sim — the
-                // PC stays frozen during an outstanding miss so the compare always
-                // holds (verified 0 mismatches under MIG-LITE), so behavior is
-                // byte-identical; the guard only fires on a silicon timing desync.
-                else if (span_stale_ack) begin
-                    icache_stall = 1'b1;
-                end
-                else begin
-                    // Normal behavior: Unstall when valid ACK arrives
-                    icache_stall = ~icache_ack;
-                end
-            end
-            
-            default: ic_state_d = IC_IDLE;
-        endcase
-    end
+    // Instruction fetch: ifu/ifu_v2b.sv (instantiated in data_path). The original I$ request FSM, stale-ACK
+    // detection, IADU trace, icache_stall_pc and inst_if hold lived here (ifu_v1, removed in fetch step 4; git history).
+    logic trap_ret_delay;   // from data_path (ifu), to the pipeline controller
 
 `ifdef TRACE_RTL
-    //-----------------------------------------------------------------
-    // TRACE_RTL (instrumentation, gated): IADU / I-cache fetch FSM trace.
-    // Tag = IADU. Prints IC FSM transitions (IDLE/WAIT_ACCEPT/WAIT_ACK), the
-    // fetch PC, icache req/accept/ack, icache_stall, and any stale/redirect
-    // condition. The icache_ack-never-arriving wedge is one of the freeze
-    // signatures this hunt targets. Macro-off folds away -> byte-identical.
-    //-----------------------------------------------------------------
-    function [95:0] iadu_sname;
-        input ic_state_t s;
-        begin
-            case (s)
-                IC_IDLE:        iadu_sname = "IDLE";
-                IC_WAIT_ACCEPT: iadu_sname = "WAIT_ACCEPT";
-                IC_WAIT_ACK:    iadu_sname = "WAIT_ACK";
-                default:        iadu_sname = "?";
-            endcase
-        end
-    endfunction
-
-    ic_state_t trc_ic_state_q;
-    always_ff @(posedge clk or negedge reset_n)
-    if (!reset_n)
-        trc_ic_state_q <= IC_IDLE;
-    else
-    begin
-        trc_ic_state_q <= ic_state_q;
-        // IC FSM transition
-        if (ic_state_q != trc_ic_state_q)
-            $display("[%0t] IADU FSM %0s->%0s  pc=%016h req=%0d accept=%0d ack=%0d stall=%0d redirect=%0d outstanding=%08h",
-                     $time, iadu_sname(trc_ic_state_q), iadu_sname(ic_state_q),
-                     current_pc, icache_req, icache_accept, icache_ack, icache_stall,
-                     redirect_active, outstanding_addr_q);
-        // Fetch request accepted by the I-cache
-        if (icache_req && icache_accept)
-            $display("[%0t] IADU FETCH-ACCEPT pc=%016h state=%0s",
-                     $time, current_pc, iadu_sname(ic_state_q));
-        // Fetch ack (instruction word returned)
-        if (icache_ack)
-            $display("[%0t] IADU FETCH-ACK   pc=%016h outstanding=%08h stale=%0d redirect=%0d stall=%0d",
-                     $time, current_pc, outstanding_addr_q,
-                     (outstanding_addr_q[31:2] != current_pc[31:2]), redirect_active, icache_stall);
-        // Persistent WAIT_ACK with no ack while a redirect is pending = the
-        // create_linear fetch wedge signature.
-        if (ic_state_q == IC_WAIT_ACK && !icache_ack && redirect_active)
-            $display("[%0t] IADU WAIT-ACK-NOACK (potential fetch wedge) pc=%016h outstanding=%08h",
-                     $time, current_pc, outstanding_addr_q);
-    end
 
     //-----------------------------------------------------------------
     // TRACE_RTL: top-level pipeline-freeze term trace (Tag = PIPE). All three
@@ -734,35 +450,6 @@ module rv64imac_top import cvw::*; #(
     end
 `endif
 
-    //Stall for PC gen
-    always_comb begin
-           
-            // EXCEPTIONS (Overrides):
-            // Only force it to 0 if we MUST jump to resolve a deadlock.
-            // if (trap || trap_ret || branch_hazard) begin
-            //     icache_stall_pc = 1'b0;
-            // end
-            // The satp-write refetch follows the MRET pattern exactly: FORCE the pc+4 load
-            // through on the redirect cycle, then hold for the 2-cycle satp settle. Without
-            // the forced load, a busy I-cache left the PC un-loaded, the hold froze it, and
-            // the front-end resumed from garbage (OpenSBI init: M-mode fetch fault at 0x44).
-            if (trap || trap_ret || branch_hazard || satp_wr_mem) begin
-                icache_stall_pc = 1'b0;
-            end
-            else if (trap_ret_delay) begin
-                // Stall the PC for two cycles after MRET/SRET to prevent it
-                // from advancing before the privilege mode has been updated.
-                // The PC was loaded with MEPC during the trap_ret cycle; this
-                // keeps it there until the IMMU can translate correctly.
-                icache_stall_pc = 1'b1;
-            end
-            else
-                icache_stall_pc = icache_stall;
-                // DEFAULT BEHAVIOR:
-                // "In cases other than trap_ret, I need to stall pc as well."
-                // This line does exactly that. If icache_stall is 1, icache_stall_pc becomes 1.
-
-    end
 
     // AUDIT-FIX FLUSH F-1 (cvw ifu.sv:266 / cva6 controller.sv:148): fence.i must
     // INVALIDATE the I-cache, not merely re-fetch (a re-fetch still hits the stale
@@ -778,7 +465,8 @@ module rv64imac_top import cvw::*; #(
     assign fenceiM_pulse = fenceiM & ~fenceiM_seen_q;
 
     cvw_icache_wrap #(       // CVW I$ (registered read-out)
-        .AXI_ID(0)           // Different ID from D-Cache
+        .AXI_ID(0),          // Different ID from D-Cache
+        .PIPE(1)             // ifu_v2b drives NextSet / PAdr / CacheRW directly
     ) u_icache (
         .clk_i(clk),
         .rst_i(~reset_n),
@@ -787,7 +475,7 @@ module rv64imac_top import cvw::*; #(
         // code from DRAM instead of a stale line cached while halted/wedged.
         // (l2_cache: flush_w = !dbg_mode_i & dbg_mode_q.) See bug #3 plan.
         .dbg_mode_i(core_halted),
-        .icache_inval_i(fenceiM_pulse | fencei_icache_reinval),
+        .icache_inval_i(fenceiM_pulse | fencei_icache_reinval | ifu_icache_inval),
         .SelHPTW(icache_mode_pipt),
 
         // CPU <-> cache core (read-only)
@@ -798,8 +486,13 @@ module rv64imac_top import cvw::*; #(
         .inport_data_rd_o(icache_rdata),    // Goes to Instruction Mux
         .inport_accept_o(icache_accept),    // Goes to FSM
         .inport_ack_o(icache_ack),          // Goes to FSM
+        .pipe_nextset_i(icache_nextset),    // PIPE mode only
+        .pipe_pa_i(icache_pa),
+        .pipe_rw_i(icache_req),
+        .pipe_stall_o(icache_cstall),
         .inport_error_o(icache_fetch_err_i),   // CVW I$ fetch-error -> instr access fault (restored 2026-07-29)
         .inport_error_addr_o(icache_fetch_err_addr_i),   // C-2: WHICH line errored
+        .perf_o(ic_perf),                   // PMU observation
 
         // AXI master out — Read Address Channel
         .outport_arvalid_o(icache_axi_arvalid_o),
@@ -863,56 +556,6 @@ module rv64imac_top import cvw::*; #(
     // end
 
 
-    // ============================================================
-    // inst_if: Register-backed hold with combinational pass-through
-    // ============================================================
-    // FIX: The old code used a combinational latch with an address
-    // comparison (outstanding_addr_q == current_pc). That comparison
-    // fails during stall cycles because the IADU's combinational
-    // feedback (increment_pc_by_2) changes current_pc while the
-    // pipeline is stalled. When the comparison fails, inst_if
-    // retains stale data, causing the IADU to misidentify
-    // compressed instructions and advance the PC by 4 instead of 2.
-    //
-    // New approach: always capture icache data on ACK. Use a register
-    // to hold the value between ACK cycles. No address comparison.
-    // Stale-ACK handling is done by the IC FSM stall logic below.
-    logic [31:0] inst_if_hold;
-
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            inst_if_hold <= 32'h00000013; // NOP on reset
-        // Only capture a word whose fetch address word-matches the live
-        // fetch PC. A stale-address ACK (silicon PC/icache desync) is dropped, so
-        // the IADU never ingests a foreign line's parcel; icache_stall is held
-        // (see IC FSM) until the matching fetch re-issues and acks.
-        else if (icache_ack && !redirect_active && !span_stale_ack)
-            inst_if_hold <= icache_rdata;
-    end
-
-`ifdef IF2_HOLD_ONLY
-    // IF2_HOLD_ONLY (2026-10-08): inst_if's only consumers are data_path's if2_reg (wen =
-    // if_id_reg_en_ff) and the inst_if2 mux (select = if_id_reg_en_ff). if_id_reg_en_ff=1 means
-    // icache_stall was 0 last cycle, so the I$ adapter is in C_IDLE and icache_ack =
-    // (C_ACTIVE & ~CacheStall) = 0: the pass-through branch is never consumed. Dropping it takes
-    // trap / redirect_active and the I$ tag compare (icache_ack) off the iadu -> PC-2 -> I-MMU
-    // leg of the cut3 50 MHz critical chain. a_if2_hold_equiv checks the equivalence in sim.
-    assign inst_if = inst_if_hold;
-`ifndef SYNTHESIS
-    wire [31:0] inst_if_passthru = (icache_ack && !redirect_active) ? icache_rdata : inst_if_hold;
-    a_if2_hold_equiv: assert property (
-        @(posedge clk) disable iff (!reset_n)
-        data_path_inst.if_id_reg_en_ff |-> (inst_if_passthru == inst_if_hold)
-    );
-`endif
-`else
-    always_comb begin
-        if (icache_ack && !redirect_active)
-            inst_if = icache_rdata;     // Combinational pass-through on valid ACK
-        else
-            inst_if = inst_if_hold;     // Hold previous value otherwise
-    end
-`endif
 
 
 
@@ -920,7 +563,7 @@ module rv64imac_top import cvw::*; #(
 
 
     logic [63:0] dcsr, dpc;                  // changed to 64
-    core_dbg_fsm u_core_dbg_fsm (
+    core_dbg_fsm #(.DRAIN_HALT(1'b1)) u_core_dbg_fsm (
         .clk_i             (clk),
         .reset_i           (~reset_n),
         .ebreak_inst_mem   (ebreak_inst_mem),
@@ -936,6 +579,8 @@ module rv64imac_top import cvw::*; #(
         .trap              (trap),
         .trap_ret          (trap_ret),
         .inst_valid_wb     (inst_valid_wb),
+        .core_quiet_i      (core_quiet),
+        .halt_drain_o      (halt_drain),
 
         .dcsr_o            (dcsr),
         .dpc_o             (dpc),

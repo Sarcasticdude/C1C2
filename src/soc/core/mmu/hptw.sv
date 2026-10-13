@@ -73,7 +73,10 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   input  logic              LSULoadAccessFaultM, LSUStoreAmoAccessFaultM,
   input  logic              LSULoadPageFaultM, LSUStoreAmoPageFaultM,
   output logic              LoadAccessFaultM, StoreAmoAccessFaultM, HPTWInstrAccessFaultF,
-  output logic              LoadPageFaultM, StoreAmoPageFaultM, HPTWInstrPageFaultF
+  output logic              LoadPageFaultM, StoreAmoPageFaultM, HPTWInstrPageFaultF,
+  // Concordia-2: the walker accepts an I-side walk this cycle (leaves IDLE for an I-TLB miss and is not
+  // reset by FlushW). Defined here, next to the state machine, so users never re-derive it.
+  output logic              IWalkAcceptF
 );
 
   typedef enum logic [3:0] {L0_ADR, L0_RD,
@@ -244,6 +247,7 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
 
   // Enable and select signals based on states
   assign StartWalk  = (WalkerState == IDLE) & TLBMissOrUpdateDA;
+  assign IWalkAcceptF = StartWalk & ~DTLBMissOrUpdateDAM & ~FlushW;   // DTLB has priority (TLBMissMReg)
   assign HPTWRW[1]  = (WalkerState == L3_RD) | (WalkerState == L2_RD) | (WalkerState == L1_RD) | (WalkerState == L0_RD);
   assign DTLBWriteM = (WalkerState == LEAF & ~HPTWUpdateDA) & DTLBWalk;
   assign ITLBWriteF = (WalkerState == LEAF & ~HPTWUpdateDA) & ~DTLBWalk;

@@ -355,6 +355,11 @@ module lsulq #(
     // =====================================================================
     logic                  amo_done_q;
     logic [ROB_BITS-1:0]   amo_done_id_q;
+    // F1 (perf/fetch-pipeline, merged 2026-10-13): the guard applies only while MEM still holds
+    // THAT AMO. amo_done_q is cleared one edge after MEM moves on, so with ifu_v2b an SC right
+    // behind its LR (back-to-back in MEM) saw the LR's flag, neither started nor stalled, and
+    // left MEM unexecuted: the ROB head never completed (rv64ua lrsc / ACT Zalrsc hang).
+    wire                   amo_done_here = amo_done_q & (mem_rob_id_mem_i == amo_done_id_q);
     ctx_t                  amo_ctx;
     logic [4:0]            amo_op_q;
     logic [DATA_WIDTH-1:0] amo_rs2_q;
@@ -373,7 +378,9 @@ module lsulq #(
     logic [DATA_WIDTH-1:0] amo_wdata_q;
 
     // An AMO also waits for the load queue to drain (program order).
-    wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_q
+    // F14 (perf/fetch-pipeline, merged 2026-10-13): never start in a trap cycle -- the A_IDLE
+    // arm clears amo_killed_q, so an AMO started then would read-modify-write for a flushed op.
+    wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_here & ~trap_i
                    & ~mem_hold_i & (txn_q == T_IDLE) & lq_empty;
 
     assign amo_active = (amo_q != A_IDLE);
@@ -583,7 +590,7 @@ module lsulq #(
     assign lsu_stall_o = ((req_ld_raw | req_st_raw) & ~ld_done & ~lq_can_take)
                        | (txn_q == T_BUSY)
                        | amo_active
-                       | (req_amo_raw & ~amo_done_q);
+                       | (req_amo_raw & ~amo_done_here);
 
 `ifdef LSULQ_SV39
     // data_path lends the D-MMU to the Sv39 pre-check only while ~lsu_txn_busy. Queued but

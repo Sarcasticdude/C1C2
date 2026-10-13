@@ -25,7 +25,11 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 module cvw_icache_wrap #(
-  parameter AXI_ID = 0
+  parameter AXI_ID = 0,
+  // PIPE = 1 (fetch step 3, FETCH_V2_SPEC §4): the fetch unit drives the cache directly, Wally-style:
+  // NextSet from its stage-A register, PAdr/CacheRW from its stage-C register (frozen through a refill),
+  // one lookup per cycle on hits. PIPE = 0: the original cvw_core_adapter (one access per 2 cycles).
+  parameter PIPE   = 0
 ) (
      input           clk_i
     ,input           rst_i             // active-high
@@ -41,6 +45,11 @@ module cvw_icache_wrap #(
     ,output [ 31:0]  inport_data_rd_o
     ,output          inport_accept_o
     ,output          inport_ack_o
+    // ---- PIPE = 1 only: stage A index, stage C physical address and read enable; cache stall ----
+    ,input  [ 11:0]  pipe_nextset_i
+    ,input  [ 31:0]  pipe_pa_i
+    ,input           pipe_rw_i
+    ,output          pipe_stall_o
     ,output          inport_error_o
     ,output [ 31:0]  inport_error_addr_o   // C-2: address of the line that errored
 
@@ -78,6 +87,8 @@ module cvw_icache_wrap #(
     ,output [31:0]   dbg_ic_dramaddr_o
     ,output [31:0]   dbg_ic_tag_o
     ,output [31:0]   dbg_ic_hitway_o
+    // PMU: {CacheMiss pulse, CacheAccess, CacheStall, refill bus request, 1'b0}
+    ,output [  4:0]  perf_o
 );
 
   // ---- Fixed minimal geometry (I$: 32-bit word, read-only) ----
@@ -123,6 +134,7 @@ module cvw_icache_wrap #(
   logic                 w_Stall;
   logic [WORDLEN-1:0]   w_ReadDataWord;
   logic                 w_CacheStall;
+  logic                 w_perf_miss, w_perf_access;   // PMU
   logic                 w_CacheCommitted;
 
   logic [63:0]          w_inport_rdata;   // adapter output is 64b-shaped; low 32 used
@@ -157,39 +169,64 @@ module cvw_icache_wrap #(
   logic                 w_mo_error;
   logic [255:0]         w_mo_rdata;
 
-  // ---- (1) core-side protocol adapter (32-bit; read-only usage) ----
-  cvw_core_adapter #(
-    .PA_BITS(PA_BITS),
-    .WORDLEN(WORDLEN),
-`ifdef ICACHE_PADR_Q
-    .IDLE_PADR_Q(1'b1),   // I$ only; the D$ adapter (cvw_cache_wrap.sv) keeps the live PAdr
+  // ---- (1) core side: original adapter (PIPE = 0) or direct pipelined drive (PIPE = 1) ----
+  generate if (PIPE) begin : g_pipe
+`ifndef SYNTHESIS
+`ifdef CVW_DATA_DOREG
+    // latency-2 data would pair each tag compare with the previous lookup's data word
+    initial $fatal(1, "cvw_icache_wrap: PIPE=1 is incompatible with CVW_DATA_DOREG");
 `endif
-    .SETIDX (12)
-  ) u_core_adapter (
-    .clk              (clk_i),
-    .reset            (reset),
-    .inport_addr_i    (inport_addr_i),
-    .inport_data_wr_i (64'b0),          // read-only I$
-    .inport_rd_i      (inport_rd_i),
-    .inport_wr_i      (8'b0),           // read-only I$ (never writes)
-    .SelHPTW_i        (SelHPTW),
-    .inport_data_rd_o (w_inport_rdata),
-    .inport_accept_o  (inport_accept_o),
-    .inport_ack_o     (w_inport_ack),
-    .inport_error_o   (),   // cvw_core_adapter ties this to 1'b0 (cvw_core_adapter.sv:79);
-                            // module output inport_error_o driven from give-up sticky below
-    .CacheRW          (w_CacheRW),
-    .NextSet          (w_NextSet),
-    .PAdr             (w_PAdr),
-    .ByteMask         (w_ByteMask),
-    .WriteData        (w_WriteData),
-    .SelHPTW          (w_SelHPTW),
-    .FlushStage       (w_FlushStage),
-    .Stall            (w_Stall),
-    .ReadDataWord     (w_ReadDataWord),
-    .CacheStall       (w_CacheStall),
-    .CacheCommitted   (w_CacheCommitted)
-  );
+`endif
+    // Never abandon an access (FlushStage would leave a refill already on the bus, FETCH_V2_SPEC §4.2 /
+    // verif/unit/icache_contract S5); never stall the cache; index always from NextSet (the index bits are
+    // inside the page offset, so VA and PA index agree).
+    assign w_CacheRW      = {pipe_rw_i, 1'b0};
+    assign w_NextSet      = pipe_nextset_i;
+    assign w_PAdr         = pipe_pa_i[PA_BITS-1:0];
+    assign w_ByteMask     = {(WORDLEN/8){1'b1}};
+    assign w_WriteData    = '0;
+    assign w_SelHPTW      = 1'b0;
+    assign w_FlushStage   = 1'b0;
+    assign w_Stall        = 1'b0;
+    assign w_inport_rdata = w_ReadDataWord;
+    assign w_inport_ack   = pipe_rw_i & ~w_CacheStall;   // exactly one response per C access
+    assign inport_accept_o = ~w_CacheStall;
+    assign pipe_stall_o   = w_CacheStall;
+    wire _unused_pipe = &{1'b0, inport_addr_i, inport_rd_i, SelHPTW, w_CacheCommitted};
+  end else begin : g_adapter
+    assign pipe_stall_o = 1'b0;
+    wire _unused_pipe = &{1'b0, pipe_nextset_i, pipe_pa_i, pipe_rw_i};
+  // ---- (1) core-side protocol adapter (32-bit; read-only usage) ----
+    cvw_core_adapter #(
+      .PA_BITS(PA_BITS),
+      .WORDLEN(WORDLEN),
+      .SETIDX (12)
+    ) u_core_adapter (
+      .clk              (clk_i),
+      .reset            (reset),
+      .inport_addr_i    (inport_addr_i),
+      .inport_data_wr_i (64'b0),          // read-only I$
+      .inport_rd_i      (inport_rd_i),
+      .inport_wr_i      (8'b0),           // read-only I$ (never writes)
+      .SelHPTW_i        (SelHPTW),
+      .inport_data_rd_o (w_inport_rdata),
+      .inport_accept_o  (inport_accept_o),
+      .inport_ack_o     (w_inport_ack),
+      .inport_error_o   (),   // cvw_core_adapter ties this to 1'b0 (cvw_core_adapter.sv:79);
+                              // module output inport_error_o driven from give-up sticky below
+      .CacheRW          (w_CacheRW),
+      .NextSet          (w_NextSet),
+      .PAdr             (w_PAdr),
+      .ByteMask         (w_ByteMask),
+      .WriteData        (w_WriteData),
+      .SelHPTW          (w_SelHPTW),
+      .FlushStage       (w_FlushStage),
+      .Stall            (w_Stall),
+      .ReadDataWord     (w_ReadDataWord),
+      .CacheStall       (w_CacheStall),
+      .CacheCommitted   (w_CacheCommitted)
+    );
+  end endgenerate
 
   // ---- (2) CVW cache (READ_ONLY_CACHE=1, WORDLEN=32) ----
   cache #(
@@ -219,8 +256,8 @@ module cvw_icache_wrap #(
     .CacheCommitted (w_CacheCommitted),
     .CacheStall     (w_CacheStall),
     .ReadDataWord   (w_ReadDataWord),
-    .CacheMiss      (/* unused */),
-    .CacheAccess    (/* unused */),
+    .CacheMiss      (w_perf_miss),
+    .CacheAccess    (w_perf_access),
     .SelHPTW        (w_SelHPTW),
     .CacheBusAck    (w_CacheBusAck),
     .SelBusBeat     (w_SelBusBeat),
@@ -229,6 +266,9 @@ module cvw_icache_wrap #(
     .CacheBusRW     (w_CacheBusRW),
     .CacheBusAdr    (w_CacheBusAdr)
   );
+
+  // One access per request (exclude the post-refill replay); misses only for a demand request.
+  assign perf_o = {w_perf_miss & (|w_CacheRW), w_perf_access & ~w_perf_miss, w_CacheStall, w_CacheBusRW[1], 1'b0};
 
   // ---- (3) CVW cache<->AHB bus interface (READ_ONLY) ----
   ahbcacheinterface #(
@@ -352,7 +392,8 @@ module cvw_icache_wrap #(
     else if (w_inport_ack) rd_hold_q <= w_inport_rdata[31:0];
   end
   assign inport_ack_o     = w_inport_ack;
-  assign inport_data_rd_o = w_inport_ack ? w_inport_rdata[31:0] : rd_hold_q;
+  // PIPE: the fetch unit samples the data in the ack cycle, so no hold mux on SRAM -> FIFO (timing)
+  assign inport_data_rd_o = (PIPE != 0) ? w_inport_rdata[31:0] : (w_inport_ack ? w_inport_rdata[31:0] : rd_hold_q);
 
   // ---- I$ refill GIVE-UP / rresp -> instruction access fault (mirrors D$ wrapper) ----
   // l2_cache_outport_32 raises w_mo_error (= read_done_q?read_error_q:0) co-timed with its

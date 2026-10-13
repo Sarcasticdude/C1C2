@@ -1,0 +1,7 @@
+ifu_v2a/ifu_v2a_*/
+*.out
+ifu_v2a/ifu_v2a/
+ifu_v2a/mutants/
+ifu_v2b/ifu_v2b_*/
+ifu_v2b/ifu_v2b/
+ifu_v2b/mutants/

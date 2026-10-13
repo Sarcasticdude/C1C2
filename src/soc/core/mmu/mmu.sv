@@ -53,6 +53,11 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   // Faults
   output logic                 InstrAccessFaultF, LoadAccessFaultM, StoreAmoAccessFaultM, // access fault sources
   output logic                 InstrPageFaultF, LoadPageFaultM, StoreAmoPageFaultM,       // page fault sources
+  // Concordia-2 (fetch step 3): age-separated I-side access-fault terms. InstrAccessFaultF mixes the PMA
+  // verdict of this cycle's address with the PMP verdict of the previous cycle's address (PMP inputs are
+  // registered in the I-MMU); a pipelined fetch unit needs them separately. Unused by the D-MMU instance.
+  output logic                 PMAInstrAccessFaultRawF,   // PMA, this cycle's address (TLB hit)
+  output logic                 PMPInstrAccessFaultRawF,   // PMP, the previous cycle's address
   output logic                 UpdateDA,                                                  // page fault due to setting dirty or access bit
   output logic                 LoadMisalignedFaultM, StoreAmoMisalignedFaultM,            // misaligned fault sources
   // PMA checker signals
@@ -272,6 +277,8 @@ module mmu import cvw::*;  #(parameter cvw_t P,
 
   // Specify which type of page fault is occurring
   assign InstrPageFaultF    = TLBPageFault & ExecuteAccessF;
+  assign PMAInstrAccessFaultRawF = PMAInstrAccessFaultF & ~TLBMiss;
+  assign PMPInstrAccessFaultRawF = PMPInstrAccessFaultF;
   assign LoadPageFaultM     = TLBPageFault & ReadNoAmoAccessM;
   assign StoreAmoPageFaultM = TLBPageFault & (WriteAccessM | (|CMOpM));
 endmodule

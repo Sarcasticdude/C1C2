@@ -327,6 +327,7 @@ package riscv_types;
         logic        inst_valid;
         logic        final_instr_pf;
         logic        final_instr_af;
+        logic        final_instr_fhi;  // F7: fetch fault is in the second half of a straddling instruction (tval = pc+2)
     } if2_id_reg_t;
 
     // ID/EX Register Structure
@@ -375,6 +376,7 @@ package riscv_types;
             logic [31:0] inst;
             logic final_instr_pf;
             logic final_instr_af;
+            logic final_instr_fhi;
             logic        is_sfencevma;
             logic        is_fencei;
         } id_exe_reg_t;
@@ -417,6 +419,7 @@ package riscv_types;
         logic [6 : 0] fun7;
         logic final_instr_pf;
         logic final_instr_af;
+        logic final_instr_fhi;
         logic        is_sfencevma;
         logic        is_fencei;
         `ifdef tracer

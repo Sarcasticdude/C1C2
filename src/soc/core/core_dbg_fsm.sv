@@ -1,5 +1,13 @@
 import debug_pkg::*;
-module core_dbg_fsm (
+module core_dbg_fsm #(
+    // DRAIN_HALT=1 (rv64imac_top): a halt request first stops dispatch (halt_drain_o) and the hart halts
+    // once nothing is in flight (core_quiet_i: ROB empty, committed stores drained), with dpc = the next
+    // undispatched instruction. Nothing is lost or re-executed. DRAIN_HALT=0: the original rule (halt with
+    // an instruction in WB, dpc = oldest PC in MEM..IF), which loses or strands instructions that are past
+    // MEM but not retired (a divide or multiply in its unit, completed results waiting in the ROB):
+    // DEFECT_LOG F11.
+    parameter bit DRAIN_HALT = 1'b0
+) (
     input logic clk_i, 
     input logic reset_i,
     input logic ebreak_inst_mem,
@@ -8,6 +16,8 @@ module core_dbg_fsm (
     input logic trap,
     input logic trap_ret,
     input logic inst_valid_wb,
+    input logic core_quiet_i,          // DRAIN_HALT: nothing dispatched is still unretired
+    output logic halt_drain_o,         // DRAIN_HALT: a halt request is pending, stop dispatch
 
     output logic core_resumeack_o,
     output logic core_running_o,
@@ -77,11 +87,14 @@ module core_dbg_fsm (
             halt_force_cnt <= halt_force_cnt + 1'b1;            // haltreq pending, hart not progressing
     end
     wire halt_force = (halt_force_cnt >= HALT_FORCE_TIMEOUT);
+    wire halt_drained = DRAIN_HALT & dbg_haltreq_i & core_quiet_i;   // drained halt (see DRAIN_HALT)
+    assign halt_drain_o = DRAIN_HALT & (pstate == RUNNING) & dbg_haltreq_i;
 
     always_comb
     begin
         case(pstate)
-            RUNNING: nstate = ((ebreak_inst_mem && dcsr[15]) || ((debug_step | dbg_haltreq_i) && (trap | trap_ret | inst_valid_wb)) || halt_force)? HALTED : RUNNING;
+            RUNNING: nstate = ((ebreak_inst_mem && dcsr[15]) || ((debug_step | (dbg_haltreq_i & ~DRAIN_HALT)) && (trap | trap_ret | inst_valid_wb))
+                               || halt_drained || halt_force)? HALTED : RUNNING;
             HALTED:	nstate = dbg_resumereq_i? RESUME : HALTED;
             RESUME: nstate = dbg_resumereq_i? RESUME : RUNNING;
             default: nstate = RUNNING;
@@ -122,9 +135,11 @@ module core_dbg_fsm (
             dpc <= dbg_ar_do;
         else if(core_running_o & ebreak_inst_mem & dcsr[15])
             dpc <= cinst_pc;
-        else if(core_running_o & (debug_step | dbg_haltreq_i) & inst_valid_wb)
+        else if(core_running_o & halt_drained)
+            dpc <= cinst_pc;    // nothing in flight: the instruction held in ID (or the next fetch PC)
+        else if(core_running_o & (debug_step | (dbg_haltreq_i & ~DRAIN_HALT)) & inst_valid_wb)
             dpc <= cinst_pc;
-        else if(core_running_o & (debug_step | dbg_haltreq_i) & (trap | trap_ret) )
+        else if(core_running_o & (debug_step | (dbg_haltreq_i & ~DRAIN_HALT)) & (trap | trap_ret) )
             dpc <= next_pc_if1; // TODO the earliest valid insturction won't always be in wb, *bcz of flush*
         else if(core_running_o & halt_force)
             dpc <= next_pc_if1; // forced (wedge) halt: resume at the PC it was stuck fetching
@@ -145,7 +160,7 @@ module core_dbg_fsm (
     assign dbg_ret = ~core_running_o_ff & core_running_o;
 
 
-    assign dont_trap =  (~core_running_o | dbg_ret | (((debug_step | dbg_haltreq_i) & inst_valid_wb) 
+    assign dont_trap =  (~core_running_o | dbg_ret | (((debug_step | (dbg_haltreq_i & ~DRAIN_HALT)) & inst_valid_wb) | halt_drained
                         | (ebreak_inst_mem & dcsr[15])))
                         | (debug_step & ~stepie);
 

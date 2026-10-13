@@ -23,6 +23,8 @@ module rob #(
     input logic        reg_write_id, 
     input logic        is_store_id,
     input logic        is_atomic_id,
+    // PMU: instruction class captured at dispatch (docs/PERF_COUNTERS.md section 6).
+    input logic [3:0]  iclass_id,
 `ifdef tracer
     input logic [31:0] inst_id,
     input logic [63:0] reg_rdata1_wb,
@@ -139,7 +141,18 @@ module rob #(
     // instead of 0.
     output logic                      rob_head_commit_o,
     // Direct valid from LSU: store is at MEM and matches ROB head (bypass comp_q case)
-    input  logic                      lsu_st_direct_valid
+    input  logic                      lsu_st_direct_valid,
+
+    // PMU observation (docs/PERF_COUNTERS.md). Pure observation: nothing here feeds back
+    // into the ROB's own control.
+    output logic                      retire_o,          // = commit: an instruction retires this cycle
+    output logic [3:0]                retire_iclass_o,   // class of the retiring head
+    output logic                      retire_redirect_o, // retiring head redirected the PC (taken branch / jump)
+    output logic                      retire_rvc_o,      // retiring head is a 16-bit instruction
+    output logic                      head_valid_o,      // num_entries>0 & head entry valid
+    output logic                      head_complete_o,
+    output logic [3:0]                head_iclass_o,
+    output logic                      head_blocked_o     // precise-fault pre-check is holding the head
 );
 
   // ---------------- ROB Entry definition ----------------
@@ -164,6 +177,7 @@ module rob #(
     logic          is_store;          // is this a store instruction?`
     logic          is_atomic;          // is this an amo instruction?
     logic          reg_write;         // does this instruction write to a register?
+    logic [3:0]    iclass;            // PMU instruction class (written at dispatch)
 `ifdef tracer
     logic [31:0]   inst;              // instruction (for tracing/debugging)
     logic [63:0]   reg_rdata1;
@@ -259,6 +273,11 @@ module rob #(
                              ? flush_valid_count_base - 1
                              : flush_valid_count_base;
 
+  // A MEM-stage branch/trap outcome flushes the younger entries only for a LIVE entry, and not in
+  // the cycle after a trap flush (stale MEM signals). The occupancy update below uses the same term.
+  wire mem_flush_fires = (pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
+                         && !trap_flush_prev && rob_entries[rob_id_mem].valid;
+
   // ---------------- ROB state machine ----------------
   // One sequential block, three arms: reset, whole-ROB trap flush, and normal operation.
   // Normal operation, in order: dispatch (tail++) -> MEM-stage update and wrong-path flush ->
@@ -303,6 +322,7 @@ module rob #(
         rob_entries[tail].reg_write <= reg_write_id;
         rob_entries[tail].is_store  <= is_store_id;
         rob_entries[tail].is_atomic <= is_atomic_id;
+        rob_entries[tail].iclass    <= iclass_id;   // PMU class (perf/fetch-pipeline merge)
 `ifdef tracer
         rob_entries[tail].inst <= inst_id;
 `endif
@@ -326,6 +346,7 @@ module rob #(
         rob_entries[tail].exception <= 1'b0;
         rob_entries[tail].is_store  <= is_store_id;
         rob_entries[tail].is_atomic <= is_atomic_id;
+        rob_entries[tail].iclass    <= iclass_id;
 `ifdef tracer
         rob_entries[tail].inst <= inst_id;
 `endif
@@ -339,8 +360,7 @@ module rob #(
       // exception aimed at an invalid entry re-signalled forever: flush_valid_count is 0 so
       // num_entries stays 0, `commit` needs num_entries>0 and never fires, the PC freezes and
       // the I$ re-serves one fetch indefinitely.
-      if ((pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
-          && !trap_flush_prev && rob_entries[rob_id_mem].valid) begin
+      if (mem_flush_fires) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
@@ -425,7 +445,14 @@ module rob #(
       // count logic (skip when flush or trap_flush sets num_entries directly)
       // Also skip when trap_flush_prev to prevent stale MEM signals from corrupting count
       // Must also skip on sfencevmaM/fenceiM which trigger the same flush path
-      if(!(pc_sel_mem | exception_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM | trap_flush | trap_flush_prev)) begin
+      // Skipped exactly when the MEM-stage flush above set num_entries. A MEM event aimed at an
+      // already-flushed entry (a wrong-path jump behind an excepting instruction) does not flush;
+      // skipping the count then too lost that cycle's commit/dispatch (DEFECT_LOG F4).
+      // NOTE trap_flush_prev is constant 0 (it is assigned only in this non-flush arm, where
+      // trap_flush = 0; DEFECT_LOG F5), so the term below changes no behaviour. It is kept because
+      // Vivado (-retiming) builds this form smallest: original 16183, without the term 16653, this
+      // form 15691 LUTs out of context (docs/FETCH_PIPELINE_PLAN.md §8.2).
+      if(!(mem_flush_fires | trap_flush_prev)) begin
       if(commit) begin
         if(~valid_id | rob_full) begin
           num_entries <= num_entries - 1; // one out
@@ -446,6 +473,16 @@ module rob #(
 end       // close always_ff
 
   assign rob_stall = rob_full;
+
+  // ---------------- PMU observation ----------------
+  assign retire_o          = commit;
+  assign retire_iclass_o   = rob_entries[head].iclass;
+  assign retire_redirect_o = rob_entries[head].pc_select;
+  assign retire_rvc_o      = (rob_entries[head].seq_next_pc - rob_entries[head].pc) == 64'd2;
+  assign head_valid_o      = (num_entries > 0) && rob_entries[head].valid;
+  assign head_complete_o   = rob_entries[head].complete;
+  assign head_iclass_o     = rob_entries[head].iclass;
+  assign head_blocked_o    = head_blocked;
 
   // Operand read for decode: forward rd_data out of the ROB entry, with a ready bit so
   // ID stalls until the producer completes.
@@ -604,6 +641,16 @@ end       // close always_ff
       @(posedge clk) disable iff (!reset_n)
       (num_entries > 0) |-> rob_entries[head].valid
   );
+  // trap_flush_prev never asserts (DEFECT_LOG F5), so its intended one-cycle suppression after a
+  // trap flush does not exist. Check that it is not needed: the cycle after a trap flush is quiet
+  // (nothing dispatches into or commits from the just-emptied ROB). Uses its own registered copy.
+  logic fml_trap_flush_q;
+  always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n) fml_trap_flush_q <= 1'b0; else fml_trap_flush_q <= trap_flush;
+  fml_post_trap_quiet: assert property (
+      @(posedge clk) disable iff (!reset_n)
+      fml_trap_flush_q |-> !(valid_id && !rob_full) && !commit
+  );
 
   // ================= FORMAL PROPERTIES (VC Formal FPV) =================
   // THE property this whole hunt needs. My own RED gate proved that ONE discarded load
@@ -650,7 +697,7 @@ end       // close always_ff
   // legitimately completes its address phase and can still raise a deferred translation fault.
   a_exc_entry_unsafe: assert property (
       @(posedge clk) disable iff (!reset_n)
-      (exception_mem && !rob_entries[rob_id_mem].is_store)
+      (exception_mem && !trap_flush && !rob_entries[rob_id_mem].is_store)   // trap_flush wins over the stamp (F17)
       |-> !rob_entries[rob_id_mem].complete
   );
 `endif

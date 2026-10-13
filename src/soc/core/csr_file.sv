@@ -31,6 +31,13 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
     input  logic         instret_inc_i,   // one instruction retired this cycle (commit_reg)
+    // PMU (docs/PERF_COUNTERS.md). Unused under C2_SAIL_COUNTER_COMPAT.
+    input  logic         pmu_count_en_i,  // this core cycle is counted (not debug-halted)
+    input  logic         retire_i,        // an instruction retired (rob.commit)
+    input  logic [4:0]   pmu_cat_i,       // commit-slot category of this cycle
+    input  logic [23:0]  pmu_ev2_i,       // HPM event set 2: retired-instruction events
+    input  logic [23:0]  pmu_ev3_i,       // HPM event set 3: memory events
+    input  logic [23:0]  pmu_ev4_i,       // HPM event set 4: stall diagnostics
 
     input  logic [63:0]  cinst_pc,
     // A D-side page fault detected by the MEM-stage pre-check belongs to the STORE, which has
@@ -113,6 +120,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     output logic STATUS_TW,
     output logic STATUS_TSR,   // mstatus.TSR(22): sret in S-mode is illegal
     output logic wfi_wake_o,   // a locally enabled interrupt is pending (ends WFI)
+    output logic int_pending_o, // an interrupt would be taken at the next boundary (LSULQ dispatch drain)
     output logic STATUS_TVM,
     output logic STATUS_MPRV,   // Status CSR: modify machine privilege
     output logic [1 : 0] STATUS_MPP, // Status CSR: previous machine privilege level
@@ -703,6 +711,7 @@ end
         endcase
     end
 
+`ifdef C2_SAIL_COUNTER_COMPAT
     // Machine counters mcycle(0xB00)/minstret(0xB02) and mcountinhibit
     // (0x320, CY=bit0/IR=bit2 writable). cycle/instret (0xC00/0xC02) read these. mcycle counts
     // retired instructions (like minstret, as Sail does). Before: no mcycle/minstret (illegal
@@ -737,6 +746,94 @@ end
                 mcountinhibit_reg <= {cntr_wdata_ih[2], 1'b0, cntr_wdata_ih[0]};
         end
     end
+`else
+    // ---------------- PMU v1 (docs/PERF_COUNTERS.md) ----------------
+    // mcycle counts core cycles; minstret counts retirements (rob.commit, which includes
+    // stores/branches/fences); 16 Zihpm counters HPM3..18 with Rocket-style {mask,set}
+    // selectors; a 24-entry read-only commit-slot classifier bank at 0xFD0..0xFE7 that counts
+    // on exactly the cycles mcycle counts, so the bank always sums to mcycle.
+    localparam int          HPM_LO = 3, HPM_HI = 18;
+    localparam int          NCLS   = 24;
+    localparam logic [18:0] CNTINH_WR_MASK = 19'h7FFFD;   // CY, IR, HPM3..18 (bit 1 = TM is not inhibitable)
+    localparam logic [63:0] PMU_VERSION    = 64'h0000_0000_0002_0000;
+    logic [63:0] mcycle_reg, minstret_reg;
+    logic [18:0] mcountinhibit_reg;
+    logic        ir_skip;
+    logic [63:0] hpm_cnt [HPM_LO:HPM_HI];
+    logic [31:0] hpm_sel [HPM_LO:HPM_HI];               // [31:8] event mask, [7:0] event set
+    logic [63:0] cls_cnt [0:NCLS-1];
+
+    function automatic logic [63:0] cntr_rmw(input logic [63:0] old_v);
+        case (csr_cmd)
+            2'b10:   cntr_rmw = old_v |  csr_wdata;
+            2'b11:   cntr_rmw = old_v & ~csr_wdata;
+            default: cntr_rmw = csr_wdata;
+        endcase
+    endfunction
+
+    // Does selector `sel` fire this cycle?
+    function automatic logic hpm_hit(input logic [31:0] sel);
+        logic [23:0] cat_1h;
+        cat_1h = 24'd1 << pmu_cat_i;
+        case (sel[7:0])
+            8'd1:    hpm_hit = |(sel[31:8] & cat_1h);
+            8'd2:    hpm_hit = |(sel[31:8] & pmu_ev2_i);
+            8'd3:    hpm_hit = |(sel[31:8] & pmu_ev3_i);
+            8'd4:    hpm_hit = |(sel[31:8] & pmu_ev4_i);
+            default: hpm_hit = 1'b0;
+        endcase
+    endfunction
+
+    wire csr_wr_m = csr_en && priv_lvl == PRIV_M;
+    wire cnt_cy   = pmu_count_en_i & ~mcountinhibit_reg[0];
+
+    `CSR_FF @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            mcycle_reg <= 64'd0; minstret_reg <= 64'd0; ir_skip <= 1'b0;
+            mcountinhibit_reg <= 19'h7FFF8;   // HPM counters start inhibited; CY/IR count
+        end else begin
+            if (csr_wr_m && csr_addr == 12'hB00) mcycle_reg <= cntr_rmw(mcycle_reg);   // write wins
+            else if (cnt_cy)                     mcycle_reg <= mcycle_reg + 64'd1;
+            // A minstret write lands in MEM before the writing CSR instruction retires. CSR
+            // instructions dispatch only into an empty ROB, so the next retirement is that
+            // instruction's own; it must not be added on top of the written value. Debug-module
+            // writes (halted) have no retirement to skip.
+            if (csr_wr_m && csr_addr == 12'hB02) begin
+                minstret_reg <= cntr_rmw(minstret_reg);
+                ir_skip      <= pmu_count_en_i;
+            end else if (retire_i && pmu_count_en_i) begin
+                if (ir_skip) ir_skip <= 1'b0;
+                else if (!mcountinhibit_reg[2]) minstret_reg <= minstret_reg + 64'd1;
+            end else if (!pmu_count_en_i) begin
+                ir_skip <= 1'b0;   // a debug halt squashes an in-flight writer; nothing left to skip
+            end
+            if (csr_wr_m && csr_addr == 12'h320)
+                mcountinhibit_reg <= 19'(cntr_rmw({45'd0, mcountinhibit_reg})) & CNTINH_WR_MASK;
+        end
+    end
+
+    // WARL selector legalisation: an unsupported event set makes the whole selector 0 (no event).
+    function automatic logic [31:0] hpm_sel_legal(input logic [63:0] w);
+        hpm_sel_legal = (w[7:0] >= 8'd1 && w[7:0] <= 8'd4) ? w[31:0] : 32'd0;
+    endfunction
+
+    `CSR_FF @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            for (int n = HPM_LO; n <= HPM_HI; n++) begin hpm_cnt[n] <= 64'd0; hpm_sel[n] <= 32'd0; end
+            for (int k = 0; k < NCLS; k++) cls_cnt[k] <= 64'd0;
+        end else begin
+            for (int n = HPM_LO; n <= HPM_HI; n++) begin
+                if (csr_wr_m && csr_addr == 12'hB00 + 12'(n))  hpm_cnt[n] <= cntr_rmw(hpm_cnt[n]);   // write wins
+                else if (pmu_count_en_i && !mcountinhibit_reg[n] && hpm_hit(hpm_sel[n]))
+                                                               hpm_cnt[n] <= hpm_cnt[n] + 64'd1;
+                if (csr_wr_m && csr_addr == 12'h320 + 12'(n))  hpm_sel[n] <= hpm_sel_legal(cntr_rmw({32'd0, hpm_sel[n]}));
+            end
+            // Classifier bank: counts on exactly the cycles mcycle counts.
+            for (int k = 0; k < NCLS; k++)
+                if (cnt_cy && pmu_cat_i == 5'(k)) cls_cnt[k] <= cls_cnt[k] + 64'd1;
+        end
+    end
+`endif
 
      // MEDELEG // Machine Exception Delegation Register
     // This register indicates which exceptions are delegated to S-mode.
@@ -805,6 +902,7 @@ end
     // mcounteren=-1 before entering S-mode, and both its own rdtime emulation
     // (sbi_emulate_csr.c hpm_allowed) and native S-mode rdtime depend on the bit sticking.
     // Linux later writes scounteren=0x2 so user-mode rdtime (vDSO) works.
+`ifdef C2_SAIL_COUNTER_COMPAT
     logic mcounteren_tm, scounteren_tm;
     `CSR_FF @(posedge clk or negedge reset_n) begin
         if (!reset_n) mcounteren_tm <= 1'b0;
@@ -826,6 +924,24 @@ end
             endcase
         end
     end
+`else
+    // PMU v1: CY, TM, IR and HPM3..18 enable bits are all writable.
+    logic [18:0] mcounteren_r, scounteren_r;
+    wire  mcounteren_tm = mcounteren_r[1];
+    wire  scounteren_tm = scounteren_r[1];
+    wire [31:0] mcounteren_32 = {13'd0, mcounteren_r};
+    wire [31:0] scounteren_32 = {13'd0, scounteren_r};
+    `CSR_FF @(posedge clk or negedge reset_n) begin
+        if (!reset_n) mcounteren_r <= 19'd0;
+        else if (csr_en && csr_addr == 12'h306 && priv_lvl == PRIV_M)
+            mcounteren_r <= 19'(cntr_rmw({45'd0, mcounteren_r}));
+    end
+    `CSR_FF @(posedge clk or negedge reset_n) begin
+        if (!reset_n) scounteren_r <= 19'd0;
+        else if (csr_en && csr_addr == 12'h106 && priv_lvl >= PRIV_S)
+            scounteren_r <= 19'(cntr_rmw({45'd0, scounteren_r}));
+    end
+`endif
     
     // SATP // S-Mode Address Translation and Protection Register
     // WARL on MODE: only Bare (0) and Sv39 (8) are legal in this configuration.
@@ -1237,6 +1353,7 @@ assign interrupt_pending = valid_s_soft_S | valid_s_timer_S | valid_s_ext_S |
                            valid_m_soft_M | valid_m_timer_M | valid_m_ext_M |
                            valid_s_ext_M  | valid_s_soft_M  | valid_s_timer_M;
 assign take_interrupt = interrupt_pending & int_boundary_ok;
+assign int_pending_o  = interrupt_pending;
 // Trap fired when a (boundary-qualified) interrupt or a committed exception occurs
 assign trap = (take_interrupt | exception_i) & ~dont_trap;
 assign is_interrupt_o = take_interrupt; // real interrupt flag
@@ -1350,7 +1467,17 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             |(csr_addr == 12'h31C)  // mstateen0h (RV32 only — present as zero in RV64)
                             |(csr_addr == 12'hB00)  // mcycle
                             |(csr_addr == 12'hB02)  // minstret
+`ifdef C2_SAIL_COUNTER_COMPAT
                             // mhpmcounter3..31 / mhpmevent3..31: not implemented (no Zihpm) -> illegal, as Sail
+`else
+                            // Zihpm: mhpmcounter3..31, mhpmevent3..31, hpmcounter3..31 exist
+                            // (3..18 implemented, 19..31 read 0); PMU version + classifier bank.
+                            |(csr_addr >= 12'hB03 && csr_addr <= 12'hB1F)
+                            |(csr_addr >= 12'h323 && csr_addr <= 12'h33F)
+                            |(csr_addr >= 12'hC03 && csr_addr <= 12'hC1F)
+                            |(csr_addr == 12'hFCF)
+                            |(csr_addr >= 12'hFD0 && csr_addr <= 12'hFE7)
+`endif
 
                             // Zicntr user counters (read-only). `time` backs
                             // rdtime; making these existent here means a read
@@ -1396,12 +1523,22 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             // when the matching counter-enable bit is set — mcounteren for S-mode, and both
             // mcounteren and scounteren for U-mode. CY/IR are hardwired 0, so S/U reads of
             // cycle and instret always trap. A read with no write still traps.
+`ifdef C2_SAIL_COUNTER_COMPAT
             if ((csr_addr == ADDR_CYCLE || csr_addr == ADDR_TIME || csr_addr == ADDR_INSTRET)
                 && priv_lvl < PRIV_M) begin
                 if (csr_addr != ADDR_TIME || !mcounteren_tm ||
                     (priv_lvl == PRIV_U && !scounteren_tm))
                     illegal_decode = 1'b1;
             end
+`else
+            // cycle/time/instret/hpmcounterN (0xC00..0xC1F) below M: mcounteren[N] for S,
+            // mcounteren[N] & scounteren[N] for U. Unimplemented N (19..31) read-only-zero bits.
+            if (csr_addr[11:5] == 7'b1100_000 && priv_lvl < PRIV_M) begin
+                if (!mcounteren_32[csr_addr[4:0]] ||
+                    (priv_lvl == PRIV_U && !scounteren_32[csr_addr[4:0]]))
+                    illegal_decode = 1'b1;
+            end
+`endif
             // Priv spec §3.1.6.5: with mstatus.TVM=1, attempts to READ or WRITE satp while in
             // S-mode raise illegal-instruction. illegal_exec checks this only when csr_en (a
             // write) is set, so `csrr satp` / `csrc satp,zero` in S-mode ran (ACT
@@ -1494,9 +1631,16 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             ADDR_INSTRET:  csrdata = minstret_reg;
             12'hB00:       csrdata = mcycle_reg;
             12'hB02:       csrdata = minstret_reg;
+`ifdef C2_SAIL_COUNTER_COMPAT
             12'h320:       csrdata = {61'd0, mcountinhibit_reg};
             12'h306:       csrdata = {62'd0, mcounteren_tm, 1'b0};
             12'h106:       csrdata = {62'd0, scounteren_tm, 1'b0};
+`else
+            12'h320:       csrdata = {45'd0, mcountinhibit_reg};
+            12'h306:       csrdata = {45'd0, mcounteren_r};
+            12'h106:       csrdata = {45'd0, scounteren_r};
+            12'hFCF:       csrdata = PMU_VERSION;
+`endif
 `ifdef GIVEUP_DETECT
             ADDR_GIVEUP_STAT: csrdata = {56'd0, giveup_ever_i};  // 0xFC0: [2]=D wdog-fired(#1 armed?), [7:4]=D max-retry, [1]=I giveup, [0]=D giveup
 `endif
@@ -1523,6 +1667,15 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                 // register count is consistent with the 8 entries the checker enforces.
                 if (csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 8)) begin
                     csrdata = pmpaddr_read_view[pmpaddr_n[2:0]];
+`ifndef C2_SAIL_COUNTER_COMPAT
+                end else if ((csr_addr >= 12'hB03 && csr_addr <= 12'hB12) ||
+                             (csr_addr >= 12'hC03 && csr_addr <= 12'hC12)) begin
+                    csrdata = hpm_cnt[csr_addr[4:0]];
+                end else if (csr_addr >= 12'h323 && csr_addr <= 12'h332) begin
+                    csrdata = {32'd0, hpm_sel[csr_addr[4:0]]};
+                end else if (csr_addr >= 12'hFD0 && csr_addr <= 12'hFE7) begin
+                    csrdata = cls_cnt[5'(csr_addr - 12'hFD0)];
+`endif
                 end else begin
                     csrdata = 64'h0;
                 end

@@ -52,6 +52,8 @@ module cvw_cache_wrap #(
   //      dcache_inst connections in data_path.sv match exactly per build) ----
   ,output         store_settled_o
   ,output         inport_ack_internal_o
+  // PMU: {CacheMiss pulse, CacheAccess, CacheStall, refill bus request, write-back bus request}
+  ,output [4:0]   perf_o
 );
 
   // -------------------------------------------------------------------------
@@ -104,6 +106,7 @@ module cvw_cache_wrap #(
   logic                 w_Stall;
   logic [WORDLEN-1:0]   w_ReadDataWord;
   logic                 w_CacheStall;
+  logic                 w_perf_miss, w_perf_access;   // PMU
   logic                 w_CacheCommitted;
 
   // core-adapter raw response (pre read-data-hold / pre drop-in wiring)
@@ -220,8 +223,8 @@ module cvw_cache_wrap #(
     .CacheCommitted (w_CacheCommitted),
     .CacheStall     (w_CacheStall),
     .ReadDataWord   (w_ReadDataWord),
-    .CacheMiss      (/* unused */),
-    .CacheAccess    (/* unused */),
+    .CacheMiss      (w_perf_miss),
+    .CacheAccess    (w_perf_access),
     .SelHPTW        (w_SelHPTW),
     .CacheBusAck    (w_CacheBusAck),
     .SelBusBeat     (w_SelBusBeat),
@@ -354,6 +357,11 @@ module cvw_cache_wrap #(
   // "Settled" = cache has no in-flight miss/refill/writeback (not stalling). Feeds
   // the sfence.vma / fence.i drain gate in data_path.sv.
   assign store_settled_o = ~w_CacheStall;
+  // CVW asserts CacheAccess on the lookup AND on the post-refill ADDRESS_SETUP replay (where it
+  // also asserts CacheMiss), and CacheMiss on a fence.i flush exit with no request. Count one
+  // access per request and misses only for a demand request.
+  // [1] = refill waiting on the bus (CacheBusRW[1]: FETCH & ~ack), [0] = dirty write-back pending.
+  assign perf_o = {w_perf_miss & (|w_CacheRW), w_perf_access & ~w_perf_miss, w_CacheStall, w_CacheBusRW[1], w_CacheBusRW[0]};
   // Data-coupled internal ack: high the same cycle ReadDataWord is valid (== the
   // combinational LOOKUP-hit ack). The HPTW registers it one cycle downstream.
   assign inport_ack_internal_o = w_inport_ack;

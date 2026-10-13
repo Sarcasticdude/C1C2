@@ -123,10 +123,17 @@ module data_path import cvw::*; #(
 
     // inst mem access (pc was changed to 64 bits!)
     output logic [63:0] current_pc_if,
-`ifdef SPAN_VA_CMP
-    output logic [63:0] fetch_va_o,     // SPAN_VA_CMP: pre-translation fetch VA (= hptw_pcspill)
-`endif
-    input logic [31:0] inst_if,
+    // I$ core port: request from the fetch unit (ifu), response from the I$ in rv64imac_top
+    output logic        icache_req,
+    output logic [11:0] icache_nextset,   // ifu_v2b stage A index (I$ PIPE mode)
+    output logic [31:0] icache_pa,        // fetch step 3: stage C physical address
+    input  logic        icache_cstall,    // fetch step 3: I$ CacheStall
+    input  logic        icache_accept,
+    input  logic        icache_ack,
+    input  logic [31:0] icache_rdata,
+    output logic        icache_stall_pc,
+    output logic        trap_ret_delay,
+    output logic        ifu_icache_inval,     // extra I$ invalidate from the fetch unit (v2a; 0 in v1)
     // FIX #1b: icache refill give-up / AXI bus-error on the delivered
     // fetch (inport_error_o was unconnected). Routed into the instruction-access-
     // fault so a give-up (zeroed/stale instruction, 45.png) faults cleanly instead
@@ -168,6 +175,8 @@ module data_path import cvw::*; #(
         input  logic [63:0] dpc,
         input  logic dbg_ret,
         input  logic dont_trap,
+        input  logic halt_drain,      // debug halt request pending: stop dispatch (core_dbg_fsm DRAIN_HALT)
+        output logic core_quiet,      // nothing dispatched is unretired: the hart may halt (DEFECT_LOG F11)
         input  logic core_running,
     output logic is_montgomery_exe,
     output logic rob_stall_id,
@@ -186,6 +195,12 @@ module data_path import cvw::*; #(
     output logic [1:0]  current_priv_mode_o,  // Expose Privilege Level
     output logic        ITLBMissF_o,          // Expose ITLB Miss status
     output logic        hptw_stall_o,         // Expose Page Walker Stall
+
+    // PMU observation inputs from rv64imac_top (docs/PERF_COUNTERS.md)
+    output logic        icache_stall,         // fetch freeze term (from the ifu)
+    input  logic [4:0]  ic_perf,              // I$ {CacheMiss, CacheAccess, CacheStall, refill req, 0}
+    input  logic [1:0]  ic_axi_perf,          // I-side AXI {AR handshake, last-R handshake}
+    input  logic [5:0]  pmu_haz,              // control_unit hazard terms
 
     // --------------------------------------------------------
     // D-CACHE AXI MASTER INTERFACE (exposed to SoC level)
@@ -293,7 +308,6 @@ module data_path import cvw::*; #(
         logic [4:0]  func5_exe;
         logic [4:0]  sha_sel_exe;
         logic [6:0]  opcode_exe;
-        logic        no_jump;
         logic [63:0] current_pc_id;         // pc changed to 64 bits!
         logic        prv_fetch_busy;
         // hw048: ILA visibility — pipeline-stage PCs for execution tracking
@@ -306,8 +320,7 @@ module data_path import cvw::*; #(
         // all imms are now 64 bits wide!
         logic [63:0] imm_id,imm_exe, imm_mem, imm_wb;
         // all pcs are now 64 bit wide!
-        logic [63:0] pc_plus_4_if1, pc_plus_4_id, pc_plus_4_exe, pc_plus_4_mem,pc_plus_4_wb;
-        logic [63:0] pc_minus_2_if1;
+        logic [63:0] pc_plus_4_id, pc_plus_4_exe, pc_plus_4_mem,pc_plus_4_wb;
         logic [63:0] corrected_pc_if1, corrected_pc_if2;
         logic  fencei_l1_pulse;   // moved forward (VCS: used before declaration)
         wire  fencei_l1_busy;   // moved forward (VCS: used before declaration)
@@ -316,7 +329,16 @@ module data_path import cvw::*; #(
         // whole-file elaboration; VCS creates an implicit 1-bit undriven net at the use site.
         bit          sel_hptw;             // HPTW owns the bus
         logic        if_fault_pending_q;   // IFAULT_DELIVER_FIX
-        logic        ifault_redirect_armed_q; // IFAULT_DELIVER_FIX
+        logic        ifu_walk_inhibit, ifu_iwalk_start;   // fetch unit (ifu) <-> I-walk start; declared before first use (VCS)
+        logic        hptw_flushw;                         // HPTW FlushW (walker reset)
+        logic        hptw_iwalk_accept;                   // HPTW accepted an I-side walk this cycle (hptw.IWalkAcceptF)
+        logic        ifu_fencei_busy;                     // fence.i D$ drain in progress (fencei_drain_busy_q), a fetch barrier
+        logic        immu_pma_af, immu_pmp_af;            // I-MMU age-separated fault terms (fetch step 3)
+        // Whole-ROB/RST flush: a committed trap, or a debug resume. A halt request drains the ROB before the
+        // hart halts (core_dbg_fsm DRAIN_HALT, DEFECT_LOG F11), so after such a halt this flush finds the ROB
+        // empty. It matters for the other halt kinds: a forced (wedge) halt, ebreak and single-step, where
+        // the resume restarts at dpc and an entry left in the ROB (e.g. an excepting one) must not commit.
+        wire         rob_flush_all = trap | dbg_ret;
         logic [63:0] mem_addr;             // MEM-stage address (64 bits)
         // VCS-XZ-FIX: forward-declare hptw_pcspill before its first use at the I-MMU
         // instantiation. Declared only at its assignment (after first use), VCS creates an
@@ -492,15 +514,11 @@ module data_path import cvw::*; #(
         // ============================================
      
         // pc adder (accomodated for 64 bits [tvec, trap_pc_tmp..])
-        logic increment_pc_by_2;
-        logic hold_pc;
         // hw048: ILA visibility — exception_mem fires on memory-stage trap
         logic exception_mem;
         // inst_valid_mem-gated branch/jump redirect (see no_jump below)
         logic pc_sel_mem_v;
 
-        assign pc_plus_4_if1 = hold_pc           ? (corrected_pc_if1) : (corrected_pc_if1 + 4);
-        assign pc_minus_2_if1 = current_pc_if1 - 2;
         assign trap_base_pc = { tvec[63:2], 2'b00 };
          // Asynchronous interrupts set pc to BASE+4×cause (ref: c3.1 pg40)
         // the vectored 4*cause offset
@@ -518,71 +536,12 @@ module data_path import cvw::*; #(
         // pc_sel_mem every cycle and force-redirecting the PC. Gate it by inst_valid_mem to
         // mirror the fence redirects. Silicon-only: functional sim does not hold a stale branch
         // in MEM long enough to expose the re-fire.
-        // pc_sel_mem_v is a renamed alias of the ungated pc_sel_mem.
+        // pc_sel_mem_v is a renamed alias of the UNGATED pc_sel_mem: the gate described above is not
+        // applied (DEFECT_LOG F12, review finding, not reproduced). Both front ends redirect on this level.
         assign pc_sel_mem_v = pc_sel_mem;
-        assign no_jump = ~(trap | trap_ret_mem | pc_sel_mem_v | sfencevmaM | fenceiM | satp_wr_mem);
 
         assign trap_ret_mem = trap_mret_mem | trap_sret_mem;
 
-
-        always_comb begin
-            if      (dbg_ret)          next_pc_if1 = dpc;
-            else if (trap)             next_pc_if1 = trap_pc;
-            else if (trap_ret_mem)     next_pc_if1 = trap_return_pc; // redirect at MEM stage, not commit
-            else if (sfencevmaM | satp_wr_mem) next_pc_if1 = pc_plus_4_mem;  // SFENCE.VMA / satp write: re-fetch under the new translation
-            else if (fenceiM)          next_pc_if1 = pc_plus_4_mem;  // FENCE.I: re-fetch to see stores to insn mem
-            else if (pc_sel_mem_v)     next_pc_if1 = pc_jump_mem;
-            else                       next_pc_if1 = pc_plus_4_if1;
-        end
-    
-        // ============================================
-        // Program Counter
-        // ============================================
-    
-        // changed to 64 bits!
-    
-        n_bit_reg #( // TODO might need a register with clear
-            .n(64),
-// BOOT_FROM_ROM: reset where silicon does (boot ROM base) so the ROM path can
-// be simulated. Must stay first: sim filelists already define VIVADO_SIM+tracer.
-`ifdef BOOT_FROM_ROM
-                .RESET_VALUE(64'hfffff000)
-`elsif VCS_SIM
-`ifdef tracer
-                         .RESET_VALUE(64'h80000000)
-                            // .RESET_VALUE(64'h10000000)
-`else
-    	             .RESET_VALUE(64'h80000000)
-`endif
-                //.RESET_VALUE(64'hFFFFF000)
-`elsif VIVADO_SIM
-                .RESET_VALUE(64'h80000000)
-`elsif tracer
-                .RESET_VALUE(64'h80000000)
-`else
-                .RESET_VALUE(64'hfffff000)
-`endif
-    
-        ) PC_inst (
-            .clk(clk),
-            .reset_n(reset_n),
-            // bug#4 fix: include dbg_ret so a debug RESUME force-loads next_pc_if1
-            // (=dpc) into the PC even when the IF stage is stalled. Without this,
-            // resuming a force-halted (wedged mid-fetch) core kept the
-            // stale PC and the core ran garbage instead of the debugger-set dpc.
-            .wen(pc_reg_en | ~no_jump | dbg_ret),
-            .data_i(next_pc_if1),
-            .data_o(current_pc_if1)
-        );
-`ifdef PC_CORR_BIT1
-        // PC_CORR_BIT1 (2026-10-12): increment_pc_by_2 only ever fires with current_pc_if1[1]=1
-        // (iadu: upper-half parcel), so "-2" never borrows past bit 1 -- it just clears it. Drops
-        // the 64-bit carry chain from fetch VA -> I-TLB / I$ index (150 MHz family F1).
-        assign corrected_pc_if1 = {current_pc_if1[63:2], current_pc_if1[1] & ~increment_pc_by_2, current_pc_if1[0]};
-`else
-        assign corrected_pc_if1 = increment_pc_by_2 ? (pc_minus_2_if1):(current_pc_if1);
-`endif
-        // assign current_pc_if = corrected_pc_if1;
 
 
         //==============================================
@@ -591,6 +550,7 @@ module data_path import cvw::*; #(
 
         //csr_file signals
         bit [63 : 0] SATP_REGW;
+        logic csr_int_pending;   // csr_file: an interrupt would be taken at the next boundary
 `ifdef LSUDQ
 `ifndef LSULQ
         `error "LSUDQ (lsudq.sv) builds on the LSULQ hooks: define LSULQ too."
@@ -611,6 +571,18 @@ module data_path import cvw::*; #(
         // still to be written (CSRs wait for them too)
         logic lsulq_spec_drained, lsulq_cq_busy;
 `endif
+        // Interrupt liveness (merged 2026-10-13 with perf/fetch-pipeline): an interrupt is taken
+        // only at a commit with the load queue / speculative stores empty (int_committed_busy).
+        // The old front end left fetch bubbles that let the queue drain; ifu_v2b keeps a load
+        // loop's queue full forever (lsuq l6_irqlive: 2 of 20 timer interrupts in 200k loops).
+        // While an interrupt is pending, dispatch nothing until the queue is empty. Safe: queued
+        // entries drain without new dispatch. Registered pending flag: off the CSR -> stall
+        // path at 100 MHz; one extra stall cycle after the trap at most.
+        logic int_pend_q;
+        always_ff @(posedge clk or negedge reset_n)
+            if (!reset_n) int_pend_q <= 1'b0;
+            else          int_pend_q <= csr_int_pending;
+        wire  int_drain_stall = int_pend_q & lsulq_busy;
 `ifdef LSULQ_SV39
         logic        lsulq_en_w;   // MEM load may be queued (Bare, or Sv39 pre-check passed)
         logic [63:0] lsulq_pa_w;   // its PHYSICAL address
@@ -712,6 +684,7 @@ module data_path import cvw::*; #(
             .PhysicalAddress(current_pc_if),
             .TLBMiss(ITLBMissF),
             .Cacheable(), .Idempotent(), .SelTIM(),
+            .PMAInstrAccessFaultRawF(immu_pma_af), .PMPInstrAccessFaultRawF(immu_pmp_af),
             .InstrAccessFaultF(instr_access_fault_if), .LoadAccessFaultM(), .StoreAmoAccessFaultM(),
             .InstrPageFaultF(instr_page_fault_if), .LoadPageFaultM(), .StoreAmoPageFaultM(),
             .LoadMisalignedFaultM(), .StoreAmoMisalignedFaultM(),
@@ -721,7 +694,7 @@ module data_path import cvw::*; #(
             );
         
         
-            assign ITLBMissOrUpdateAF = (ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF)) & ~if_fault_pending_q;
+            assign ITLBMissOrUpdateAF = (ITLBMissF | (P.SVADU_SUPPORTED & InstrUpdateAF)) & ~ifu_walk_inhibit;
             assign final_instr_pf_if = instr_page_fault_if | hptw_instr_page_fault;
             assign final_instr_af_if = instr_access_fault_if | hptw_instr_access_fault | icache_fetch_err_i;
 
@@ -729,317 +702,82 @@ module data_path import cvw::*; #(
 
 
 
-        // ============================================
-        // IF1-IF2 Pipeline Register
-        // ============================================
-        
-        logic if_id_reg_en_ff;
-        logic if_id_reg_clr_ff;
-        n_bit_reg_wo_en #(
-            .n(1)
-        ) if_id_reg_en_ff_inst (
-            .*,
-            .data_i(if_id_reg_en),
-            .data_o(if_id_reg_en_ff)
-        );
-        n_bit_reg_wo_en #(
-            .n(1)
-        ) if_id_reg_clr_ff_inst (
-            .*,
-            .data_i(if_id_reg_clr),
-            .data_o(if_id_reg_clr_ff)
-        );
-    
-    
-        if1_if2_reg_t if1_if2_bus_i, if1_if2_bus_o;
-    
-        assign if1_if2_bus_i = {
-            corrected_pc_if1
-        };
-    
-        // IF1-IF2 must NOT be cleared on branch_hazard - clearing it to pc=0
-        // creates a phantom instruction that can enter the ROB when a stall
-        // outlasts the 2-cycle delayed clear on IF2-ID. Only clear on
-        // reset-like events; branch flushing is handled by IF2-ID clears.
-        wire if1_if2_clr = core_halted | trap | trap_ret_mem | dbg_ret;
-
-        n_bit_reg_wclr #(
-            .n($bits(if1_if2_reg_t)) // Automatically sets width
-        ) if1_if2_reg (
-            .clk(clk),
-            .reset_n(reset_n),
-            .clear(if1_if2_clr),
-            .wen(if_id_reg_en),
-            .data_i(if1_if2_bus_i),
-            .data_o(if1_if2_bus_o)
-        );
-    
-        assign current_pc_if2  = if1_if2_bus_o.current_pc;
-    
-    
-        // ============================================
-        // Fetch Stage 2
-        // ============================================
-        logic [31:0] inst_if_ff;
-    
-        n_bit_reg_wclr #(
-            .n(32),
-            .CLR_VALUE(32'h00000013)
-        ) if2_reg (
-            .*,
-            .data_i(inst_if),
-            .data_o(inst_if_ff),
-            .wen(if_id_reg_en_ff),
-            .clear(if1_if2_clr)
-        );
-        assign inst_if2 = if_id_reg_en_ff ? inst_if : inst_if_ff;
-    
-    
-    
-        // ============================================
-        // Instruction Align and Decompress Unit
-        // ============================================
-        
-        // An all-zero instruction word is ILLEGAL (Sail:
-        // c.illegal 0x0000, mtval=0), but inst_valid_if2 = |inst treated it as a bubble and
-        // the core ran straight past it (ACT ExceptionsSm-00 @0x8000425c). A zero word is
-        // valid when the IADU reports a real decode (not its NOP placeholder / post-flush
-        // cycle). PC 0 is excluded: an IF1-IF2 clear leaves current_pc=0 and PA 0 is never
-        // executable here. Nonzero words keep the original |inst behaviour exactly.
-        logic iadu_inst_real_if2;
-        wire  zero_inst_real_if2 = iadu_inst_real_if2 & ~(|inst_if2_uncomp) & (corrected_pc_if2 != 64'd0);
-        iadu iadu_inst (
-            .clk(clk),
-            .reset_n(reset_n),
-            .i_misa(misa_csr_reg),
-            .i_inst(inst_if2),
-            .i_pc(current_pc_if2),
-            .i_pc_if1(current_pc_if1),
-            .i_decode_busy(~if_id_reg_en),
-            .i_flush(if_id_reg_clr),
-            .o_inst(inst_if2_uncomp),
-            .o_is_comp(is_comp_if2),
-            .o_hold(hold_pc),
-            .o_pc_corrected(corrected_pc_if2),
-            .o_increment_pc_by_2(increment_pc_by_2),
-            .o_fetch_busy(prv_fetch_busy)
-            ,.o_inst_real(iadu_inst_real_if2)
-        );
- 
-
-    
-        assign pc_plus_2_if2  = corrected_pc_if2 + 2;
-        assign pc_plus_4_if2  = corrected_pc_if2 + 4;
-        // Instruction page/access faults were never delivered: final_instr_pf_if is computed on
-        // the IF1 PC but was packaged with the IF2 PC (one slot off), and a faulting fetch has no
-        // data, so `inst_valid = |inst` dropped it as a bubble. The PC then ran away through the
-        // faulting region (one page walk per VA) and the core wedged.
-        // Fix: hold a fault seen at IF1 until the IF1->IF2 register advances and register it WITH
-        // that PC; treat a faulting fetch as a VALID (trapping) instruction; and once a fault is
-        // in flight, stop I-side page walks until the redirect flush.
-        // Privilege-settle window: just after a trap or trap return the IMMU still checks with
-        // the OLD privilege, so a U-page ITLB hit seen "from S" raises a transient, meaningless
-        // fault pulse -- never capture it.
-        logic [63:0] iptw_vaddr_stable;   // (declared here under the define; the original declaration below is ifndef'd out)
-        logic [2:0] ifault_settle_q;
-        always_ff @(posedge clk or negedge reset_n)
-            if (!reset_n) ifault_settle_q <= 3'b0;
-            else          ifault_settle_q <= {ifault_settle_q[1:0], (trap | trap_ret_mem | dbg_ret)};
-        wire ifault_settle = trap | trap_ret_mem | dbg_ret | (|ifault_settle_q);
-        // A walker fault belongs to the VA the walk STARTED on (iptw_vaddr_stable). After a flush
-        // the walker can still finish a walk for a dead run-ahead fetch, and that result must not
-        // be pinned on whatever PC IF1 holds now. TLB-hit permission faults are combinational on
-        // the live PC and need no check.
-        // The walk VA is latched as the FULL PC, not a page base, so the staleness check is exact;
-        // at page granularity a fault raised for PC X is still delivered once IF1 has moved
-        // elsewhere in X's page. Dropping rather than misattributing is correct: if that fetch is
-        // re-attempted the walk redoes and the fault re-raises.
-        wire iwalk_pc_match = (iptw_vaddr_stable[63:1] == corrected_pc_if1[63:1]);
-        // While ANY walk is active the IMMU is fed the walker's latched VA (hptw_pcspill =
-        // sel_hptw ? iptw_vaddr_stable : pc_if1), not the live PC — so a TLB-hit permission
-        // fault raised then belongs to a stale VA (measured: D-walk for a user store while
-        // the handler at s_trap was fetched -> S-mode "fault" on the U code page pinned on
-        // 0x80000258). Only trust the TLB-hit fault when the walker is idle.
-        wire pf_if1_raw = ((instr_page_fault_if & ~sel_hptw) | (hptw_instr_page_fault & iwalk_pc_match)) & ~ifault_settle;
-        // ====================================================================================
-        // SECOND STAGE of the bus-error attribution fix.
-        // The I$ wrapper reports an error only when the erroring line is the line the adapter is
-        // ACKING. Necessary but NOT sufficient: the adapter acks the line the I$ FSM requested,
-        // which can belong to a WRONG-PATH fetch while IF1 holds a different PC, so the compare
-        // can match and the fault still be charged to an unrelated, committing instruction.
-        // This gate applies the line compare at [31:5] granularity (LINELEN = 32 BYTES). Dropping
-        // a mismatched error is correct: it belonged to a fetch that is not being retired, and if
-        // that line is ever genuinely executed the fetch re-issues and re-errors with a matching
-        // address.
-        // ====================================================================================
-        wire c2_pc_line_match = (icache_fetch_err_addr_i[31:5] == current_pc_if[31:5]);
-        wire af_if1_raw = ((instr_access_fault_if & ~sel_hptw)
-                          | (icache_fetch_err_i & c2_pc_line_match)
-                          | (hptw_instr_access_fault & iwalk_pc_match)) & ~ifault_settle;
-`ifdef C2_BUSERR_COUNT
-        // Measurement only, no behavioural change: the counters, $display and `final` block stay
-        // sim-only under this flag.
-        // `icache_fetch_err_i` is the only one of the three af_if1_raw terms with NO address
-        // qualification -- the I$ errors on the line IT was fetching, possibly a run-ahead fetch,
-        // and the fault is charged to whatever PC IF1 holds. This counts how often the erroring
-        // line is NOT the line being blamed, i.e. the size of the hole. Deliberately NOT gated on
-        // the match: dropping a bus error would leave the core executing whatever the I$
-        // returned, which is worse than a misattributed trap.
-        wire c2_buserr_line_match = (icache_fetch_err_addr_i[31:6] == current_pc_if[31:6]);
-        integer c2_err_n, c2_err_mismatch;
-        logic   c2_seen;
-        always_ff @(posedge clk or negedge reset_n) begin
-          if (!reset_n) begin c2_err_n<=0; c2_err_mismatch<=0; c2_seen<=1'b0; end
-          else if (icache_fetch_err_i & ~ifault_settle) begin
-            c2_err_n <= c2_err_n + 1;
-            if (!c2_buserr_line_match) begin
-              c2_err_mismatch <= c2_err_mismatch + 1;
-              if (!c2_seen) begin
-                c2_seen <= 1'b1;
-                $display("[C2] FIRST buserr misattribution t=%0t errline=%h pc_if=%h pc_if1=%h",
-                         $time, icache_fetch_err_addr_i, current_pc_if, corrected_pc_if1);
-              end
-            end
-          end
-        end
-        final $display("[C2] icache_fetch_err deliveries=%0d  WRONG-LINE=%0d", c2_err_n, c2_err_mismatch);
-`endif
-        logic pf_if1_hold_q, af_if1_hold_q;
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n)                          begin pf_if1_hold_q <= 1'b0; af_if1_hold_q <= 1'b0; end
-            // A fetch fault held for a WRONG-PATH IF1 PC
-            // must not survive a branch/jump redirect (if_id_reg_clr). Otherwise the next IF1->IF2
-            // advance pins it on the redirect target. ACT sv39_VA_all_ones_Smode: jalr to VA
-            // 0xFFFFFFFFFFFFFFFC; the run-ahead fetch wraps to VA 0 -> PA 0 access fault held;
-            // the `ret` redirects to 0x1800005dc with the hold still set -> phantom instruction
-            // access fault at 0x1800005dc (probe: afraw=0 afnow=1 at pc1=0x1800005dc).
-            else if (if1_if2_clr | if_id_reg_en | if_id_reg_clr)  begin pf_if1_hold_q <= 1'b0; af_if1_hold_q <= 1'b0; end
-            else begin
-                if (pf_if1_raw) pf_if1_hold_q <= 1'b1;
-                if (af_if1_raw) af_if1_hold_q <= 1'b1;
-            end
-        end
-        wire pf_if1_now = pf_if1_raw | pf_if1_hold_q;
-        wire af_if1_now = af_if1_raw | af_if1_hold_q;
-
-    // ========================================================================================
-    // Instruction-access-fault witness. For every I$ bus error delivered by the wrapper, does
-    // the erroring line MATCH the PC the fault would be charged to?
-    //   blocked_cnt   = errors whose line != current_pc_if -> MISATTRIBUTIONS (the defect)
-    //   delivered_cnt = errors whose line == current_pc_if -> genuine faults for this fetch
-    // A nonzero blocked_cnt is direct proof of the mechanism and that the gate works.
-    // last_{err,pc} track the most recent bus error, so a panic leaves the relevant pair
-    // behind rather than a startup artifact. Observation only.
-    // An earlier version latched the FIRST af_if1_raw ever and so captured a reset/JTAG-halt
-    // artifact instead of the workload.
-    //   CSR 0xFC1 = {last_charged_pc[31:0], last_erroring_line[31:0]}
-    //   CSR 0xFC2 = {blocked_cnt[31:0], delivered_cnt[31:0]}
-    //   CSR 0xFC3 = {.., seen, term_hptw, term_buserr, term_pma_pmp} of the LAST af_if1_raw
-    // ========================================================================================
-    wire         c2w_pc_match = (icache_fetch_err_addr_i[31:5] == current_pc_if[31:5]);
-    logic [31:0] iafw_blocked_cnt_q, iafw_deliv_cnt_q;
-    logic [31:0] iafw_last_err_q, iafw_last_pc_q;
-    logic [3:0]  iafw_last_terms_q;
-    logic [31:0] iafw_low_err_q, iafw_dram_err_q;            // v3: error address class
-    logic [31:0] iafw_dfirst_pc_q, iafw_dfirst_err_q;        // v3: first fault charged to DRAM
-    logic [3:0]  iafw_dfirst_terms_q;
-    logic        iafw_dfirst_seen_q;
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            iafw_blocked_cnt_q <= 32'b0; iafw_deliv_cnt_q <= 32'b0;
-            iafw_last_err_q    <= 32'b0; iafw_last_pc_q   <= 32'b0;
-            iafw_last_terms_q  <= 4'b0;
-            iafw_low_err_q     <= 32'b0; iafw_dram_err_q   <= 32'b0;
-            iafw_dfirst_pc_q   <= 32'b0; iafw_dfirst_err_q <= 32'b0;
-            iafw_dfirst_terms_q<= 4'b0;  iafw_dfirst_seen_q<= 1'b0;
-        end else begin
-            if (icache_fetch_err_i & ~ifault_settle) begin
-                if (c2w_pc_match) iafw_deliv_cnt_q   <= iafw_deliv_cnt_q   + 32'd1;
-                else              iafw_blocked_cnt_q <= iafw_blocked_cnt_q + 32'd1;
-                iafw_last_err_q <= icache_fetch_err_addr_i;
-                iafw_last_pc_q  <= current_pc_if[31:0];
-            end
-            if (af_if1_raw)
-                iafw_last_terms_q <= {1'b1,
-                                      hptw_instr_access_fault & iwalk_pc_match,
-                                      icache_fetch_err_i,
-                                      instr_access_fault_if & ~sel_hptw};
-            // v3: WHERE do the bus errors come from -- low/undecoded vs valid DRAM?
-            if (icache_fetch_err_i & ~ifault_settle) begin
-                if (icache_fetch_err_addr_i[31:27] == 5'b10000) iafw_dram_err_q <= iafw_dram_err_q + 32'd1;
-                else                                            iafw_low_err_q  <= iafw_low_err_q  + 32'd1;
-            end
-            // v3: the fault that actually COMMITS is the one charged to a PC in DRAM. Latch the
-            // FIRST of those. v2 kept only the LAST event and thousands of post-panic low-address
-            // wrong-path errors overwrote whatever killed the kernel.
-            if (af_if1_raw & ~iafw_dfirst_seen_q & (current_pc_if[31:27] == 5'b10000)) begin
-                iafw_dfirst_seen_q  <= 1'b1;
-                iafw_dfirst_pc_q    <= current_pc_if[31:0];
-                iafw_dfirst_err_q   <= icache_fetch_err_addr_i;
-                iafw_dfirst_terms_q <= {1'b1,
-                                        hptw_instr_access_fault & iwalk_pc_match,
-                                        icache_fetch_err_i,
-                                        instr_access_fault_if & ~sel_hptw};
-            end
-        end
-    end
-    // 0xFC1 = the COMMITTING fault's pair (first af_if1 charged to a DRAM PC)
-    wire [63:0] iafw_addrs_w = {iafw_dfirst_pc_q,   iafw_dfirst_err_q};
-    wire [63:0] iafw_terms_w = {iafw_blocked_cnt_q, iafw_deliv_cnt_q};
-    // 0xFC3 = where the bus errors come from; 0xFC4 = that fault's term attribution + last terms
-    wire [63:0] iafw_lterm_w = {iafw_low_err_q,     iafw_dram_err_q};
-    wire [63:0] iafw_xterm_w = {52'b0, iafw_dfirst_seen_q, iafw_dfirst_terms_q,
-                                3'b0,  iafw_last_terms_q};
-        logic [1:0] fault_if2_q;
-        n_bit_reg_wclr #(.n(2)) if1_if2_fault_reg (
-            .clk(clk), .reset_n(reset_n), .clear(if1_if2_clr), .wen(if_id_reg_en),
-            .data_i({af_if1_now, pf_if1_now}), .data_o(fault_if2_q));
-        wire pf_if2 = fault_if2_q[0];
-        wire af_if2 = fault_if2_q[1];
-        // Deliver fetch faults only when the PC is non-zero OR a redirect is armed.
-        // IF2-ID clear leaves corrected_pc_if2=0; without the armed gate that bubble
-        // plus af_if2 was a phantom instr-access fault at boot (COMMIT #0 pc=0) before
-        // ExceptionsSm reached its intentional jalr-to-PA0 coverpoint.
-        wire fetch_fault_if2    = pf_if2 | af_if2;
-        wire fetch_fault_deliver = fetch_fault_if2
-                                 & ((corrected_pc_if2 != 64'd0) | ifault_redirect_armed_q);
-        assign inst_valid_if2 = (|inst_if2_uncomp) | fetch_fault_deliver | zero_inst_real_if2;
-        // (declaration moved to the forward-declaration block near the top)
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n)                                     if_fault_pending_q <= 1'b0;
-            else if (if1_if2_clr | if_id_reg_clr)             if_fault_pending_q <= 1'b0;
-            else if (if_id_reg_en & (pf_if1_now | af_if1_now)) if_fault_pending_q <= 1'b1;
-        end
-    
-        // ============================================
-        // IF2-ID Pipeline Register
-        // ============================================
-        
+        // Instruction fetch
+        logic [63:0] iptw_vaddr_stable;
         if2_id_reg_t if2_id_bus_i, if2_id_bus_o;
-    
-        assign if2_id_bus_i = {
-            corrected_pc_if2,
-            is_comp_if2 ? (pc_plus_2_if2):(pc_plus_4_if2),
-            inst_if2_uncomp,
-            inst_valid_if2,
-            pf_if2,
-            af_if2
-        };
-    
-        // Persistent flush flag: keeps IF2-ID cleared until the pipeline
-        // actually advances (if_id_reg_en) after a flush event. This handles
-        // the case where a stall (e.g. atomic_unit_stall) outlasts the 2-cycle
-        // delayed clear, which would otherwise let wrong-path instructions
-        // slip from IF2 into ID.
-        logic if2_id_flush_active;
-        always_ff @(posedge clk or negedge reset_n) begin
-            if (!reset_n)
-                if2_id_flush_active <= 1'b0;
-            else if (if_id_reg_clr)
-                if2_id_flush_active <= 1'b1;   // Flush event, start clearing
-            else if (if_id_reg_en)
-                if2_id_flush_active <= 1'b0;   // Pipeline advanced, done
-        end
+        // Signals of the original front end that ifu_v2b does not have, still read by the team's
+        // pipeline controller, PMU, cosim and CSR witness logic: tied here (constant-folded in synthesis).
+        // ifu_v2b never freezes the pipeline (back-pressure stops only its aligner) and needs no delayed
+        // IF2/ID clears (FETCH_V2_SPEC §3.5); the access-fault witness CSRs 0xFC1-0xFC4 read 0.
+        // Removing the consumers belongs to the stall-network rework (FMAX_STUDY.md §4).
+        logic        if_id_reg_clr_ff, if2_id_flush_active;
+        logic [63:0] iafw_addrs_w, iafw_terms_w, iafw_lterm_w, iafw_xterm_w;
+        assign icache_stall        = 1'b0;
+        assign icache_stall_pc     = 1'b0;
+        assign if_id_reg_clr_ff    = 1'b0;
+        assign if2_id_flush_active = 1'b0;
+        assign {iafw_addrs_w, iafw_terms_w, iafw_lterm_w, iafw_xterm_w} = '0;
+        wire   _unused_fetch = &{1'b0, icache_accept, icache_fetch_err_addr_i};
+        // fetch unit: ifu_v2b (docs/FETCH_V2_SPEC.md §4). The original front end (ifu_v1) and the
+        // step-2 front end (ifu_v2a) are in git history (perf/fetch-pipeline, before step 4).
+        // An I-side walk the walker actually accepts this cycle, reported by the walker itself (a trap or
+        // debug halt resets it in that cycle, FlushW). Feeds only the fetch unit's walk record (a register),
+        // so it does not close the trap -> walk-permission -> trap loop (ifu_walk_inhibit stays free of it).
+        assign ifu_iwalk_start = hptw_iwalk_accept;
+        ifu_v2b ifu_inst (        // pipelined I$ lookup on the CVW I$ (cvw_icache_wrap PIPE=1)
+            .clk                    (clk),
+            .reset_n                (reset_n),
+            .core_running           (core_running),
+            .core_halted            (core_halted),
+            .dbg_ret                (dbg_ret),
+            .dpc                    (dpc),
+            .trap                   (trap),
+            .trap_pc                (trap_pc),
+            .trap_ret_mem           (trap_ret_mem),
+            .trap_return_pc         (trap_return_pc),
+            .xret_commit            (commit_trap_mret | commit_trap_sret),
+            .fencei_busy            (ifu_fencei_busy),
+            .sfencevmaM             (sfencevmaM),
+            .satp_wr_mem            (satp_wr_mem),
+            .fenceiM                (fenceiM),
+            .pc_plus_4_mem          (pc_plus_4_mem),
+            .pc_sel_mem_v           (pc_sel_mem_v),
+            .pc_jump_mem            (pc_jump_mem),
+            .if_id_reg_en           (if_id_reg_en),
+            .if_id_reg_clr          (if_id_reg_clr),
+            .misa_csr_reg           (misa_csr_reg),
+            .current_pc_if          (current_pc_if),
+            .ITLBMissF_o            (ITLBMissF_o),
+            .instr_page_fault_if    (instr_page_fault_if),
+            .immu_pma_af            (immu_pma_af),
+            .immu_pmp_af            (immu_pmp_af),
+            .hptw_instr_page_fault  (hptw_instr_page_fault),
+            .hptw_instr_access_fault(hptw_instr_access_fault),
+            .sel_hptw               (sel_hptw),
+            .iptw_vaddr_stable      (iptw_vaddr_stable),
+            .iwalk_start            (ifu_iwalk_start),
+            .ifu_walk_inhibit       (ifu_walk_inhibit),
+            .icache_req             (icache_req),
+            .icache_nextset         (icache_nextset),
+            .icache_pa              (icache_pa),
+            .icache_cstall          (icache_cstall),
+            .icache_ack             (icache_ack),
+            .icache_rdata           (icache_rdata),
+            .icache_fetch_err_i     (icache_fetch_err_i),
+            .ifu_icache_inval       (ifu_icache_inval),
+            .trap_ret_delay         (trap_ret_delay),
+            .next_pc_if1            (next_pc_if1),
+            .current_pc_if1         (current_pc_if1),
+            .corrected_pc_if1       (corrected_pc_if1),
+            .current_pc_if2         (current_pc_if2),
+            .corrected_pc_if2       (corrected_pc_if2),
+            .inst_if2_uncomp        (inst_if2_uncomp),
+            .is_comp_if2            (is_comp_if2),
+            .inst_valid_if2         (inst_valid_if2),
+            .if2_id_bus_i           (if2_id_bus_i),
+            .prv_fetch_busy         (prv_fetch_busy),
+            .if_fault_pending_q     (if_fault_pending_q)
+        );
 
         n_bit_reg_wclr #(
             .n($bits(if2_id_reg_t)) // Automatically sets width
@@ -1054,9 +792,11 @@ module data_path import cvw::*; #(
 
         bit instr_pf_id;
         bit instr_af_id;
+        bit instr_fhi_id;
        
         assign instr_af_id    = if2_id_bus_o.final_instr_af;
         assign instr_pf_id    = if2_id_bus_o.final_instr_pf; 
+        assign instr_fhi_id   = if2_id_bus_o.final_instr_fhi;
         assign current_pc_id  = if2_id_bus_o.current_pc;
         assign pc_plus_4_id   = if2_id_bus_o.pc_plus_4;
         assign inst_id        = if2_id_bus_o.inst;
@@ -1289,7 +1029,7 @@ module data_path import cvw::*; #(
             .flush_reg_id(flush_reg_id),
             .flush_rob_id(rob_id_mem),
             .rob_head(rob_head),
-            .trap_flush(trap),
+            .trap_flush(rob_flush_all),
             .rs1_rob_id(rs1_rob_id),
             .rs2_rob_id(rs2_rob_id),
             .rs1_valid(rst_rs1_valid),
@@ -1395,14 +1135,19 @@ module data_path import cvw::*; #(
         // LSUDQ_CQ: stores retire before they are written; a CSR also waits for those.
         assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy | lsulq_cq_busy))
                             | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+                            | stfwd_wsd_hazard | stfwd_ld_base_hazard
+                            | halt_drain      // debug halt: dispatch nothing more, let the ROB drain
+                            | int_drain_stall; // pending interrupt: let the load queue drain
 `else
         assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy)) | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+                            | stfwd_wsd_hazard | stfwd_ld_base_hazard
+                            | halt_drain      // debug halt: dispatch nothing more, let the ROB drain
+                            | int_drain_stall; // pending interrupt: let the load queue drain
 `endif
 `else
         assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard | stfwd_ld_base_hazard;
+                            | stfwd_wsd_hazard | stfwd_ld_base_hazard
+                            | halt_drain;     // debug halt: dispatch nothing more, let the ROB drain
 `endif
         assign rob_id_id   = next_rob_id;
 
@@ -1470,6 +1215,7 @@ module data_path import cvw::*; #(
             inst_id,
             instr_pf_id,
             instr_af_id,
+            instr_fhi_id,
             sfencevma_id,
             fencei_id
         };
@@ -1487,8 +1233,10 @@ module data_path import cvw::*; #(
 
     bit instr_pf_exe;
     bit instr_af_exe;
+    bit instr_fhi_exe;
     assign instr_pf_exe = id_exe_bus_o.final_instr_pf;
     assign instr_af_exe = id_exe_bus_o.final_instr_af;
+    assign instr_fhi_exe = id_exe_bus_o.final_instr_fhi;
     // data signals
     assign current_pc_exe  = id_exe_bus_o.current_pc; // 64
     assign pc_plus_4_exe   = id_exe_bus_o.pc_plus_4;  // 64
@@ -1838,6 +1586,7 @@ module data_path import cvw::*; #(
     // latch the fetch VA at I-walk start; a real redirect simply re-fetches and re-walks.
     // (moved: declares hptw_imiss_in used by the always_ff below; VCS needs decl before use.)
     wire inj_abort = 1'b0;
+    assign hptw_flushw = mem_wb_reg_clr | inj_abort;
     wire hptw_imiss_in = ITLBMissOrUpdateAF;
 
     always_ff @(posedge clk or negedge reset_n) begin
@@ -1861,9 +1610,6 @@ module data_path import cvw::*; #(
     // VCS-XZ-FIX: plain continuous assign; the net is forward-declared above. Continuous
     // assignments are order-independent, so only the NET DECLARATION had to precede first use.
     assign hptw_pcspill = (sel_hptw && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
-`ifdef SPAN_VA_CMP
-    assign fetch_va_o   = hptw_pcspill;    // the VA the I-MMU translates into current_pc_if
-`endif
 
     // the fix12c silicon ring showed the
     // walker starting on EVERY 32-byte fetch block with no I-TLB write (transient I-TLB miss per fetch
@@ -1964,7 +1710,7 @@ module data_path import cvw::*; #(
 `endif
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_sel), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
-      .FlushW(mem_wb_reg_clr | inj_abort), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_walk_pcspill}),
+      .FlushW(hptw_flushw), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_walk_pcspill}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
       .ReadDataM(mem_rdata_mem_cache), // ReadDataM is LLEN, but HPTW only needs XLEN
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
@@ -1986,7 +1732,8 @@ module data_path import cvw::*; #(
       .LoadAccessFaultM(hptw_load_access_fault_mux), .StoreAmoAccessFaultM(hptw_store_access_fault_mux),
       .HPTWInstrAccessFaultF(hptw_instr_access_fault),
       .LoadPageFaultM(hptw_load_page_fault_mux), .StoreAmoPageFaultM(hptw_store_page_fault_mux),
-      .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault)
+      .LSULoadPageFaultM(LSULoadPageFaultM), .LSUStoreAmoPageFaultM(LSUStoreAmoPageFaultM), .HPTWInstrPageFaultF(hptw_instr_page_fault),
+      .IWalkAcceptF(hptw_iwalk_accept)
     );
 
     // External bypass mux: keep DMMU + downstream consumers at zero-cycle
@@ -2112,6 +1859,7 @@ module data_path import cvw::*; #(
     fun7_exe,
     instr_pf_exe,
     instr_af_exe,
+    instr_fhi_exe,
     is_sfencevma_exe,
     is_fencei_exe
 `ifdef tracer
@@ -2157,8 +1905,10 @@ module data_path import cvw::*; #(
 
     logic instr_pf_mem;
     logic instr_af_mem;
+    logic instr_fhi_mem;
     assign instr_pf_mem         = exe_mem_bus_o.final_instr_pf;
     assign instr_af_mem         = exe_mem_bus_o.final_instr_af;
+    assign instr_fhi_mem        = exe_mem_bus_o.final_instr_fhi;
 
     // data signals
     assign pc_plus_4_mem   = exe_mem_bus_o.pc_plus_4;  // 64
@@ -2417,7 +2167,14 @@ module data_path import cvw::*; #(
         .rob_n_i(rob_n),
         .rob_head_is_store_i(rob_head_is_store),
         .lsu_st_direct_valid_o(lsu_st_direct_valid),
+`ifdef LSULQ
+        // merged 2026-10-13 (perf/fetch-pipeline): the ROB/RST are also flushed by a debug resume
+        // (rob_flush_all = trap | dbg_ret, rob.sv trap_flush resets head/tail), so the queued and
+        // speculative LSU entries must be dropped with it -- their ROB ids are reused afterwards.
+        .trap_i(rob_flush_all),
+`else
         .trap_i(trap),
+`endif
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller
 
         // hazard detection interface
@@ -2827,23 +2584,6 @@ module data_path import cvw::*; #(
     // that could never retire. It is also unnecessary: while the pre-checked store is held
     // in MEM nothing younger can pass MEM, so nothing younger can retire before the fault.
     wire  dfault_commit_block = 1'b0;
-    // Armed from a redirect (branch/jal/jalr/mret/sret) until the first fetch that follows it
-    // succeeds. fetch_fault_deliver uses it to accept a fetch fault at PC 0, which is otherwise
-    // indistinguishable from the IF2 bubble. The fault's epc stays the faulting target PC
-    // (cinst_pc): Sail reports ExceptionsSm's jalr @0x80000260 -> PA0 as mepc=0, mtval=0.
-    always_ff @(posedge clk or negedge reset_n) begin
-        if (!reset_n) begin
-            ifault_redirect_armed_q <= 1'b0;
-        end else if (trap) begin
-            ifault_redirect_armed_q <= 1'b0;
-        end else if (pc_sel_mem_v | trap_mret_mem | trap_sret_mem) begin
-            ifault_redirect_armed_q <= 1'b1;
-        end else if (if_id_reg_en & ifault_redirect_armed_q
-                     & (|inst_if2_uncomp) & ~af_if1_now & ~pf_if1_now) begin
-            // Successful post-redirect fetch (IF1 saw no fault this advance).
-            ifault_redirect_armed_q <= 1'b0;
-        end
-    end
     // an access fault on the page-table READ of a data walk takes
     // the type of the ORIGINAL access (Priv spec: implicit PTE accesses raise the exception of the
     // explicit access that caused the walk). While the MEM data access is served and the walker
@@ -3024,6 +2764,7 @@ module data_path import cvw::*; #(
     wire        dcache_mode_to_l2   = dcache_mode_pipt;
 
 
+    logic [4:0] dc_perf;   // PMU: D$ {CacheMiss, CacheAccess, CacheStall, refill req, write-back req}
     cvw_cache_wrap #(
         .AXI_ID(0)
     )
@@ -3059,6 +2800,7 @@ module data_path import cvw::*; #(
         .mem_out_read_data_i(cache_mem_out_read_data)
         ,.store_settled_o(l2_store_settled)
         ,.inport_ack_internal_o(dcache_int_ack_o)
+        ,.perf_o(dc_perf)
 
     );
 
@@ -3158,6 +2900,9 @@ module data_path import cvw::*; #(
     // Stall term OR'd into atomic_unit_stall (see below). Holds the MEM stage / the
     // fence.i refetch until the drain completes.
     wire fencei_drain_stall = fencei_drain_busy_q & ~fencei_drain_wdog;
+    // The decoupled front end keeps fetching while the pipeline is frozen, so it must also see the drain
+    // as a barrier: a refill during the drain would read the pre-store code from DRAM (ifu_v2a, fence.i).
+    assign ifu_fencei_busy = fencei_drain_busy_q;
 
     // Second I-cache invalidate at drain RELEASE. The entry pulse invalidates the I$ when
     // fence.i reaches MEM, but fenceiM holds redirect_now/next_pc=pc+4 for the whole drain,
@@ -4451,7 +4196,10 @@ module data_path import cvw::*; #(
         .store_amo_addr_malign   (store_amo_addr_malign_mem),
         .store_amo_access_fault  (gaf_final_store_af),
         .illegal_inst            (illegal_inst_mem),
-        .faulting_inst_addr      (inst_addr_malign_mem ? pc_jump_mem : current_pc_mem),
+        // F7: a fetch fault in the second half of a straddling 32-bit instruction reports the
+        // faulting portion (pc+2) in tval (priv spec 3.1.16); mepc stays at the instruction (ROB pc).
+        .faulting_inst_addr      (inst_addr_malign_mem ? pc_jump_mem
+                                  : (current_pc_mem + {62'd0, instr_fhi_mem, 1'b0})),
         // Use the pipeline-register virtual address (mem_addr) for mtval/stval.
         // The RISC-V spec requires the virtual faulting address. mem_addr_mem (physical)
         // and mem_addr_mem_virt (LSU queue output) are both 0 when the misalignment
@@ -4583,6 +4331,15 @@ module data_path import cvw::*; #(
     wire int_committed_busy = atomic_unit_stall | int_store_busy;
 `endif
     wire int_boundary_ok    = rob_head_commit & ~int_committed_busy;
+    // debug halt (F11): everything dispatched has retired and committed stores are globally visible
+`ifdef LSULQ
+    // merged 2026-10-13 (F11 + LSUDQ_CQ): the ROB can be empty while committed stores are still
+    // queued (LSUDQ_CQ) or being written; halt only once every store is in the D$ (debug memory
+    // accesses then see them), like fence.i / sfence.vma.
+    assign core_quiet = rob_empty & ~int_committed_busy & lsu_store_drained & l2_store_settled;
+`else
+    assign core_quiet = rob_empty & ~int_committed_busy;
+`endif
 
     logic dbg_csr_write;
     assign dbg_csr_write = dbg_ar_en & dbg_ar_wr &
@@ -4668,6 +4425,12 @@ module data_path import cvw::*; #(
         .msip_out        (msip_out),
         .csr_inst        (csr_inst_mem),
         .instret_inc_i   (commit_reg),
+        .pmu_count_en_i  (~core_halted),
+        .retire_i        (pmu_retire),
+        .pmu_cat_i       (pmu_cat),
+        .pmu_ev2_i       (pmu_ev2),
+        .pmu_ev3_i       (pmu_ev3),
+        .pmu_ev4_i       (pmu_ev4),
         .misa            (misa_csr_reg)
         // TO BE ADDED with MMU --------------------
         ,.SATP_REGW       (SATP_REGW), 
@@ -4676,6 +4439,7 @@ module data_path import cvw::*; #(
         .STATUS_TW       (STATUS_TW),
         .STATUS_TSR      (STATUS_TSR),
         .wfi_wake_o      (wfi_wake),
+        .int_pending_o   (csr_int_pending),
         .STATUS_TVM      (STATUS_TVM),
         .STATUS_MPRV     (STATUS_MPRV),
         .STATUS_MPP      (STATUS_MPP), 
@@ -4955,6 +4719,12 @@ module data_path import cvw::*; #(
 
     logic rob_insert_id;// only valid AND fresh instructions are sent to the rob
     assign rob_insert_id = inst_valid_id & ~id_exe_reg_clr & id_exe_reg_en;
+
+    // PMU: instruction class from the decompressed instruction, and ROB observation outputs.
+    wire [3:0] pmu_iclass_id = c2_perf_pkg::iclass_of(inst_id);
+    logic       pmu_retire, pmu_retire_redirect, pmu_retire_rvc;
+    logic [3:0] pmu_retire_iclass, pmu_head_iclass;
+    logic       pmu_head_valid, pmu_head_complete, pmu_head_blocked;
     rob #(
         .DEPTH(ROB_DEPTH)
     ) rob_inst (
@@ -4966,6 +4736,7 @@ module data_path import cvw::*; #(
         .reg_write_id   (reg_write_id   ),
         .is_store_id    (mem_write_id   ),
         .is_atomic_id   (is_atomic_id   ),
+        .iclass_id      (pmu_iclass_id  ),
         .next_rob_id    (next_rob_id    ),
 `ifdef tracer
         .inst_id        (inst_id        ),
@@ -5019,7 +4790,7 @@ module data_path import cvw::*; #(
         .div_complete   (div_ready),
         .div_rob_id     (div_rob_id),
         .div_rd_data    (div_result),
-        .trap_flush     (trap),
+        .trap_flush     (rob_flush_all),
         .sfencevmaM     (sfencevmaM | satp_wr_mem),
         .fenceiM        (fenceiM),
 
@@ -5059,8 +4830,152 @@ module data_path import cvw::*; #(
         .rob_n_o             (rob_n             ),
         .rob_head_is_store_o (rob_head_is_store ),
         .rob_head_commit_o   (rob_head_commit   ),
-        .lsu_st_direct_valid (lsu_st_direct_valid)
+        .lsu_st_direct_valid (lsu_st_direct_valid),
+        .retire_o            (pmu_retire         ),
+        .retire_iclass_o     (pmu_retire_iclass  ),
+        .retire_redirect_o   (pmu_retire_redirect),
+        .retire_rvc_o        (pmu_retire_rvc     ),
+        .head_valid_o        (pmu_head_valid     ),
+        .head_complete_o     (pmu_head_complete  ),
+        .head_iclass_o       (pmu_head_iclass    ),
+        .head_blocked_o      (pmu_head_blocked   )
     );
+
+    // ---------------- PMU event generation / commit-slot classifier ----------------
+    logic [4:0]  pmu_cat;
+    logic [23:0] pmu_ev2, pmu_ev3, pmu_ev4;
+    c2_perf_events #(.ROB_ID_W($clog2(ROB_DEPTH))) u_perf_events (
+        .clk                (clk),
+        .reset_n            (reset_n),
+        .retire             (pmu_retire),
+        .retire_iclass      (pmu_retire_iclass),
+        .retire_redirect    (pmu_retire_redirect),
+        .retire_rvc         (pmu_retire_rvc),
+        .head_valid         (pmu_head_valid),
+        .head_complete      (pmu_head_complete),
+        .head_iclass        (pmu_head_iclass),
+        .head_blocked       (pmu_head_blocked),
+        .rob_head           (rob_head),
+        .rob_full           (rob_stall),
+        .rob_empty          (rob_empty),
+        .rob_insert         (rob_insert_id),
+        .rob_tail           (next_rob_id),
+        .trap               (trap),
+        .is_interrupt       (is_interrupt_w),
+        .pc_sel_mem         (pc_sel_mem),
+        .mem_wb_reg_en      (mem_wb_reg_en),
+        .exe_mem_reg_en     (exe_mem_reg_en),
+        .trap_ret_mem       (trap_ret_mem),
+        .fenceiM            (fenceiM),
+        .sfencevmaM         (sfencevmaM | satp_wr_mem),
+        .inst_valid_mem     (inst_valid_mem),
+        .rob_id_mem         (rob_id_mem),
+        .lsu_complete       (lsu_rob_complete_mem),
+        .lsu_complete_id    (lsu_rob_id_mem),
+        .itlb_miss          (ITLBMissF),
+        .itlb_miss_or_upd   (ITLBMissOrUpdateAF),
+        .dtlb_miss          (DTLBMissM),
+        .dtlb_miss_or_upd   (DTLBMissOrUpdateDAM),
+        .ptw_busy           (sel_hptw),
+        .dprecheck_hold     (dprecheck_hold),
+        .dmmu_serve_mem     (dmmu_serve_mem),
+        .uncached_stall     (uncached_stall),
+        .uncached_fire      (uc_fire_now),
+        .lsu_stall          (lsu_stall),
+        .atomic_unit_stall  (atomic_unit_stall),
+        .icache_stall       (icache_stall),
+        .wfi_wait_stall     (wfi_wait_stall),
+        .fencei_drain_stall (fencei_drain_stall),
+        .sfence_drain_stall (sfence_drain_stall),
+        .ic_perf            (ic_perf),
+        .dc_perf            (dc_perf),
+        .ic_axi             (ic_axi_perf),
+        .dc_axi             ({dcache_axi_arvalid_o & dcache_axi_arready_i,
+                              dcache_axi_rvalid_i & dcache_axi_rready_o,
+                              dcache_axi_rvalid_i & dcache_axi_rready_o & dcache_axi_rlast_i,
+                              dcache_axi_awvalid_o & dcache_axi_awready_i,
+                              dcache_axi_bvalid_i & dcache_axi_bready_o}),
+        .inst_valid_id      (inst_valid_id),
+        .csr_inst_id        (csr_inst_id),
+        .rob_read_stall     (rob_read_stall),
+        .fetch_straddle     (prv_fetch_busy),
+        .haz                (pmu_haz),
+        .div_busy           (div_busy),
+        .div_rob_id         (div_rob_id),
+        .inst_valid_if2     (inst_valid_if2),
+        .inst_valid_exe     (inst_valid_exe),
+        .inst_valid_wb      (inst_valid_wb),
+        .rob_id_exe         (rob_id_exe),
+        .rob_id_wb          (rob_id_wb),
+        .if_id_reg_en       (if_id_reg_en),
+        .id_exe_reg_en      (id_exe_reg_en),
+        .clr_id_eff         (if_id_reg_clr | if_id_reg_clr_ff | if2_id_flush_active),
+        .clr_exe_eff        (id_exe_reg_clr),
+        .clr_mem_eff        ((exe_mem_reg_clr & mem_wb_reg_en) | trap | (trap_ret_mem & mem_wb_reg_en) |
+                             ((is_div_exe | is_mul_exe) & exe_mem_reg_en)),
+        .clr_wb_eff         (mem_wb_reg_clr),
+        .is_mul_exe         (is_mul_exe),
+        .is_div_exe         (is_div_exe),
+        .stfwd_hazard       (stfwd_auipc_hazard | stfwd_wsd_hazard | stfwd_ld_base_hazard),
+        .precise_block_raw  (precise_block_w),
+        .cat_o              (pmu_cat),
+        .ev2_o              (pmu_ev2),
+        .ev3_o              (pmu_ev3),
+        .ev4_o              (pmu_ev4)
+    );
+
+`ifdef PMU_CYCLE_DUMP
+    // Simulation-only audit trace (bench/host/cycle_audit.py): one line per cycle (from the first
+    // PMU region on; column cnt = the cycle is counted) with raw pipeline state, so the commit-slot
+    // classifier can be re-derived independently with continuous state across regions.
+    // Enable with +define+PMU_CYCLE_DUMP and run with +pmu_dump=<file>. Not synthesised.
+    integer      pmu_dump_fd = 0;
+    logic [63:0] pmu_dump_cyc = '0;
+    initial begin
+        string fn;
+        if ($value$plusargs("pmu_dump=%s", fn)) begin
+            pmu_dump_fd = $fopen(fn, "w");
+            $fwrite(pmu_dump_fd, "cyc cat commit commit_id head n empty full insert ins_id inst_id pc_id ",
+                    "v_if2 v_id v_exe id_exe v_mem id_mem v_wb id_wb pc_exe pc_mem ",
+                    "en_pc en_ifid en_idexe en_exemem en_memwb clr_ifid clr_idexe clr_exemem ",
+                    "c_wb c_wb_id c_lsu c_lsu_id c_mul c_mul_id c_div c_div_id st_ok st_id st_direct lsu_rob_stall ",
+                    "precise_blk exc head_cpl lsu_stall amo_stall ic_stall haz rob_stall_id ",
+                    "pc_sel trap tret fencei sfence ic_perf dc_perf unc_stall ptw dtlb itlb div_busy pc_if ",
+                    "clr_id_eff clr_exe_eff clr_mem_eff clr_wb_eff is_mul_exe is_div_exe csr_ser rob_read_stall ",
+                    "stfwd straddle dtlb_upd head_blocked exc_mem wfi fencei_drain sfence_drain cnt\n");
+        end
+    end
+    // mcycle counts from reset; start dumping only after the first time counting stops (the
+    // first c2_pmu_start), so boot code and benchmark warm-up runs are not dumped.
+    logic pmu_dump_armed = 1'b0;
+    always_ff @(posedge clk) begin
+        pmu_dump_cyc <= pmu_dump_cyc + 64'd1;
+        if (reset_n && !csr_file_inst.cnt_cy) pmu_dump_armed <= 1'b1;
+        if (pmu_dump_fd != 0 && reset_n && pmu_dump_armed)
+            $fwrite(pmu_dump_fd,
+                "%0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h %0h\n",
+                pmu_dump_cyc, pmu_cat, pmu_retire, commit_rob_id, rob_head, rob_n, rob_empty, rob_stall,
+                rob_insert_id, next_rob_id, inst_id, current_pc_id[31:0],
+                inst_valid_if2, inst_valid_id, inst_valid_exe, rob_id_exe, inst_valid_mem, rob_id_mem,
+                inst_valid_wb, rob_id_wb, current_pc_exe[31:0], current_pc_mem[31:0],
+                pc_reg_en, if_id_reg_en, id_exe_reg_en, exe_mem_reg_en, mem_wb_reg_en,
+                if_id_reg_clr, id_exe_reg_clr, exe_mem_reg_clr,
+                inst_valid_wb & ~mem_to_reg_wb & ~mem_write_wb & ~is_atomic_wb, rob_id_wb,
+                lsu_rob_complete_mem, lsu_rob_id_mem, mul_ready, mul_rob_id, div_ready, div_rob_id,
+                lsu_st_comp_valid, lsu_st_rob_id_mem, lsu_st_direct_valid, lsu_rob_stall | dfault_commit_block,
+                precise_block_w, commit_exception, pmu_head_complete,
+                lsu_stall, atomic_unit_stall, icache_stall, pmu_haz, rob_stall_id,
+                pc_sel_mem, trap, trap_ret_mem, fenceiM, sfencevmaM | satp_wr_mem,
+                ic_perf, dc_perf, uncached_stall, sel_hptw, DTLBMissM, ITLBMissF, div_busy,
+                current_pc_if[31:0],
+                if_id_reg_clr | if_id_reg_clr_ff | if2_id_flush_active, id_exe_reg_clr,
+                (exe_mem_reg_clr & mem_wb_reg_en) | trap | (trap_ret_mem & mem_wb_reg_en) | ((is_div_exe | is_mul_exe) & exe_mem_reg_en),
+                mem_wb_reg_clr, is_mul_exe, is_div_exe, csr_inst_id & ~rob_empty, rob_read_stall,
+                stfwd_auipc_hazard | stfwd_wsd_hazard | stfwd_ld_base_hazard, prv_fetch_busy,
+                DTLBMissOrUpdateDAM, pmu_head_blocked, exception_mem, wfi_wait_stall,
+                fencei_drain_stall, sfence_drain_stall, csr_file_inst.cnt_cy);
+    end
+`endif
 
 
 `ifdef ROB_ASSERT
@@ -5078,7 +4993,11 @@ module data_path import cvw::*; #(
     // BOOM rob.scala:436 / hold this by construction.
     a_exc_no_head_fallback: assert property (
         @(posedge clk) disable iff (!reset_n)
-        (exception_mem && dfault_fire) |-> dfault_use_tgt_w
+        // not in a trap cycle: the MEM instruction is younger than the trapping head and is flushed,
+        // and the ROB's whole-ROB trap_flush wins over any stamp in that cycle (rob.sv state machine);
+        // reached with the decoupled fetch (a deferred fault coinciding with a trap), ACT
+        // sv39_exceptions_*_Umode, behaviour identical to the original RTL (DEFECT_LOG F17)
+        (exception_mem && dfault_fire && !trap) |-> dfault_use_tgt_w
     );
 `endif
 
@@ -5246,10 +5165,6 @@ module data_path import cvw::*; #(
 
 
 `ifndef SYNTHESIS
-`ifdef PC_CORR_BIT1
-    a_pc_corr_bit1: assert property (@(posedge clk) disable iff (!reset_n)
-        increment_pc_by_2 |-> current_pc_if1[1]);
-`endif
 `ifdef WDATA_SRC_LIVE
     a_wdata_src_live: assert property (@(posedge clk) disable iff (!reset_n)
         (lsu_txn_busy | lsu_inst.amo_start) |-> !mem_wb_reg_en);
