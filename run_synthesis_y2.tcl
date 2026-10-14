@@ -154,6 +154,10 @@ if {[info exists ::TRAP_DMMU_CUT] && $::TRAP_DMMU_CUT} { lappend DEFINES TRAP_DM
 foreach _f {IF2_HOLD_ONLY SPAN_VA_CMP PC_CORR_BIT1} {
     if {[info exists ::$_f] && [set ::$_f]} { error "$_f cuts the pre-ifu_v2b fetch path and no longer exists; drop it from the wrap" }
 }
+## Branch predictor phases (docs/BRANCH_PREDICTOR_PLAN.md); each implies the previous one.
+foreach _f {BP_PLUMB BP_JAL BP_BHT BP_RAS BP_BTB} {
+    if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
+}
 foreach _f {INTB_SFENCE_Q DCACHE_PADR_Q DMMU_VA_REG RST_BYP_EXE DFAULT_Q CSR_ILL_NOSTALL PRECHK_HOLD_Q DSTALL_NO_DTLB ROB_ALLOC_FREE HPTW_OWN_Q WDATA_SRC_LIVE RST_BYP_NOCLR IRQ_PEND_3WAY ROB_CLR_CTRL PRECHK_1CLEAN} {
     if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
 }

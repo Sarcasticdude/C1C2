@@ -39,6 +39,21 @@ module ifu_v2b import riscv_types::*; #(
     input  logic [63:0] pc_plus_4_mem,
     input  logic        pc_sel_mem_v,
     input  logic [63:0] pc_jump_mem,
+`ifdef BP_BTB
+    // BTB update: an indirect jump (not a return) mispredicted in MEM (once per instruction, data_path)
+    input  logic        btb_upd_v,
+    input  logic [63:0] btb_upd_pc,
+    input  logic [63:0] btb_upd_tgt,
+`endif
+`ifdef BP_RAS
+    input  logic [2:0]  ras_restore_ptr,       // stack pointer after the instruction in MEM (used when it mispredicts)
+`endif
+`ifdef BP_BHT
+    // BHT update: a conditional branch resolved in MEM (once per instruction, data_path)
+    input  logic        bht_upd_v,
+    input  logic [63:0] bht_upd_pc,
+    input  logic        bht_upd_taken,
+`endif
     // pipeline control
     input  logic        if_id_reg_en,
     input  logic        if_id_reg_clr,
@@ -175,6 +190,63 @@ module ifu_v2b import riscv_types::*; #(
     logic        q_half [DEPTH];
     logic [PW-1:0] q_rd, q_wr;
     logic [PW:0]   q_occ;
+`ifdef BP_JAL
+`ifndef BP_PLUMB
+    `error "BP_JAL needs BP_PLUMB (the prediction must travel to MEM to be checked)"
+`endif
+    // Branch prediction at the I$ push (docs/BRANCH_PREDICTOR_PLAN.md, phase 2: jal / c.j).
+    // Each FIFO word carries the prediction made when it was pushed: q_pv = a taken prediction
+    // starts in this word, q_ph = at its upper halfword, q_pt = the predicted target.
+    logic          q_pv [DEPTH];
+    logic          q_ph [DEPTH];
+    logic [63:0]   q_pt [DEPTH];
+    logic          ps_strad;     // push-side parse: the last pushed word's upper half began a 32-bit instruction
+    logic          pr_v;         // registered prediction: redirect fva in the next cycle
+    logic [63:0]   pr_tgt;
+`endif
+`ifdef BP_BHT
+`ifndef BP_JAL
+    `error "BP_BHT needs BP_JAL (the push-side predecode and the predicted redirect)"
+`endif
+    // BHT (phase 3): 2-bit saturating counters, BHT_ROWS rows x 2 halfword slots, indexed by the VA
+    // (row = va[8:2], slot = va[1]); {valid, counter}. Read with fva at the A->C commit (registered in
+    // c_bht with the access), used at the push; updated from MEM. Reset: invalid, weakly taken.
+    localparam int BHT_ROWS = 128;
+    logic [2:0]    bht   [BHT_ROWS][2];
+    logic [2:0]    c_bht [2];
+`endif
+`ifdef BP_RAS
+`ifndef BP_BHT
+    `error "BP_RAS builds on BP_BHT"
+`endif
+    // Return address stack (phase 4): 8 entries, circular, updated at the push in program order.
+    // Link registers are x1 / x5 (RISC-V hint convention). Each FIFO word records the pointer before
+    // and after its push/pop and where the op is; tokens carry the pointer after their own op so a
+    // mispredict in MEM restores it (wrong-path pushes/pops are undone; overwritten entries are not).
+    localparam int RAS_D = 8;
+    logic [63:0]   ras_a [RAS_D];
+    logic          ras_v [RAS_D];
+    logic [2:0]    ras_tos;
+    logic [2:0]    q_rp0 [DEPTH];      // pointer before the word's op
+    logic [2:0]    q_rp1 [DEPTH];      // pointer after it
+    logic          q_rop [DEPTH];      // the word has a RAS op
+    logic          q_roh [DEPTH];      // ... at its upper halfword
+`endif
+`ifdef BP_BTB
+`ifndef BP_RAS
+    `error "BP_BTB builds on BP_RAS"
+`endif
+    // BTB (phase 5): targets of indirect jumps that are not returns. BTB_ROWS rows x 2 halfword slots,
+    // row = va[6:2], slot = va[1], 8-bit partial tag va[14:7]. Read with fva at the A->C commit
+    // (c_btb), used at the push; written from MEM on a target mispredict. Empty at reset; cleared on
+    // fence.i, sfence.vma, satp writes and debug resume (the same VA may mean other code then).
+    localparam int BTB_ROWS = 32;
+    logic          btb_v   [BTB_ROWS][2];
+    logic [7:0]    btb_tag [BTB_ROWS][2];
+    logic [63:0]   btb_tgt [BTB_ROWS][2];
+    logic          c_btb_hit [2];
+    logic [63:0]   c_btb_tgt [2];
+`endif
     // aligner
     logic        off;
 
@@ -188,29 +260,40 @@ module ifu_v2b import riscv_types::*; #(
     // A -> C commit (spec 4.2): the cache accepted the NextSet read (no CacheStall), A is wanted and
     // translatable now (TLB hit, walker idle, privilege settled), and there is credit. No term depends on
     // the fetched data; only CacheStall (inherent CVW Hit -> stall path, spec 4.5) enables the edge.
+`ifdef BP_JAL
+    // Internal fetch redirects (no IF/ID clear, the FIFO up to the predicted word stays):
+    //   pred_redir: the registered jal/c.j prediction steers fva to its target, one cycle after the push;
+    //   resync:     the aligner found the push-side parse inconsistent with a prediction (never expected,
+    //               asserted below): refetch from the current token, dropping the FIFO, transfer nothing.
+    logic        resync;
+    wire  pred_redir = pr_v & ~redirect_any & ~resync;
+    wire  fetch_redir = redirect_any | pred_redir | resync;   // kills C / walk, blocks a commit
+`else
+    wire  fetch_redir = redirect_any;
+`endif
     wire xlat_ok  = ~sel_hptw & ~sel_hptw_q & ~ifault_settle & ~ITLBMissF_o;
     wire credit   = (int'(q_occ) + int'(c_v)) < DEPTH;   // registered values only: room for C's word and A's
     logic inval_q;                                     // registered extra invalidate (spec 3.6, 4.4)
     wire want     = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop
-                  & ~redirect_any & ~inval_q;
+                  & ~fetch_redir & ~inval_q;
     // C completes this cycle (hit, end of a refill, or a synthetic fault word without a cache access)
     wire c_rw     = c_v & ~c_pf & ~c_pma;                // F8: a cache access only for an executable translation
     wire c_done   = c_v & ~icache_cstall;
     wire c_pmp_e  = c_first ? immu_pmp_af : c_pmp;       // PMP verdict of C (captured in its first cycle)
     wire c_err    = c_rw & icache_fetch_err_i;           // bus error of C's refill (F2)
     wire c_fault  = c_pf | c_pma | c_pmp_e | c_err;
-    wire c_push   = c_done & ~c_killed & ~redirect_any;
+    wire c_push   = c_done & ~c_killed & ~fetch_redir;
     // no commit at an edge after which an invalidate fires (it must not meet a live C read, S4)
     wire inval_next = c_done & ((c_killed & c_fik) | c_err);
     wire commit   = want & credit & xlat_ok & ~wk_valid & ~icache_cstall & ~inval_next
                   & ~(c_push & c_fault);                 // the earliest fault ends the stream
     // walks: A missed in the TLB; only with C idle (the older access completes first, spec 4.3)
     wire can_walk = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop & ~inval_q
-                  & credit & ~c_v & ~wk_valid;
+                  & credit & ~c_v & ~wk_valid & ~fetch_redir;
     assign ifu_walk_inhibit = ~(can_walk & ~sel_hptw);
 
     // walker fault for the live walk of fva (C is idle while a walk is live)
-    wire wk_fault  = wk_valid & ~wk_killed & ~redirect_any & ~fault_stop
+    wire wk_fault  = wk_valid & ~wk_killed & ~fetch_redir & ~fault_stop
                    & (hptw_instr_page_fault | hptw_instr_access_fault)
                    & (iptw_vaddr_stable[63:2] == fva[63:2]);
 
@@ -222,6 +305,105 @@ module ifu_v2b import riscv_types::*; #(
     wire        push_af   = c_push ? (~c_pf & (c_pma | c_pmp_e | c_err)) : hptw_instr_access_fault;
     wire [63:0] push_va   = c_push ? c_va : fva;
     wire        push_half = c_push ? c_half : fva_half;
+`ifdef BP_JAL
+    // ---- push-side predecode of the arriving word (CVA6 instr_scan style) ----
+    // Which halfwords begin an instruction follows from where the word is entered (c_half after a
+    // redirect into its upper half) and whether the previous word's upper half began a 32-bit one.
+    wire [31:0] pw       = icache_rdata;
+    wire        start_lo = ~c_half & ~ps_strad;
+    wire        lo_comp  = (pw[1:0]   != 2'b11);
+    wire        hi_comp  = (pw[17:16] != 2'b11);
+    wire        hi_start = start_lo ? lo_comp : 1'b1;
+    wire        ps_strad_n = hi_start & ~hi_comp;
+    wire        lo_jal   = start_lo & (pw[6:0] == 7'b1101111);                          // jal (full word)
+    wire        lo_cj    = start_lo & (pw[1:0] == 2'b01) & (pw[15:13] == 3'b101);       // c.j (RV64: no c.jal)
+    wire        hi_cj    = hi_start & (pw[17:16] == 2'b01) & (pw[31:29] == 3'b101);
+    wire [63:0] imm_j    = {{44{pw[31]}}, pw[19:12], pw[20], pw[30:21], 1'b0};
+    wire [63:0] imm_cjl  = {{53{pw[12]}}, pw[8], pw[10:9], pw[6], pw[7], pw[2], pw[11], pw[5:3], 1'b0};
+    wire [63:0] imm_cjh  = {{53{pw[28]}}, pw[24], pw[26:25], pw[22], pw[23], pw[18], pw[27], pw[21:19], 1'b0};
+`ifdef BP_RAS
+    // ---- calls / returns (link = x1 or x5) ----
+    function automatic logic is_link(input logic [4:0] r); return (r == 5'd1) | (r == 5'd5); endfunction
+    wire [4:0]  lo_rd    = pw[11:7],  lo_rs1 = pw[19:15];
+    wire        lo_jalr  = start_lo & (pw[6:0] == 7'b1100111) & (pw[14:12] == 3'b000);
+    wire        lo_jalcall = lo_jal & is_link(lo_rd);
+    // 32-bit jalr: pop if rs1 is a link and rd is not that same link; push if rd is a link
+    wire        lo_jr_pop  = lo_jalr & is_link(lo_rs1) & ~(is_link(lo_rd) & (lo_rd == lo_rs1));
+    wire        lo_jr_push = lo_jalr & is_link(lo_rd);
+    // c.jr (1000 rs1 00000 10) / c.jalr (1001 rs1 00000 10, rd = x1); rs1 != 0
+    wire        lo_cjr   = start_lo & (pw[1:0] == 2'b10) & (pw[15:12] == 4'b1000) & (pw[6:2] == 5'd0) & (pw[11:7] != 5'd0);
+    wire        lo_cjalr = start_lo & (pw[1:0] == 2'b10) & (pw[15:12] == 4'b1001) & (pw[6:2] == 5'd0) & (pw[11:7] != 5'd0);
+    wire        hi_cjr   = hi_start & (pw[17:16] == 2'b10) & (pw[31:28] == 4'b1000) & (pw[22:18] == 5'd0) & (pw[27:23] != 5'd0);
+    wire        hi_cjalr = hi_start & (pw[17:16] == 2'b10) & (pw[31:28] == 4'b1001) & (pw[22:18] == 5'd0) & (pw[27:23] != 5'd0);
+    wire        lo_c_pop  = (lo_cjr & is_link(pw[11:7]))  | (lo_cjalr & (pw[11:7]  == 5'd5));
+    wire        hi_c_pop  = (hi_cjr & is_link(pw[27:23])) | (hi_cjalr & (pw[27:23] == 5'd5));
+    // the low half ends the word for the RAS scan if it is any unconditional jump
+    wire        lo_uncond = lo_jal | lo_cj | lo_jalr | lo_cjr | lo_cjalr;
+    wire        lo_pop    = lo_jr_pop | lo_c_pop;
+    wire        lo_push   = lo_jalcall | lo_jr_push | lo_cjalr;
+    wire        ras_top_v = ras_v[ras_tos];
+    wire [63:0] ras_top   = ras_a[ras_tos];
+    // a return is predicted only with a valid top and (32-bit) a zero immediate
+    wire        lo_ret_pred = lo_pop & ras_top_v & (~lo_jalr | (pw[31:20] == 12'd0));
+    wire        hi_ret_pred = hi_c_pop & ras_top_v;
+`ifdef BP_BTB
+    // other indirect jumps (not returns): the BTB target of the slot
+    wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & c_btb_hit[0];
+    wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & c_btb_hit[1];
+`else
+    wire        lo_ind_pred = 1'b0, hi_ind_pred = 1'b0;
+`endif
+`endif
+`ifdef BP_BHT
+    // conditional branches: beq.. (full word at the low half; a 32-bit branch at the upper half
+    // straddles and is not predicted), c.beqz / c.bnez at either half. Direction: the BHT counter if
+    // the slot is valid, else static (backward = taken).
+    wire        lo_br    = start_lo & (pw[6:0] == 7'b1100011);
+    wire        lo_cb    = start_lo & (pw[1:0] == 2'b01) & (pw[15:14] == 2'b11);
+    wire        hi_cb    = hi_start & (pw[17:16] == 2'b01) & (pw[31:30] == 2'b11);
+    wire [63:0] imm_b    = {{52{pw[31]}}, pw[7], pw[30:25], pw[11:8], 1'b0};
+    wire [63:0] imm_cbl  = {{56{pw[12]}}, pw[6:5], pw[2], pw[11:10], pw[4:3], 1'b0};
+    wire [63:0] imm_cbh  = {{56{pw[28]}}, pw[22:21], pw[18], pw[27:26], pw[20:19], 1'b0};
+    wire        dir_lo   = c_bht[0][2] ? c_bht[0][1] : (lo_br ? pw[31] : pw[12]);
+    wire        dir_hi   = c_bht[1][2] ? c_bht[1][1] : pw[28];
+`ifdef BP_RAS
+    wire        pd_lo    = lo_jal | lo_cj | ((lo_br | lo_cb) & dir_lo) | lo_ret_pred | lo_ind_pred;
+    // the upper half is only reached when the low half did not end the word
+    wire        pd_hi    = ~lo_uncond & ~pd_lo & (hi_cj | (hi_cb & dir_hi) | hi_ret_pred | hi_ind_pred);
+    wire [63:0] imm_lo   = lo_jal ? imm_j : lo_cj ? imm_cjl : lo_br ? imm_b : imm_cbl;
+    wire [63:0] imm_hi   = hi_cj ? imm_cjh : imm_cbh;
+    // RAS op of the word: the low half's, else (low half not a jump) the upper half's
+    wire        r_lo     = lo_pop | lo_push;
+    wire        r_hi     = ~lo_uncond & ~pd_lo & (hi_c_pop | hi_cjalr);
+    wire        r_pop    = r_lo ? lo_pop  : hi_c_pop;
+    wire        r_push   = r_lo ? lo_push : hi_cjalr;
+    wire [63:0] r_addr   = r_lo ? (c_va + (lo_comp ? 64'd2 : 64'd4)) : (c_va + 64'd4);
+    wire        r_op     = c_push & ~c_fault & (r_lo | r_hi);
+    wire [2:0]  r_tos1   = r_pop ? ras_tos - 3'd1 : ras_tos;            // after the pop
+    wire [2:0]  r_tos2   = r_push ? r_tos1 + 3'd1 : r_tos1;             // after the push
+`else
+    wire        pd_lo    = lo_jal | lo_cj | ((lo_br | lo_cb) & dir_lo);
+    wire        pd_hi    = hi_cj | (hi_cb & dir_hi);
+    wire [63:0] imm_lo   = lo_jal ? imm_j : lo_cj ? imm_cjl : lo_br ? imm_b : imm_cbl;
+    wire [63:0] imm_hi   = hi_cj ? imm_cjh : imm_cbh;
+`endif
+`else
+    wire        pd_lo    = lo_jal | lo_cj;
+    wire        pd_hi    = hi_cj;
+    wire [63:0] imm_lo   = lo_jal ? imm_j : imm_cjl;
+    wire [63:0] imm_hi   = imm_cjh;
+`endif
+    wire        pd_hit   = c_push & ~c_fault & (pd_lo | pd_hi);
+`ifdef BP_RAS
+    wire        pd_ret   = pd_lo ? lo_ret_pred : hi_ret_pred;
+    wire        pd_ind   = pd_lo ? lo_ind_pred : hi_ind_pred;
+    wire [63:0] pd_tgt   = pd_ret ? ras_top
+                         : pd_ind ? (pd_lo ? c_btb_tgt[0] : c_btb_tgt[1])
+                         : pd_lo ? (c_va + imm_lo) : (c_va + 64'd2 + imm_hi);
+`else
+    wire [63:0] pd_tgt   = pd_lo ? (c_va + imm_lo) : (c_va + 64'd2 + imm_hi);
+`endif
+`endif
 
     // fence.i: a request killed by the fence that completes after the barrier released may have
     // installed a line after the final invalidate; invalidate once more, in the next cycle (registered:
@@ -283,15 +465,33 @@ module ifu_v2b import riscv_types::*; #(
         end
     end
     wire        tok_valid = (tk != T_NONE) & (tk != T_WAIT);
+`ifdef BP_JAL
+    // the token at the predicted position of the head word carries the prediction and ends the word
+    wire        h_pv   = hv & q_pv[q_rd];
+    wire        t_pred = h_pv & (q_ph[q_rd] ? (tk == T_C_HI) : ((tk == T_W_LO) | (tk == T_C_LO)));
+    // push and aligner parses disagree: a low-half prediction while the aligner is in the upper half,
+    // or an upper-half prediction behind a 32-bit low-half instruction (both would splice the wrong path)
+    assign resync  = h_pv & ~h_flt & ( (~q_ph[q_rd] & eo)
+                                     | ( q_ph[q_rd] & ((tk == T_W_LO) | (tk == T_STRADDLE) | (tk == T_WAIT))) );
+    wire        out_valid = tok_valid & ~fault_done & ~resync;
+`else
+    wire        t_pred = 1'b0;
+
     // The visible output is not gated by the redirect (that would close a combinational loop through
     // the trap logic, which reads inst_valid_if2): every redirect kind also clears IF2/ID in the
     // controller (if_id_reg_clr: branch, trap, xRET, dbg_ret, fence.i, sfence.vma incl. satp writes).
     // Consumption is gated by both, so nothing is consumed in a redirect cycle.
     wire        out_valid = tok_valid & ~fault_done;
+`endif
     wire        transfer  = out_valid & if_id_reg_en & ~if_id_reg_clr & ~redirect_any;
     // next PC from parallel adders on the head address (no carry chain behind the decoded length)
     wire [63:0] t_pc_next = eo ? (t_comp ? h_va4 : h_va6) : (t_comp ? h_va2 : h_va4);
-    wire        pop       = transfer & ((tk == T_W_LO) | (tk == T_C_HI) | (tk == T_STRADDLE));
+    wire        pop       = transfer & ((tk == T_W_LO) | (tk == T_C_HI) | (tk == T_STRADDLE) | t_pred);
+`ifdef BP_RAS
+    // pointer after this token's own op: a token at or past its word's op position sees the op
+    wire        t_hi      = eo;                                         // token starts in the upper half
+    wire [2:0]  t_rptr    = (hv & q_rop[q_rd] & (q_roh[q_rd] ? t_hi : 1'b1)) ? q_rp1[q_rd] : q_rp0[q_rd];
+`endif
 
     // ------------------------------------------------------------------------------------------
     // Sequential state
@@ -311,18 +511,27 @@ module ifu_v2b import riscv_types::*; #(
                 c_v <= 1'b1; c_killed <= 1'b0; c_first <= 1'b1; c_fik <= 1'b0;
                 c_va <= fva; c_half <= fva_half; c_pa <= current_pc_if[55:0];
                 c_pf <= instr_page_fault_if; c_pma <= ~instr_page_fault_if & immu_pma_af; c_pmp <= 1'b0;
+`ifdef BP_BHT
+                c_bht[0] <= bht[fva[8:2]][0]; c_bht[1] <= bht[fva[8:2]][1];
+`endif
+`ifdef BP_BTB
+                for (int k = 0; k < 2; k++) begin
+                    c_btb_hit[k] <= btb_v[fva[6:2]][k] & (btb_tag[fva[6:2]][k] == fva[14:7]);
+                    c_btb_tgt[k] <= btb_tgt[fva[6:2]][k];
+                end
+`endif
             end else if (c_done) begin
                 c_v <= 1'b0;
             end else if (c_v) begin
                 if (c_first) begin c_first <= 1'b0; c_pmp <= immu_pmp_af; end
-                if (redirect_any) begin c_killed <= 1'b1; c_fik <= c_fik | fenceiM; end
+                if (fetch_redir) begin c_killed <= 1'b1; c_fik <= c_fik | fenceiM; end
             end
 
             // ---- walk record ----
             if (iwalk_start & ~wk_valid) begin
-                wk_valid <= 1'b1; wk_killed <= redirect_any; wk_busy_seen <= 1'b0;
+                wk_valid <= 1'b1; wk_killed <= fetch_redir; wk_busy_seen <= 1'b0;
             end else if (wk_valid) begin
-                if (redirect_any) wk_killed <= 1'b1;
+                if (fetch_redir) wk_killed <= 1'b1;
                 if (sel_hptw) wk_busy_seen <= 1'b1;
                 // walker back to idle; or (defensive) it never went busy after the recorded start, which
                 // the walker contract forbids (asserted below) but which must not block fetch forever
@@ -335,13 +544,28 @@ module ifu_v2b import riscv_types::*; #(
                 cursor <= redir_target;
                 fault_stop <= 1'b0; fault_done <= 1'b0;
                 q_rd <= '0; q_wr <= '0; q_occ <= '0; off <= 1'b0;
+`ifdef BP_JAL
+            end else if (resync) begin
+                // refetch from the head token; nothing transfers this cycle (out_valid = 0)
+                fva <= {t_pc[63:2], 2'b00}; fva_half <= t_pc[1];
+                fault_stop <= 1'b0; fault_done <= 1'b0;
+                q_rd <= '0; q_wr <= '0; q_occ <= '0; off <= 1'b0;
+`endif
             end else begin
+`ifdef BP_JAL
+                if (pred_redir) begin fva <= {pr_tgt[63:2], 2'b00}; fva_half <= pr_tgt[1]; end
+                else
+`endif
                 if (commit) begin fva <= fva + 64'd4; fva_half <= 1'b0; end
                 if (push & (push_pf | push_af)) fault_stop <= 1'b1;
                 if (transfer & ((tk == T_FAULT_H) | (tk == T_FAULT_N))) fault_done <= 1'b1;
                 if (transfer) cursor <= t_pc_next;
+`ifdef BP_JAL
+                if (transfer & t_pred) cursor <= q_pt[q_rd];
+`endif
                 // aligner offset
-                if (transfer) begin
+                if (transfer & t_pred) off <= 1'b0;   // the predicted token ends its word (BP_JAL)
+                else if (transfer) begin
                     case (tk)
                         T_C_LO:     off <= 1'b1;
                         T_W_LO,
@@ -361,7 +585,66 @@ module ifu_v2b import riscv_types::*; #(
         if (push & ~redirect_any) begin
             q_va[q_wr] <= push_va; q_data[q_wr] <= push_data; q_pf[q_wr] <= push_pf; q_af[q_wr] <= push_af;
             q_half[q_wr] <= push_half;
+`ifdef BP_JAL
+            q_pv[q_wr] <= pd_hit; q_ph[q_wr] <= ~pd_lo; q_pt[q_wr] <= pd_tgt;
+`endif
+`ifdef BP_RAS
+            q_rp0[q_wr] <= ras_tos; q_rp1[q_wr] <= r_op ? r_tos2 : ras_tos;
+            q_rop[q_wr] <= r_op;    q_roh[q_wr] <= ~r_lo;
+`endif
         end
+`ifdef BP_BHT
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            for (int r = 0; r < BHT_ROWS; r++) begin bht[r][0] <= 3'b010; bht[r][1] <= 3'b010; end
+        end else if (bht_upd_v & ~core_halted) begin
+            automatic logic [1:0] ctr = bht[bht_upd_pc[8:2]][bht_upd_pc[1]][1:0];
+            bht[bht_upd_pc[8:2]][bht_upd_pc[1]] <=
+                {1'b1, bht_upd_taken ? ((ctr == 2'b11) ? ctr : ctr + 2'b01)
+                                     : ((ctr == 2'b00) ? ctr : ctr - 2'b01)};
+        end
+`endif
+`ifdef BP_BTB
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            for (int r = 0; r < BTB_ROWS; r++) for (int k = 0; k < 2; k++) btb_v[r][k] <= 1'b0;
+        end else if (fenceiM | sfencevmaM | satp_wr_mem | dbg_ret) begin
+            for (int r = 0; r < BTB_ROWS; r++) for (int k = 0; k < 2; k++) btb_v[r][k] <= 1'b0;
+        end else if (btb_upd_v & ~core_halted) begin
+            btb_v[btb_upd_pc[6:2]][btb_upd_pc[1]] <= 1'b1;
+        end
+    always_ff @(posedge clk)
+        if (btb_upd_v & ~core_halted) begin
+            btb_tag[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_pc[14:7];
+            btb_tgt[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_tgt;
+        end
+`endif
+`ifdef BP_RAS
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            ras_tos <= '0;
+            for (int i = 0; i < RAS_D; i++) begin ras_v[i] <= 1'b0; ras_a[i] <= '0; end
+        end else if (pc_sel_mem_v) begin
+            ras_tos <= ras_restore_ptr;          // mispredict in MEM: back to that instruction's pointer
+        end else if (r_op) begin
+            if (r_pop & ~r_push) ras_v[ras_tos] <= 1'b0;
+            if (r_push) begin ras_a[r_tos2] <= r_addr; ras_v[r_tos2] <= 1'b1; end
+            ras_tos <= r_tos2;
+        end
+`endif
+`ifdef BP_JAL
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            pr_v <= 1'b0; pr_tgt <= '0; ps_strad <= 1'b0;
+        end else begin
+            pr_v   <= pd_hit;                    // one-shot: c_push already excludes every redirect
+            pr_tgt <= pd_tgt;
+            // the stream restarts at a word boundary (or its upper half, c_half) after any redirect;
+            // a predicted word ends the stream too (the next word pushed is the target's)
+            if (redirect_any | resync | pred_redir)  ps_strad <= 1'b0;
+            else if (push)                           ps_strad <= (push_pf | push_af | pd_hit) ? 1'b0 : ps_strad_n;
+        end
+`endif
 
     // ------------------------------------------------------------------------------------------
     // Outputs
@@ -379,7 +662,16 @@ module ifu_v2b import riscv_types::*; #(
     assign inst_valid_if2        = out_valid;
     assign if2_id_bus_i          = '{current_pc: t_pc, pc_plus_4: t_pc_next, inst: t_inst,
                                      inst_valid: out_valid, final_instr_pf: t_pf, final_instr_af: t_af,
-                                     final_instr_fhi: (tk == T_FAULT_N)};
+                                     final_instr_fhi: (tk == T_FAULT_N)
+`ifdef BP_JAL
+                                     , pred_taken: t_pred, pred_target: q_pt[q_rd]
+`ifdef BP_RAS
+                                     , ras_ptr: t_rptr
+`endif
+`elsif BP_PLUMB
+                                     , pred_taken: 1'b0, pred_target: 64'd0
+`endif
+                                     };
     assign prv_fetch_busy        = (tk == T_WAIT);
     assign if_fault_pending_q    = fault_stop;
 
@@ -439,10 +731,25 @@ module ifu_v2b import riscv_types::*; #(
         if (!reset_n)          exp_v <= 1'b0;
         else begin
             if (redirect_any)  begin exp_v <= 1'b1; exp_pc <= redir_target; end
-            else if (transfer) begin exp_v <= 1'b1; exp_pc <= t_pc_next; end
+            else if (transfer) begin exp_v <= 1'b1; exp_pc <= t_pred ? q_pt[q_rd] : t_pc_next; end
         end
     always_ff @(posedge clk) if (reset_n & transfer & exp_v)
         assert (t_pc == exp_pc) else $error("ifu_v2b: PC sequence broken %h != %h", t_pc, exp_pc);
+`ifdef BP_JAL
+    // push-side and aligner parses must agree (resync is a safety net, not an expected path)
+    always_ff @(posedge clk) if (reset_n & resync)
+        assert (0) else $error("ifu_v2b: BP resync at %h (push/aligner parse mismatch)", t_pc);
+    // a predicted token is really a jal / c.j
+    always_ff @(posedge clk) if (reset_n & transfer & t_pred)
+        assert ((t_inst[6:0] == 7'b1101111) | (t_inst[6:0] == 7'b1100011) | (t_inst[6:0] == 7'b1100111))
+            else $error("ifu_v2b: predicted token %h at %h is not a jal / branch", t_inst, t_pc);
+    int unsigned bp_pred_cnt = 0, bp_resync_cnt = 0;
+    always_ff @(posedge clk) if (reset_n) begin
+        if (transfer & t_pred) bp_pred_cnt <= bp_pred_cnt + 1;
+        if (resync)            bp_resync_cnt <= bp_resync_cnt + 1;
+    end
+    final $display("[BP] ifu_v2b: %0d predicted-taken jumps/branches delivered, %0d resyncs", bp_pred_cnt, bp_resync_cnt);
+`endif
 `endif
 
 endmodule

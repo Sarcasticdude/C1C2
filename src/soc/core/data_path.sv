@@ -49,6 +49,9 @@ module data_path import cvw::*; #(
     input logic [9:0] alu_ctrl_exe,
     // additional signal has been added for AES
     input logic pc_sel_mem,
+`ifdef BP_PLUMB
+    output logic bp_redirect_mem,   // MEM mispredict -> control_unit branch_hazard
+`endif
 
 
     // forwarding unit stuff
@@ -347,6 +350,20 @@ module data_path import cvw::*; #(
         // InstrAccessFault. Vivado's whole-file elaboration masked it.
         logic [63:0] hptw_pcspill;
         logic [63:0] pc_jump_exe, pc_jump_mem;
+`ifdef BP_PLUMB
+        // Branch prediction plumbing (docs/BRANCH_PREDICTOR_PLAN.md, Phase 1). The fetch-stage
+        // prediction travels with the instruction; the target is compared in EXE (registered) and
+        // the outcome decided in MEM. Only a MISPREDICT redirects fetch and flushes younger work.
+        logic        pred_taken_exe, pred_taken_mem, pred_tgt_mismatch_mem;
+        logic [63:0] pred_target_exe;
+        logic [63:0] bp_redir_target_mem;
+`ifdef BP_BHT
+        logic        bht_upd_v;     // conditional branch resolved in MEM, once per instruction
+`endif
+`ifdef BP_BTB
+        logic        btb_upd_v;     // indirect jump (not a return) mispredicted in MEM, once per instruction
+`endif
+`endif
         logic [63:0] result_wb;                                     // also should be 64 bits!
         logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
         logic [63:0] trap_pc_tmp;
@@ -741,8 +758,26 @@ module data_path import cvw::*; #(
             .satp_wr_mem            (satp_wr_mem),
             .fenceiM                (fenceiM),
             .pc_plus_4_mem          (pc_plus_4_mem),
+`ifdef BP_PLUMB
+            .pc_sel_mem_v           (bp_redirect_mem),      // mispredict, not "taken"
+            .pc_jump_mem            (bp_redir_target_mem),  // actual target, or pc+4 if not taken
+`ifdef BP_RAS
+            .ras_restore_ptr        (exe_mem_bus_o.ras_ptr),   // applied on a mispredict redirect
+`endif
+`ifdef BP_BTB
+            .btb_upd_v              (btb_upd_v),
+            .btb_upd_pc             (current_pc_mem),
+            .btb_upd_tgt            (pc_jump_mem),
+`endif
+`ifdef BP_BHT
+            .bht_upd_v              (bht_upd_v),
+            .bht_upd_pc             (current_pc_mem),
+            .bht_upd_taken          (pc_sel_mem),
+`endif
+`else
             .pc_sel_mem_v           (pc_sel_mem_v),
             .pc_jump_mem            (pc_jump_mem),
+`endif
             .if_id_reg_en           (if_id_reg_en),
             .if_id_reg_clr          (if_id_reg_clr),
             .misa_csr_reg           (misa_csr_reg),
@@ -1218,6 +1253,13 @@ module data_path import cvw::*; #(
             instr_fhi_id,
             sfencevma_id,
             fencei_id
+`ifdef BP_PLUMB
+            , if2_id_bus_o.pred_taken
+            , if2_id_bus_o.pred_target
+`endif
+`ifdef BP_RAS
+            , if2_id_bus_o.ras_ptr
+`endif
         };
 
     n_bit_reg_wclr #(
@@ -1862,6 +1904,13 @@ module data_path import cvw::*; #(
     instr_fhi_exe,
     is_sfencevma_exe,
     is_fencei_exe
+`ifdef BP_PLUMB
+    , pred_taken_exe
+    , (pc_jump_exe != pred_target_exe)
+`endif
+`ifdef BP_RAS
+    , id_exe_bus_o.ras_ptr
+`endif
 `ifdef tracer
         ,rs1_exe
 `endif
@@ -1913,6 +1962,43 @@ module data_path import cvw::*; #(
     // data signals
     assign pc_plus_4_mem   = exe_mem_bus_o.pc_plus_4;  // 64
     assign pc_jump_mem     = exe_mem_bus_o.pc_jump;
+`ifdef BP_PLUMB
+    assign pred_taken_exe        = id_exe_bus_o.pred_taken;
+    assign pred_target_exe       = id_exe_bus_o.pred_target;
+    assign pred_taken_mem        = exe_mem_bus_o.pred_taken;
+    assign pred_tgt_mismatch_mem = exe_mem_bus_o.pred_tgt_mismatch;
+    // Mispredict = direction differs, or taken to a different target. pc_sel_mem (actual taken)
+    // is a level that re-fires while MEM is held, exactly like the old redirect; bubbles carry
+    // pred_taken = 0 (cleared with the struct), so with predictions tied off this equals pc_sel_mem.
+    assign bp_redirect_mem     = (pc_sel_mem != pred_taken_mem)
+                               | (pc_sel_mem & pred_taken_mem & pred_tgt_mismatch_mem);
+    assign bp_redir_target_mem = pc_sel_mem ? pc_jump_mem : pc_plus_4_mem;
+`ifdef BP_BHT
+    // pc_sel_mem / branch_mem are levels while MEM is held: train the BHT once per ROB id
+    logic                         bht_upd_q;
+    logic [$clog2(ROB_DEPTH)-1:0] bht_upd_id_q;
+    wire  bht_br_mem = branch_mem & inst_valid_mem;
+    assign bht_upd_v = bht_br_mem & ~(bht_upd_q & (rob_id_mem == bht_upd_id_q));
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin bht_upd_q <= 1'b0; bht_upd_id_q <= '0; end
+        else          begin bht_upd_q <= bht_br_mem; bht_upd_id_q <= rob_id_mem; end
+`endif
+`ifdef BP_BTB
+    // jalr (decompressed: c.jr / c.jalr too) whose rs1 is not a link register unless rd is the same
+    // link (a return is the RAS's job): train on a mispredict, once per ROB id
+    wire  bp_jalr_mem  = inst_valid_mem & (inst_mem[6:0] == 7'b1100111);
+    wire  bp_rs1_link  = (inst_mem[19:15] == 5'd1) | (inst_mem[19:15] == 5'd5);
+    wire  bp_rd_link   = (inst_mem[11:7]  == 5'd1) | (inst_mem[11:7]  == 5'd5);
+    wire  bp_ret_mem   = bp_rs1_link & ~(bp_rd_link & (inst_mem[11:7] == inst_mem[19:15]));
+    logic                         btb_upd_q;
+    logic [$clog2(ROB_DEPTH)-1:0] btb_upd_id_q;
+    wire  btb_cand     = bp_jalr_mem & ~bp_ret_mem & bp_redirect_mem;
+    assign btb_upd_v   = btb_cand & ~(btb_upd_q & (rob_id_mem == btb_upd_id_q));
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin btb_upd_q <= 1'b0; btb_upd_id_q <= '0; end
+        else          begin btb_upd_q <= btb_cand; btb_upd_id_q <= rob_id_mem; end
+`endif
+`endif
     assign rs2_mem         = exe_mem_bus_o.rs2;
     assign fun3_mem        = exe_mem_bus_o.fun3;
     assign amo_op_mem      = exe_mem_bus_o.amo_op; // Added
@@ -4748,6 +4834,9 @@ module data_path import cvw::*; #(
         .rob_stall      (rob_stall      ),
         .rob_empty      (rob_empty      ),
         .pc_sel_mem     (pc_sel_mem     ),
+`ifdef BP_PLUMB
+        .bp_redirect_mem(bp_redirect_mem),
+`endif
         .trap_mret_mem  (trap_mret_mem  ),
         .trap_sret_mem  (trap_sret_mem  ),
         // Stamp the deferred fault on the FAULTING STORE's own entry when that entry is
@@ -4862,7 +4951,13 @@ module data_path import cvw::*; #(
         .rob_tail           (next_rob_id),
         .trap               (trap),
         .is_interrupt       (is_interrupt_w),
+`ifdef BP_PLUMB
+        // with prediction only a mispredict flushes and refills: REDIRECT_BRANCH / set 4 bit 13 then
+        // measure mispredicts (set 2 bit 5 "taken" still comes from the ROB's recorded outcome)
+        .pc_sel_mem         (bp_redirect_mem),
+`else
         .pc_sel_mem         (pc_sel_mem),
+`endif
         .mem_wb_reg_en      (mem_wb_reg_en),
         .exe_mem_reg_en     (exe_mem_reg_en),
         .trap_ret_mem       (trap_ret_mem),

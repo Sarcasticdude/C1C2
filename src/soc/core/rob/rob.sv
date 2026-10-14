@@ -45,6 +45,9 @@ module rob #(
 
     // signals from the memory stage 
     input logic                      pc_sel_mem, 
+`ifdef BP_PLUMB
+    input logic                      bp_redirect_mem,  // MEM mispredict: the branch flush (pc_sel_mem = actual taken)
+`endif
     input logic                      trap_mret_mem,
     input logic                      trap_sret_mem,
     input logic [$clog2(DEPTH) -1:0] rob_id_mem,
@@ -216,7 +219,12 @@ module rob #(
   assign rob_empty       = (num_entries == 0);
   assign next_rob_id     = tail;
   assign flush_reg_id    = rob_entries[(rob_id_mem+1) % DEPTH].rd; // rd of the instruction after the branch/exception
+`ifdef BP_PLUMB
+  // With branch prediction a correctly predicted taken branch has no wrong path to flush.
+  assign flush_rst       = bp_redirect_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM;
+`else
   assign flush_rst       = pc_sel_mem | trap_mret_mem | trap_sret_mem | sfencevmaM | fenceiM;
+`endif
   assign rob_head_o           = head;
   // Same in-window test the lsu_complete guard uses (rob.sv lsu_accept_o): an entry is live
   // iff it is valid AND its circular distance from head is inside the occupied window.
@@ -275,8 +283,19 @@ module rob #(
 
   // A MEM-stage branch/trap outcome flushes the younger entries only for a LIVE entry, and not in
   // the cycle after a trap flush (stale MEM signals). The occupancy update below uses the same term.
+`ifdef BP_PLUMB
+  // Two jobs, split: RECORD the actual outcome on the entry (pc_select/next_pc feed the interrupt
+  // EPC and PMU "taken" events, so a correctly predicted taken branch must still record it), and
+  // FLUSH the younger entries (only on a mispredict or a real redirect).
+  wire mem_record_fires = (pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
+                          && !trap_flush_prev && rob_entries[rob_id_mem].valid;
+  wire mem_flush_fires  = (bp_redirect_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
+                          && !trap_flush_prev && rob_entries[rob_id_mem].valid;
+`else
   wire mem_flush_fires = (pc_sel_mem | sfencevmaM | fenceiM | exception_mem | trap_mret_mem | trap_sret_mem)
                          && !trap_flush_prev && rob_entries[rob_id_mem].valid;
+  wire mem_record_fires = mem_flush_fires;
+`endif
 
   // ---------------- ROB state machine ----------------
   // One sequential block, three arms: reset, whole-ROB trap flush, and normal operation.
@@ -360,7 +379,7 @@ module rob #(
       // exception aimed at an invalid entry re-signalled forever: flush_valid_count is 0 so
       // num_entries stays 0, `commit` needs num_entries>0 and never fires, the PC freezes and
       // the I$ re-serves one fetch indefinitely.
-      if (mem_flush_fires) begin
+      if (mem_record_fires) begin
         rob_entries[rob_id_mem].pc_select      <= pc_sel_mem;
         rob_entries[rob_id_mem].next_pc        <= next_pc_mem;
         rob_entries[rob_id_mem].exception      <= exception_mem;
@@ -368,6 +387,8 @@ module rob #(
         rob_entries[rob_id_mem].trap_sret      <= trap_sret_mem;
         rob_entries[rob_id_mem].exception_code <= exception_code_mem;
         rob_entries[rob_id_mem].mtval_value    <= mtval_mem;
+      end
+      if (mem_flush_fires) begin
         // Flush ALL wrong-path entries (younger than rob_id_mem)
         // Entry i is younger if its circular distance from head > rob_id_mem's distance from head
         for (int i = 0; i < DEPTH; i++) begin

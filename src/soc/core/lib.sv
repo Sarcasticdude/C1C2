@@ -328,6 +328,14 @@ package riscv_types;
         logic        final_instr_pf;
         logic        final_instr_af;
         logic        final_instr_fhi;  // F7: fetch fault is in the second half of a straddling instruction (tval = pc+2)
+`ifdef BP_PLUMB
+        // branch prediction made in fetch (docs/BRANCH_PREDICTOR_PLAN.md); 0 = predicted not taken
+        logic        pred_taken;
+        logic [63:0] pred_target;
+`endif
+`ifdef BP_RAS
+        logic [2:0]  ras_ptr;      // return-stack pointer after this instruction's push/pop (mispredict repair)
+`endif
     } if2_id_reg_t;
 
     // ID/EX Register Structure
@@ -379,6 +387,14 @@ package riscv_types;
             logic final_instr_fhi;
             logic        is_sfencevma;
             logic        is_fencei;
+`ifdef BP_PLUMB
+        // branch prediction made in fetch (docs/BRANCH_PREDICTOR_PLAN.md); 0 = predicted not taken
+        logic        pred_taken;
+        logic [63:0] pred_target;
+`endif
+`ifdef BP_RAS
+        logic [2:0]  ras_ptr;      // return-stack pointer after this instruction's push/pop (mispredict repair)
+`endif
         } id_exe_reg_t;
     // EX/MEM Register Structure
     typedef struct packed {
@@ -422,6 +438,13 @@ package riscv_types;
         logic final_instr_fhi;
         logic        is_sfencevma;
         logic        is_fencei;
+`ifdef BP_PLUMB
+        logic        pred_taken;
+        logic        pred_tgt_mismatch;   // EXE: actual target != predicted target (registered compare)
+`endif
+`ifdef BP_RAS
+        logic [2:0]  ras_ptr;
+`endif
         `ifdef tracer
             logic [4:0]  rs1;
         `endif

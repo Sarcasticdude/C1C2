@@ -1,4 +1,61 @@
-# Concordia-2 — branch `lsudq-cq-m100-fetch`
+# Concordia-2 — branch `bp-predictor-m100`
+
+Concordia-2 on the Alinx AXKU5 at **100 MHz** with a **branch predictor**. Built on
+`lsudq-cq-m100` (LSUDQ + committed store queue + AXI bursts + 100 MHz cuts, on origin) plus the
+`ifu_v2b` fetch pipeline and PMU of `perf/fetch-pipeline` (21397c3, Qamar Moavia), ported in commit
+a0e3128, which is part of this branch's history. Plan and design notes:
+[docs/BRANCH_PREDICTOR_PLAN.md](docs/BRANCH_PREDICTOR_PLAN.md). The sections after the predictor
+describe the base and still apply.
+
+## Branch predictor
+
+Predictions are made when an I$ word is pushed into the `ifu_v2b` FIFO (push-side predecode with
+RVC alignment tracking) and steer the fetch address in the next cycle; the prediction travels with
+the instruction and is checked in EXE (target, registered) and MEM (direction). Only a mispredict
+redirects fetch and flushes younger work; the ROB still records every taken outcome (interrupt EPC).
+
+| Define | Part | Size |
+|---|---|---|
+| `BP_PLUMB` | prediction fields IF/ID->EXE->MEM, mispredict redirect/flush, ROB record/flush split | — |
+| `BP_JAL` | `jal` / `c.j` target = PC + imm at the push | — |
+| `BP_BHT` | 2-bit counters, static backward-taken fallback, trained once per ROB id | 128 rows x 2 |
+| `BP_RAS` | return stack (link x1/x5), pointer repair on a mispredict | 8 entries |
+| `BP_BTB` | other indirect jumps, 8-bit partial tag, cleared on fence.i/sfence/satp/dbg resume | 32 rows x 2 |
+
+Build: `WRAP=wrap_axku5_m100_bp.tcl scripts/build_axku5.sh` -> `src/out_axku5_m100_bp/`,
+bitstream `d73da0ff`, **routed WNS +0.146 ns at 100 MHz**.
+
+**Verification (all five defines on):** `regress.py` **538/538** (waivers as on the base;
+`sdboot` passed); `verif/` gates: fetch random lock-step vs Spike 160/160, directed 4/4, debug-halt
+stress 24/24, 18,874 predictions with 0 push/aligner resyncs; new directed tests `b1_bp_epc`
+(~5,300 interrupts on predicted jumps, EPC checked) and `b2_bp_deep` (recursion deeper than the RAS,
+retrained indirect calls, alternating branches). `BP_PLUMB` alone is cycle-identical to the base.
+
+**Silicon (AXKU5, 100 MHz, fast-boot image; base `6d2e9586` and predictor `d73da0ff` booted back to
+back from the same card, PMU read over JTAG right after `login:`):**
+
+| | Base | Predictor | Change |
+|---|---:|---:|---:|
+| Stage 1 -> `login:` (wall clock) | 94.1 s | 89.1 s (89.6 s on a second boot) | **−5.3%** |
+| CPI over the boot (non-WFI cycles / instructions, PMU) | 6.82 | 6.24 | **−8.5%** |
+| Branch-redirect cost per G instructions (base: every taken branch; predictor: mispredicts only) | 5.30 s | 0.97 s | −82% |
+| Post-login workload: 10 x (`ls -lR /` + `md5sum /bin/busybox*`), `/proc/uptime` | 545.2 s | 503.8 s | **−7.6%** |
+
+No faults in either boot or workload. The two PMU reads cover slightly different windows (1.341 G vs
+1.384 G instructions), so per-instruction figures are the comparable ones. Wall-clock boot gains less
+than CPI because uncached MMIO (SD polling, console) stays ~32 s. Sim: Dhrystone −7.1% cycles, LR/SC
+loop −16.7%.
+
+**Not updated:** the `ifu_v2b` unit testbench and formal proof (`verif/unit/ifu`, `verif/formal/ifu_v2b`)
+are not BP-aware (the predicted redirect breaks the formal invariant `fva == c_va + 4`); they still
+pass without the BP defines. System-level lock-step, the regression and silicon cover the BP logic.
+
+Next step (not done): predict at the fetch address (stage A, plan phase 6) to remove the remaining
+~2 bubbles per taken prediction.
+
+---
+
+## Base branch `lsudq-cq-m100-fetch`
 
 Concordia-2 (RV64IMAC, Sv39, in-order with a ROB) on the Alinx AXKU5 board at **100 MHz**. This
 branch is `lsudq-cq-m100` plus the **fetch pipeline and PMU** of `perf/fetch-pipeline`
