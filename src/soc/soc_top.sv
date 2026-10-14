@@ -2252,7 +2252,11 @@ assign wb_s2m_imem_ack = 1'b0;
         .WORDS     (256),           // 1 KB, matches BOOTROM_RANGE and the AddrMap rule.
                                     // Stage 0 is budgeted at 150-250 instructions; 4 KB was
                                     // three-quarters waste on a design at ~91% LUT.
+`ifdef ROM_SD_DIV512
+        .INIT_FILE ("rom_512.mem"), // ROM_SD_DIV512: SD init at /512 for cores > 102.4 MHz (rom_stage0.S .ifdef)
+`else
         .INIT_FILE ("rom.mem"),     // 32-bit words -- soc/core/rom.mem, the SAME file rom.sv uses
+`endif
         .ID_WIDTH  (6)              // AxiIdWidthSlaves = 4 + $clog2(3)
     ) boot_rom_axi_inst (
         .clk        (clk),

@@ -1,3 +1,4 @@
+## 150 MHz build of the full-feature AXKU5 core (LSUDQ+CQ, AXI bursts, ifu_v2b fetch, branch predictor).
 ## fmax MEASUREMENT (2026-10-09): cut7 = cut6 + HPTW_OWN_Q at CDIV 13 = 100 MHz.
 ## fmax MEASUREMENT (2026-10-09): cut5 flags at CDIV 13 = 100.0 MHz (10 ns), user goal; failing target on purpose.
 ## + boot ROM SPI dividers for 46.43 MHz (rom_stage0.S: SPER=1, init /128 = 363 kHz, then /16).
@@ -78,7 +79,7 @@ set ::SBEAT_WRITE 1
 set ::ICLDRET_ACKLATCH 1
 set ::CVW_ICACHE 1
 set ::OPT_DIRECTIVE       NoBramPowerOpt
-set ::PLACE_DIRECTIVE     ExtraTimingOpt
+set ::PLACE_DIRECTIVE     Explore
 set ::PHYSOPT_DIRECTIVE   AggressiveExplore
 set ::ROUTE_DIRECTIVE     Explore
 set ::EXTRA_PLACE_PHYSOPT 1
@@ -291,15 +292,12 @@ set ::LSU_QL_TRAPSAFE 1
 ## close on UltraScale+ (worst core_clk hold -0.23..-0.25 vs guard = +0.05..+0.07 ns real).
 ## The board-tested bitstream d3abb18f was built with it off.
 set ::HOLD_CLEAN_GATE 0
-set ::AXKU5_CORE_CDIV 13
-set ::ICACHE_PADR_Q 1
+set ::AXKU5_CORE_CDIV 8.5
 set ::HPTW_WALKPC_Q 1
 set ::TRAP_DMMU_CUT 1
 set ::INTB_SFENCE_Q 1
 set ::DCACHE_PADR_Q 1
 set ::DMMU_VA_REG 1
-set ::IF2_HOLD_ONLY 1
-set ::SPAN_VA_CMP 1
 set ::RST_BYP_EXE 1
 set ::DFAULT_Q 1
 set ::CSR_ILL_NOSTALL 1
@@ -307,7 +305,40 @@ set ::PRECHK_HOLD_Q 1
 set ::DSTALL_NO_DTLB 1
 set ::ROB_ALLOC_FREE 1
 set ::HPTW_OWN_Q 1
-set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_axku5_m100_c7]]
+## ---- merged 2026-10-12 (branch lsudq-cq-m100): LSU queues + committed store queue on the m100_c7 set ----
+set ::LSULQ 1
+set ::LSULQ_SV39 1
+set ::LSUDQ 1
+set ::LSUDQ_CQ 1
+## AXI bursts: one INCR4 per 32-byte line (D$ refill / D$ writeback / I$ DRAM refill).
+set ::AXI_BURST_DFILL 1
+set ::AXI_BURST_DWB 1
+set ::AXI_BURST_IFILL 1
+## ---- merged 2026-10-13 (branch lsudq-cq-m100-fetch): perf/fetch-pipeline 21397c3 (Qamar Moavia) ----
+## ifu_v2b decoupled fetch with the pipelined I$ lookup (cvw_icache_wrap PIPE=1) and the PMU
+## (c2_perf_events). These need no define. Three m100 fetch cuts are dropped because the code they
+## cut no longer exists: ICACHE_PADR_Q (PIPE=1 bypasses cvw_core_adapter for the I$), IF2_HOLD_ONLY
+## and SPAN_VA_CMP (old IF1/IF2 path; SPAN_VA_CMP's fetch_va_o port is gone from rv64imac_top).
+## Every other define equals wrap_axku5_m100_cq_burst.tcl, a superset of their wrap_c2fix12.tcl.
+## ---- branch prediction (docs/BRANCH_PREDICTOR_PLAN.md): phases 1-5, predicted at the I$ push ----
+set ::BP_PLUMB 1
+set ::BP_JAL 1
+set ::BP_BHT 1
+set ::BP_RAS 1
+set ::BP_BTB 1
+## ---- 150 MHz (2026-10-14, branch axku5-150m): round 6 (minus WDATA_SRC_LIVE: not proven with LSUDQ),
+## round 8 and the /512 boot ROM. Placed and routed at CDIV 8.5 (152.94 MHz), then retargeted to
+## exactly 150.000 MHz with scripts/retarget_clk.tcl <dcp> <out> 6.0 8.0 (docs/FMAX_RESULTS.md).
+set ::RST_BYP_NOCLR 1
+set ::IRQ_PEND_3WAY 1
+set ::ROB_CLR_CTRL 1
+set ::PRECHK_1CLEAN 1
+set ::DTLB_VA_CORE 1
+set ::SELHPTW_Q 1
+set ::DBG_CSR_ILL_PIPE 1
+set ::BARE_PMP_EXE 1
+set ::ROM_SD_DIV512 1
+set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_axku5_m150_bpe]]
 file mkdir $::OUT_DIR
 
 source [file normalize [file join [file dirname [info script]] run_synth_then_impl_y2.tcl]]

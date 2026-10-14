@@ -122,8 +122,19 @@ localparam logic VECTORED_INTERRUPTS_SUPPORTED = 1;
 localparam logic BIGENDIAN_SUPPORTED = 1;
 
 // TLB configuration.  Entries should be a power of 2
+// ITLB_16 / DTLB_16 (2026-10-14, fmax): 16-entry TLBs halve the VA-bit fan-out into the CAM
+// (66-114 at 32 entries) and take one LUT level out of the one-hot PTE read mux. The D-TLB ->
+// PA -> PMP -> precheck cone headed every 152.9 MHz build. Capacity trade-off, not cycle-identical.
+`ifdef ITLB_16
+localparam ITLB_ENTRIES = 32'd16;
+`else
 localparam ITLB_ENTRIES = 32'd32;
+`endif
+`ifdef DTLB_16
+localparam DTLB_ENTRIES = 32'd16;
+`else
 localparam DTLB_ENTRIES = 32'd32;
+`endif
 
 // Cache configuration.  Sizes should be a power of two
 // typical configuration 4 ways, 4096 bytes per way, 256 bit or more lines

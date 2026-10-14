@@ -454,6 +454,7 @@ def suite_sdboot(cfg, out, sims):
 
     def fn(work, logf):
         (work / "rom.mem").symlink_to(SRC / "soc/core/rom.mem")   # stage 0; resolved from CWD
+        (work / "rom_512.mem").symlink_to(SRC / "soc/core/rom_512.mem")  # ROM_SD_DIV512 build
         s1 = work / "stage1"                      # scratch copy: never touch the real stage1.bin
         shutil.copytree(st, s1)
         for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1", "stage1.bin"],

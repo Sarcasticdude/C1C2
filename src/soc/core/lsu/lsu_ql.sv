@@ -85,6 +85,22 @@ module lsu_ql #(
     output logic [ROB_BITS-1:0]   lsu_comm_rob_id_o,
     output logic [ROB_BITS-1:0]   lsu_st_rob_id_o,
     output logic                  lsu_txn_busy_o,
+`ifdef LSU_BUSY_Q
+    // LSU_BUSY_Q (2026-10-13): registered copies of lsu_txn_busy_o, loaded from the next state of
+    // txn_q / amo_q, for data_path's D-MMU VA select. The decoded busy (fo 87) headed the
+    // amo_q -> busy -> dmmu_core_va -> D-TLB cone (-0.319 @152.9 MHz). a_busy_q checks equality.
+    output logic                  lsu_txn_busy_qa_o,
+    output logic                  lsu_txn_busy_qb_o,
+`endif
+`ifdef LSU_ADDR_Q
+    // LSU_ADDR_Q (2026-10-14): the active transaction's address as ONE register, loaded with
+    // mem_addr_mem_i on either start (ctx_q.addr / amo_ctx.addr latch the same input then, and only
+    // one FSM runs at a time). mem_addr_mem_o is a state-decoded mux of those two (A_LOAD/A_STORE
+    // ? amo_ctx.addr : T_BUSY ? ctx_q.addr : 0); with LSU_BUSY_Q that mux headed round 9's worst
+    // path (amo_q/txn_q fo 146-158 -> D-TLB CAM, -0.720 @152.9 MHz). a_busy_addr checks equality
+    // whenever a request is presented.
+    output logic [ADDR_WIDTH-1:0] lsu_busy_addr_o,
+`endif
     output logic [DATA_WIDTH-1:0] lsu_rob_data_o,
     output logic                  lsu_amo_set_store_o,
     output logic [ROB_BITS-1:0]   lsu_amo_rob_id_o,
@@ -503,6 +519,35 @@ module lsu_ql #(
 
     // Re-sourced from load_in_progress|store_in_progress|amo_active (§2d 1b).
     assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active;
+`ifdef LSU_BUSY_Q
+    wire txn_busy_next = ((txn_q == T_IDLE) & start_plain) | ((txn_q == T_BUSY) & ~txn_resolve);
+    wire amo_busy_next = ((amo_q == A_IDLE) & amo_start)
+                       | (amo_q == A_LOAD) | (amo_q == A_COMPUTE) | (amo_q == A_STORE);
+    (* keep = "true" *) logic busy_qa, busy_qb;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin busy_qa <= 1'b0; busy_qb <= 1'b0; end
+        else begin
+            busy_qa <= txn_busy_next | amo_busy_next;
+            busy_qb <= txn_busy_next | amo_busy_next;
+        end
+    assign lsu_txn_busy_qa_o = busy_qa;
+    assign lsu_txn_busy_qb_o = busy_qb;
+`ifdef LSU_ADDR_Q
+    (* keep = "true" *) logic [ADDR_WIDTH-1:0] busy_addr_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                                                        busy_addr_q <= '0;
+        else if (((txn_q == T_IDLE) & start_plain) | ((amo_q == A_IDLE) & amo_start)) busy_addr_q <= mem_addr_mem_i;
+    assign lsu_busy_addr_o = busy_addr_q;
+`ifndef SYNTHESIS
+    a_busy_addr: assert property (@(posedge clk) disable iff (!reset_n)
+        (mem_read_mem_o | mem_write_mem_o) |-> (busy_addr_q == mem_addr_mem_o));
+`endif
+`endif
+`ifndef SYNTHESIS
+    a_busy_q: assert property (@(posedge clk) disable iff (!reset_n)
+        (busy_qa == lsu_txn_busy_o) && (busy_qb == lsu_txn_busy_o));
+`endif
+`endif
 
     // =====================================================================
     // Load-use hazard: a dependent instruction in ID behind a load in MEM.

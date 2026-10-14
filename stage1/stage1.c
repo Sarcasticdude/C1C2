@@ -560,8 +560,10 @@ static uint8_t xfer(uint8_t b)
 //         Margin under the 25 MHz SD limit: CRC checking switches itself off on a 0x0000 CRC.
 #if CORE_HZ <= 51200000u
 #define SPCR_DIV32 0x142u
-#else
+#elif CORE_HZ <= 102400000u
 #define SPCR_DIV32 0x143u
+#else
+#define SPCR_DIV32 0x240u   // SPER=2 espr 1000 -> clkcnt 0xff -> /512 (152.9 MHz -> 299 kHz)
 #endif
 #define SPCR_DIV8  0x042u
 #if (CORE_HZ / 4u) <= 20000000u

@@ -49,6 +49,14 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   output logic                   FlushDone,         // fence.i drain: whole-cache flush finished (pulse)
 `endif
   output logic [WORDLEN-1:0]     ReadDataWord,      // Word read from cache (goes to CPU and bus)
+`ifdef DC_WORDSEL_SPLIT
+  // DC_WORDSEL_SPLIT (2026-10-13): the CPU's copy of the read word, selected by PAdr only. The
+  // shared word mux selects BeatCount whenever SelBusBeat=1, and SelBusBeat includes
+  // ADR_PHASE & BusWrite = the dirty-victim writeback decision (LRU -> LineDirty -> CacheBusRW),
+  // which put the whole victim/LRU cone in front of every load's data (-0.332 @152.9 MHz). The
+  // CPU never consumes the word while SelBusBeat=1; cvw_cache_wrap checks that at every ack.
+  output logic [WORDLEN-1:0]     ReadDataWordCore,
+`endif
   // to performance counters to cpu
   output logic                   CacheMiss,         // Cache miss
   output logic                   CacheAccess,       // Cache access
@@ -178,6 +186,11 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   // Select word from cache line (writeback uses the frozen settled line; loads use live ReadDataLine)
   subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelineread(
     .PAdr(WordOffsetAddr), .ReadDataLine(WbReadDataLine), .ReadDataWord);
+`ifdef DC_WORDSEL_SPLIT
+  subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelinereadcore(
+    .PAdr(PAdr[$clog2(LINELEN/8) - 1 : $clog2(MUXINTERVAL/8)]), .ReadDataLine(ReadDataLine),
+    .ReadDataWord(ReadDataWordCore));
+`endif
 
   // Bus address for fetch, writeback, or flush writeback
   mux3 #(PA_BITS) CacheBusAdrMux(.d0({PAdr[PA_BITS-1:OFFSETLEN], {OFFSETLEN{1'b0}}}),

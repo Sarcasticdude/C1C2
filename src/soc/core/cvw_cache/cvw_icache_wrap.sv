@@ -200,6 +200,9 @@ module cvw_icache_wrap #(
     cvw_core_adapter #(
       .PA_BITS(PA_BITS),
       .WORDLEN(WORDLEN),
+`ifdef ICACHE_PADR_Q
+      .IDLE_PADR_Q(1'b1),   // I$ only; the D$ adapter (cvw_cache_wrap.sv) keeps the live PAdr
+`endif
       .SETIDX (12)
     ) u_core_adapter (
       .clk              (clk_i),

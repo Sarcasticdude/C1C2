@@ -116,6 +116,9 @@ module cvw_cache_wrap #(
   // cache <-> ahbcacheinterface
   logic                 w_CacheBusAck;
   logic                 w_SelBusBeat;
+`ifdef DC_WORDSEL_SPLIT
+  logic [WORDLEN-1:0]   w_ReadDataWordCore;
+`endif
   logic [LOGBWPL-1:0]   w_BeatCount;
   logic [LINELEN-1:0]   w_FetchBuffer;
   logic [1:0]           w_CacheBusRW;
@@ -171,7 +174,11 @@ module cvw_cache_wrap #(
     .SelHPTW          (w_SelHPTW),
     .FlushStage       (w_FlushStage),
     .Stall            (w_Stall),
+`ifdef DC_WORDSEL_SPLIT
+    .ReadDataWord     (w_ReadDataWordCore),   // CPU word: PAdr-only select (cache.sv)
+`else
     .ReadDataWord     (w_ReadDataWord),
+`endif
     .CacheStall       (w_CacheStall),
     .CacheCommitted   (w_CacheCommitted)
   );
@@ -223,6 +230,9 @@ module cvw_cache_wrap #(
     .CacheCommitted (w_CacheCommitted),
     .CacheStall     (w_CacheStall),
     .ReadDataWord   (w_ReadDataWord),
+`ifdef DC_WORDSEL_SPLIT
+    .ReadDataWordCore(w_ReadDataWordCore),
+`endif
     .CacheMiss      (w_perf_miss),
     .CacheAccess    (w_perf_access),
     .SelHPTW        (w_SelHPTW),
@@ -333,6 +343,13 @@ module cvw_cache_wrap #(
     else if (w_inport_ack) rd_hold_q <= w_inport_rdata;
   end
   assign inport_ack_o     = w_inport_ack;
+`ifdef DC_WORDSEL_SPLIT
+`ifndef SYNTHESIS
+  // The CPU takes read data only on an ack; there the PAdr-only word must equal the shared one.
+  a_dc_wordsel_split: assert property (@(posedge clk_i) disable iff (rst_i)
+      w_inport_ack |-> (w_ReadDataWordCore == w_ReadDataWord));
+`endif
+`endif
   assign inport_data_rd_o = w_inport_ack ? w_inport_rdata : rd_hold_q;
 
   // -------------------------------------------------------------------------

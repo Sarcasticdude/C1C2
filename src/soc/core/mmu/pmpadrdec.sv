@@ -55,7 +55,17 @@ module pmpadrdec import cvw::*;  #(parameter cvw_t P) (
 
   // Top-of-range (TOR)
   // Append two implicit trailing 0's to PMPAdr value
+`ifdef PMP_PA32
+  // PMP_PA32 (2026-10-14, fmax): no PMA region lies at or above 2^32 (adrdecs.sv: every base and mask
+  // is < 2^32), so every access with PA[PA_BITS-1:32] != 0 already takes a PMA access fault, which is
+  // the same exception as a PMP access fault -- the PMP verdict for such a PA is never observable.
+  // For PA < 2^32 the comparisons below are exact: pmpaddr's upper bits fold into CSR-only terms,
+  // so the D-TLB/walker PA only drives a 32-bit compare (was 57) and a 32-bit NAPOT match (was 56).
+  wire  pmpadr_hi_nz = |PMPAdr[P.PA_BITS-3:30];
+  assign PAltPMPAdr = pmpadr_hi_nz | ({1'b0, PhysicalAddress[31:0]} < {1'b0, PMPAdr[29:0], 2'b00});
+`else
   assign PAltPMPAdr = {1'b0, PhysicalAddress} < {1'b0, PMPAdr, 2'b00}; // unsigned comparison
+`endif
   assign PAgePMPAdrOut = ~PAltPMPAdr;
   assign TORMatch = PAgePMPAdrIn & PAltPMPAdr; // exclusion-tag: PAgePMPAdrIn
 
@@ -67,7 +77,19 @@ module pmpadrdec import cvw::*;  #(parameter cvw_t P) (
   // form a mask where the bottom k bits are 1, corresponding to a size of 2^k bytes for this memory region.
   // This assumes we're using at least an NA4 region, but works for any size NAPOT region.
   assign NABase = {(PMPAdr & ~NAMask[P.PA_BITS-1:2]), 2'b00}; // base physical address of the pmp region
+`ifdef PMP_PA32
+  wire  na_hi_ok = &(~NABase[P.PA_BITS-1:32] | NAMask[P.PA_BITS-1:32]);   // CSR-only (PA upper bits are 0)
+  assign NAMatch = na_hi_ok & (&((NABase[31:0] ~^ PhysicalAddress[31:0]) | NAMask[31:0]));
+`ifndef SYNTHESIS
+  // Exactness for every PA the PMP verdict can matter for (PA < 2^32).
+  wire  full_lt = {1'b0, PhysicalAddress} < {1'b0, PMPAdr, 2'b00};
+  wire  full_na = &((NABase ~^ PhysicalAddress) | NAMask);
+  always_comb if (PhysicalAddress[P.PA_BITS-1:32] == '0)
+    a_pmp_pa32: assert ((PAltPMPAdr == full_lt) && (NAMatch == full_na));
+`endif
+`else
   assign NAMatch = &((NABase ~^ PhysicalAddress) | NAMask); // check if upper bits of base address match, ignore lower bits corresponding to inside the memory range
+`endif
 
   // finally pick the appropriate match for the access type
   assign Match = (AdrMode == TOR) ? TORMatch :
