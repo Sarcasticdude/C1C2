@@ -24,6 +24,11 @@ ifeq ($(SIM),1)
 CFLAGS += -DSIM_SMALL
 endif
 
+# DMA_SD=1: move the payload block data with the DMA (needs a DMA_EN bitstream).
+ifeq ($(DMA_SD),1)
+CFLAGS += -DDMA_SD=1
+endif
+
 # CORE_HZ=<Hz>: UART and SD-SPI dividers for a non-production core clock (1300 MHz / CDIV).
 # CORE46=1 is shorthand for the 46.428571 MHz build (AXKU5_CORE_CDIV 28).
 ifeq ($(CORE46),1)

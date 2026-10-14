@@ -1,4 +1,49 @@
-# Concordia-2 — branch `bp-predictor-m100`
+# Concordia-2 — branch `dma-integration`
+
+Branch `bp-predictor-m100` plus a **DMA** on the AXI crossbar (behind `DMA_EN`), used by stage 1 to
+copy the SD-card payload into DRAM. DMA plan, status and measurements:
+[docs/DMA_INTEGRATION_PLAN.md](docs/DMA_INTEGRATION_PLAN.md). With `DMA_EN` off the build is
+cycle-identical to `bp-predictor-m100`.
+
+## DMA
+
+The DMA is OpenTitan's, trimmed for this SoC (no stream mode, 64-bit AXI, 8-byte transfers,
+`ERROR_CODE` clear bug fixed): 1697 LUTs / 1703 FFs, down from 2667 / 1942.
+
+| Part | Where |
+|---|---|
+| Data port: AXI4 master 3 (64-bit, one 8-byte beat per access) | `src/soc/dma/dma_wrap.sv` |
+| Registers: crossbar slave 7, `0x2000_2000-0x2000_2FFF`, 32-bit `lw`/`sw` from the LSU's uncached path | `src/soc/dma/dma_lite_bridge.sv` (AXI4 64-bit -> AXI-Lite 32-bit, lane steering, `SLVERR` for `sd`/bursts) |
+| Crossbar 4 masters / 8 slaves, address decode, PMA | `axi_intercon.sv/.vh`, `soc_top.sv`, `adrdecs.sv`, `pmachecker.sv` |
+| Stage 1 copy through the DMA (source = SPI 8-byte burst register `0x2000_02A0`, 512-byte chunks, CRC checked by the CPU as before) | `stage1/stage1.c`, `make DMA_SD=1` |
+
+Build: `WRAP=wrap_axku5_m100_bp_dma.tcl scripts/build_axku5.sh` -> `src/out_axku5_m100_bp_dma/`,
+bitstream `882d5bdb` (committed as `bitstream/concordia2_axku5_m100_dma_882d5bdb.bit`), **routed WNS
++0.002 ns at 100 MHz**.
+
+**Verification:** `regress.py` with `DMA_EN` **541/541** (waivers as on the base), including the new
+`dma` suite (`tests/directed/dma/d1_memcpy.S`: 11 cases); `sdboot` with a DMA stage 1
+(`sd_boot_stage1_dma`, now part of the `sdboot` suite when `DMA_EN` is set) passed in a separate run; 13/13 programs give core traces identical to `bp-predictor-m100` with
+`DMA_EN` off and on; standalone DMA regression 773/773.
+
+**Silicon (AXKU5, 100 MHz, fast-boot image), seconds from the stage 1 banner:**
+
+| | Predictor, CPU copy (`d73da0ff`) | Predictor + DMA (`882d5bdb`) | Change |
+|---|---:|---:|---:|
+| SD copy (stage 1 -> OpenSBI) | 37.1 | 33.1 | **−10.8%** |
+| Linux -> `/sbin/init` | 19.5 | 19.5 | 0 |
+| `/sbin/init` -> `login:` | 32.5 | 33.0 | — |
+| **Stage 1 -> `login:`** | **89.1** | **85.6** | **−3.9%** |
+
+The SPI link sets the pace, not the copy: the SD clock is 12.5 MHz with a gap after every byte. A
+25 MHz SD clock (CPU copy, one test boot) brought the copy to 23.5 s; it is not the default.
+
+Software rules (D-cache is write-back with no invalidate): `fence.i` before a job, DMA destinations
+never cached before the copy finishes, registers with 32-bit `lw`/`sw` only.
+
+---
+
+## Branch predictor (from `bp-predictor-m100`)
 
 Concordia-2 on the Alinx AXKU5 at **100 MHz** with a **branch predictor**. Built on
 `lsudq-cq-m100` (LSUDQ + committed store queue + AXI bursts + 100 MHz cuts, on origin) plus the
@@ -7,7 +52,7 @@ a0e3128, which is part of this branch's history. Plan and design notes:
 [docs/BRANCH_PREDICTOR_PLAN.md](docs/BRANCH_PREDICTOR_PLAN.md). The sections after the predictor
 describe the base and still apply.
 
-## Branch predictor
+### Predictor design
 
 Predictions are made when an I$ word is pushed into the `ifu_v2b` FIFO (push-side predecode with
 RVC alignment tracking) and steer the fetch address in the next cycle; the prediction travels with
@@ -105,11 +150,13 @@ hold counts as ITLB, CSR waits for the queue count as OTHER).
 ## Builds
 
 `WRAP=<wrap> scripts/build_axku5.sh` writes to `src/out_<wrap name without "wrap_">/`. The `.bit`
-files are not in git; their md5s are listed so a rebuild can be checked.
+files are not in git (except the DMA build in `bitstream/`); their md5s are listed so a rebuild can be checked.
 
 | Wrap | Contents | Core clock | Bitstream md5 | Setup WNS | Silicon |
 |---|---|---|---|---:|---|
-| **`wrap_axku5_m100_cq_burst_fetch.tcl`** | 100 MHz cuts + LSUDQ + CQ + bursts + ifu_v2b + PMU | **100 MHz** | `6d2e9586` | +0.001 ns | **login in 117.6 s** |
+| **`wrap_axku5_m100_bp_dma.tcl`** | predictor build + DMA (`DMA_EN`) | **100 MHz** | `882d5bdb` | +0.002 ns | **login 85.6 s after stage 1** |
+| `wrap_axku5_m100_bp.tcl` | fetch build + branch predictor | 100 MHz | `d73da0ff` | +0.146 ns | login 89.1 s after stage 1 |
+| `wrap_axku5_m100_cq_burst_fetch.tcl` | 100 MHz cuts + LSUDQ + CQ + bursts + ifu_v2b + PMU | **100 MHz** | `6d2e9586` | +0.001 ns | **login in 117.6 s** |
 | `wrap_axku5_m100_cq_burst.tcl` | 100 MHz cuts + LSUDQ + CQ + bursts (pre-merge; old fetch cuts, does not build on this branch) | 100 MHz | `233a2c7d` | 0.000 ns | login in 137.6 s |
 | `wrap_axku5_m100_cq.tcl` | 100 MHz cuts + LSUDQ + CQ, no bursts (bisect build) | 100 MHz | not built | — | — |
 | `wrap_m100_c7.tcl` | 100 MHz cuts, queueless LSU (the cut3 reference) | 100 MHz | `6ea67581` | +0.151 ns | boots (cut3 tree) |
@@ -213,6 +260,7 @@ Boot images depend on the core clock. The kernel image does not.
 |---|---|---|---|
 | 10.16 MHz | `Concordia-2/stage1/stage1.bin` (`4e6fb13f`) | `fw_jump.bin` (`f6387a9d`) | `my-soc-custom.dtb` (`5232d515`) |
 | 100 MHz | `stage1-100m.bin` (`f37c1452`) | `fw_jump-100m.bin` (`c7ba2c54`) | `my-soc-100m.dtb` (`2496b3c2`) |
+| 100 MHz, DMA bitstream | `stage1/stage1-100m-dma.bin` (`9c9271dd`, `make DMA_SD=1 CORE_HZ=100000000`) | `fw_jump-100m.bin` | `my-soc-100m.dtb` |
 
 **Fast-boot kernel:**
 - built by `linux/make_image_fastboot.py`, from `Image-console-noRSA-lmb.bin`;
@@ -234,6 +282,10 @@ More: [docs/SD_BOOT_HOWTO.md](docs/SD_BOOT_HOWTO.md), [docs/AXKU5_BUILD_GUIDE.md
 
 ## Open items
 
+- **DMA:** the core ignores bus errors on uncached accesses (`uc_error_q` has no consumer), so a DMA
+  register `SLVERR` is silent. No interrupt yet (PLIC source 8 needs a decode fix); stage 1 polls.
+- **`lsudq.sv:1128` "rob_id N queued twice (SQ)"** fires 24 times in trapsafe `t5_div_ill` /
+  `t5_div_ld` (both PASS) on `bp-predictor-m100` too. Not yet triaged.
 - **Bursts on silicon.** They booted Linux at 10 MHz, but the md5 data-integrity check against a
   non-burst build has not been run.
 - **Debug halt during WFI** waits for the next interrupt (inherited from 21397c3).

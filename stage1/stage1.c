@@ -28,6 +28,37 @@
 // than the JTAG load it was meant to replace.
 #define SPI_BURST_REG (*(volatile uint64_t *)(uintptr_t)(SPI_BASE + 0x20))
 
+// DMA_SD=1 (make DMA_SD=1; needs a DMA_EN bitstream): the 512 data bytes of each block of the
+// three payload copies are moved by the DMA (docs/DMA_INTEGRATION_PLAN.md section 4). The CPU
+// keeps the SD protocol: CMD18, the 0xFE token, the CRC bytes and the CRC check, unchanged.
+// Only the payload copies use it: each destination is written once and never cached before.
+// The GPT / metadata reads stay on the CPU path (they reuse one buffer, and the D$ has no
+// invalidate), and so does every retry after a CRC mismatch.
+#ifndef DMA_SD
+#define DMA_SD 0
+#endif
+#if DMA_SD
+#define DMA_BASE    0x20002000u
+#define DMA_REG(o)  (*(volatile uint32_t *)(uintptr_t)(DMA_BASE + (o)))
+#define DMA_SRC_LO  DMA_REG(0x10)
+#define DMA_SRC_HI  DMA_REG(0x14)
+#define DMA_DST_LO  DMA_REG(0x18)
+#define DMA_DST_HI  DMA_REG(0x1C)
+#define DMA_TOTAL   DMA_REG(0x38)
+#define DMA_CHUNK   DMA_REG(0x3C)
+#define DMA_WIDTH   DMA_REG(0x40)
+#define DMA_CTRL    DMA_REG(0x44)
+#define DMA_SCFG    DMA_REG(0x48)
+#define DMA_DCFG    DMA_REG(0x4C)
+#define DMA_STATUS  DMA_REG(0x50)
+#define DMA_ERR     DMA_REG(0x54)
+#define DMA_GO      0x80000000u
+#define DMA_INIT    0x00000100u
+#define DMA_ST_DONE 0x02u
+#define DMA_ST_ERR  0x08u
+#define DMA_ST_CHUNK 0x20u
+#endif
+
 // SPI_BURST 1 uses it. Set to 0 to fall back to the byte loop WITHOUT a new
 // bitstream -- the five original registers are untouched by the burst change,
 // so this is a 5 second card write. Keep that property.
@@ -794,10 +825,26 @@ static uint32_t lba_to_arg(uint32_t lba)
 }
 
 // Read `count` 512-byte blocks starting at `lba` into dst. Returns 0 on success.
-static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count)
+static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count, int use_dma)
 {
     if (sd_cmd(18, lba_to_arg(lba), 0x01) != 0x00)
         return -1;
+#if !DMA_SD
+    (void)use_dma;
+#else
+    if (use_dma) {
+        // one job: source = the SPI 8-byte burst register (fixed, wrap), destination
+        // increments, 512-byte chunks, one GO per block
+        DMA_STATUS = DMA_ST_DONE | 0x04u | DMA_ST_ERR | DMA_ST_CHUNK;   // clear old status
+        DMA_SRC_LO = SPI_BASE + 0x20u;  DMA_SRC_HI = 0;
+        DMA_DST_LO = (uint32_t)(uintptr_t)dst;  DMA_DST_HI = 0;
+        DMA_TOTAL  = count * 512u;
+        DMA_CHUNK  = 512u;
+        DMA_WIDTH  = 3u;                // 8 bytes
+        DMA_SCFG   = 2u;                // no increment, wrap at each chunk
+        DMA_DCFG   = 1u;                // increment
+    }
+#endif
 
     uint64_t acc_token = 0, acc_data = 0, acc_crc = 0, t_mark;
     uint32_t prof_blks = 0;
@@ -814,6 +861,29 @@ static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count)
         acc_token += rd_mcycle() - t_mark;
 
         t_mark = rd_mcycle();
+#if DMA_SD
+        if (use_dma) {
+            while ((SPSR & 1u) == 0u)          // drain the RX FIFO, as read_bytes does
+                (void)SPDR;
+            DMA_CTRL = DMA_GO | (b == 0 ? DMA_INIT : 0u);
+            uint32_t st = 0;
+            int dguard = 1 << 22;
+            do {
+                st = DMA_STATUS;
+            } while (!(st & (DMA_ST_CHUNK | DMA_ST_DONE | DMA_ST_ERR)) && --dguard);
+            if (!dguard || (st & DMA_ST_ERR)) {
+                puts_("\nDMA error status ");
+                puthex(st, 2);
+                puts_(" code ");
+                puthex(DMA_ERR, 2);
+                puts_("\n");
+                DMA_STATUS = DMA_ST_ERR;
+                sd_cmd(12, 0, 0x01);
+                return -4;
+            }
+            DMA_STATUS = DMA_ST_CHUNK;          // W1C; DONE stays until the next job clears it
+        } else
+#endif
         read_bytes(dst, 512);
         acc_data += rd_mcycle() - t_mark;
 
@@ -874,11 +944,11 @@ static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count)
 // whether the fault is transient.
 #define SD_TRIES 3
 
-static int sd_read_retry(uint8_t *dst, uint32_t lba, uint32_t count)
+static int sd_read_retry(uint8_t *dst, uint32_t lba, uint32_t count, int use_dma)
 {
     int rc = -1;
     for (int t = 1; t <= SD_TRIES; t++) {
-        rc = sd_read(dst, lba, count);
+        rc = sd_read(dst, lba, count, use_dma && t == 1);   // retries: CPU path
         if (rc == 0) {
             if (t > 1)
                 trace_log(T_RETRY, (lba << 4) | (uint32_t)t);
@@ -922,7 +992,7 @@ static uint32_t fold(const uint8_t *p, unsigned n)
 
 static uint32_t gpt_boot_lba(void)
 {
-    int rc1 = sd_read_retry(blk, 1, 1);
+    int rc1 = sd_read_retry(blk, 1, 1, 0);
     trace_log(T_GPT_RC, (uint32_t)rc1);
     trace_log(T_GPT_SIG, ((uint32_t)blk[0]) | ((uint32_t)blk[1] << 8) |
                          ((uint32_t)blk[2] << 16) | ((uint32_t)blk[3] << 24));
@@ -930,7 +1000,7 @@ static uint32_t gpt_boot_lba(void)
     // Read LBA 1 a SECOND time. Equal folds mean the read is deterministic --
     // a repeatable protocol fault, not line noise -- which is the single most
     // useful bit here and costs one extra block.
-    (void)sd_read_retry(blk2, 1, 1);   // rc ignored on purpose: we want the BYTES
+    (void)sd_read_retry(blk2, 1, 1, 0);   // rc ignored on purpose: we want the BYTES
     trace_log(T_FOLD1, fold(blk, 512));
     trace_log(T_FOLD2, fold(blk2, 512));
 
@@ -985,7 +1055,7 @@ static uint32_t gpt_boot_lba(void)
     if (ent_sz != 128 || n_ent == 0)
         return 0;
 
-    if (sd_read_retry(blk, (uint32_t)ent_lba, 1) != 0)
+    if (sd_read_retry(blk, (uint32_t)ent_lba, 1, 0) != 0)
         return 0;
 
     uint32_t chosen = 0;
@@ -1066,8 +1136,16 @@ void stage1_main(void)
         puts_(" -> ");
         puthex(parts[i].dst, 8);
         puts_(" ");
+#if SIM_SMALL
+        uint64_t t_copy = rd_mcycle();
+#endif
         int rc = sd_read_retry((uint8_t *)(uintptr_t)parts[i].dst,
-                               base + parts[i].off, parts[i].cnt);
+                               base + parts[i].off, parts[i].cnt, DMA_SD);
+#if SIM_SMALL
+        // simulation measurement (CPU loop vs DMA): mcycle for the whole copy
+        puts_(" cyc=");
+        puthex(rd_mcycle() - t_copy, 8);
+#endif
         trace_log(T_COPY_RC + (uint32_t)i, (uint32_t)rc);
         if (rc != 0) {
             puts_(" FAILED rc=");

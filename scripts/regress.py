@@ -67,7 +67,7 @@ DEFAULTS = {
     "sail": os.environ.get("SAIL") or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": str(TESTS / "dv/sail.json"),
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dhrystone", "bootrom", "sdboot",
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "dhrystone", "bootrom", "sdboot",
               "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
@@ -355,6 +355,13 @@ def suite_lsuq(cfg, out, sims):
     return magic_suite("lsuq", ROOT / "tests/directed/lsulq", sims, walls={"l11_amoq": 300})
 
 
+def suite_dma(cfg, out, sims):
+    # DMA directed tests (docs/DMA_INTEGRATION_PLAN.md): need a simulator built with DMA_EN.
+    if "DMA_EN=1" not in cfg.get("defines", []):
+        return None, "simulator built without DMA_EN"
+    return magic_suite("dma", ROOT / "tests/directed/dma", sims)
+
+
 def dhry_check(logf):
     """Pair each value Dhrystone prints with the "should be" line after it."""
     uart = [l[7:].rstrip() for l in Path(logf).read_text(errors="replace").splitlines()
@@ -452,11 +459,11 @@ def suite_sdboot(cfg, out, sims):
     if not st.is_dir():
         return None, "missing %s" % st
 
-    def fn(work, logf):
+    def fn(work, logf, extra=()):
         (work / "rom.mem").symlink_to(SRC / "soc/core/rom.mem")   # stage 0; resolved from CWD
         s1 = work / "stage1"                      # scratch copy: never touch the real stage1.bin
         shutil.copytree(st, s1)
-        for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1", "stage1.bin"],
+        for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1"] + list(extra) + ["stage1.bin"],
                     [sys.executable, "mkdisk.py"]):
             rc, _ = run_cmd(cmd, s1, logf, 600)
             if rc != 0:
@@ -464,10 +471,18 @@ def suite_sdboot(cfg, out, sims):
         shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
         rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=90000000"], work, logf, 10800)
         x29 = reg(logf, 29)
+        if extra and (has(logf, "CRC16 mismatch") or has(logf, "DMA error")):
+            # a DMA data error would otherwise be repaired silently by the CPU-path retry
+            return "FAIL", "DMA path: CRC mismatch or DMA error"
         if has(logf, "jumping to OpenSBI") and x29 == 0x6C5:
             return "PASS", "stage1 handed off to OpenSBI"
         return ("TIMEOUT" if rc is None else "FAIL"), "x29=%s" % (hex(x29) if x29 is not None else "?")
-    return [Test("sdboot", "sd_boot_stage0_stage1", fn)], ""
+    tests = [Test("sdboot", "sd_boot_stage0_stage1", fn)]
+    if "DMA_EN=1" in cfg.get("defines", []):
+        # the same boot with the payload block data moved by the DMA (stage1 DMA_SD=1)
+        tests.append(Test("sdboot", "sd_boot_stage1_dma",
+                          lambda work, logf: fn(work, logf, extra=("DMA_SD=1",))))
+    return tests, ""
 
 
 def suite_xv6(cfg, out, sims):
@@ -540,7 +555,7 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dhrystone": suite_dhrystone,
+          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dma": suite_dma, "dhrystone": suite_dhrystone,
           "bootrom": suite_bootrom,
           "sdboot": suite_sdboot, "xv6": suite_xv6,
           "adhoc": suite_adhoc}

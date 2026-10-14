@@ -136,6 +136,89 @@ wire        io_rlast;
 wire        io_rvalid;
 wire        io_rready;
 
+`ifdef DMA_EN
+// DMA (docs/DMA_INTEGRATION_PLAN.md): xbar master 3 = dma_* (driven by dma_wrap in soc_top),
+// xbar slave 7 = dmar_* (the DMA register window, served by dma_wrap).
+wire  [3:0] dma_awid;
+wire [31:0] dma_awaddr;
+wire  [7:0] dma_awlen;
+wire  [2:0] dma_awsize;
+wire  [1:0] dma_awburst;
+wire        dma_awlock;
+wire  [3:0] dma_awcache;
+wire  [2:0] dma_awprot;
+wire  [3:0] dma_awregion;
+wire  [3:0] dma_awqos;
+wire        dma_awvalid;
+wire        dma_awready;
+wire  [3:0] dma_arid;
+wire [31:0] dma_araddr;
+wire  [7:0] dma_arlen;
+wire  [2:0] dma_arsize;
+wire  [1:0] dma_arburst;
+wire        dma_arlock;
+wire  [3:0] dma_arcache;
+wire  [2:0] dma_arprot;
+wire  [3:0] dma_arregion;
+wire  [3:0] dma_arqos;
+wire        dma_arvalid;
+wire        dma_arready;
+wire [63:0] dma_wdata;
+wire  [7:0] dma_wstrb;
+wire        dma_wlast;
+wire        dma_wvalid;
+wire        dma_wready;
+wire  [3:0] dma_bid;
+wire  [1:0] dma_bresp;
+wire        dma_bvalid;
+wire        dma_bready;
+wire  [3:0] dma_rid;
+wire [63:0] dma_rdata;
+wire  [1:0] dma_rresp;
+wire        dma_rlast;
+wire        dma_rvalid;
+wire        dma_rready;
+wire  [5:0] dmar_awid;
+wire [31:0] dmar_awaddr;
+wire  [7:0] dmar_awlen;
+wire  [2:0] dmar_awsize;
+wire  [1:0] dmar_awburst;
+wire        dmar_awlock;
+wire  [3:0] dmar_awcache;
+wire  [2:0] dmar_awprot;
+wire  [3:0] dmar_awregion;
+wire  [3:0] dmar_awqos;
+wire        dmar_awvalid;
+wire        dmar_awready;
+wire  [5:0] dmar_arid;
+wire [31:0] dmar_araddr;
+wire  [7:0] dmar_arlen;
+wire  [2:0] dmar_arsize;
+wire  [1:0] dmar_arburst;
+wire        dmar_arlock;
+wire  [3:0] dmar_arcache;
+wire  [2:0] dmar_arprot;
+wire  [3:0] dmar_arregion;
+wire  [3:0] dmar_arqos;
+wire        dmar_arvalid;
+wire        dmar_arready;
+wire [63:0] dmar_wdata;
+wire  [7:0] dmar_wstrb;
+wire        dmar_wlast;
+wire        dmar_wvalid;
+wire        dmar_wready;
+wire  [5:0] dmar_bid;
+wire  [1:0] dmar_bresp;
+wire        dmar_bvalid;
+wire        dmar_bready;
+wire  [5:0] dmar_rid;
+wire [63:0] dmar_rdata;
+wire  [1:0] dmar_rresp;
+wire        dmar_rlast;
+wire        dmar_rvalid;
+wire        dmar_rready;
+`endif
+
 // SPI2 slave (xbar mst port 3)
 wire  [5:0] spiax_awid;
 wire [31:0] spiax_awaddr;
@@ -869,6 +952,87 @@ axi_intercon axi_intercon
     .i_ram_rlast    (ram_rlast),
     .i_ram_rvalid   (ram_rvalid),
     .o_ram_rready   (ram_rready)
+`ifdef DMA_EN
+    ,
+    .i_dma_awid (dma_awid),
+    .i_dma_awaddr (dma_awaddr),
+    .i_dma_awlen (dma_awlen),
+    .i_dma_awsize (dma_awsize),
+    .i_dma_awburst (dma_awburst),
+    .i_dma_awlock (dma_awlock),
+    .i_dma_awcache (dma_awcache),
+    .i_dma_awprot (dma_awprot),
+    .i_dma_awregion (dma_awregion),
+    .i_dma_awqos (dma_awqos),
+    .i_dma_awvalid (dma_awvalid),
+    .o_dma_awready (dma_awready),
+    .i_dma_arid (dma_arid),
+    .i_dma_araddr (dma_araddr),
+    .i_dma_arlen (dma_arlen),
+    .i_dma_arsize (dma_arsize),
+    .i_dma_arburst (dma_arburst),
+    .i_dma_arlock (dma_arlock),
+    .i_dma_arcache (dma_arcache),
+    .i_dma_arprot (dma_arprot),
+    .i_dma_arregion (dma_arregion),
+    .i_dma_arqos (dma_arqos),
+    .i_dma_arvalid (dma_arvalid),
+    .o_dma_arready (dma_arready),
+    .i_dma_wdata (dma_wdata),
+    .i_dma_wstrb (dma_wstrb),
+    .i_dma_wlast (dma_wlast),
+    .i_dma_wvalid (dma_wvalid),
+    .o_dma_wready (dma_wready),
+    .o_dma_bid (dma_bid),
+    .o_dma_bresp (dma_bresp),
+    .o_dma_bvalid (dma_bvalid),
+    .i_dma_bready (dma_bready),
+    .o_dma_rid (dma_rid),
+    .o_dma_rdata (dma_rdata),
+    .o_dma_rresp (dma_rresp),
+    .o_dma_rlast (dma_rlast),
+    .o_dma_rvalid (dma_rvalid),
+    .i_dma_rready (dma_rready),
+    .o_dmar_awid (dmar_awid),
+    .o_dmar_awaddr (dmar_awaddr),
+    .o_dmar_awlen (dmar_awlen),
+    .o_dmar_awsize (dmar_awsize),
+    .o_dmar_awburst (dmar_awburst),
+    .o_dmar_awlock (dmar_awlock),
+    .o_dmar_awcache (dmar_awcache),
+    .o_dmar_awprot (dmar_awprot),
+    .o_dmar_awregion (dmar_awregion),
+    .o_dmar_awqos (dmar_awqos),
+    .o_dmar_awvalid (dmar_awvalid),
+    .i_dmar_awready (dmar_awready),
+    .o_dmar_arid (dmar_arid),
+    .o_dmar_araddr (dmar_araddr),
+    .o_dmar_arlen (dmar_arlen),
+    .o_dmar_arsize (dmar_arsize),
+    .o_dmar_arburst (dmar_arburst),
+    .o_dmar_arlock (dmar_arlock),
+    .o_dmar_arcache (dmar_arcache),
+    .o_dmar_arprot (dmar_arprot),
+    .o_dmar_arregion (dmar_arregion),
+    .o_dmar_arqos (dmar_arqos),
+    .o_dmar_arvalid (dmar_arvalid),
+    .i_dmar_arready (dmar_arready),
+    .o_dmar_wdata (dmar_wdata),
+    .o_dmar_wstrb (dmar_wstrb),
+    .o_dmar_wlast (dmar_wlast),
+    .o_dmar_wvalid (dmar_wvalid),
+    .i_dmar_wready (dmar_wready),
+    .i_dmar_bid (dmar_bid),
+    .i_dmar_bresp (dmar_bresp),
+    .i_dmar_bvalid (dmar_bvalid),
+    .o_dmar_bready (dmar_bready),
+    .i_dmar_rid (dmar_rid),
+    .i_dmar_rdata (dmar_rdata),
+    .i_dmar_rresp (dmar_rresp),
+    .i_dmar_rlast (dmar_rlast),
+    .i_dmar_rvalid (dmar_rvalid),
+    .o_dmar_rready (dmar_rready)
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer 4th master (ctw_* declared in soc_top.sv

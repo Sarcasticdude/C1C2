@@ -9,7 +9,7 @@
 #   sudo tools/write_stage1.sh            # auto-detect the single removable disk
 #   sudo tools/write_stage1.sh /dev/sdc   # or name it
 set -eu
-BIN=/home/ali/yocto_ACT/Concordia-2/stage1/stage1.bin
+BIN=${STAGE1_BIN:-/home/ali/yocto_ACT/Concordia-2/stage1/stage1.bin}   # override: sudo STAGE1_BIN=<file> ...
 LBA=64                       # MUST match `li a1, 64` in src/soc/core/rom_stage0.S
 
 [ -r "$BIN" ] || { echo "no $BIN"; exit 1; }
