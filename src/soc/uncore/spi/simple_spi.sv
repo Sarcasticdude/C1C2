@@ -253,14 +253,16 @@ module simple_spi #(
     else if(spe & (|clkcnt & |state))
       clkcnt <= clkcnt - 11'h1;
     else
+      // SCK period = 2*(clkcnt+1) clocks. Three codes differ from the datasheet table; kept as
+      // built (2026-10-14): stage 1 uses 0010 = /8. docs/PERIPHERAL_AS_BUILT.md, finding F3.
       // case (espr) // sinopsys full_case parallel_case
       case (espr) 
         4'b0000: clkcnt <= 12'h0;   // 2   -- original M68HC11 coding
         4'b0001: clkcnt <= 12'h1;   // 4   -- original M68HC11 coding
-        4'b0010: clkcnt <= 12'h3;   // 16  -- original M68HC11 coding
+        4'b0010: clkcnt <= 12'h3;   // 8   (datasheet: 16)  -- see docs/PERIPHERAL_AS_BUILT.md F3
         4'b0011: clkcnt <= 12'hf;   // 32  -- original M68HC11 coding
-        4'b0100: clkcnt <= 12'h1f;  // 8
-        4'b0101: clkcnt <= 12'h7;   // 64
+        4'b0100: clkcnt <= 12'h1f;  // 64  (datasheet: 8)
+        4'b0101: clkcnt <= 12'h7;   // 16  (datasheet: 64)
         4'b0110: clkcnt <= 12'h3f;  // 128
         4'b0111: clkcnt <= 12'h7f;  // 256
         4'b1000: clkcnt <= 12'hff;  // 512

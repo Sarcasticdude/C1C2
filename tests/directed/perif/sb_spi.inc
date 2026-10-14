@@ -1,6 +1,6 @@
 /* SPI scoreboard tests (S1-S3), Simple SPI datasheet rev 0.1. The including .S defines:
  *   SBP (SB_SPIF / SB_SPI2), SBASE, SMODE ({CPOL,CPHA}), SCODE ({ESPR,SPR}, 4 bits),
- *   SDIV (SCK period in clocks from the SPEC table §3.5.2, 0 = not checked), NB (bytes),
+ *   SDIV (SCK period in clocks from the as-built table, docs/PERIPHERAL_AS_BUILT.md; 0 = not checked), NB (bytes),
  *   KIND: 0 TX (MOSI checked), 1 RX (TB model returns the INTENT bytes on MISO, program sends
  *   0xFF dummies, spec §4.2.2), 2 LOOP (MISO = MOSI; 4-byte FIFO bursts, spec §3.4)
  * Registers: SPCR 0x00 (SPIE SPE - MSTR CPOL CPHA SPR), SPSR 0x04 (SPIF WCOL - - WFFULL WFEMPTY

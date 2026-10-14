@@ -19,7 +19,7 @@ migration, `docs/APB_PERIPHERAL_MIGRATION_PLAN.md`); supersedes `VERIFICATION_CH
 | 9 | smoke | Boot ROM gate 1 (`src/soc/core/rom_gate1.S`) | reset at 0xFFFFF000 → ROM fetch, store, ecall | first commit in ROM, markers x18–x22 | **PASS** (10-07) |
 | 10 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones + SPI2 MISO pin = APB read data (`+sd_spi_check`) | **PASS** (10-09, 37503 bytes compared) |
 | 11 | linux / OS | xv6 | boot to shell | `init: starting sh` | PASS, 6.3M commits (09-26) |
-| 12 | peripheral / issue | `perif` (`tests/directed/perif`, +PERIF_TEST) | 49 register-level tests (plan_e + `apb_*`) + 66 pin-level scoreboard tests `sb_*` / `apb_uart*_txovr` (UART/SPI/I2C/GPIO/PTC, docs/PERIPHERAL_VERIFICATION.md) | gp == 1, and every `[SB]` verdict PASS (INTENT = BUS = PIN) | **111/115 + 4 XFAIL** (F3, F7) (10-09) |
+| 12 | peripheral / issue | `perif` (`tests/directed/perif`, +PERIF_TEST) | 49 register-level tests (plan_e + `apb_*`) + 66 pin-level scoreboard tests `sb_*` / `apb_uart*_txovr` (UART/SPI/I2C/GPIO/PTC, docs/PERIPHERAL_VERIFICATION.md) | gp == 1, and every `[SB]` verdict PASS (INTENT = BUS = PIN) | **114/115 + 1 XFAIL** (F7) (10-14) |
 | 12a | checker self-test | `sbfault` | 14 fault injections (APB write/read data, UART pin TX/RX) into scoreboard tests | the test must FAIL | **14/14 detected** (10-09) |
 | 13 | debug | `jtag` (JTAG_TEST + APB_DM_SWEEP) | DTM/DM checks + T10 peripheral sweep via the debug module | no [FAIL] beyond 5 known pre-existing | **PASS**, 106 checks (10-07) |
 | 14 | system | `opensbi` (`linux/` images) | OpenSBI on UART1 after PLIC + CLINT init | `OpenSBI v` + `Platform Name` | **PASS** (10-07); full run to `Linux version` also passes (~2 h) |

@@ -100,13 +100,7 @@ WAIVERS = {
         "rv64ua-p-amocas_q": "no Zacas", "rv64ui-p-ma_data": "misaligned access traps by design",
         "rv64mi-p-breakpoint": "no Sdtrig triggers",
     },
-    # simple_spi.sv clkcnt table deviates from the Simple SPI datasheet §3.5.2 for three codes
-    # (RTL /8 /64 /16 vs spec /16 /8 /64). Not changed: stage 0 (mask ROM) and stage 1 pick SD
-    # clock dividers from these codes. docs/PERIPHERAL_VERIFICATION.md §9 finding F3; decision pending.
     "perif": {
-        "sb_spif_div02": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0010 gives /8, spec /16",
-        "sb_spif_div04": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0100 gives /64, spec /8",
-        "sb_spif_div05": "simple_spi divider deviates from spec (F3): {ESPR,SPR}=0101 gives /16, spec /64",
         "sb_gpio_irq_spec": "in-house gpio_top raises interrupts only for OE=1 pins; spec: input pins (F7)",
     },
 }

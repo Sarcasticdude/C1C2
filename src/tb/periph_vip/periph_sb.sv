@@ -414,7 +414,7 @@ module periph_sb #(
                          i, ipmin, st[i].dl, int'(ipmin) - int'(st[i].dl));
                 if (ipmin < st[i].dl || ipmin > 2 * st[i].dl) mis++;
             end
-            if (st[i].periph >= 3 && st[i].periph <= 4 && st[i].dl != 0) begin   // SCK period vs the spec table
+            if (st[i].periph >= 3 && st[i].periph <= 4 && st[i].dl != 0) begin   // SCK period vs the test's expected divider
                 automatic int unsigned pmin = (st[i].periph == 3) ? spmin3 : spmin4;
                 automatic int unsigned pmax = (st[i].periph == 3) ? spmax3 : spmax4;
                 if (pmin != st[i].dl || pmax != st[i].dl) begin

@@ -1,6 +1,6 @@
 # Peripheral verification: pin-level scoreboard and receiver tests
 
-Status: **APPROVED 2026-10-09, Phases 1-4 done 2026-10-09** (open: §9.5) · Branch `linux_boot_apb` · Written 2026-10-09
+Status: **APPROVED 2026-10-09, Phases 1-4 done 2026-10-09** (open: §9.5). As-built behaviour: `docs/PERIPHERAL_AS_BUILT.md` · Branch `linux_boot_apb` · Written 2026-10-09
 Follows `docs/APB_PERIPHERAL_MIGRATION_PLAN.md` (APB bus, done in simulation 2026-10-07).
 
 This file is both the plan and the record. §9 is filled in as each phase finishes.
@@ -251,6 +251,7 @@ All runs on Verilator; VCS cross-check blocked (§9.5). Runs are under `regress_
 | 10-09 | all | `pv_sbfault2` | 13/14 | `sb_gpio_in@apbw:20` not detected: the fault flipped bit 0, the test uses bits 16..23 (my fault choice, not a checker hole) |
 | 10-09 | all | `pv_sbfault3` | **14/14** | `+sb_fault=<tap>:<k>[:<bit>]`; GPIO fault now flips bit 16 |
 | 10-09 | final | `pv_final_full` | **653, 0 FAIL** (§9.6) | `--suites all` on the final code |
+| 10-14 | F3 | `pv_f3_keep` | perif 114 PASS, 1 XFAIL (F7) | divider tests expect the as-built table; RTL change is comments only |
 
 ### 9.2 Findings in the RTL
 
@@ -258,7 +259,7 @@ All runs on Verilator; VCS cross-check blocked (§9.5). Runs are under `regress_
 |---|---|---|---|---|
 | F1 | uart16550 `uart_rfifo.v` | RX FIFO RAM written on push even when full: on overrun the oldest unread entry is overwritten (read back 0x41, then 0x31..0x3F instead of 0x30..0x3F). Spec rev 0.6 LSR[1]: the character in the shift register is lost, FIFO contents kept | `sb_u{1,2}_ovr` FAIL in `pv_u1` | **Fixed**: `.we(push & ((count < fifo_depth) \| pop))` |
 | F2 | uart16550 `uart_tfifo.v` | same on TX: the 20th write to a full FIFO replaced entry 2 on the wire | `apb_uart{1,2}_txovr` FAIL in `pv_txovr_prefix` | **Fixed**, same gating |
-| F3 | simple_spi | divider codes {ESPR,SPR} = 0010 / 0100 / 0101 give /8, /64, /16; datasheet table says /16, /8, /64. Other 9 codes match | SCK period measured on the pin, `sb_spif_div*` | **Waived, decision needed** (boot ROM stage0/1 rely on the current codes) |
+| F3 | simple_spi | divider codes {ESPR,SPR} = 0010 / 0100 / 0101 give /8, /64, /16; datasheet table says /16, /8, /64. Other 9 codes match | SCK period measured on the pin, `sb_spif_div*` | **Kept as built** (decision 2026-10-14): stage 1 `SPCR_DIV8` uses 0010 = /8; documented in `docs/PERIPHERAL_AS_BUILT.md`; `sb_spif_div02/04/05` now expect the as-built values and pass |
 | F4 | simple_spi | with SPE = 0 SCK idles low regardless of CPOL | pin monitor | observation; tests assert SS only after SPE |
 | F5 | i2c_master | SCL period = 5·(PRER+1) + 6 clocks (clock-synchronisation stretch through the pad/sync path) | `i2c_mon` scl_per_min/max | observation; checker allows `dl..2·dl` and prints the excess |
 | F7 | gpio_top | in-house map differs from the OpenCores GPIO spec rev 1.1: interrupts only for OE=1 pins (spec: inputs), OE resets to all ones, both edges, write-1-to-clear, no CTRL/PTRIG; `en_gpio` polarity opposite to io_mux's use (unconnected on the boards) | `sb_gpio_irq_spec` | **Waived, decision needed** |
@@ -289,8 +290,8 @@ I2C: 2 (one fully literal write with ACK). All in `scripts/vip_golden/*_golden.p
 * **VCS**: license server rejects `VCS-BASE-COMPILE` ("Request rejected by filter") since 10-09; the
   planned VCS cross-run of the unit TBs is pending. Environment issue, not ours to fix.
 * **Synopsys VIP** (I2C/SPI/APB SVT) is licensed but not installed; optional third opinion.
-* Decisions for the owner: F3 (change simple_spi divider to the datasheet or the datasheet to the
-  RTL) and F7 (GPIO interrupt semantics).
+* F3 decided 2026-10-14: keep the RTL, document it (`docs/PERIPHERAL_AS_BUILT.md`).
+* Decision for the owner: F7 (GPIO interrupt semantics).
 
 ### 9.6 Final regression
 
