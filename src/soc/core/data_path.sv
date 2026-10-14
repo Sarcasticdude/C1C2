@@ -337,6 +337,9 @@ module data_path import cvw::*; #(
 `ifdef SELHPTW_Q
         logic        sel_hptw_qi, sel_hptw_qd;   // registered copies of sel_hptw (I / D VA selects)
 `endif
+`ifdef ITLB_VA_NOPRIV
+        logic [63:0] itlb_va;                    // I-TLB lookup VA (no privilege term)
+`endif
         logic        if_fault_pending_q;   // IFAULT_DELIVER_FIX
         logic        ifu_walk_inhibit, ifu_iwalk_start;   // fetch unit (ifu) <-> I-walk start; declared before first use (VCS)
         logic        hptw_flushw;                         // HPTW FlushW (walker reset)
@@ -700,7 +703,11 @@ module data_path import cvw::*; #(
             // VAdr is the live fetch PC so TLB-hit fetches see zero latency.
             .VAdr({2'b00, hptw_pcspill}),
 `ifdef DTLB_VA_CORE
+`ifdef ITLB_VA_NOPRIV
+            .VAdrTLB({2'b00, itlb_va}),        // ITLB_VA_NOPRIV: no privilege term in front of the I-TLB CAM
+`else
             .VAdrTLB({2'b00, hptw_pcspill}),   // I-side unchanged
+`endif
 `endif
             .Size(2'b10),
             .PTE(PTE),  //From hptw
@@ -1693,6 +1700,25 @@ module data_path import cvw::*; #(
     // the IMMU the live PC then.
     // VCS-XZ-FIX: plain continuous assign; the net is forward-declared above. Continuous
     // assignments are order-independent, so only the NET DECLARATION had to precede first use.
+`ifdef ITLB_VA_NOPRIV
+  `ifndef SELHPTW_Q
+    `error "ITLB_VA_NOPRIV requires SELHPTW_Q"
+  `endif
+  `ifndef DTLB_VA_CORE
+    `error "ITLB_VA_NOPRIV requires DTLB_VA_CORE (the mmu VAdrTLB port)"
+  `endif
+    // ITLB_VA_NOPRIV (2026-10-15, fmax): the I-TLB looks up sel ? stable : pc without the
+    // immu_priv_eff != M term. That term only matters when the I-MMU is in M-mode, where
+    // Translate=0 gates every I-TLB output (tlbcontrol.sv), so the TLB result is unused there; the
+    // bypass / PMA address (hptw_pcspill) keeps the full select. An I-TLB fill only happens on a
+    // translating I-walk, so its key is unchanged. Removes priv_lvl -> select (fo 64) from the
+    // front of the I-TLB -> ITLBMissF -> stall cone (-1.64 @152.9 MHz, combined core).
+    assign itlb_va = sel_hptw_qi ? iptw_vaddr_stable : corrected_pc_if1;
+`ifndef SYNTHESIS
+    a_itlb_va_nopriv: assert property (@(posedge clk) disable iff (!reset_n)
+        (immu_priv_eff != 2'b11) |-> (itlb_va == hptw_pcspill));
+`endif
+`endif
 `ifdef SELHPTW_Q
     assign hptw_pcspill = (sel_hptw_qi && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
 `else

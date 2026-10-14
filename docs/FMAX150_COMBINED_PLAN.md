@@ -1,0 +1,57 @@
+# 150 MHz on the full-feature core (branch axku5-150m)
+
+The full-feature core is LSUDQ+CQ, AXI bursts, the ifu_v2b fetch pipeline with PMU, and the branch predictor
+(bp-predictor-m100, d5f2795). The 150 MHz timing work from fmax150-cut3 is ported in 8ff609b.
+
+## Measured at CDIV 8.5 (6.538 ns), routed (2026-10-14)
+
+| Build | Configuration | WNS | Failing endpoints | Achieved |
+|---|---|---|---|---|
+| m150_bp0 | wrap_axku5_m100_bp.tcl set (100 MHz production) | -1.995 | 27,749 | 117 MHz |
+| m150_bp | + RST_BYP_NOCLR IRQ_PEND_3WAY ROB_CLR_CTRL PRECHK_1CLEAN DTLB_VA_CORE SELHPTW_Q DBG_CSR_ILL_PIPE BARE_PMP_EXE ROM_SD_DIV512, ExtraPostPlacementOpt | -1.830 | 13,351 | 120 MHz |
+| m150_bpe | same, Explore | -1.642 | 13,460 | 122 MHz |
+
+The old core (lsu_ql + the old fetch) reaches 150.000 MHz at +0.127 with the same flags (`out_axku5_m150_rt_r8p_po`).
+The ~1.6 ns gap here comes from the features the old core does not have. Crit data:
+`src/out_axku5_m150_bpe/crit/` and `src/out_axku5_m150_bp/crit/` (all_paths.tsv, path_1..10.rpt).
+
+## Failing families (m150_bpe / m150_bp)
+
+| # | Chain | Worst | Endpoints | Owner |
+|---|---|---|---|---|
+| Q | lsudq `lq_head_q` / `sq_head_q` (fo 52-78) -> head-entry address mux -> `mem_addr_mem_o` -> `dmmu_core_va` -> D-TLB CAM -> PA -> PMP -> `precheck_*_q`, `lsulq_pa_q`, `pb_uc_q` | -1.63 | ~3,000 | other session: `LSUDQ_HEAD_Q` |
+| W | stall network -> `mem_wb_reg_en` rise mux -> store data -> D$ adapter `wdata_q`, `uc_wdata_q` (`WDATA_SRC_LIVE` is blocked with LSUDQ) | -1.80 | 256 | other session: `LSUDQ_WDATA_Q` |
+| P | `priv_lvl` -> I-MMU VA select (fo 64) -> I-TLB CAM -> `ITLBMissF` -> `hptw_stall_pipe` -> `atomic_unit_stall` -> lsu `pmu_ev4` -> csr `hpm_cnt` CE | -1.64 | ~2,000 | this branch: `PMU_EV_Q`, `ITLB_VA_NOPRIV` |
+| T | D$ / I$ tag BRAM output -> hit -> ROB entries (1,347), ifu fetch queue `q_pt`, predictor `pr_tgt` | -1.31..-1.80 | ~9,000 | this branch, next |
+
+## Fixes on this branch
+
+- **`PMU_EV_Q`** (csr_file.sv): the HPM counters count the previous cycle's events (registered `pmu_ev2/3/4`,
+  `pmu_cat` and count enable). `mcycle`, `minstret` and the classifier bank stay live and exact. This removes the
+  ~2,000 `hpm_cnt` CE endpoints.
+- **`ITLB_VA_NOPRIV`** (data_path.sv): the I-TLB CAM looks up `sel_hptw_qi ? iptw_vaddr_stable : corrected_pc_if1`
+  without the `immu_priv_eff != M` term.
+  - Exact: with the I-MMU in M-mode, `Translate=0` gates every I-TLB output, and an I-TLB fill only happens on a translating walk.
+  - The bypass / PMA address keeps the full select.
+  - SVA `a_itlb_va_nopriv`.
+  - Needs `SELHPTW_Q` and `DTLB_VA_CORE`.
+- **Integration fixes already in 8ff609b:**
+  - `lsulq_pa_q` latch under `PRECHK_1CLEAN`;
+  - `csr_bar_mem` in ifu_v2b;
+  - guards: `WDATA_SRC_LIVE` with LSUDQ; `LSU_BUSY_Q` / `LSU_ADDR_Q` / `DMMU_TP_SPLIT` with LSULQ.
+
+## Verification
+
+- Regressions use `/home/ali/yocto_ACT/regress_scratch/m150bp/{base100,m150,m150p}_*`. Define files are in the same directory.
+- base100 and m150 pass act 310/312, rvtests 109, dv 13/13, dtest2 (8 PASS, 0 TIMEOUT) and trapsafe 10/10.
+- Pre-existing on d5f2795, not from this port: `lsudq.sv:1128 "rob_id queued twice (SQ)"`, 24 hits in trapsafe
+  t5_div_ld / t5_div_ill. The other session is triaging it.
+- `PMU_EV_Q` is invisible to the regressions (`C2_SAIL_COUNTER_COMPAT` compiles the PMU out in sim). It is linted with
+  the PMU compiled in.
+
+## Next
+
+1. Measure `PMU_EV_Q` + `ITLB_VA_NOPRIV` (m150_bpp / m150_bppe).
+2. Design T from its full chains (`crit/t_*.rpt`).
+3. Merge `LSUDQ_HEAD_Q` / `LSUDQ_WDATA_Q` from axku5-200m when they pass regression.
+4. Build with two placements per step, run `postroute_opt.tcl`, and retarget to 150.000 MHz (`retarget_clk.tcl ... 6.0 8.0`).

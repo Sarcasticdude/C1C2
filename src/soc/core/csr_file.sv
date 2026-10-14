@@ -779,15 +779,42 @@ end
         endcase
     endfunction
 
+`ifdef PMU_EV_Q
+    // PMU_EV_Q (2026-10-15, fmax): the HPM counters count the PREVIOUS cycle's events. The event
+    // inputs are deep (e.g. pmu_ev4 = stall diagnostics, behind the I-TLB -> walker -> atomic_unit_stall
+    // cone) and fed ~2,000 hpm_cnt clock enables at -1.64 ns @152.9 MHz on the combined core.
+    // Diagnostics only: mcycle, minstret and the classifier bank stay live and exact.
+    logic        pmu_cnt_en_q;
+    logic [4:0]  pmu_cat_q;
+    logic [23:0] pmu_ev2_q, pmu_ev3_q, pmu_ev4_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            pmu_cnt_en_q <= 1'b0; pmu_cat_q <= '0; pmu_ev2_q <= '0; pmu_ev3_q <= '0; pmu_ev4_q <= '0;
+        end else begin
+            pmu_cnt_en_q <= pmu_count_en_i; pmu_cat_q <= pmu_cat_i;
+            pmu_ev2_q <= pmu_ev2_i; pmu_ev3_q <= pmu_ev3_i; pmu_ev4_q <= pmu_ev4_i;
+        end
+    `define HPM_EN  pmu_cnt_en_q
+    `define HPM_CAT pmu_cat_q
+    `define HPM_EV2 pmu_ev2_q
+    `define HPM_EV3 pmu_ev3_q
+    `define HPM_EV4 pmu_ev4_q
+`else
+    `define HPM_EN  pmu_count_en_i
+    `define HPM_CAT pmu_cat_i
+    `define HPM_EV2 pmu_ev2_i
+    `define HPM_EV3 pmu_ev3_i
+    `define HPM_EV4 pmu_ev4_i
+`endif
     // Does selector `sel` fire this cycle?
     function automatic logic hpm_hit(input logic [31:0] sel);
         logic [23:0] cat_1h;
-        cat_1h = 24'd1 << pmu_cat_i;
+        cat_1h = 24'd1 << `HPM_CAT;
         case (sel[7:0])
             8'd1:    hpm_hit = |(sel[31:8] & cat_1h);
-            8'd2:    hpm_hit = |(sel[31:8] & pmu_ev2_i);
-            8'd3:    hpm_hit = |(sel[31:8] & pmu_ev3_i);
-            8'd4:    hpm_hit = |(sel[31:8] & pmu_ev4_i);
+            8'd2:    hpm_hit = |(sel[31:8] & `HPM_EV2);
+            8'd3:    hpm_hit = |(sel[31:8] & `HPM_EV3);
+            8'd4:    hpm_hit = |(sel[31:8] & `HPM_EV4);
             default: hpm_hit = 1'b0;
         endcase
     endfunction
@@ -832,7 +859,7 @@ end
         end else begin
             for (int n = HPM_LO; n <= HPM_HI; n++) begin
                 if (csr_wr_m && csr_addr == 12'hB00 + 12'(n))  hpm_cnt[n] <= cntr_rmw(hpm_cnt[n]);   // write wins
-                else if (pmu_count_en_i && !mcountinhibit_reg[n] && hpm_hit(hpm_sel[n]))
+                else if (`HPM_EN && !mcountinhibit_reg[n] && hpm_hit(hpm_sel[n]))
                                                                hpm_cnt[n] <= hpm_cnt[n] + 64'd1;
                 if (csr_wr_m && csr_addr == 12'h320 + 12'(n))  hpm_sel[n] <= hpm_sel_legal(cntr_rmw({32'd0, hpm_sel[n]}));
             end
