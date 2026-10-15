@@ -118,6 +118,13 @@ Signoff so far at 6.538 ns: r1 -1.000 / r1e -0.722; r4 -1.283 / r4e -1.203 (r4's
 the lsu busy -> D-TLB -> D$ adapter / precheck front, so its WNS is that family's placement noise). That front is cut by
 `DC_IDLE_CAPTURE` + `LSUDQ_BUSY_Q` (d7), and the D$ ack -> `atomic_unit_stall` -> enables family by `DPORT_STALL_NOACK`
 (d8). Builds `m150_d8` / `m150_d8e` (DMA) start after r6e.
+r6e signoff -1.295 (r4 + `DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32 TRAP_PC_PRE IRQ_DEST_FIX`, no busy/adapter cut yet): the D$
+families are gone from the top. Remaining: the lsu busy front (-1.30, fixed in d7/d8) and a commit/trap broadcast,
+`rob_inst/head` -> head complete -> xret detect -> `IRQ_PEND_3WAY` post-xret irq select -> `int_pend` -> trap (fo 146) ->
+(a) `ifu_walk_inhibit` -> `hptw_imiss_in` -> walker registers (-0.96), (b) lsudq enqueue enables `sq_mem` (1,117
+endpoints, -0.81) / `lq_mem` (-0.77), (c) RST (-0.69). Candidate: take interrupts without the same-cycle post-xret
+lookahead (one cycle later after an xret; must not open a window after a csrw that disables interrupts). Decide after the
+d8 signoff.
 200 MHz directive sweep (user request): `s200_end` / `s200_eto` / `s200_asl` = d7 set at CDIV 6.5, place
 ExtraNetDelay_high / ExtraTimingOpt / AltSpreadLogic_high; then route-only variants on the best placement.
 
