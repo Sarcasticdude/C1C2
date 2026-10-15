@@ -290,7 +290,12 @@ module ifu_v2b import riscv_types::*; #(
     wire  fetch_redir = redirect_any;
 `endif
     wire xlat_ok  = ~sel_hptw & ~sel_hptw_q & ~ifault_settle & ~ITLBMissF_o;
+`ifdef BP_PREDECODE_Q
+    logic p_v;                                         // P stage holds a word (see the P stage below)
+    wire credit   = (int'(q_occ) + int'(c_v) + int'(p_v)) < DEPTH;   // room for P's, C's and A's words
+`else
     wire credit   = (int'(q_occ) + int'(c_v)) < DEPTH;   // registered values only: room for C's word and A's
+`endif
     logic inval_q;                                     // registered extra invalidate (spec 3.6, 4.4)
     wire want     = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop
                   & ~fetch_redir & ~inval_q;
@@ -304,10 +309,17 @@ module ifu_v2b import riscv_types::*; #(
     // no commit at an edge after which an invalidate fires (it must not meet a live C read, S4)
     wire inval_next = c_done & ((c_killed & c_fik) | c_err);
     wire commit   = want & credit & xlat_ok & ~wk_valid & ~icache_cstall & ~inval_next
+`ifdef BP_PREDECODE_Q
+                  & ~(p_v & p_fault)                     // ...also while it waits in P (pushed next)
+`endif
                   & ~(c_push & c_fault);                 // the earliest fault ends the stream
     // walks: A missed in the TLB; only with C idle (the older access completes first, spec 4.3)
     wire can_walk = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop & ~inval_q
-                  & credit & ~c_v & ~wk_valid & ~fetch_redir;
+                  & credit & ~c_v & ~wk_valid & ~fetch_redir
+`ifdef BP_PREDECODE_Q
+                  & ~p_v
+`endif
+                  ;
     assign ifu_walk_inhibit = ~(can_walk & ~sel_hptw);
 
     // walker fault for the live walk of fva (C is idle while a walk is live)
@@ -315,20 +327,83 @@ module ifu_v2b import riscv_types::*; #(
                    & (hptw_instr_page_fault | hptw_instr_access_fault)
                    & (iptw_vaddr_stable[63:2] == fva[63:2]);
 
-    // push (one source at a time: C and a walk are never both live)
-    wire        push      = c_push | wk_fault;
-    wire [31:0] push_data = icache_rdata;   // unqualified: a fault entry's data is never read (timing: no Hit-
+`ifdef BP_PREDECODE_Q
+`ifndef BP_JAL
+    `error "BP_PREDECODE_Q is a predictor timing option (needs BP_JAL)"
+`endif
+    // BP_PREDECODE_Q (200 MHz plan, T-I$ family, 2026-10-15): one register stage P between the I$
+    // and the FIFO push. The push-side predecode, the predicted target adder, the RAS op and the
+    // FIFO write read P's flops instead of the I$ data (tag BRAM -> HitWay -> way/word select ->
+    // predecode -> c_va + imm -> q_pt / pr_tgt was -2.56 ns at 5 ns). Every word reaches the FIFO
+    // one cycle later, so every fetch redirect (incl. a predicted-taken jump) costs +1 cycle.
+    // P is loaded from a live C completion (c_push) and pushed the next cycle unless that cycle
+    // redirects (a predicted redirect then drops the wrong-path word in P, exactly as it kills C).
+    // A faulting word in P blocks commits like a faulting C completion does, so the stream still
+    // ends at the earliest fault; walks wait for P to empty.
+    logic [31:0] p_data;
+    logic [63:0] p_va;
+    logic        p_half, p_pf, p_af;
+`ifdef BP_BHT
+    logic [2:0]  p_bht [2];
+`endif
+`ifdef BP_BTB
+    logic        p_btb_hit [2];
+    logic [63:0] p_btb_tgt [2];
+`endif
+    wire         p_fault = p_pf | p_af;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) p_v <= 1'b0;
+        else          p_v <= c_push;
+    always_ff @(posedge clk)
+        if (c_push) begin
+            p_data <= icache_rdata; p_va <= c_va; p_half <= c_half;
+            p_pf <= c_pf; p_af <= ~c_pf & (c_pma | c_pmp_e | c_err);
+`ifdef BP_BHT
+            p_bht[0] <= c_bht[0]; p_bht[1] <= c_bht[1];
+`endif
+`ifdef BP_BTB
+            p_btb_hit[0] <= c_btb_hit[0]; p_btb_hit[1] <= c_btb_hit[1];
+            p_btb_tgt[0] <= c_btb_tgt[0]; p_btb_tgt[1] <= c_btb_tgt[1];
+`endif
+        end
+    wire        s_push  = p_v & ~fetch_redir;
+    wire [31:0] s_data  = p_data;
+    wire [63:0] s_va    = p_va;
+    wire        s_half  = p_half, s_pf = p_pf, s_af = p_af, s_fault = p_fault;
+`ifdef BP_BHT
+    wire [2:0]  s_bht [2];  assign s_bht[0] = p_bht[0]; assign s_bht[1] = p_bht[1];
+`endif
+`ifdef BP_BTB
+    wire        s_btb_hit [2];  assign s_btb_hit[0] = p_btb_hit[0]; assign s_btb_hit[1] = p_btb_hit[1];
+    wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = p_btb_tgt[0]; assign s_btb_tgt[1] = p_btb_tgt[1];
+`endif
+`else
+    wire        s_push  = c_push;
+    wire [31:0] s_data  = icache_rdata;
+    wire [63:0] s_va    = c_va;
+    wire        s_half  = c_half, s_pf = c_pf, s_af = ~c_pf & (c_pma | c_pmp_e | c_err), s_fault = c_fault;
+`ifdef BP_BHT
+    wire [2:0]  s_bht [2];  assign s_bht[0] = c_bht[0]; assign s_bht[1] = c_bht[1];
+`endif
+`ifdef BP_BTB
+    wire        s_btb_hit [2];  assign s_btb_hit[0] = c_btb_hit[0]; assign s_btb_hit[1] = c_btb_hit[1];
+    wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = c_btb_tgt[0]; assign s_btb_tgt[1] = c_btb_tgt[1];
+`endif
+`endif
+    // push (one source at a time: the C/P word and a walk are never both live)
+    wire        push      = s_push | wk_fault;
+    wire [31:0] push_data = s_data;         // unqualified: a fault entry's data is never read (timing: no Hit-
                                             // derived select on SRAM -> FIFO; final review, Opus 6)
-    wire        push_pf   = c_push ? c_pf : hptw_instr_page_fault;
-    wire        push_af   = c_push ? (~c_pf & (c_pma | c_pmp_e | c_err)) : hptw_instr_access_fault;
-    wire [63:0] push_va   = c_push ? c_va : fva;
-    wire        push_half = c_push ? c_half : fva_half;
+    wire        push_pf   = s_push ? s_pf : hptw_instr_page_fault;
+    wire        push_af   = s_push ? s_af : hptw_instr_access_fault;
+    wire [63:0] push_va   = s_push ? s_va : fva;
+    wire        push_half = s_push ? s_half : fva_half;
 `ifdef BP_JAL
     // ---- push-side predecode of the arriving word (CVA6 instr_scan style) ----
     // Which halfwords begin an instruction follows from where the word is entered (c_half after a
     // redirect into its upper half) and whether the previous word's upper half began a 32-bit one.
-    wire [31:0] pw       = icache_rdata;
-    wire        start_lo = ~c_half & ~ps_strad;
+    wire [31:0] pw       = s_data;
+    wire        start_lo = ~s_half & ~ps_strad;
     wire        lo_comp  = (pw[1:0]   != 2'b11);
     wire        hi_comp  = (pw[17:16] != 2'b11);
     wire        hi_start = start_lo ? lo_comp : 1'b1;
@@ -366,8 +441,8 @@ module ifu_v2b import riscv_types::*; #(
     wire        hi_ret_pred = hi_c_pop & ras_top_v;
 `ifdef BP_BTB
     // other indirect jumps (not returns): the BTB target of the slot
-    wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & c_btb_hit[0];
-    wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & c_btb_hit[1];
+    wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & s_btb_hit[0];
+    wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & s_btb_hit[1];
 `else
     wire        lo_ind_pred = 1'b0, hi_ind_pred = 1'b0;
 `endif
@@ -382,8 +457,8 @@ module ifu_v2b import riscv_types::*; #(
     wire [63:0] imm_b    = {{52{pw[31]}}, pw[7], pw[30:25], pw[11:8], 1'b0};
     wire [63:0] imm_cbl  = {{56{pw[12]}}, pw[6:5], pw[2], pw[11:10], pw[4:3], 1'b0};
     wire [63:0] imm_cbh  = {{56{pw[28]}}, pw[22:21], pw[18], pw[27:26], pw[20:19], 1'b0};
-    wire        dir_lo   = c_bht[0][2] ? c_bht[0][1] : (lo_br ? pw[31] : pw[12]);
-    wire        dir_hi   = c_bht[1][2] ? c_bht[1][1] : pw[28];
+    wire        dir_lo   = s_bht[0][2] ? s_bht[0][1] : (lo_br ? pw[31] : pw[12]);
+    wire        dir_hi   = s_bht[1][2] ? s_bht[1][1] : pw[28];
 `ifdef BP_RAS
     wire        pd_lo    = lo_jal | lo_cj | ((lo_br | lo_cb) & dir_lo) | lo_ret_pred | lo_ind_pred;
     // the upper half is only reached when the low half did not end the word
@@ -395,8 +470,8 @@ module ifu_v2b import riscv_types::*; #(
     wire        r_hi     = ~lo_uncond & ~pd_lo & (hi_c_pop | hi_cjalr);
     wire        r_pop    = r_lo ? lo_pop  : hi_c_pop;
     wire        r_push   = r_lo ? lo_push : hi_cjalr;
-    wire [63:0] r_addr   = r_lo ? (c_va + (lo_comp ? 64'd2 : 64'd4)) : (c_va + 64'd4);
-    wire        r_op     = c_push & ~c_fault & (r_lo | r_hi);
+    wire [63:0] r_addr   = r_lo ? (s_va + (lo_comp ? 64'd2 : 64'd4)) : (s_va + 64'd4);
+    wire        r_op     = s_push & ~s_fault & (r_lo | r_hi);
     wire [2:0]  r_tos1   = r_pop ? ras_tos - 3'd1 : ras_tos;            // after the pop
     wire [2:0]  r_tos2   = r_push ? r_tos1 + 3'd1 : r_tos1;             // after the push
 `else
@@ -411,15 +486,15 @@ module ifu_v2b import riscv_types::*; #(
     wire [63:0] imm_lo   = lo_jal ? imm_j : imm_cjl;
     wire [63:0] imm_hi   = imm_cjh;
 `endif
-    wire        pd_hit   = c_push & ~c_fault & (pd_lo | pd_hi);
+    wire        pd_hit   = s_push & ~s_fault & (pd_lo | pd_hi);
 `ifdef BP_RAS
     wire        pd_ret   = pd_lo ? lo_ret_pred : hi_ret_pred;
     wire        pd_ind   = pd_lo ? lo_ind_pred : hi_ind_pred;
     wire [63:0] pd_tgt   = pd_ret ? ras_top
-                         : pd_ind ? (pd_lo ? c_btb_tgt[0] : c_btb_tgt[1])
-                         : pd_lo ? (c_va + imm_lo) : (c_va + 64'd2 + imm_hi);
+                         : pd_ind ? (pd_lo ? s_btb_tgt[0] : s_btb_tgt[1])
+                         : pd_lo ? (s_va + imm_lo) : (s_va + 64'd2 + imm_hi);
 `else
-    wire [63:0] pd_tgt   = pd_lo ? (c_va + imm_lo) : (c_va + 64'd2 + imm_hi);
+    wire [63:0] pd_tgt   = pd_lo ? (s_va + imm_lo) : (s_va + 64'd2 + imm_hi);
 `endif
 `endif
 
@@ -712,12 +787,18 @@ module ifu_v2b import riscv_types::*; #(
     logic        exp_v;
     logic [63:0] exp_pc;
     always_ff @(posedge clk) if (reset_n) begin
+`ifdef BP_PREDECODE_Q
+        assert ((int'(q_occ) + int'(c_v) + int'(p_v)) <= DEPTH)
+            else $error("ifu_v2b: credit overflow occ=%0d c=%0d p=%0d", q_occ, c_v, p_v);
+        assert (!(wk_valid & p_v)) else $error("ifu_v2b: a walk and a P word both live");
+`else
         assert ((int'(q_occ) + int'(c_v)) <= DEPTH)
             else $error("ifu_v2b: credit overflow occ=%0d c=%0d", q_occ, c_v);
+`endif
         assert (!(push & ~redirect_any & (q_occ == (PW+1)'(DEPTH)) & ~pop))
             else $error("ifu_v2b: push into a full FIFO");
         assert (!(icache_ack & ~c_rw)) else $error("ifu_v2b: cache response without a C access");
-        assert (!(c_push & wk_fault)) else $error("ifu_v2b: two push sources at once");
+        assert (!(s_push & wk_fault)) else $error("ifu_v2b: two push sources at once");
         assert (!(wk_valid & c_v)) else $error("ifu_v2b: a walk and a C access both live");
         assert (!(inval_q & c_rw)) else $error("ifu_v2b: I$ invalidate meets a live C read (S4)");
         assert (!(icache_req & (c_pa[55:32] != '0))) else $error("ifu_v2b: C access above 4 GiB (F8)");

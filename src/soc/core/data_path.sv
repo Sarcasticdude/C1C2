@@ -1569,6 +1569,12 @@ module data_path import cvw::*; #(
 `ifdef LSU_BUSY_Q
     wire  lsu_txn_busy_qa, lsu_txn_busy_qb;
 `endif
+`ifdef LSUDQ_HEAD_Q
+`ifndef LSUDQ
+    `error "LSUDQ_HEAD_Q is an lsudq port"
+`endif
+    wire [63:0] lsu_req_addr;      // lsudq: registered address of the access on the port
+`endif
 `ifdef LSU_ADDR_Q
     wire [63:0] lsu_busy_addr;
 `endif
@@ -1654,6 +1660,10 @@ module data_path import cvw::*; #(
     // Two registered copies of lsu_txn_busy split the 64-bit select (halves) so neither drives fo 87.
     wire [63:0] dmmu_core_va = {lsu_txn_busy_qa ? mem_addr_mem_virt[63:32] : mem_addr[63:32],
                                 lsu_txn_busy_qb ? mem_addr_mem_virt[31:0]  : mem_addr[31:0]};
+`elsif LSUDQ_HEAD_Q
+    // LSUDQ_HEAD_Q: the busy leg is lsudq's registered request address (a_req_addr_q proves it
+    // equals mem_addr_mem_virt whenever an access is presented), so both legs are flops.
+    wire [63:0] dmmu_core_va = lsu_txn_busy ? lsu_req_addr : mem_addr;
 `else
     wire [63:0] dmmu_core_va = lsu_txn_busy ? mem_addr_mem_virt : mem_addr;
 `endif
@@ -2192,7 +2202,34 @@ module data_path import cvw::*; #(
     // bits as one tightly-placed net and stops the synthesizer re-absorbing it. Pure identity
     // pass-through: value-exact for every operand class, inert in zero-delay simulation.
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_src;
+`ifdef LSUDQ_WDATA_Q
+`ifndef LSUDQ
+    `error "LSUDQ_WDATA_Q is proven for lsudq only"
+`endif
 `ifdef WDATA_SRC_LIVE
+    `error "LSUDQ_WDATA_Q and WDATA_SRC_LIVE are alternatives"
+`endif
+    // LSUDQ_WDATA_Q (200 MHz plan, cut W, 2026-10-14): the select is a FLOP. mem_first_q marks the
+    // first cycle of the current MEM content (EXE->MEM loaded last cycle). That cycle uses the
+    // live forwarded data; every later cycle (MEM held) uses the copy captured in the first cycle.
+    // The old select, mem_wb_reg_en_rise, carried the whole stall network (I-TLB miss -> stall ->
+    // mem_wb_reg_en -> store data -> uc_wdata_q / D$ / store queue: the W family, -2.6 ns at 5 ns).
+    // Same values wherever a consumer samples: a store that stalls does so from its first MEM
+    // cycle, so the old drop-cycle capture IS the first-cycle capture; a_wdata_q_equiv compares
+    // new vs old at every lsudq sample point (store push, AMO start, blocking store on the port).
+    logic        mem_first_q;
+    logic [63:0] mem_wdata_cap_q;
+    always_ff @(posedge clk, negedge reset_n) begin
+        if (~reset_n) begin
+            mem_first_q     <= 1'b0;
+            mem_wdata_cap_q <= '0;
+        end else begin
+            mem_first_q <= exe_mem_reg_en;
+            if (mem_first_q) mem_wdata_cap_q <= mem_wdata_frw_mem_tmp;
+        end
+    end
+    assign mem_wdata_src = mem_first_q ? mem_wdata_frw_mem_tmp : mem_wdata_cap_q;
+`elsif WDATA_SRC_LIVE
 `ifdef LSUDQ
     // Merge 2026-10-14: the lsudq store queue captures st_wdata_aligned when the store leaves MEM,
     // which can be the mem_wb_reg_en RISE cycle the stall-capture (_ff) exists for, so the
@@ -2340,6 +2377,9 @@ module data_path import cvw::*; #(
 `endif
 `ifdef LSU_ADDR_Q
         .lsu_busy_addr_o    (lsu_busy_addr),
+`endif
+`ifdef LSUDQ_HEAD_Q
+        .lsu_req_addr_o     (lsu_req_addr),
 `endif
 `ifdef DSTALL_NO_DTLB
         // DSTALL_NO_DTLB: in T_IDLE / A_IDLE without serving, the dmmu access type is 0, so
@@ -2771,7 +2811,17 @@ module data_path import cvw::*; #(
     // the MEM instruction until it leaves MEM, exactly like precheck_done_q.
     logic [63:0] lsulq_pa_q;
     logic        lsulq_pa_cacheable_q;
-`ifdef PRECHK_1CLEAN
+`ifdef LSULQ_PA_SERVE
+    // LSULQ_PA_SERVE (200 MHz plan, cut Q, 2026-10-14): load on EVERY serve cycle instead of only
+    // the clean one. The clean cycle is the last serve cycle (precheck_done_q sets and drops
+    // dmmu_serve_mem), so the register still holds the clean cycle's PA when it is used; earlier
+    // serve cycles (miss, walk) load values nobody reads (lsulq_en_w needs precheck_done_q). Takes
+    // the D-TLB -> PA -> PMP -> FirstMatch verdict off the 61-wide clock enable.
+`ifndef PRECHK_1CLEAN
+    `error "LSULQ_PA_SERVE assumes PRECHK_1CLEAN (done on the first clean cycle)"
+`endif
+    wire lsulq_pa_latch = dmmu_serve_mem;
+`elsif PRECHK_1CLEAN
     // PRECHK_1CLEAN (merge 2026-10-14): the pre-check now resolves on its FIRST clean cycle
     // (precheck_done_q <= precheck_clean & ~DTLBMissOrUpdateDAM) and serve drops right after, so
     // precheck_resolved (two clean cycles) never fires: latch on the cycle done_q sets instead,
@@ -2787,6 +2837,15 @@ module data_path import cvw::*; #(
     // The PA must be captured on the very cycle the pre-check resolves (precheck_done_q sets).
     a_lsulq_pa_fresh: assert property (@(posedge clk) disable iff (!reset_n)
         $rose(precheck_done_q) |-> $past(lsulq_pa_latch));
+`ifdef LSULQ_PA_SERVE
+    // reference copy with the original latch condition; equal whenever the PA is used
+    logic [63:0] lsulq_pa_ref_q; logic lsulq_pa_ref_c_q;
+    always_ff @(posedge clk) if (precheck_clean & ~DTLBMissOrUpdateDAM) begin
+        lsulq_pa_ref_q <= mem_addr_mem; lsulq_pa_ref_c_q <= is_dcacheable; end
+    a_lsulq_pa_serve: assert property (@(posedge clk) disable iff (!reset_n)
+        (mmu_active_w & memop_in_mem & precheck_done_q & ~precheck_fault_q)
+        |-> (lsulq_pa_q == lsulq_pa_ref_q) && (lsulq_pa_cacheable_q == lsulq_pa_ref_c_q));
+`endif
 `endif
     // Bare: PA == VA (bare PMA checker). Sv39 S/U: only after a clean pre-check. Effective-M
     // loads with satp != Bare (memop_in_mem = 0) are not queued: their D-MMU fault checks run
@@ -5527,6 +5586,11 @@ module data_path import cvw::*; #(
 
 
 `ifndef SYNTHESIS
+`ifdef LSUDQ_WDATA_Q
+    wire [63:0] wdata_src_old = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff : mem_wdata_frw_mem_tmp;
+    a_wdata_q_equiv: assert property (@(posedge clk) disable iff (!reset_n)
+        lsu_inst.wdata_sample_st |-> (mem_wdata_src == wdata_src_old));
+`endif
 `ifdef WDATA_SRC_LIVE
     a_wdata_src_live: assert property (@(posedge clk) disable iff (!reset_n)
         (lsu_txn_busy | lsu_inst.amo_start) |-> !mem_wb_reg_en);
