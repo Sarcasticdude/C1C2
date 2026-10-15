@@ -49,6 +49,40 @@ The ~1.6 ns gap here comes from the features the old core does not have. Crit da
 - `PMU_EV_Q` is invisible to the regressions (`C2_SAIL_COUNTER_COMPAT` compiles the PMU out in sim). It is linted with
   the PMU compiled in.
 
+## Round r1 (2026-10-15)
+
+Flags: m150_bppe set + `DBG_QUIET_Q`, `WANDER_ILA_OFF` + the axku5-200m round-1 cuts (`LSUDQ_HEAD_Q`, `LSULQ_PA_SERVE`,
+`LSUDQ_WDATA_Q`, `BP_PREDECODE_Q`, cherry-picked from be1bdfd). Builds: `m150_r1` (ExtraPostPlacementOpt), `m150_r1e` (Explore).
+
+- **`DBG_QUIET_Q`** (core_dbg_fsm.sv):
+  - The drained debug halt uses last cycle's `core_quiet`, sampled only while `halt_drain_o` was already high.
+    Nothing can have entered the ROB since, so the halt is one cycle later, never early.
+  - SVA `a_dbg_quiet_q`.
+  - JTAG_TEST: identical results with and without the flag (35 retired in the halt window, same 5 pre-existing harness failures).
+- **`WANDER_ILA_OFF`** (data_path.sv): drops `mark_debug` on the unused `dbg_w_*` registers, so synthesis prunes them.
+- **`DC_SETTLED_FSM`** (cvw_cache_wrap.sv, r2):
+  - `store_settled_o` = adapter idle & FSM in ACCESS & no flush request, from flops. This implies `~CacheStall`
+    (SVA `a_settled_fsm`).
+  - Not zero-cycle: +2 to +196 cycles on 16/145 tests, all with sfence/fence.i/CQ fences.
+
+### What-if on the m150_bppe routed DCP (false paths, no re-place)
+
+`scratchpad/whatif/whatif{3,4}.tcl`. Stage A cuts all 6 `dont_trap` net copies (the netlist replicates the driver; cutting
+one copy hides nothing). B over-approximates `LSUDQ_HEAD_Q` (no path from the lsu queue state). C over-approximates
+`BP_PREDECODE_Q` (no path from I$ RAM to `q_*`/`pr_*`/`ras_*`).
+
+| Family (start -> end) | bppe | after A | after A+B+C | Chain / next cut |
+|---|---:|---:|---:|---|
+| D$ tag -> ifu cursor/fva | -1.375 | **-0.015** | | CacheStall -> core_quiet -> dont_trap: `DBG_QUIET_Q` |
+| D$ tag -> RST / ROB / SQ | -0.79..-1.03 | -0.785 / -0.635 / -0.625 | | ack -> `l2_giveup_err_mem` -> `load/store_amo_access_fault_mem` -> lsudq `mem_read_i` -> `lsu_stall` -> `mem_wb_reg_en` |
+| ifu `fva` -> RST / ctx / ROB / SQ / hpm | | | -1.011 / -0.964 / -0.861 / -0.856 / -0.707 | I-TLB CAM -> `ITLBMissF` -> `HPTWStallNoD` (IDLE & I-miss) -> `atomic_unit_stall` -> `mem_wb_reg_en` (fo 106): **`ITLB_Q`** |
+| ifu `fva` -> `uc_wdata_q` / D$ `wdata_q` | | -1.442 / -1.370 | | same stall -> store-data select: `LSUDQ_WDATA_Q` (r1) |
+| ROB entry -> ifu cursor/fva | | | -0.877 / -0.863 | commit -> int_pend -> `trap_to_s_mode` (fo 87) -> 64-bit trap-PC add -> fva: `TRAP_VEC_SPLIT`, then `TRAP_PC_Q` |
+| D$ LRU -> lsu `rob_data_q` | | | -0.946 | load data way select |
+| `id_exe` -> `bare_fault` | | | -0.937 | `BARE_PMP_EXE` check in EXE |
+| `precheck_laf_q` -> ROB `num_entries` | | | -0.871 | fault -> ROB flush |
+| lsu `iss_q` -> csr `cls_cnt` | | | -0.846 (1,536) | PMU classifier counters are still live |
+
 ## Next
 
 1. Measure `PMU_EV_Q` + `ITLB_VA_NOPRIV` (m150_bpp / m150_bppe).
