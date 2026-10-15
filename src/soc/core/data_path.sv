@@ -4939,28 +4939,35 @@ module data_path import cvw::*; #(
     // load (dbg_w_fetch_va / dbg_w_fetch_pa with the itlb_miss / sel_hptw context), and
     // ROB/commit PC corruption (dbg_w_commit_pc vs dbg_w_pc_mem). Addresses are captured
     // as {high tag, low 32b}; the *_hi nibble gives the sign-extension context.
-    (* mark_debug = "true" *) reg [31:0] dbg_w_fetch_va_lo;   // corrected_pc_if1[31:0] (IF fetch VA)
-    (* mark_debug = "true" *) reg [3:0]  dbg_w_fetch_va_hi;   // corrected_pc_if1[35:32]
-    (* mark_debug = "true" *) reg [31:0] dbg_w_fetch_pa_lo;   // current_pc_if[31:0] (ITLB-translated fetch PA)
-    (* mark_debug = "true" *) reg [31:0] dbg_w_next_pc_lo;    // next_pc_if1[31:0] (redirect target -> PC)
-    (* mark_debug = "true" *) reg [3:0]  dbg_w_next_pc_hi;    // next_pc_if1[35:32]
-    (* mark_debug = "true" *) reg [31:0] dbg_w_trap_pc_lo;    // trap_pc[31:0] (stvec/mtvec mux output)
-    (* mark_debug = "true" *) reg [31:0] dbg_w_pc_mem_lo;     // current_pc_mem[31:0] (PC running at MEM)
-    (* mark_debug = "true" *) reg [31:0] dbg_w_commit_pc_lo;  // commit_exception_pc[31:0](ROB-head PC @ commit/trap)
-    (* mark_debug = "true" *) reg [31:0] dbg_w_ld_va_lo;      // mem_addr_mem_virt[31:0] (the faulting ld data VA)
-    (* mark_debug = "true" *) reg [3:0]  dbg_w_ld_va_hi;      // mem_addr_mem_virt[35:32]
-    (* mark_debug = "true" *) reg [5:0]  dbg_w_ecode;         // e_code_mem (scause being written on trap)
-    (* mark_debug = "true" *) reg [1:0]  dbg_w_priv;          // current_priv_mode
-    (* mark_debug = "true" *) reg        dbg_w_trap;          // trap (commit-time redirect to vector)
-    (* mark_debug = "true" *) reg        dbg_w_trap_ret;      // trap_ret_mem (mret/sret redirect)
-    (* mark_debug = "true" *) reg        dbg_w_exc_mem;       // exception_mem (MEM-stage exception detected)
-    (* mark_debug = "true" *) reg        dbg_w_ivalid_mem;    // inst_valid_mem (commit/exec valid)
-    (* mark_debug = "true" *) reg        dbg_w_pc_sel_mem;    // pc_sel_mem (branch/jump-taken redirect)
-    (* mark_debug = "true" *) reg        dbg_w_itlb_miss;     // ITLBMissF (I-side TLB miss -> fetch walk)
-    (* mark_debug = "true" *) reg        dbg_w_dtlb_miss;     // DTLBMissM (D-side TLB miss)
-    (* mark_debug = "true" *) reg        dbg_w_sel_hptw;      // sel_hptw (HPTW owns the bus)
-    (* mark_debug = "true" *) reg        dbg_w_load_pf;       // LSULoadPageFaultM (load page-fault)
-    (* mark_debug = "true" *) reg        dbg_w_load_af;       // LSULoadAccessFaultM (load access-fault)
+`ifdef WANDER_ILA_OFF
+    // WANDER_ILA_OFF (2026-10-15): no ILA reads these; without mark_debug synthesis prunes them.
+    // They were failing endpoints on next_pc_if1 / the load-fault cone (m150_bppe -1.33).
+`define WANDER_MD
+`else
+`define WANDER_MD (* mark_debug = "true" *)
+`endif
+    `WANDER_MD reg [31:0] dbg_w_fetch_va_lo;   // corrected_pc_if1[31:0] (IF fetch VA)
+    `WANDER_MD reg [3:0]  dbg_w_fetch_va_hi;   // corrected_pc_if1[35:32]
+    `WANDER_MD reg [31:0] dbg_w_fetch_pa_lo;   // current_pc_if[31:0] (ITLB-translated fetch PA)
+    `WANDER_MD reg [31:0] dbg_w_next_pc_lo;    // next_pc_if1[31:0] (redirect target -> PC)
+    `WANDER_MD reg [3:0]  dbg_w_next_pc_hi;    // next_pc_if1[35:32]
+    `WANDER_MD reg [31:0] dbg_w_trap_pc_lo;    // trap_pc[31:0] (stvec/mtvec mux output)
+    `WANDER_MD reg [31:0] dbg_w_pc_mem_lo;     // current_pc_mem[31:0] (PC running at MEM)
+    `WANDER_MD reg [31:0] dbg_w_commit_pc_lo;  // commit_exception_pc[31:0](ROB-head PC @ commit/trap)
+    `WANDER_MD reg [31:0] dbg_w_ld_va_lo;      // mem_addr_mem_virt[31:0] (the faulting ld data VA)
+    `WANDER_MD reg [3:0]  dbg_w_ld_va_hi;      // mem_addr_mem_virt[35:32]
+    `WANDER_MD reg [5:0]  dbg_w_ecode;         // e_code_mem (scause being written on trap)
+    `WANDER_MD reg [1:0]  dbg_w_priv;          // current_priv_mode
+    `WANDER_MD reg        dbg_w_trap;          // trap (commit-time redirect to vector)
+    `WANDER_MD reg        dbg_w_trap_ret;      // trap_ret_mem (mret/sret redirect)
+    `WANDER_MD reg        dbg_w_exc_mem;       // exception_mem (MEM-stage exception detected)
+    `WANDER_MD reg        dbg_w_ivalid_mem;    // inst_valid_mem (commit/exec valid)
+    `WANDER_MD reg        dbg_w_pc_sel_mem;    // pc_sel_mem (branch/jump-taken redirect)
+    `WANDER_MD reg        dbg_w_itlb_miss;     // ITLBMissF (I-side TLB miss -> fetch walk)
+    `WANDER_MD reg        dbg_w_dtlb_miss;     // DTLBMissM (D-side TLB miss)
+    `WANDER_MD reg        dbg_w_sel_hptw;      // sel_hptw (HPTW owns the bus)
+    `WANDER_MD reg        dbg_w_load_pf;       // LSULoadPageFaultM (load page-fault)
+    `WANDER_MD reg        dbg_w_load_af;       // LSULoadAccessFaultM (load access-fault)
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             dbg_w_fetch_va_lo  <= 32'd0;
