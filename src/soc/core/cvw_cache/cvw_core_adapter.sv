@@ -26,7 +26,8 @@ module cvw_core_adapter #(
   parameter int WORDLEN = 64,
   parameter int SETIDX  = 12,  // NextSet width (low VA index bits used by CVW $)
   parameter bit IDLE_PADR_Q = 1'b0, // ICACHE_PADR_Q / DCACHE_PADR_Q: PAdr from addr_q in C_IDLE
-  parameter bit IDLE_WR_Q   = 1'b0  // DCACHE_PADR_Q: ByteMask/WriteData from registers in C_IDLE
+  parameter bit IDLE_WR_Q   = 1'b0, // DCACHE_PADR_Q: ByteMask/WriteData from registers in C_IDLE
+  parameter bit IDLE_CAPTURE = 1'b0 // DC_IDLE_CAPTURE: capture the request on every C_IDLE cycle
 )(
   input  logic                  clk,
   input  logic                  reset,          // active-high
@@ -106,7 +107,13 @@ module cvw_core_adapter #(
       wr_q    <= 1'b0;
     end else begin
       st_q <= st_n;
-      if ((st_q == C_IDLE) && req) begin
+      // IDLE_CAPTURE (DC_IDLE_CAPTURE, 2026-10-15): the enable was C_IDLE & req, and req carries the
+      // live D-TLB -> PA -> PMA (is_dcacheable) -> wrreq cone onto ~100 clock enables (m150_r1
+      // signoff -1.000: lsu amo_q -> lsu_txn_busy -> dmmu VA -> D-TLB -> PMA -> wrreq -> addr_q CE).
+      // The registers are read only after a request (C_ACTIVE / C_WAIT) and, in C_IDLE, by the
+      // IDLE_PADR_Q / IDLE_WR_Q legs, which are don't-care there (CacheRW = 00). Capturing on every
+      // idle cycle leaves the request cycle's capture -- the only one ever read -- unchanged.
+      if ((st_q == C_IDLE) && (req || IDLE_CAPTURE)) begin
         addr_q  <= inport_addr_i;
         wdata_q <= inport_data_wr_i;
         bmask_q <= inport_wr_i;
@@ -115,6 +122,21 @@ module cvw_core_adapter #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  // IDLE_CAPTURE: outside C_IDLE the registers must hold what the original (C_IDLE & req) capture held
+  logic [31:0] ref_addr_q; logic [63:0] ref_wdata_q; logic [7:0] ref_bmask_q; logic ref_rd_q, ref_wr_q;
+  always_ff @(posedge clk)
+    if ((st_q == C_IDLE) && req) begin
+      ref_addr_q <= inport_addr_i; ref_wdata_q <= inport_data_wr_i; ref_bmask_q <= inport_wr_i;
+      ref_rd_q <= inport_rd_i; ref_wr_q <= wrreq;
+    end
+  if (IDLE_CAPTURE) begin : g_idle_capture_sva
+    a_idle_capture: assert property (@(posedge clk) disable iff (reset)
+      (st_q != C_IDLE) |-> (addr_q == ref_addr_q) && (wdata_q == ref_wdata_q) && (bmask_q == ref_bmask_q)
+                           && (rd_q == ref_rd_q) && (wr_q == ref_wr_q));
+  end
+`endif
 
   // ---- next state ----
   always_comb begin

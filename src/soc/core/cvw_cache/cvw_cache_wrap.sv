@@ -151,6 +151,12 @@ module cvw_cache_wrap #(
     .IDLE_PADR_Q(1'b1),
     .IDLE_WR_Q  (1'b1),
 `endif
+`ifdef DC_IDLE_CAPTURE
+`ifndef DCACHE_PADR_Q
+    `error "DC_IDLE_CAPTURE needs DCACHE_PADR_Q (the C_IDLE register legs are don't-care only there)"
+`endif
+    .IDLE_CAPTURE(1'b1),
+`endif
     .SETIDX (12)
   ) u_core_adapter (
     .clk              (clk_i),
