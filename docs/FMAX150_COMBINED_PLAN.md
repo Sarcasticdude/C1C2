@@ -1,5 +1,23 @@
 # 150 MHz on the full-feature core (branch axku5-150m)
 
+**Result (2026-10-15 21:05): timing closed at 150.000 MHz with the DMA.**
+- Build: `m150_d8e` (`wrap_axku5_m150_d8e.tcl`, Explore placement, CDIV 8.5). The flags are the d8 set:
+  - the bppe set;
+  - DBG_QUIET_Q, WANDER_ILA_OFF;
+  - LSUDQ_HEAD_Q, LSULQ_PA_SERVE, LSUDQ_WDATA_Q, BP_PREDECODE_Q;
+  - DC_SETTLED_FSM, ITLB_Q, TRAP_VEC_SPLIT, CLS_EV_Q, GIVEUP_STICKY_ONLY;
+  - DC_WORDSEL_SPLIT, DC_RD_HITWAY, BARE_ADDR_ADD, PMP_PA32, IRQ_DEST_FIX, TRAP_PC_PRE;
+  - DMA_EN, DC_IDLE_CAPTURE, LSUDQ_BUSY_Q, DPORT_STALL_NOACK.
+- Timing:
+  - At 152.94 MHz: WNS 0.000, 0 failing endpoints.
+  - Retargeted on the routed DCP to 150.000 MHz (MMCM 6.0/8.0; `out_axku5_m150_d8e_150m`): WNS **+0.126**,
+    true hold **+0.010**, 0 loops, fully routed, DRC identical.
+- Bitstream: `bitstream/concordia2_axku5_m150_dma_ab853263.bit`.
+- Boot images: `stage1/stage1-150m-dma.bin`, `linux/fw_jump-150m.bin`, `linux/my-soc-150m.dtb`.
+- Cycle cost against the pre-150 MHz design comes from `BP_PREDECODE_Q` (+1.76% per peer), `ITLB_Q` (+0.009%) and
+  `DC_SETTLED_FSM` (fences only). The user has not yet decided on the cycle-costing flags; this build includes them.
+- Not yet booted on silicon.
+
 The full-feature core is LSUDQ+CQ, AXI bursts, the ifu_v2b fetch pipeline with PMU, and the branch predictor
 (bp-predictor-m100, d5f2795). The 150 MHz timing work from fmax150-cut3 is ported in 8ff609b.
 
