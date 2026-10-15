@@ -89,6 +89,7 @@ DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`
 | r3 (+`DC_SETTLED_FSM ITLB_Q TRAP_VEC_SPLIT`) | 310/312 | 109 | 13/13 | 8 PASS | 18/18 | 10/10 | +3,300 over 457 tests (fences, I-walks); `robgap_coincide` +0.7% |
 | r5 (+`CLS_EV_Q GIVEUP_STICKY_ONLY DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`) | 310/312 | 109 | 13/13 | 8 PASS | 18/18 | 10/10 | identical to r3 (457/457) |
 | r6 (+`IRQ_DEST_FIX TRAP_PC_PRE`) | 310/312 | 109 | 13/13 | **9 PASS** (+`irq_dest`) | 18/18 | 10/10 | identical to r5 (534/534) |
+| d6 = r6 + `DMA_EN` (dma-integration merged, 044442a) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to r6 (535/535); also dma 1/1, bootrom 1/1, sdboot 2/2 (CPU and DMA), dhrystone 1/1 |
 
 Assertion hits are the baseline in every set: trapsafe 24 `queued twice` and 9 `fml_completion_never_dropped`
 (11 before `BP_PREDECODE_Q`); lsuq 2 `fml_completion_never_dropped`; dtest2 1 `a_exc_entry_unsafe`. No new SVA fired.
