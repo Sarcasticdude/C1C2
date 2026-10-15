@@ -65,6 +65,22 @@ Flags: m150_bppe set + `DBG_QUIET_Q`, `WANDER_ILA_OFF` + the axku5-200m round-1 
     (SVA `a_settled_fsm`).
   - Not zero-cycle: +2 to +196 cycles on 16/145 tests, all with sfence/fence.i/CQ fences.
 
+### Rounds r4-r6 flags (all default off)
+
+| Flag | File | Cut | Cycles |
+|---|---|---|---|
+| `ITLB_Q` | data_path.sv, hptw.sv | I-walk starts on live & last-cycle miss; `HPTWStallNoD` reads the flop (`ITLBMissStallF`). SVAs `a_itlbq_start`, `a_itlbq_cover` | **+0.009%** (144 tests, max +0.28% icache-alias); user decides adoption |
+| `TRAP_VEC_SPLIT` | data_path.sv, csr_file.sv | vectored trap PC: 8-bit add + `tvec_hi_inc` select. SVA `a_trap_vec_split` | 0 |
+| `CLS_EV_Q` | csr_file.sv | classifier bank counts last cycle's category (needs `PMU_EV_Q`) | PMU only |
+| `GIVEUP_STICKY_ONLY` | data_path.sv | no live D$ give-up term in the load/store access faults; sticky `giveup_fault_q` still faults the next MEM instruction | only on a bus give-up (no D-side give-up test exists) |
+| `DC_RD_HITWAY` | cache.sv, cacheway.sv | CPU read word's ways by `HitWay` alone (needs `DC_WORDSEL_SPLIT`); `a_dc_wordsel_split` checks at every ack | 0 |
+| `IRQ_DEST_FIX` | csr_file.sv | **bug fix**: `trap_to_s_mode` masked by `~any_m_target_int`. Before, an M-target interrupt valid together with an S-target one went to S with the M cause (Linux: MTIP -> scause=7). Test `dtest2/irq_dest` fails without it | 0 |
+| `TRAP_PC_PRE` | csr_file.sv, data_path.sv | trap PC = priority select (by `g_*`) of targets precomputed from the CSR flops (needs `IRQ_DEST_FIX`). SVA `a_trap_pc_pre` | 0 |
+
+Builds: `m150_r4(e)` = r1 + `DC_SETTLED_FSM ITLB_Q TRAP_VEC_SPLIT CLS_EV_Q GIVEUP_STICKY_ONLY`.
+Regressions: `m150r3` = r2 + `ITLB_Q TRAP_VEC_SPLIT`; `m150r5` = r3 + `CLS_EV_Q GIVEUP_STICKY_ONLY DC_WORDSEL_SPLIT
+DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`.
+
 ### What-if on the m150_bppe routed DCP (false paths, no re-place)
 
 `scratchpad/whatif/whatif{3,4}.tcl`. Stage A cuts all 6 `dont_trap` net copies (the netlist replicates the driver; cutting
