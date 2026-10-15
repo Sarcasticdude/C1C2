@@ -111,6 +111,15 @@ DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`
 | r5 (+`CLS_EV_Q GIVEUP_STICKY_ONLY DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`) | 310/312 | 109 | 13/13 | 8 PASS | 18/18 | 10/10 | identical to r3 (457/457) |
 | r6 (+`IRQ_DEST_FIX TRAP_PC_PRE`) | 310/312 | 109 | 13/13 | **9 PASS** (+`irq_dest`) | 18/18 | 10/10 | identical to r5 (534/534) |
 | d6 = r6 + `DMA_EN` (dma-integration merged, 044442a) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to r6 (535/535); also dma 1/1, bootrom 1/1, sdboot 2/2 (CPU and DMA), dhrystone 1/1 |
+| d7 = d6 + `DC_IDLE_CAPTURE LSUDQ_BUSY_Q` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d6 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass |
+| d8 = d7 + `DPORT_STALL_NOACK` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d7 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass; `a_dport_noack` silent |
+
+Signoff so far at 6.538 ns: r1 -1.000 / r1e -0.722; r4 -1.283 / r4e -1.203 (r4's flags do not touch the worst family,
+the lsu busy -> D-TLB -> D$ adapter / precheck front, so its WNS is that family's placement noise). That front is cut by
+`DC_IDLE_CAPTURE` + `LSUDQ_BUSY_Q` (d7), and the D$ ack -> `atomic_unit_stall` -> enables family by `DPORT_STALL_NOACK`
+(d8). Builds `m150_d8` / `m150_d8e` (DMA) start after r6e.
+200 MHz directive sweep (user request): `s200_end` / `s200_eto` / `s200_asl` = d7 set at CDIV 6.5, place
+ExtraNetDelay_high / ExtraTimingOpt / AltSpreadLogic_high; then route-only variants on the best placement.
 
 Assertion hits are the baseline in every set: trapsafe 24 `queued twice` and 9 `fml_completion_never_dropped`
 (11 before `BP_PREDECODE_Q`); lsuq 2 `fml_completion_never_dropped`; dtest2 1 `a_exc_entry_unsafe`. No new SVA fired.
