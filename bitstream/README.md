@@ -1,4 +1,15 @@
-# bitstream/ — FPGA image that boots Linux
+# bitstream/ — FPGA images that boot Linux
+
+## `concordia2_axku5_m100_dma_882d5bdb.bit` — Alinx AXKU5 (xcku5p), 100 MHz, with the DMA
+
+| | |
+|---|---|
+| md5 | `882d5bdb13906df24b73b3fd55a3d433` |
+| Built from | `wrap_axku5_m100_bp_dma.tcl` (branch `dma-integration`) |
+| Timing | WNS **+0.002 ns** setup at 100 MHz; hold −0.244 ns reported, which includes 0.30 ns injected uncertainty |
+| Boot | 100 MHz card images (`../README.md`, Booting) with `stage1/stage1-100m-dma.bin`; login 85.6 s after stage 1 |
+
+## Nexys A7 Linux image
 
 `concordia2_linux_130b5ddb.bit` — Nexys A7-100T (XC7A100T).
 

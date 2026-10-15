@@ -394,6 +394,89 @@ module axi_intercon
     input  wire        i_ram_rlast,
     input  wire        i_ram_rvalid,
     output wire        o_ram_rready
+`ifdef DMA_EN
+    ,
+    // DMA (docs/DMA_INTEGRATION_PLAN.md): master 3 = its AXI4 data port,
+    // slave 7 = its register window 0x20002000-0x20002FFF.
+    input  wire  [3:0] i_dma_awid,
+    input  wire [31:0] i_dma_awaddr,
+    input  wire  [7:0] i_dma_awlen,
+    input  wire  [2:0] i_dma_awsize,
+    input  wire  [1:0] i_dma_awburst,
+    input  wire        i_dma_awlock,
+    input  wire  [3:0] i_dma_awcache,
+    input  wire  [2:0] i_dma_awprot,
+    input  wire  [3:0] i_dma_awregion,
+    input  wire  [3:0] i_dma_awqos,
+    input  wire        i_dma_awvalid,
+    output wire        o_dma_awready,
+    input  wire  [3:0] i_dma_arid,
+    input  wire [31:0] i_dma_araddr,
+    input  wire  [7:0] i_dma_arlen,
+    input  wire  [2:0] i_dma_arsize,
+    input  wire  [1:0] i_dma_arburst,
+    input  wire        i_dma_arlock,
+    input  wire  [3:0] i_dma_arcache,
+    input  wire  [2:0] i_dma_arprot,
+    input  wire  [3:0] i_dma_arregion,
+    input  wire  [3:0] i_dma_arqos,
+    input  wire        i_dma_arvalid,
+    output wire        o_dma_arready,
+    input  wire [63:0] i_dma_wdata,
+    input  wire  [7:0] i_dma_wstrb,
+    input  wire        i_dma_wlast,
+    input  wire        i_dma_wvalid,
+    output wire        o_dma_wready,
+    output wire  [3:0] o_dma_bid,
+    output wire  [1:0] o_dma_bresp,
+    output wire        o_dma_bvalid,
+    input  wire        i_dma_bready,
+    output wire  [3:0] o_dma_rid,
+    output wire [63:0] o_dma_rdata,
+    output wire  [1:0] o_dma_rresp,
+    output wire        o_dma_rlast,
+    output wire        o_dma_rvalid,
+    input  wire        i_dma_rready,
+    output wire  [5:0] o_dmar_awid,
+    output wire [31:0] o_dmar_awaddr,
+    output wire  [7:0] o_dmar_awlen,
+    output wire  [2:0] o_dmar_awsize,
+    output wire  [1:0] o_dmar_awburst,
+    output wire        o_dmar_awlock,
+    output wire  [3:0] o_dmar_awcache,
+    output wire  [2:0] o_dmar_awprot,
+    output wire  [3:0] o_dmar_awregion,
+    output wire  [3:0] o_dmar_awqos,
+    output wire        o_dmar_awvalid,
+    input  wire        i_dmar_awready,
+    output wire  [5:0] o_dmar_arid,
+    output wire [31:0] o_dmar_araddr,
+    output wire  [7:0] o_dmar_arlen,
+    output wire  [2:0] o_dmar_arsize,
+    output wire  [1:0] o_dmar_arburst,
+    output wire        o_dmar_arlock,
+    output wire  [3:0] o_dmar_arcache,
+    output wire  [2:0] o_dmar_arprot,
+    output wire  [3:0] o_dmar_arregion,
+    output wire  [3:0] o_dmar_arqos,
+    output wire        o_dmar_arvalid,
+    input  wire        i_dmar_arready,
+    output wire [63:0] o_dmar_wdata,
+    output wire  [7:0] o_dmar_wstrb,
+    output wire        o_dmar_wlast,
+    output wire        o_dmar_wvalid,
+    input  wire        i_dmar_wready,
+    input  wire  [5:0] i_dmar_bid,
+    input  wire  [1:0] i_dmar_bresp,
+    input  wire        i_dmar_bvalid,
+    output wire        o_dmar_bready,
+    input  wire  [5:0] i_dmar_rid,
+    input  wire [63:0] i_dmar_rdata,
+    input  wire  [1:0] i_dmar_rresp,
+    input  wire        i_dmar_rlast,
+    input  wire        i_dmar_rvalid,
+    output wire        o_dmar_rready
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
@@ -416,12 +499,21 @@ module axi_intercon
     );
 
 
+`ifdef DMA_EN
+`ifdef CT_TRACE_WRITER_XBAR
+  `error "DMA_EN and CT_TRACE_WRITER_XBAR both use crossbar master slot 3"
+`endif
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
   // DEBUG-ONLY: 4th master = commit_trace_writer (ctw), write-only, routed to
   // the RAM slave (idx 1). AddrMap UNCHANGED. $clog2(4)==$clog2(3)==2 so
   // AxiIdWidthSlaves is UNCHANGED (no MIG ID-width churn). Gated so the default
   // build is byte-identical. See TEMPORARY_FPGA_CHANGES.md.
   localparam int unsigned NoMasters   = 32'd4;    // How many Axi Masters there are
+`elsif DMA_EN
+  // DMA_EN: master 3 = the DMA's AXI4 data port. $clog2(4)==$clog2(3)==2, so the
+  // slave-side ID width stays 6 (no MIG / adapter / DDR4 ID changes).
+  localparam int unsigned NoMasters   = 32'd4;
 `else
   localparam int unsigned NoMasters   = 32'd3;    // How many Axi Masters there are
 `endif
@@ -433,7 +525,14 @@ module axi_intercon
   // 2026-10-01: 5 -> 7. Slaves 5/6 are CLINT and PLIC, taken off Wishbone
   // because its write path delivers ZERO DATA on silicon (measured from both
   // the core and the debug module), which hangs Linux at local_irq_enable().
+`ifdef DMA_EN
+  // DMA_EN: slave 7 = the DMA register window (dma_wrap / dma_lite_bridge).
+  localparam int unsigned NoSlaves    = 32'd8;
+  localparam int unsigned NoRules     = 32'd9;
+`else
   localparam int unsigned NoSlaves    = 32'd7;    // How many Axi Slaves  there are
+  localparam int unsigned NoRules     = 32'd8;
+`endif
 
   // axi configuration
   localparam int unsigned AxiIdWidthMasters =  32'd4;
@@ -455,7 +554,7 @@ module axi_intercon
     AxiIdUsedSlvPorts:  AxiIdUsed,
     AxiAddrWidth:       AxiAddrWidth,
     AxiDataWidth:       AxiDataWidth,
-    NoAddrRules:        32'd8 // DRAM + boot ROM + SPI2 + UART1 + CLINT + PLIC + 2x io
+    NoAddrRules:        NoRules // DRAM + boot ROM + SPI2 + UART1 + CLINT + PLIC + 2x io (+ DMA)
   };
 
   typedef logic [AxiIdWidthMasters-1:0] id_mst_t;
@@ -524,7 +623,12 @@ module axi_intercon
   //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
   //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
   // Ranges per wb_intercon.sv:212-218.
+`ifdef DMA_EN
+  localparam rule_t [8:0] AddrMap = '{
+    '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
+`else
   localparam rule_t [7:0] AddrMap = '{
+`endif
     '{idx: 32'd0, start_addr: 32'h20000300, end_addr: 32'h20001000},  // io: I2C, PTC, rest
     '{idx: 32'd0, start_addr: 32'h20000080, end_addr: 32'h20000280},  // io: UART2, GPIO, SPI-flash
     '{idx: 32'd6, start_addr: 32'h21000000, end_addr: 32'h22000000},  // 16 MB PLIC
@@ -533,15 +637,10 @@ module axi_intercon
     '{idx: 32'd3, start_addr: 32'h20000280, end_addr: 32'h20000300},  // 128 B SPI2
     '{idx: 32'd2, start_addr: 32'hFFFFF000, end_addr: 32'hFFFFF400},  // 1 KB boot ROM
     '{idx: 32'd1, start_addr: 32'h80000000, end_addr: 32'h88000000}}; // 128 MB DRAM → MIG
-`ifdef CT_TRACE_WRITER_XBAR
-   slv_req_t  [3:0] masters_req;
-   slv_resp_t [3:0] masters_resp;
-`else
-   slv_req_t  [2:0] masters_req;
-   slv_resp_t [2:0] masters_resp;
-`endif
-   mst_req_t  [6:0] slaves_req;
-   mst_resp_t [6:0] slaves_resp;
+   slv_req_t  [NoMasters-1:0] masters_req;
+   slv_resp_t [NoMasters-1:0] masters_resp;
+   mst_req_t  [NoSlaves-1:0]  slaves_req;
+   mst_resp_t [NoSlaves-1:0]  slaves_resp;
 
    //Master ifu
    assign masters_req[0].aw.id = 4'd0;
@@ -1114,6 +1213,89 @@ module axi_intercon
    assign o_ram_rready = slaves_req[1].r_ready;
 `endif
 
+`ifdef DMA_EN
+   //Master dma (DMA AXI4 data port)
+   assign masters_req[3].aw.id = i_dma_awid;
+   assign masters_req[3].aw.addr = i_dma_awaddr;
+   assign masters_req[3].aw.len = i_dma_awlen;
+   assign masters_req[3].aw.size = i_dma_awsize;
+   assign masters_req[3].aw.burst = i_dma_awburst;
+   assign masters_req[3].aw.lock = i_dma_awlock;
+   assign masters_req[3].aw.cache = i_dma_awcache;
+   assign masters_req[3].aw.prot = i_dma_awprot;
+   assign masters_req[3].aw.region = i_dma_awregion;
+   assign masters_req[3].aw.qos = i_dma_awqos;
+   assign masters_req[3].aw_valid = i_dma_awvalid;
+   assign o_dma_awready = masters_resp[3].aw_ready;
+   assign masters_req[3].ar.id = i_dma_arid;
+   assign masters_req[3].ar.addr = i_dma_araddr;
+   assign masters_req[3].ar.len = i_dma_arlen;
+   assign masters_req[3].ar.size = i_dma_arsize;
+   assign masters_req[3].ar.burst = i_dma_arburst;
+   assign masters_req[3].ar.lock = i_dma_arlock;
+   assign masters_req[3].ar.cache = i_dma_arcache;
+   assign masters_req[3].ar.prot = i_dma_arprot;
+   assign masters_req[3].ar.region = i_dma_arregion;
+   assign masters_req[3].ar.qos = i_dma_arqos;
+   assign masters_req[3].ar_valid = i_dma_arvalid;
+   assign o_dma_arready = masters_resp[3].ar_ready;
+   assign masters_req[3].w.data = i_dma_wdata;
+   assign masters_req[3].w.strb = i_dma_wstrb;
+   assign masters_req[3].w.last = i_dma_wlast;
+   assign masters_req[3].w_valid = i_dma_wvalid;
+   assign o_dma_wready = masters_resp[3].w_ready;
+   assign o_dma_bid = masters_resp[3].b.id;
+   assign o_dma_bresp = masters_resp[3].b.resp;
+   assign o_dma_bvalid = masters_resp[3].b_valid;
+   assign masters_req[3].b_ready = i_dma_bready;
+   assign o_dma_rid = masters_resp[3].r.id;
+   assign o_dma_rdata = masters_resp[3].r.data;
+   assign o_dma_rresp = masters_resp[3].r.resp;
+   assign o_dma_rlast = masters_resp[3].r.last;
+   assign o_dma_rvalid = masters_resp[3].r_valid;
+   assign masters_req[3].r_ready = i_dma_rready;
+   assign masters_req[3].aw.atop = 6'd0;
+   //Slave dmar (DMA registers)
+   assign o_dmar_awid = slaves_req[7].aw.id;
+   assign o_dmar_awaddr = slaves_req[7].aw.addr;
+   assign o_dmar_awlen = slaves_req[7].aw.len;
+   assign o_dmar_awsize = slaves_req[7].aw.size;
+   assign o_dmar_awburst = slaves_req[7].aw.burst;
+   assign o_dmar_awlock = slaves_req[7].aw.lock;
+   assign o_dmar_awcache = slaves_req[7].aw.cache;
+   assign o_dmar_awprot = slaves_req[7].aw.prot;
+   assign o_dmar_awregion = slaves_req[7].aw.region;
+   assign o_dmar_awqos = slaves_req[7].aw.qos;
+   assign o_dmar_awvalid = slaves_req[7].aw_valid;
+   assign slaves_resp[7].aw_ready = i_dmar_awready;
+   assign o_dmar_arid = slaves_req[7].ar.id;
+   assign o_dmar_araddr = slaves_req[7].ar.addr;
+   assign o_dmar_arlen = slaves_req[7].ar.len;
+   assign o_dmar_arsize = slaves_req[7].ar.size;
+   assign o_dmar_arburst = slaves_req[7].ar.burst;
+   assign o_dmar_arlock = slaves_req[7].ar.lock;
+   assign o_dmar_arcache = slaves_req[7].ar.cache;
+   assign o_dmar_arprot = slaves_req[7].ar.prot;
+   assign o_dmar_arregion = slaves_req[7].ar.region;
+   assign o_dmar_arqos = slaves_req[7].ar.qos;
+   assign o_dmar_arvalid = slaves_req[7].ar_valid;
+   assign slaves_resp[7].ar_ready = i_dmar_arready;
+   assign o_dmar_wdata = slaves_req[7].w.data;
+   assign o_dmar_wstrb = slaves_req[7].w.strb;
+   assign o_dmar_wlast = slaves_req[7].w.last;
+   assign o_dmar_wvalid = slaves_req[7].w_valid;
+   assign slaves_resp[7].w_ready = i_dmar_wready;
+   assign slaves_resp[7].b.id = i_dmar_bid;
+   assign slaves_resp[7].b.resp = i_dmar_bresp;
+   assign slaves_resp[7].b_valid = i_dmar_bvalid;
+   assign o_dmar_bready = slaves_req[7].b_ready;
+   assign slaves_resp[7].r.id = i_dmar_rid;
+   assign slaves_resp[7].r.data = i_dmar_rdata;
+   assign slaves_resp[7].r.resp = i_dmar_rresp;
+   assign slaves_resp[7].r.last = i_dmar_rlast;
+   assign slaves_resp[7].r_valid = i_dmar_rvalid;
+   assign o_dmar_rready = slaves_req[7].r_ready;
+`endif
 
 axi_xbar
   #(.Cfg           (xbar_cfg),
@@ -1151,6 +1333,8 @@ axi_xbar
     // its default-port bit is a don't-care but is set for width consistency.
 `ifdef CT_TRACE_WRITER_XBAR
     .en_default_mst_port_i (4'b0000),   // was 4'b1111 -- see AddrMap note
+`elsif DMA_EN
+    .en_default_mst_port_i (4'b0000),   // DMA master: no default port either
 `else
     .en_default_mst_port_i (3'b000),    // was 3'b111 -- see AddrMap note
 `endif

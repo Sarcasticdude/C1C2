@@ -1802,6 +1802,89 @@ module soc_top import cvw::*; #(
    // the classic handshake is satisfied structurally rather than reconstructed.
    // Base address and register offsets are UNCHANGED -- no software change.
    // =====================================================================
+`ifdef DMA_EN
+   // =====================================================================
+   // DMA (docs/DMA_INTEGRATION_PLAN.md): registers on xbar slave 7 (0x20002000-0x20002FFF),
+   // data on xbar master 3. Programmed with uncached 32-bit lw/sw. Interrupts are not wired
+   // to the PLIC yet (no free source; software polls STATUS).
+   // =====================================================================
+   logic dma_intr_done, dma_intr_chunk_done, dma_intr_error, dma_alert;
+   dma_wrap #(.SLV_ID_WIDTH(6), .MST_ID_WIDTH(4)) dma_wrap_inst (
+       .clk   (clk),
+       .rst_n (reset_n & ~dbg_ndmreset),
+       .s_awvalid (dmar_awvalid),
+       .s_awready (dmar_awready),
+       .s_awaddr (dmar_awaddr),
+       .s_awid (dmar_awid),
+       .s_awlen (dmar_awlen),
+       .s_wvalid (dmar_wvalid),
+       .s_wready (dmar_wready),
+       .s_wdata (dmar_wdata),
+       .s_wstrb (dmar_wstrb),
+       .s_wlast (dmar_wlast),
+       .s_bvalid (dmar_bvalid),
+       .s_bready (dmar_bready),
+       .s_bresp (dmar_bresp),
+       .s_bid (dmar_bid),
+       .s_arvalid (dmar_arvalid),
+       .s_arready (dmar_arready),
+       .s_araddr (dmar_araddr),
+       .s_arid (dmar_arid),
+       .s_arlen (dmar_arlen),
+       .s_rvalid (dmar_rvalid),
+       .s_rready (dmar_rready),
+       .s_rdata (dmar_rdata),
+       .s_rid (dmar_rid),
+       .s_rlast (dmar_rlast),
+       .s_rresp (dmar_rresp),
+       .m_awid (dma_awid),
+       .m_awaddr (dma_awaddr),
+       .m_awlen (dma_awlen),
+       .m_awsize (dma_awsize),
+       .m_awburst (dma_awburst),
+       .m_awlock (dma_awlock),
+       .m_awcache (dma_awcache),
+       .m_awprot (dma_awprot),
+       .m_awregion (dma_awregion),
+       .m_awqos (dma_awqos),
+       .m_awvalid (dma_awvalid),
+       .m_awready (dma_awready),
+       .m_arid (dma_arid),
+       .m_araddr (dma_araddr),
+       .m_arlen (dma_arlen),
+       .m_arsize (dma_arsize),
+       .m_arburst (dma_arburst),
+       .m_arlock (dma_arlock),
+       .m_arcache (dma_arcache),
+       .m_arprot (dma_arprot),
+       .m_arregion (dma_arregion),
+       .m_arqos (dma_arqos),
+       .m_arvalid (dma_arvalid),
+       .m_arready (dma_arready),
+       .m_wdata (dma_wdata),
+       .m_wstrb (dma_wstrb),
+       .m_wlast (dma_wlast),
+       .m_wvalid (dma_wvalid),
+       .m_wready (dma_wready),
+       .m_bid (dma_bid),
+       .m_bresp (dma_bresp),
+       .m_bvalid (dma_bvalid),
+       .m_bready (dma_bready),
+       .m_rid (dma_rid),
+       .m_rdata (dma_rdata),
+       .m_rresp (dma_rresp),
+       .m_rlast (dma_rlast),
+       .m_rvalid (dma_rvalid),
+       .m_rready (dma_rready),
+       .intr_done_o       (dma_intr_done),
+       .intr_chunk_done_o (dma_intr_chunk_done),
+       .intr_error_o      (dma_intr_error),
+       .alert_o           (dma_alert)
+   );
+   // the slave port's unused AxSIZE/AxBURST/AxLOCK/... and the master-side user signals are
+   // ignored by the bridge; dmar_ar*/aw* fields not listed above stay unconnected.
+`endif
+
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) spi2_axi_inst (

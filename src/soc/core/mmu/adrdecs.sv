@@ -33,7 +33,7 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   input  logic [P.PA_BITS-1:0] PhysicalAddress,
   input  logic                 AccessRW, AccessRX, AccessRWXC,
   input  logic [1:0]           Size,
-  output logic [12:0]          SelRegions
+  output logic [13:0]          SelRegions
 );
 
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
@@ -66,6 +66,9 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // so 'h00FFFFFF is the exact netmask. Matches HW (and DTB after shrinking its
   // PLIC reg to 16MB). Covers all 1-hart PLIC registers (max ~0x2120_1004).
   localparam logic [64 : 0] PLIC_MASK  = 'h00FFFFFF;
+  // DMA register window (xbar slave 7, docs/DMA_INTEGRATION_PLAN.md): 4 KB at 0x20002000.
+  localparam logic [63 : 0] DMA_BASE   = 64'h20002000;
+  localparam logic [64 : 0] DMA_MASK   = 'h00000FFF;
 
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
@@ -115,7 +118,14 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) bootromdec(PhysicalAddress, P.BOOTROM_BASE[P.PA_BITS-1:0], P.BOOTROM_RANGE[P.PA_BITS-1:0], P.BOOTROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[12]);
 
 
-  assign SelRegions[0] = ~|(SelRegions[12:1]); // none of the regions are selected
+`ifdef DMA_EN
+  // DMA registers: uncached (not in CacheableRegion), no atomics, 32-bit lw/sw by software rule.
+  adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, SelRegions[13]);
+`else
+  assign SelRegions[13] = 1'b0;
+`endif
+
+  assign SelRegions[0] = ~|(SelRegions[13:1]); // none of the regions are selected
 endmodule
 
   // verilator lint_on UNOPTFLAT

@@ -151,6 +151,7 @@ board/run_*/
 !linux/fw_jump.bin
 !linux/my-soc-custom.dtb
 !bitstream/*.bit
+!stage1/stage1-100m-dma.bin
 
 # simulator / debug output -- never commit (5+ GB of traces, some >100MB)
 scratchpad/

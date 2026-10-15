@@ -48,6 +48,7 @@ set INCDIRS [list \
     $SOC_DIR/AxiInterconnect/pulp-platform.org__axi_0.25.0/include \
     $SOC_DIR/core/shared \
     $SOC_DIR/core/rv64gc \
+    $SOC_DIR/dma/deps/opentitan \
     $SRC_DIR \
 ]
 
@@ -1819,6 +1820,13 @@ read_verilog -sv $SOC_DIR/core/boot_rom_axi.sv
 read_verilog -sv $SOC_DIR/core/spi2_axi.sv
 read_verilog -sv $SOC_DIR/core/uart_axi.sv
 read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
+## ---------- DMA (docs/DMA_INTEGRATION_PLAN.md): xbar master 3 + slave 7, only with ::DMA_EN ----------
+if {[info exists ::DMA_EN] && $::DMA_EN} {
+    lappend DEFINES DMA_EN=1
+    foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg.sv deps/opentitan/top_pkg.sv deps/opentitan/prim_mubi_pkg.sv deps/opentitan/prim_secded_pkg.sv deps/opentitan/tlul_pkg.sv deps/opentitan/prim_subreg_pkg.sv rtl/dma_pkg.sv rtl/dma_reg_pkg.sv deps/opentitan/top_racl_pkg.sv deps/opentitan/prim_alert_pkg.sv rtl/dma.sv rtl/dma_axi_datapath.sv rtl/dma_axi_lite_csr_adapter.sv rtl/dma_reg_top.sv deps/opentitan/prim_alert_sender.sv deps/opentitan/prim_buf.sv deps/opentitan/prim_diff_decode.sv deps/opentitan/prim_flop.sv deps/opentitan/prim_flop_2sync.sv deps/opentitan/prim_flop_en.sv deps/opentitan/prim_intr_hw.sv deps/opentitan/prim_onehot_check.sv deps/opentitan/prim_reg_we_check.sv deps/opentitan/prim_sec_anchor_buf.sv deps/opentitan/prim_sec_anchor_flop.sv deps/opentitan/prim_sparse_fsm_flop.sv deps/opentitan/prim_subreg.sv deps/opentitan/prim_subreg_arb.sv deps/opentitan/prim_subreg_ext.sv deps/opentitan/prim_xnor2.sv dma_lite_bridge.sv dma_wrap.sv} {
+        read_verilog -sv $SOC_DIR/dma/$_f
+    }
+}
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
