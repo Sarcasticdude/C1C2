@@ -136,6 +136,9 @@ module lsudq #(
 `ifdef LSUDQ_HEAD_Q
     , output logic [ADDR_WIDTH-1:0] lsu_req_addr_o // address of the access on the port, registered
 `endif
+`ifdef LSUDQ_BUSY_Q
+    , output logic                lsu_txn_busy_q_o // registered copy of lsu_txn_busy_o (from next state)
+`endif
 );
 
 `ifdef LSUDQ_AMOQ
@@ -926,6 +929,41 @@ module lsudq #(
                           : iss_q                ? 8'h00
                           : ((txn_q == T_BUSY && ctx_killed_q && ctx_q.is_st) ? ctx_q.wsel : st_bsel);
 
+`ifdef LSUDQ_BUSY_Q
+`ifndef LSUDQ_CQ
+    `error "LSUDQ_BUSY_Q: next-state derived for the LSUDQ_CQ trap arm only"
+`endif
+`ifdef LSUDQ_AMOQ
+    `error "LSUDQ_BUSY_Q is proven only without LSUDQ_AMOQ"
+`endif
+`ifndef LSULQ_SV39
+    `error "LSUDQ_BUSY_Q mirrors the LSULQ_SV39 form of lsu_txn_busy_o"
+`endif
+    // LSUDQ_BUSY_Q (200 MHz plan, 2026-10-15): lsu_txn_busy as a FLOP, computed from the next state
+    // of its three terms, for the D-MMU VA select in data_path. The live decode
+    // (FSM_onehot amo_q / txn_q / iss_q, fo 111) headed the 150 MHz r1 front:
+    // -> dmmu VA -> D-TLB -> PMA/PMP -> D$ adapter / precheck. Next states (same arms as the
+    // always_ff blocks above): txn T_IDLE->T_BUSY on start_plain, T_BUSY->T_IDLE on txn_resolve;
+    // amo leaves A_IDLE on amo_start and returns from A_DONE; iss_q (CQ): a trap keeps only an
+    // unresolved access on the port, otherwise q_ack clears and start_st/start_ld set.
+    // a_busy_q checks busy_q == lsu_txn_busy_o every cycle.
+    wire txn_busy_n = ((txn_q == T_IDLE) & start_plain) | ((txn_q == T_BUSY) & ~txn_resolve);
+    wire amo_busy_n = ((amo_q == A_IDLE) & amo_start)
+                    | (amo_q == A_LOAD) | (amo_q == A_COMPUTE) | (amo_q == A_STORE)
+`ifdef LSUDQ_FWD
+                    | (amo_q == A_WAITST)
+`endif
+                    ;
+    wire iss_busy_n = trap_i ? (iss_q & ~txn_resolve) : (~q_ack & (iss_q | start_st | start_ld));
+    (* max_fanout = 24 *) logic busy_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) busy_q <= 1'b0;
+        else          busy_q <= txn_busy_n | amo_busy_n | iss_busy_n;
+    assign lsu_txn_busy_q_o = busy_q;
+`ifndef SYNTHESIS
+    a_busy_q: assert property (@(posedge clk) disable iff (!reset_n) busy_q == lsu_txn_busy_o);
+`endif
+`endif
 `ifndef SYNTHESIS
     // sim-only: cycles in which store data (mem_wdata_frw_mem / st_wdata_aligned) is sampled --
     // a store push, an AMO start (rs2), a blocking store on the port. data_path's
