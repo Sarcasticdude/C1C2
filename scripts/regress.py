@@ -463,7 +463,7 @@ def suite_sdboot(cfg, out, sims):
             if rc != 0:
                 return "ERROR", "stage1 sim-disk build failed: %s" % " ".join(cmd)
         shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
-        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=90000000"], work, logf, 10800)
+        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=130000000"], work, logf, 14400)   # 900 ms was 99% used by the 150 MHz flag set
         x29 = reg(logf, 29)
         if has(logf, "jumping to OpenSBI") and x29 == 0x6C5:
             return "PASS", "stage1 handed off to OpenSBI"
