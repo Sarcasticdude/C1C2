@@ -18,6 +18,25 @@
   `DC_SETTLED_FSM` (fences only). The user has not yet decided on the cycle-costing flags; this build includes them.
 - Not yet booted on silicon.
 
+**Without `DC_SETTLED_FSM`** (user gate 2 for 200 MHz did not approve it), the d9 set = d8 minus `DC_SETTLED_FSM`:
+- Regression `m150d9` passes in full: baseline assertion hits only, -2,484 cycles vs d8.
+- Signoff at 6.538 ns: `m150_d9` -0.588 (~140 MHz), `m150_d9e` -0.995. Neither reaches 150 MHz (a 150 MHz retarget needs
+  >= -0.129).
+- The cone `DC_SETTLED_FSM` cut comes back on top in d9e: D$ tag -> CacheStall -> fence.i `fencei_icache_reinval` -> I$
+  FSM -> `icache_cstall` -> ifu commit -> BTB / BHT / `fva` (-0.85..-0.98).
+- `DC_SETTLED_FSM` costs **+0.0015%** cycles over 536 tests (worst +0.12%), only on sfence / fence.i / CQ drains.
+
+**200 MHz directive sweep** (d7 set, CDIV 6.5 = 5.000 ns, routed signoff):
+
+| Build | Placement | WNS @ 5 ns | Achieved |
+|---|---|---:|---|
+| s200_end | ExtraNetDelay_high | -2.570 | 132 MHz |
+| s200_eto | ExtraTimingOpt | -3.208 | 125 MHz |
+
+At 5 ns the limiters are structural: MEM address -> D-TLB -> PA -> PMP -> precheck / uncached registers in one cycle
+(-2.57), and precheck fault -> ROB (6,549 endpoints). Placement directives do not close that. The 45% overconstraint also
+places worse than the 6.538 ns target, where the same netlist closes 150 MHz.
+
 The full-feature core is LSUDQ+CQ, AXI bursts, the ifu_v2b fetch pipeline with PMU, and the branch predictor
 (bp-predictor-m100, d5f2795). The 150 MHz timing work from fmax150-cut3 is ported in 8ff609b.
 
