@@ -552,7 +552,21 @@ module data_path import cvw::*; #(
         // exception bit, unrelated to whether THIS cycle's trap is an interrupt — on an
         // interrupt+exception collision it wrongly routed the interrupt to BASE. Use the
         // real is_interrupt_w (= csr_file take_interrupt) instead.
+`ifdef TRAP_VEC_SPLIT
+        // TRAP_VEC_SPLIT (2026-10-15): cause << 2 is at most 252, so only the low 8 bits add; the carry
+        // selects tvec[63:8] or csr_file's tvec_hi_inc (adders on the CSR flops). Removes the 64-bit
+        // carry chain after trap_to_s_mode (fo 87) on the commit -> trap-PC -> fetch-PC path.
+        logic [55:0] tvec_hi_inc;
+        wire  [8:0]  trap_vec_lo = {1'b0, tvec[7:2], 2'b00} + {1'b0, trap_cause, 2'b00};
+        assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && is_interrupt_w)
+                            ? {(trap_vec_lo[8] ? tvec_hi_inc : tvec[63:8]), trap_vec_lo[7:0]} : {1'b0,trap_base_pc};
+`ifndef SYNTHESIS
+        a_trap_vec_split: assert property (@(posedge clk) disable iff (!reset_n)
+            trap_pc_tmp == ((tvec[1:0] == 2'b01 && is_interrupt_w) ? (trap_base_pc + (trap_cause << 2)) : trap_base_pc));
+`endif
+`else
         assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && is_interrupt_w) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
+`endif
         assign trap_pc      = trap_pc_tmp[63:0];
     
         // pc_sel_mem (branch/jump taken, from branch_controller) is NOT gated by inst_valid_mem
@@ -1688,7 +1702,24 @@ module data_path import cvw::*; #(
     // (moved: declares hptw_imiss_in used by the always_ff below; VCS needs decl before use.)
     wire inj_abort = 1'b0;
     assign hptw_flushw = mem_wb_reg_clr | inj_abort;
+`ifdef ITLB_Q
+    // ITLB_Q (2026-10-15, costs cycles): the live I-TLB miss reached every pipeline enable through
+    // the walker's walk-start stall (HPTWStallNoD: IDLE & I-miss -> atomic_unit_stall -> mem_wb_reg_en,
+    // fo 106; m150_bppe what-if: fva -> RST -1.01, ctx_q -0.96, ROB / SQ -0.86, hpm_cnt -0.71).
+    // An I-walk now starts only when the miss was pending last cycle too, and the stall term reads
+    // that flop alone (hptw ITLBMissStallF), so every walk start is still covered by a stall.
+    // +1 cycle per I-walk; imiss_q without a live miss (fetch redirected) only adds a stall cycle.
+`ifndef DSTALL_NO_DTLB
+    `error "ITLB_Q cuts the HPTWStallNoD term; it needs DSTALL_NO_DTLB"
+`endif
+    logic imiss_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) imiss_q <= 1'b0;
+        else          imiss_q <= ITLBMissOrUpdateAF;
+    wire hptw_imiss_in = ITLBMissOrUpdateAF & imiss_q;
+`else
     wire hptw_imiss_in = ITLBMissOrUpdateAF;
+`endif
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
@@ -1836,6 +1867,9 @@ module data_path import cvw::*; #(
     wire [63:0] hptw_ieuadr    = sel_hptw ? hptw_vaddr_stable : (dmmu_serve_mem ? mem_addr : hptw_idle_addr);
 `endif
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_sel), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
+`ifdef ITLB_Q
+      .ITLBMissStallF(imiss_q),
+`endif
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
       .FlushW(hptw_flushw), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_walk_pcspill}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
@@ -2608,7 +2642,17 @@ module data_path import cvw::*; #(
     // access (~sel_hptw) and to the completion cycle, so it fires exactly on the corrupt op.
     // VCS single-pass fwd-decl: net driven by the .inport_error_o port connection later.
     wire dcache_giveup_error_w;
+`ifdef GIVEUP_STICKY_ONLY
+    // GIVEUP_STICKY_ONLY (2026-10-15, fmax): the live term put the D$ ack (C_ACTIVE & ~CacheStall, the
+    // tag compare) on lsudq's mem_read_i / mem_write_i and so on lsu_stall and every pipeline enable
+    // (m150_bppe what-if after DBG_QUIET_Q: D$ -> RST -0.79, ROB -0.64, SQ -0.63). With LSUDQ the D$
+    // op is usually an LQ/SQ entry, not the MEM instruction, so the live attribution was not exact
+    // anyway. The sticky giveup_fault_q below still turns every give-up into a precise access fault on
+    // the next valid MEM instruction (stval = give-up address). Only a bus give-up changes behaviour.
+    wire l2_giveup_err_mem = 1'b0;
+`else
     wire l2_giveup_err_mem = dcache_giveup_error_w & dcache_ack_o & ~sel_hptw;
+`endif
 `ifdef DFAULT_Q
     // DFAULT_Q (2026-10-08): D-MMU faults reach the MEM stage only through the precheck flops,
     // never live. The live D-TLB -> PA -> PMP -> fault cone headed every failing path of the
@@ -4818,6 +4862,9 @@ module data_path import cvw::*; #(
         .priv_lvl        (current_priv_mode),
         .trap            (trap          ),
         .tvec            (tvec          ),
+`ifdef TRAP_VEC_SPLIT
+        .tvec_hi_inc     (tvec_hi_inc   ),
+`endif
         .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),
         .is_interrupt_o  (is_interrupt_w),
@@ -5564,6 +5611,14 @@ module data_path import cvw::*; #(
         (dprecheck_hold != (memop_in_mem & ~precheck_done_q & ~precheck_resolved & ~precheck_fault_q))
         |-> hptw_stall
     );
+`endif
+`ifdef ITLB_Q
+    // ITLB_Q: an I-walk the walker accepts had its miss pending the cycle before, and the cycle an
+    // I-walk starts the pipeline is stalled (the flop-only HPTWStallNoD term covers the live start).
+    a_itlbq_start: assert property (@(posedge clk) disable iff (!reset_n)
+        hptw_iwalk_accept |-> $past(ITLBMissOrUpdateAF));
+    a_itlbq_cover: assert property (@(posedge clk) disable iff (!reset_n)
+        (~sel_hptw & hptw_imiss_in) |-> hptw_stall_pipe);
 `endif
 `ifdef DSTALL_NO_DTLB
     // DSTALL_NO_DTLB equivalence: every dropped stall term must be covered by lsu_stall or the

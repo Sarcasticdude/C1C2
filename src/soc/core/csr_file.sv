@@ -92,6 +92,9 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
     output logic         trap,
     output logic [63:0]  tvec,
+`ifdef TRAP_VEC_SPLIT
+    output logic [55:0]  tvec_hi_inc,   // TRAP_VEC_SPLIT: selected vector's [63:8] + 1, adders on CSR flops
+`endif
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
     // True "this trap is an
@@ -847,6 +850,22 @@ end
         end
     end
 
+`ifdef CLS_EV_Q
+    // CLS_EV_Q (2026-10-15, fmax): the classifier bank counts the PREVIOUS cycle's category, like
+    // PMU_EV_Q's HPM counters. pmu_cat_i (commit-slot category) is behind the LSU issue / stall cone
+    // and fed 1,536 cls_cnt clock enables (m150_bppe what-if: lsu iss_q -> cls_cnt -0.85 ns). mcycle
+    // stays live, so the bank's sum trails mcycle by at most one cycle when read.
+`ifndef PMU_EV_Q
+    `error "CLS_EV_Q reuses PMU_EV_Q's pmu_cat_q"
+`endif
+    logic cnt_cy_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) cnt_cy_q <= 1'b0;
+        else          cnt_cy_q <= cnt_cy;
+    `define CLS_HIT(k) (cnt_cy_q && pmu_cat_q == 5'(k))
+`else
+    `define CLS_HIT(k) (cnt_cy && pmu_cat_i == 5'(k))
+`endif
     // WARL selector legalisation: an unsupported event set makes the whole selector 0 (no event).
     function automatic logic [31:0] hpm_sel_legal(input logic [63:0] w);
         hpm_sel_legal = (w[7:0] >= 8'd1 && w[7:0] <= 8'd4) ? w[31:0] : 32'd0;
@@ -865,7 +884,7 @@ end
             end
             // Classifier bank: counts on exactly the cycles mcycle counts.
             for (int k = 0; k < NCLS; k++)
-                if (cnt_cy && pmu_cat_i == 5'(k)) cls_cnt[k] <= cls_cnt[k] + 64'd1;
+                if (`CLS_HIT(k)) cls_cnt[k] <= cls_cnt[k] + 64'd1;
         end
     end
 `endif
@@ -1446,6 +1465,13 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // REG READ LOGIC
     assign epc = trap_mret_mem ? mepc_reg : sepc_reg; // use MEM-stage signal for EPC selection (PC redirect at MEM stage)
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
+`ifdef TRAP_VEC_SPLIT
+    // the +1 of a vectored trap PC's upper bits, computed from the CSR flops for both modes; only
+    // trap_to_s_mode's select is late (data_path adds cause << 2 to the low 8 bits)
+    wire [55:0] mtvec_hi_inc = mtvec_reg[63:8] + 56'd1;
+    wire [55:0] stvec_hi_inc = stvec_reg[63:8] + 56'd1;
+    assign tvec_hi_inc = trap_to_s_mode ? stvec_hi_inc : mtvec_hi_inc;
+`endif
 
 `ifdef DBG_CSR_ILL_PIPE
     `define CSR_CHK_ADDR csr_addr_pipe
