@@ -88,6 +88,9 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   logic [LINELEN-1:0]            LineWriteData;
   logic                          ClearDirty, SetDirty, SetValid, ClearValid;
   logic [LINELEN-1:0]            ReadDataLineWay [NUMWAYS-1:0];
+`ifdef DC_RD_HITWAY
+  logic [LINELEN-1:0]            ReadDataLineHitWay [NUMWAYS-1:0];
+`endif
   logic [NUMWAYS-1:0]            HitWay, ValidWay;
   logic                          Hit;
   logic [NUMWAYS-1:0]            VictimWay, DirtyWay, HitDirtyWay;
@@ -134,7 +137,11 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
              .READ_ONLY_CACHE(READ_ONLY_CACHE)) CacheWays[NUMWAYS-1:0](
     .clk, .reset, .CacheEn, .CacheSetData, .CacheSetTag, .PAdr, .LineWriteData, .LineByteMask, .SelVictim,
     .SetValid, .ClearValid, .SetDirty, .ClearDirty, .VictimWay,
-    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache);
+    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache
+`ifdef DC_RD_HITWAY
+    , .ReadDataLineHitWay
+`endif
+    );
 
   // Select victim way for associative caches
   if(NUMWAYS > 1) begin:vict
@@ -187,9 +194,25 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelineread(
     .PAdr(WordOffsetAddr), .ReadDataLine(WbReadDataLine), .ReadDataWord);
 `ifdef DC_WORDSEL_SPLIT
+`ifdef DC_RD_HITWAY
+  // DC_RD_HITWAY (2026-10-15): the CPU word's ways are selected by HitWay alone. The shared AO mux
+  // selects SelectedWay = SelVictim ? VictimWay : HitWay, and SelVictim carries LRU -> LineDirty ->
+  // SelWriteback (m150_bppe what-if: CurrLRUReg -> lsu rob_data_q -0.95). The CPU takes the word
+  // only on an ack, where SelVictim = FlushCache = 0, so SelectedWay = HitWay there
+  // (a_dc_wordsel_split in cvw_cache_wrap compares the two words at every ack).
+  logic [LINELEN-1:0] ReadDataLineCacheHit, ReadDataLineCore;
+  or_rows #(NUMWAYS, LINELEN) ReadDataHitAOMux(.a(ReadDataLineHitWay), .y(ReadDataLineCacheHit));
+  assign ReadDataLineCore = SelFetchBuffer ? FetchBuffer : ReadDataLineCacheHit;
+  subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelinereadcore(
+    .PAdr(PAdr[$clog2(LINELEN/8) - 1 : $clog2(MUXINTERVAL/8)]), .ReadDataLine(ReadDataLineCore),
+    .ReadDataWord(ReadDataWordCore));
+`else
   subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelinereadcore(
     .PAdr(PAdr[$clog2(LINELEN/8) - 1 : $clog2(MUXINTERVAL/8)]), .ReadDataLine(ReadDataLine),
     .ReadDataWord(ReadDataWordCore));
+`endif
+`elsif DC_RD_HITWAY
+  `error "DC_RD_HITWAY needs DC_WORDSEL_SPLIT (the CPU's own read word)"
 `endif
 
   // Bus address for fetch, writeback, or flush writeback
