@@ -567,7 +567,15 @@ module data_path import cvw::*; #(
 `else
         assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && is_interrupt_w) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
 `endif
+`ifdef TRAP_PC_PRE
+        logic [63:0] trap_pc_pre;
+        assign trap_pc      = trap_pc_pre;
+`ifndef SYNTHESIS
+        a_trap_pc_pre: assert property (@(posedge clk) disable iff (!reset_n) trap_pc_pre == trap_pc_tmp[63:0]);
+`endif
+`else
         assign trap_pc      = trap_pc_tmp[63:0];
+`endif
     
         // pc_sel_mem (branch/jump taken, from branch_controller) is NOT gated by inst_valid_mem
         // at its source, unlike sfencevmaM/fenceiM and illegal_inst_mem. A stale branch/jump can
@@ -4864,6 +4872,9 @@ module data_path import cvw::*; #(
         .tvec            (tvec          ),
 `ifdef TRAP_VEC_SPLIT
         .tvec_hi_inc     (tvec_hi_inc   ),
+`endif
+`ifdef TRAP_PC_PRE
+        .trap_pc_pre     (trap_pc_pre   ),
 `endif
         .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),

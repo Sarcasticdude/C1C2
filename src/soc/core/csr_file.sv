@@ -95,6 +95,9 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 `ifdef TRAP_VEC_SPLIT
     output logic [55:0]  tvec_hi_inc,   // TRAP_VEC_SPLIT: selected vector's [63:8] + 1, adders on CSR flops
 `endif
+`ifdef TRAP_PC_PRE
+    output logic [63:0]  trap_pc_pre,   // TRAP_PC_PRE: the trap target, a priority select of precomputed PCs
+`endif
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
     // True "this trap is an
@@ -1438,8 +1441,16 @@ assign g_s_timer_S = valid_s_timer_S & take_interrupt;
 logic any_m_target_int;
 assign any_m_target_int = g_m_ext_M | g_m_soft_M | g_m_timer_M |
                           g_s_ext_M | g_s_soft_M | g_s_timer_M;
+`ifdef IRQ_DEST_FIX
+// IRQ_DEST_FIX (2026-10-15): an M-target interrupt outranks every S-target one (trap_cause below
+// already says so), but the S-target terms were ORed in unmasked: with an M-target and an S-target
+// interrupt valid together (S-mode, SIE=1: e.g. MTIP + a delegated SEIP/STIP/SSIP), the trap went to
+// S via stvec with the M interrupt's cause (scause = 7 for MTIP). tests/directed/dtest2/irq_dest.S.
+assign trap_to_s_mode = ~any_m_target_int & (g_s_soft_S | g_s_timer_S | g_s_ext_S | delegated_exception);
+`else
 assign trap_to_s_mode = g_s_soft_S | g_s_timer_S | g_s_ext_S |
                         (delegated_exception & ~any_m_target_int);
+`endif
 
 
 
@@ -1465,6 +1476,31 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // REG READ LOGIC
     assign epc = trap_mret_mem ? mepc_reg : sepc_reg; // use MEM-stage signal for EPC selection (PC redirect at MEM stage)
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
+`ifdef TRAP_PC_PRE
+    // TRAP_PC_PRE (2026-10-15): the trap target without the late cause encoder, tvec mux and
+    // vector adder. Every candidate (each interrupt cause at its destination mode, or the exception
+    // base) is computed from the CSR flops; the g_* interrupt grants pick one in trap_cause's
+    // priority order. The order only agrees with trap_to_s_mode once an M-target interrupt masks the
+    // S-target ones, hence IRQ_DEST_FIX. data_path's a_trap_pc_pre compares with the old target.
+`ifndef IRQ_DEST_FIX
+    `error "TRAP_PC_PRE selects the destination by priority, which needs IRQ_DEST_FIX"
+`endif
+    function automatic logic [63:0] tvec_tgt(input logic [63:0] tv, input logic [5:0] c);
+        logic [63:0] base;
+        base = {tv[63:2], 2'b00};
+        tvec_tgt = (tv[1:0] == 2'b01) ? base + {56'd0, c, 2'b00} : base;
+    endfunction
+    assign trap_pc_pre = g_m_ext_M   ? tvec_tgt(mtvec_reg, 6'd11) :
+                         g_m_soft_M  ? tvec_tgt(mtvec_reg, 6'd3)  :
+                         g_m_timer_M ? tvec_tgt(mtvec_reg, 6'd7)  :
+                         g_s_ext_M   ? tvec_tgt(mtvec_reg, 6'd9)  :
+                         g_s_soft_M  ? tvec_tgt(mtvec_reg, 6'd1)  :
+                         g_s_timer_M ? tvec_tgt(mtvec_reg, 6'd5)  :
+                         g_s_ext_S   ? tvec_tgt(stvec_reg, 6'd9)  :
+                         g_s_soft_S  ? tvec_tgt(stvec_reg, 6'd1)  :
+                         g_s_timer_S ? tvec_tgt(stvec_reg, 6'd5)  :
+                         delegated_exception ? {stvec_reg[63:2], 2'b00} : {mtvec_reg[63:2], 2'b00};
+`endif
 `ifdef TRAP_VEC_SPLIT
     // the +1 of a vectored trap PC's upper bits, computed from the CSR flops for both modes; only
     // trap_to_s_mode's select is late (data_path adds cause << 2 to the low 8 bits)

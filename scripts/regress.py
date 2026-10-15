@@ -105,7 +105,8 @@ WAIVERS = {
     },
 }
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
-                    "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault"}
+                    "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault",
+                    "irq_dest"}
 # The shipped core: lsu_ql trap-safe fix + separate load/store queues (LSUDQ); wrap_axku5.tcl sets
 # the same LSU flags for the bitstream. Optional extensions: --define LSUDQ_FWD=1 (forwarding) and
 # LSUDQ_AMOQ=1 (queued AMOs, needs LSUDQ_FWD), given together with the defines below.
