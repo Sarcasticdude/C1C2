@@ -65,6 +65,27 @@ Flags: m150_bppe set + `DBG_QUIET_Q`, `WANDER_ILA_OFF` + the axku5-200m round-1 
     (SVA `a_settled_fsm`).
   - Not zero-cycle: +2 to +196 cycles on 16/145 tests, all with sfence/fence.i/CQ fences.
 
+### r1 routed signoff (6.538 ns, 2026-10-15 13:05)
+
+| Build | WNS | Failing | Achieved |
+|---|---:|---:|---|
+| m150_r1 (ExtraPostPlacementOpt) | -1.000 | 7,975 | 133 MHz |
+| m150_r1e (Explore) | **-0.722** | 5,891 | **138 MHz** |
+
+r1e families (`src/out_axku5_m150_r1e/crit/all_paths.tsv`):
+
+| Family | Worst | Endpoints | Cut |
+|---|---:|---:|---|
+| MEM address / lsu amo_q -> `lsu_txn_busy` -> D-TLB -> PMA -> `wrreq` -> D$ adapter `addr_q`/`wdata_q`/`bmask_q` CE | -0.72 | ~100 | `DC_IDLE_CAPTURE` (new) |
+| D$ tag -> read word -> lsu `rob_data_q` | -0.71 | 61 | `DC_RD_HITWAY` (r6) |
+| D$ tag -> stall network -> `id_exe`, BTB, ROB, hpm/CSR CEs, divider | -0.69..-0.45 | ~2,700 | `GIVEUP_STICKY_ONLY`, `DC_SETTLED_FSM` (r4) |
+| ROB -> trap PC -> `dpc` / `fva` | -0.69 / -0.66 | 89 | `TRAP_PC_PRE` (r6) |
+| `id_exe` -> `bare_fault` | -0.67 | 2 | `BARE_ADDR_ADD`, `PMP_PA32` (r6) |
+| `id_exe` -> ifu `cursor` / `q_rd` / `if_id` | -0.66..-0.58 | ~300 | open |
+| same front -> D-TLB -> PMP -> `precheck_*_q`, `pb_uc_q` | -0.68..-0.47 | ~10 | open (the `lsu_txn_busy` VA select) |
+| axi_xbar demux in-flight counter -> `uc_wvalid_q` | -0.54 | 1 | open |
+| ifu `fva` -> RST | -0.51 | 186 | `ITLB_Q` (r4) |
+
 ### Rounds r4-r6 flags (all default off)
 
 | Flag | File | Cut | Cycles |
