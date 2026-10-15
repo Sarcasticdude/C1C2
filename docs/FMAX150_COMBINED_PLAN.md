@@ -81,6 +81,18 @@ Builds: `m150_r4(e)` = r1 + `DC_SETTLED_FSM ITLB_Q TRAP_VEC_SPLIT CLS_EV_Q GIVEU
 Regressions: `m150r3` = r2 + `ITLB_Q TRAP_VEC_SPLIT`; `m150r5` = r3 + `CLS_EV_Q GIVEUP_STICKY_ONLY DC_WORDSEL_SPLIT
 DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`.
 
+### Regression results (2026-10-15, `regress_scratch/m150bp/m150r{1,3,5,6}_*`)
+
+| Set | act | rvtests | dv | dtest2 | lsuq | trapsafe | Cycles |
+|---|---|---|---|---|---|---|---|
+| r1 | 310/312 | 109 (+5 XFAIL) | 13/13 | 8 PASS, 0 TIMEOUT | 18/18 | 10/10 | baseline |
+| r3 (+`DC_SETTLED_FSM ITLB_Q TRAP_VEC_SPLIT`) | 310/312 | 109 | 13/13 | 8 PASS | 18/18 | 10/10 | +3,300 over 457 tests (fences, I-walks); `robgap_coincide` +0.7% |
+| r5 (+`CLS_EV_Q GIVEUP_STICKY_ONLY DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`) | 310/312 | 109 | 13/13 | 8 PASS | 18/18 | 10/10 | identical to r3 (457/457) |
+| r6 (+`IRQ_DEST_FIX TRAP_PC_PRE`) | 310/312 | 109 | 13/13 | **9 PASS** (+`irq_dest`) | 18/18 | 10/10 | identical to r5 (534/534) |
+
+Assertion hits are the baseline in every set: trapsafe 24 `queued twice` and 9 `fml_completion_never_dropped`
+(11 before `BP_PREDECODE_Q`); lsuq 2 `fml_completion_never_dropped`; dtest2 1 `a_exc_entry_unsafe`. No new SVA fired.
+
 ### What-if on the m150_bppe routed DCP (false paths, no re-place)
 
 `scratchpad/whatif/whatif{3,4}.tcl`. Stage A cuts all 6 `dont_trap` net copies (the netlist replicates the driver; cutting
