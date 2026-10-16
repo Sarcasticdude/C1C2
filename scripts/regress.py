@@ -445,8 +445,9 @@ def suite_bootrom(cfg, out, sims):
         subprocess.run([CROSS + "as", "-march=rv64imac", "-mabi=lp64", "-o", str(o), str(src)], check=True)
         subprocess.run([CROSS + "objcopy", "-O", "binary", str(o), str(b)], check=True)
         d = b.read_bytes()
-        (work / "rom.mem").write_text("".join("%08x\n" % int.from_bytes(d[i:i + 4], "little")
-                                              for i in range(0, len(d), 4)))
+        img = "".join("%08x\n" % int.from_bytes(d[i:i + 4], "little") for i in range(0, len(d), 4))
+        (work / "rom.mem").write_text(img)
+        (work / "rom_native.mem").write_text(img)   # an SDCARD_NATIVE build's boot ROM reads this file
         # the SD model $fatal()s without a GPT signature ("EFI PART" at byte 512)
         (work / "sim_disk.hex").write_text("@200\n" + "\n".join("%02x" % c for c in b"EFI PART") + "\n")
         rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=20000"], work, logf, 600)
