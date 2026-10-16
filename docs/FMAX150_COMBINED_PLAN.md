@@ -1,5 +1,12 @@
 # 150 MHz on the full-feature core (branch axku5-150m)
 
+**Native SD controller (2026-10-16, user request):**
+- Merged from `sdcard-axi-slave` 0fc16638 (d0c3d40): LiteSDCard native 4-bit SD on crossbar slave 8, flags
+  SDCARD_EN + SDCARD_NATIVE, needs DMA_EN.
+- 150 MHz boot ROM `rom_native.mem` (DIV_ID 380 / DIV_RUN 6, 7fed68f) and `stage1/stage1-150m-sdnative.bin` (69bfb1d5).
+- Builds `m150_d10` / `m150_d10e` (the d8 set + SDCARD_EN SDCARD_NATIVE), regression `m150d10` (adds the `sdcard` suite and the
+  native sdboot tests). Card script `scripts/card_150m_sdnative.sh`.
+
 **Result (2026-10-15 21:05): timing closed at 150.000 MHz with the DMA.**
 - Build: `m150_d8e` (`wrap_axku5_m150_d8e.tcl`, Explore placement, CDIV 8.5). The flags are the d8 set:
   - the bppe set;
@@ -32,6 +39,10 @@
 |---|---|---:|---|
 | s200_end | ExtraNetDelay_high | -2.570 | 132 MHz |
 | s200_eto | ExtraTimingOpt | -3.208 | 125 MHz |
+| s200_asl | AltSpreadLogic_high | -2.662 | 131 MHz |
+
+Placement sweep verdict: ExtraNetDelay_high and AltSpreadLogic_high are within noise of each other; ExtraTimingOpt is
+worse. The route-only stage was not run: the user paused the 200 MHz D-TLB work, and the peer owns that design.
 
 At 5 ns the limiters are structural: MEM address -> D-TLB -> PA -> PMP -> precheck / uncached registers in one cycle
 (-2.57), and precheck fault -> ROB (6,549 endpoints). Placement directives do not close that. The 45% overconstraint also
