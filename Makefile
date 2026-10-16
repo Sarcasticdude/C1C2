@@ -86,15 +86,17 @@ stage1: check
 	@echo "stage 1 for $(BIT): $(STAGE1_OUT)  (md5 $$(md5sum $(STAGE1_OUT) | cut -c1-8))"
 
 card-cmds: check
-	@echo "# Card in the PC. Run from $(CURDIR). Each write is read back and verified."
-	@echo "# stage 1 (build it first with: make stage1)"
-	@echo "sudo STAGE1_BIN=$(CURDIR)/$(STAGE1_OUT) tools/write_stage1.sh"
-	@echo "# payloads (only when they change: they depend on the core clock, not on the bitstream)"
-	@for f in "opensbi $(OPENSBI)" "dtb $(DTB)" "kernel $(KERNEL)"; do \
-	  set -- $$f; \
-	  if [ -f "$$2" ]; then echo "sudo tools/write_slot.sh $$1 $$(readlink -f $$2)"; \
-	  else echo "# $$1: $$2 not found -- pass $$(echo $$1 | tr a-z A-Z)=<file>"; fi; \
-	done
+	@[ -f "$(STAGE1_OUT)" ] || echo "# first build stage 1: make stage1"
+	@for f in "OPENSBI $(OPENSBI)" "DTB $(DTB)" "KERNEL $(KERNEL)"; do set -- $$f; \
+	  [ -f "$$2" ] || echo "# missing $$2 -- pass $$1=<file>"; done
+	@echo "# Card in the PC; run from the repository root. Every write is read back and verified."
+	@echo "# New card (partitions it and writes all four images; ERASES the card):"
+	@echo "sudo STAGE1_BIN=$(STAGE1_OUT) OPENSBI=$(OPENSBI) KERNEL=$(KERNEL) DTB=$(DTB) scripts/prepare_sd_card.sh /dev/<card>"
+	@echo "# Card already partitioned (rewrite the slots):"
+	@echo "sudo STAGE1_BIN=$(STAGE1_OUT) tools/write_stage1.sh"
+	@echo "sudo tools/write_slot.sh opensbi $(OPENSBI)"
+	@echo "sudo tools/write_slot.sh dtb     $(DTB)"
+	@echo "sudo tools/write_slot.sh kernel  $(KERNEL)"
 
 release:
 	@for p in $$(ps -eo pid,args | awk '/[t]scap.py/ {print $$1}'); do \

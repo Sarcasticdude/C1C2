@@ -1,7 +1,7 @@
 #!/bin/bash
 # prepare_sd_card.sh -- lay out an SD card for Concordia-2 SD boot.
 #
-#   sudo ./prepare_sd_card.sh /dev/sdX [--yes]
+#   sudo [STAGE1_BIN=..] [OPENSBI=..] [KERNEL=..] [DTB=..] scripts/prepare_sd_card.sh <card device> [--yes]
 #
 # DESTRUCTIVE. Erases the target device completely.
 #
@@ -20,13 +20,18 @@ set -u
 
 DEV=${1:-}
 YES=${2:-}
-ROOT=/home/ali/yocto_ACT/Concordia-2
-IMG=$ROOT/linux
-S1=$ROOT/stage1/stage1.bin
+# Files: this repository's, unless overridden (relative paths are from the current directory):
+#   STAGE1_BIN (default stage1/stage1.bin)   OPENSBI (default linux/fw_jump.bin)
+#   KERNEL (default linux/Image-console.bin) DTB (default linux/my-soc-custom.dtb)
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+S1=$(readlink -f "${STAGE1_BIN:-$ROOT/stage1/stage1.bin}")
+OSBI=$(readlink -f "${OPENSBI:-$ROOT/linux/fw_jump.bin}")
+KERN=$(readlink -f "${KERNEL:-$ROOT/linux/Image-console.bin}")
+DTBF=$(readlink -f "${DTB:-$ROOT/linux/my-soc-custom.dtb}")
 
 die() { echo "ABORT: $*" >&2; exit 1; }
 
-[ -n "$DEV" ] || die "usage: sudo $0 /dev/sdX [--yes]"
+[ -n "$DEV" ] || die "usage: sudo $0 <card device> [--yes]   (find it: lsblk -d -o NAME,SIZE,RM; the card has RM=1)"
 [ -b "$DEV" ] || die "$DEV is not a block device"
 [ "$(id -u)" = "0" ] || die "must run as root (sudo)"
 
@@ -47,7 +52,7 @@ SZ=$(( $(cat /sys/block/$BASE/size) / 2 / 1024 ))     # MB
 [ "$SZ" -ge 200 ] || die "$DEV is only ${SZ} MB; need >= 200 MB"
 
 # ---- inputs ---------------------------------------------------------------
-for f in "$S1" "$IMG/fw_jump.bin" "$IMG/Image-console.bin" "$IMG/my-soc-custom.dtb"; do
+for f in "$S1" "$OSBI" "$KERN" "$DTBF"; do
     [ -f "$f" ] || die "missing $f"
 done
 
@@ -69,9 +74,9 @@ check_fit() { # file blocks_slot name
 echo "=== target: $DEV  (${SZ} MB, removable) ==="
 lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DEV"
 echo "=== payload ==="
-check_fit "$IMG/fw_jump.bin"       1024  "fw_jump.bin"
-check_fit "$IMG/Image-console.bin" 81920 "Image-console.bin"
-check_fit "$IMG/my-soc-custom.dtb" 64    "my-soc-custom.dtb"
+check_fit "$OSBI"       1024  "fw_jump.bin"
+check_fit "$KERN" 81920 "Image-console.bin"
+check_fit "$DTBF" 64    "my-soc-custom.dtb"
 check_fit "$S1"                    64    "stage1.bin"
 
 if [ "$YES" != "--yes" ]; then
@@ -103,9 +108,9 @@ w() { # file seek name
     printf "  %-22s -> LBA %-6d ok\n" "$3" "$2"
 }
 w "$S1"                       64                 "stage1.bin"
-w "$IMG/fw_jump.bin"          $((P1 + 0))        "fw_jump.bin"
-w "$IMG/Image-console.bin"    $((P1 + 1024))     "Image-console.bin"
-w "$IMG/my-soc-custom.dtb"    $((P1 + 82944))    "my-soc-custom.dtb"
+w "$OSBI"          $((P1 + 0))        "fw_jump.bin"
+w "$KERN"    $((P1 + 1024))     "Image-console.bin"
+w "$DTBF"    $((P1 + 82944))    "my-soc-custom.dtb"
 sync
 
 echo "=== verifying (read back and compare) ==="
@@ -118,9 +123,9 @@ v() { # file seek name
 }
 FAIL=0
 v "$S1"                       64              "stage1.bin"
-v "$IMG/fw_jump.bin"          $((P1 + 0))     "fw_jump.bin"
-v "$IMG/Image-console.bin"    $((P1 + 1024))  "Image-console.bin"
-v "$IMG/my-soc-custom.dtb"    $((P1 + 82944)) "my-soc-custom.dtb"
+v "$OSBI"          $((P1 + 0))     "fw_jump.bin"
+v "$KERN"    $((P1 + 1024))  "Image-console.bin"
+v "$DTBF"    $((P1 + 82944)) "my-soc-custom.dtb"
 
 echo
 if [ "$FAIL" = "0" ]; then
