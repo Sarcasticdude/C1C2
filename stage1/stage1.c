@@ -37,6 +37,20 @@
 #ifndef DMA_SD
 #define DMA_SD 0
 #endif
+
+// SD_NATIVE=1 (make SD_NATIVE=1; needs an SDCARD_NATIVE bitstream): the SD card is driven by
+// the LiteSDCard controller in native 4-bit mode (sdcard_wrap, 0x20003000) instead of SPI2.
+// Same interface to the rest of this file (sd_init / sd_read / spi_reset / cs_release); the
+// SPI layer below is compiled out. With DMA_SD=1 the payload blocks are moved by the DMA from
+// RX_DATA (fixed source) to DRAM, one GO per block.
+#ifndef SD_NATIVE
+#define SD_NATIVE 0
+#endif
+// SD_HS=1 (native only): switch the card to high speed (CMD6) and run the bus at <= 50 MHz;
+// falls back to <= 25 MHz if the card does not accept the switch.
+#ifndef SD_HS
+#define SD_HS 1
+#endif
 #if DMA_SD
 #define DMA_BASE    0x20002000u
 #define DMA_REG(o)  (*(volatile uint32_t *)(uintptr_t)(DMA_BASE + (o)))
@@ -316,6 +330,8 @@ static void trace_log(uint32_t tag, uint32_t val)
 // PLIC priority registers are plain read/write and harmless before Linux runs.
 #define T_PLIC_W   0x0058u   // PLIC prio[1] read back after writing 0x7
 #define T_GPIO_W   0x0059u   // GPIO RGPIO_OUT read back after writing 0x5A
+#define T_HS       0x005Au   // native SD: 1 = card switched to high speed (CMD6)
+#define T_DATAEVT  0x005Bu   // native SD: DATAEVT of a failed read (error/timeout/crc bits)
 // Copy progress, one entry per PROGRESS_BLOCKS. Added because the 41 MB copy is
 // a ~20 minute blind wait: with the UART dead and the core only observable by
 // halting it, there was no way to tell "still copying" from "wedged", and my
@@ -540,6 +556,7 @@ static void trace_dump(void)
     }
 }
 
+#if !SD_NATIVE
 // ---- SPI --------------------------------------------------------------------
 // Single-byte exchange. Poll RFEMPTY (SPSR bit 0), never SPIF: SPIF is
 // write-1-to-clear and a driver that polls it without clearing sees every byte
@@ -939,6 +956,278 @@ static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count, int use_dma)
     return 0;
 }
 
+#else  /* SD_NATIVE */
+// ---- SD, native 4-bit (SD_NATIVE) ---------------------------------------------
+// LiteSDCard controller behind sdcard_wrap (xbar slave 8). Register map:
+// src/soc/sdcard/litesdcard_csr.csv (core, +0x000-0xBFF) and sdcard_wrap.sv (RX block).
+// The controller checks every data CRC-16 itself and reports it in DATAEVT, so there is no
+// software CRC here; a bad block makes sd_read() fail and sd_read_retry() read it again.
+#define SDC_BASE    0x20003000u
+#define SDC(o)      (*(volatile uint32_t *)(uintptr_t)(SDC_BASE + (o)))
+#define SD_DIVR     SDC(0x804)            // SD clock = core clock / divider
+#define SD_INITR    SDC(0x808)            // write 1: 80 initialisation clocks
+#define SD_CMDTO    SDC(0x80C)            // command timeout, core cycles
+#define SD_SETTINGS SDC(0x818)            // 0 = 1-bit bus, 1 = 4-bit
+#define SD_ARG      SDC(0x81C)
+#define SD_CMDW     SDC(0x820)            // cmd<<8 | data<<5 | crc<<2 | response
+#define SD_SEND     SDC(0x824)
+#define SD_RESP_LO  SDC(0x834)            // response bits [31:0]
+#define SD_CMDEVT   SDC(0x838)            // [0] done [1] error [2] timeout [3] crc
+#define SD_DATAEVT  SDC(0x83C)
+#define SD_BLKLEN   SDC(0x840)
+#define SD_BLKCNT   SDC(0x844)
+#define SD_RX_ADDR  (SDC_BASE + 0xC00u)   // 64-bit; a read takes the next 8 bytes
+#define SD_RX_DATA  (*(volatile uint64_t *)(uintptr_t)SD_RX_ADDR)
+#define SD_RX_LEVEL SDC(0xC08)            // bytes waiting (read RX_DATA only when >= 8)
+#define SD_RX_FLUSH SDC(0xC28)
+
+#define R_NONE   0u
+#define R_SHORT  1u
+#define R_LONG   2u
+#define R_BUSY   3u
+#define R_CRC    4u
+#define D_READ   (1u << 5)
+
+// SD clock dividers from the core clock (effective divider is even, 2..510).
+#if defined(SD_CORE_HZ)
+#define SD_HZ SD_CORE_HZ                  // SD dividers only (simulation: real SD clocks, fast UART)
+#elif defined(CORE_HZ)
+#define SD_HZ CORE_HZ
+#else
+#define SD_HZ 10156250u
+#endif
+#define SD_DIV_FOR(f) (((((SD_HZ) + (f) - 1u) / (f)) + 1u) & ~1u)
+#define SD_CLAMP(d)   ((d) < 2u ? 2u : (d) > 510u ? 510u : (d))
+#if SIM_SMALL && !SIM_REAL_ID
+#define SD_DIV_ID 8u    // SIMULATION ONLY: fast identification (a real card needs <= 400 kHz)
+#else
+#define SD_DIV_ID SD_CLAMP(SD_DIV_FOR(400000u))
+#endif
+#define SD_DIV_25 SD_CLAMP(SD_DIV_FOR(25000000u))
+#define SD_DIV_50 SD_CLAMP(SD_DIV_FOR(50000000u))
+
+// main() traces "SPCR" after spi_reset(SPCR_DIV2): in native mode that is the SD divider.
+#undef  SPCR
+#define SPCR       SD_DIVR
+#define SPCR_DIV2  0u
+
+static int ccs_block_addressing = 1;
+static uint32_t sd_rca;
+static int sd_hs_on = 0;
+
+static void sd_wait_cycles(uint64_t n)
+{
+    uint64_t t = rd_mcycle();
+    while (rd_mcycle() - t < n)
+        ;
+}
+
+// Send one command, wait for it. Returns the CMDEVT error bits (0 = OK), 0x100 if the
+// controller never reported done.
+static uint32_t sd_cmdn(uint32_t idx, uint32_t arg, uint32_t flags)
+{
+    SD_ARG  = arg;
+    SD_CMDW = (idx << 8) | flags;
+    SD_SEND = 1;
+    for (uint32_t g = 0; g < (1u << 24); g++) {
+        uint32_t e = SD_CMDEVT;
+        if (e & 1u)
+            return e & 0xEu;
+    }
+    return 0x100u;
+}
+
+static void cs_release(void) { }
+
+// Full card (re-)initialisation, as in rom_stage0_native.S but bounded. Returns 0 or the
+// negative step that failed.
+static int sd_init(void)
+{
+    SD_DIVR     = SD_DIV_ID;
+    SD_SETTINGS = 0;
+    SD_CMDTO    = SD_HZ / 500u;            // 2 ms
+    SD_RX_FLUSH = 1;
+    trace_log(T_SPCR, SD_DIV_ID);
+
+    int n;
+    for (n = 1; n <= 100; n++) {           // CMD0 + CMD8 until the card answers
+        SD_INITR = 1;
+        sd_wait_cycles(160u * SD_DIV_ID);
+        (void)sd_cmdn(0, 0, R_NONE);
+        if (sd_cmdn(8, 0x1AAu, R_SHORT | R_CRC) == 0)
+            break;
+    }
+    trace_log(T_CMD0_N, (uint32_t)(n > 100 ? 0 : n));
+    if (n > 100) {
+        trace_log(T_INIT_RC, (uint32_t)-1);
+        return -1;
+    }
+    trace_log(T_CMD8_V, SD_RESP_LO & 0xFFFu);
+
+    uint32_t ocr = 0;
+    for (n = 1; n <= 10000; n++) {         // CMD55 + ACMD41(HCS, 2.7-3.6 V) until powered up
+        (void)sd_cmdn(55, 0, R_SHORT | R_CRC);
+        (void)sd_cmdn(41, 0x40FF8000u, R_SHORT);
+        ocr = SD_RESP_LO;
+        if (ocr & 0x80000000u)
+            break;
+    }
+    trace_log(T_A41_N, (uint32_t)(n > 10000 ? 0 : n));
+    trace_log(T_OCR, ocr);
+    if (n > 10000) {
+        trace_log(T_INIT_RC, (uint32_t)-3);
+        return -3;
+    }
+    ccs_block_addressing = (ocr >> 30) & 1u;
+    trace_log(T_CCS, (uint32_t)ccs_block_addressing);
+
+    if (sd_cmdn(2, 0, R_LONG | R_CRC) || sd_cmdn(3, 0, R_SHORT | R_CRC)) {
+        trace_log(T_INIT_RC, (uint32_t)-4);
+        return -4;
+    }
+    sd_rca = SD_RESP_LO >> 16;
+    SD_DIVR = SD_DIV_25;                   // identification done
+    if (sd_cmdn(7, sd_rca << 16, R_BUSY | R_CRC) ||
+        sd_cmdn(55, sd_rca << 16, R_SHORT | R_CRC) ||
+        sd_cmdn(6, 2u, R_SHORT | R_CRC)) {             // ACMD6: 4-bit bus
+        trace_log(T_INIT_RC, (uint32_t)-5);
+        return -5;
+    }
+    SD_SETTINGS = 1;
+    if (sd_cmdn(16, 512u, R_SHORT | R_CRC)) {
+        trace_log(T_INIT_RC, (uint32_t)-6);
+        return -6;
+    }
+    trace_log(T_INIT_RC, 0);
+    return 0;
+}
+
+// Take n bytes from the RX FIFO into dst. Returns 0, or -2 if the transfer ended early.
+static int sd_rx_copy(uint8_t *dst, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i += 8) {
+        uint32_t g = 0;
+        while (SD_RX_LEVEL < 8u) {
+            if ((SD_DATAEVT & 1u) && SD_RX_LEVEL < 8u)
+                return -2;                 // done (error) with nothing left to read
+            if (++g == (1u << 26))
+                return -2;
+        }
+        uint64_t v = SD_RX_DATA;
+        if (((uintptr_t)dst & 7u) == 0) {
+            *(uint64_t *)(void *)dst = v;
+        } else {
+            for (int b = 0; b < 8; b++)
+                dst[b] = (uint8_t)(v >> (8 * b));
+        }
+        dst += 8;
+    }
+    return 0;
+}
+
+// Switch to high speed (CMD6, function group 1 = 1), then <= 50 MHz. The 64-byte switch
+// status arrives through the RX FIFO. Falls back to 25 MHz if the card refuses.
+// Called as spi_reset(SPCR_DIV2) by main() before the payload copies.
+static void spi_reset(uint32_t unused)
+{
+    (void)unused;
+#if SD_HS
+    static uint8_t st[64];
+    SD_RX_FLUSH = 1;
+    SD_BLKLEN = 64;
+    SD_BLKCNT = 1;
+    int ok = sd_cmdn(6, 0x80FFFFF1u, R_SHORT | R_CRC | D_READ) == 0 && sd_rx_copy(st, 64) == 0;
+    while (!(SD_DATAEVT & 1u))
+        ;
+    ok = ok && !(SD_DATAEVT & 0xEu) && (st[16] & 0x0Fu) == 1u;
+    SD_BLKLEN = 512;
+    SD_RX_FLUSH = 1;
+    if (ok) {
+        sd_wait_cycles(64u * SD_DIV_25);   // >= 8 SD clocks before the faster clock
+        SD_DIVR = SD_DIV_50;
+        sd_hs_on = 1;
+    }
+    trace_log(T_HS, (uint32_t)sd_hs_on);
+#endif
+    puts_(sd_hs_on ? "sd: native 4-bit, high speed, divider " : "sd: native 4-bit, default speed, divider ");
+    puthex(SD_DIVR, 3);
+    puts_("\n");
+}
+
+static uint32_t lba_to_arg(uint32_t lba)
+{
+    return ccs_block_addressing ? lba : (lba << 9);
+}
+
+// Read `count` 512-byte blocks starting at `lba` into dst. Returns 0 on success, negative
+// on a command error (-1), early end (-2), data error/CRC/timeout (-3), DMA error (-4) or
+// a stall (-6).
+static int sd_read(uint8_t *dst, uint32_t lba, uint32_t count, int use_dma)
+{
+    int rc = 0;
+    SD_RX_FLUSH = 1;
+    SD_BLKLEN = 512;
+    SD_BLKCNT = count;
+    if (sd_cmdn(18, lba_to_arg(lba), R_SHORT | R_CRC | D_READ) != 0) {
+        (void)sd_cmdn(12, 0, R_BUSY | R_CRC);
+        return -1;
+    }
+#if !DMA_SD
+    (void)use_dma;
+#else
+    if (use_dma) {
+        // one job: source = RX_DATA (fixed, wrap), destination increments, 512-byte chunks,
+        // one GO per block once the whole block is in the FIFO
+        DMA_STATUS = DMA_ST_DONE | 0x04u | DMA_ST_ERR | DMA_ST_CHUNK;
+        DMA_SRC_LO = SD_RX_ADDR;   DMA_SRC_HI = 0;
+        DMA_DST_LO = (uint32_t)(uintptr_t)dst;  DMA_DST_HI = 0;
+        DMA_TOTAL  = count * 512u;
+        DMA_CHUNK  = 512u;
+        DMA_WIDTH  = 3u;                   // 8 bytes
+        DMA_SCFG   = 2u;                   // no increment, wrap at each chunk
+        DMA_DCFG   = 1u;                   // increment
+        for (uint32_t b = 0; b < count && rc == 0; b++) {
+            uint32_t g = 0;
+            while (SD_RX_LEVEL < 512u) {
+                if ((SD_DATAEVT & 1u) && SD_RX_LEVEL < 512u) { rc = -2; break; }
+                if (++g == (1u << 26)) { rc = -6; break; }
+            }
+            if (rc)
+                break;
+            DMA_CTRL = DMA_GO | (b == 0 ? DMA_INIT : 0u);
+            uint32_t st = 0;
+            g = 0;
+            do {
+                st = DMA_STATUS;
+            } while (!(st & (DMA_ST_CHUNK | DMA_ST_DONE | DMA_ST_ERR)) && ++g < (1u << 22));
+            if (g == (1u << 22) || (st & DMA_ST_ERR)) {
+                puts_("\nDMA error status ");
+                puthex(st, 2);
+                puts_("\n");
+                DMA_STATUS = DMA_ST_ERR;
+                rc = -4;
+                break;
+            }
+            DMA_STATUS = DMA_ST_CHUNK;
+        }
+    } else
+#endif
+    rc = sd_rx_copy(dst, count * 512u);
+
+    uint32_t e = 0, g = 0;
+    while (!((e = SD_DATAEVT) & 1u) && ++g < (1u << 26))
+        ;
+    (void)sd_cmdn(12, 0, R_BUSY | R_CRC);  // STOP_TRANSMISSION
+    if (rc == 0 && (e & 0xEu)) {
+        trace_log(T_DATAEVT, e);
+        rc = -3;
+    }
+    if (rc)
+        SD_RX_FLUSH = 1;
+    return rc;
+}
+#endif /* SD_NATIVE */
+
 // Retry wrapper. A CRC-16 mismatch aborts the whole CMD18 stream, so a retry
 // has to reissue the command from the start -- which is also why this sits
 // outside sd_read rather than inside its block loop. CVA6 gives up on the first
@@ -1147,6 +1436,13 @@ void stage1_main(void)
         // simulation measurement (CPU loop vs DMA): mcycle for the whole copy
         puts_(" cyc=");
         puthex(rd_mcycle() - t_copy, 8);
+#if SD_NATIVE
+        // FNV-1a of the copied bytes, checked against the disk image by the sdboot test
+        if (rc == 0) {
+            puts_(" fnv=");
+            puthex(fold((const uint8_t *)(uintptr_t)parts[i].dst, parts[i].cnt * 512u), 8);
+        }
+#endif
 #endif
         trace_log(T_COPY_RC + (uint32_t)i, (uint32_t)rc);
         if (rc != 0) {

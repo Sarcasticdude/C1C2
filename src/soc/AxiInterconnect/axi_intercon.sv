@@ -476,6 +476,50 @@ module axi_intercon
     input  wire        i_dmar_rlast,
     input  wire        i_dmar_rvalid,
     output wire        o_dmar_rready
+`ifdef SDCARD_EN
+    ,
+    // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): slave 8 = its register window
+    // 0x20003000-0x20003FFF. Its DMA master is not on the crossbar yet.
+    output wire  [5:0] o_sdr_awid,
+    output wire [31:0] o_sdr_awaddr,
+    output wire  [7:0] o_sdr_awlen,
+    output wire  [2:0] o_sdr_awsize,
+    output wire  [1:0] o_sdr_awburst,
+    output wire        o_sdr_awlock,
+    output wire  [3:0] o_sdr_awcache,
+    output wire  [2:0] o_sdr_awprot,
+    output wire  [3:0] o_sdr_awregion,
+    output wire  [3:0] o_sdr_awqos,
+    output wire        o_sdr_awvalid,
+    input  wire        i_sdr_awready,
+    output wire  [5:0] o_sdr_arid,
+    output wire [31:0] o_sdr_araddr,
+    output wire  [7:0] o_sdr_arlen,
+    output wire  [2:0] o_sdr_arsize,
+    output wire  [1:0] o_sdr_arburst,
+    output wire        o_sdr_arlock,
+    output wire  [3:0] o_sdr_arcache,
+    output wire  [2:0] o_sdr_arprot,
+    output wire  [3:0] o_sdr_arregion,
+    output wire  [3:0] o_sdr_arqos,
+    output wire        o_sdr_arvalid,
+    input  wire        i_sdr_arready,
+    output wire [63:0] o_sdr_wdata,
+    output wire  [7:0] o_sdr_wstrb,
+    output wire        o_sdr_wlast,
+    output wire        o_sdr_wvalid,
+    input  wire        i_sdr_wready,
+    input  wire  [5:0] i_sdr_bid,
+    input  wire  [1:0] i_sdr_bresp,
+    input  wire        i_sdr_bvalid,
+    output wire        o_sdr_bready,
+    input  wire  [5:0] i_sdr_rid,
+    input  wire [63:0] i_sdr_rdata,
+    input  wire  [1:0] i_sdr_rresp,
+    input  wire        i_sdr_rlast,
+    input  wire        i_sdr_rvalid,
+    output wire        o_sdr_rready
+`endif
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
@@ -525,7 +569,14 @@ module axi_intercon
   // 2026-10-01: 5 -> 7. Slaves 5/6 are CLINT and PLIC, taken off Wishbone
   // because its write path delivers ZERO DATA on silicon (measured from both
   // the core and the debug module), which hangs Linux at local_irq_enable().
-`ifdef DMA_EN
+`ifdef SDCARD_EN
+`ifndef DMA_EN
+  `error "SDCARD_EN is built on DMA_EN (slave 8 follows the DMA's slave 7)"
+`endif
+  // SDCARD_EN: slave 7 = DMA registers, slave 8 = LiteSDCard registers.
+  localparam int unsigned NoSlaves    = 32'd9;
+  localparam int unsigned NoRules     = 32'd10;
+`elsif DMA_EN
   // DMA_EN: slave 7 = the DMA register window (dma_wrap / dma_lite_bridge).
   localparam int unsigned NoSlaves    = 32'd8;
   localparam int unsigned NoRules     = 32'd9;
@@ -623,7 +674,11 @@ module axi_intercon
   //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
   //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
   // Ranges per wb_intercon.sv:212-218.
-`ifdef DMA_EN
+`ifdef SDCARD_EN
+  localparam rule_t [9:0] AddrMap = '{
+    '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
+    '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
+`elsif DMA_EN
   localparam rule_t [8:0] AddrMap = '{
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
 `else
@@ -1295,6 +1350,48 @@ module axi_intercon
    assign slaves_resp[7].r.last = i_dmar_rlast;
    assign slaves_resp[7].r_valid = i_dmar_rvalid;
    assign o_dmar_rready = slaves_req[7].r_ready;
+`endif
+`ifdef SDCARD_EN
+   //Slave sdr (LiteSDCard registers)
+   assign o_sdr_awid = slaves_req[8].aw.id;
+   assign o_sdr_awaddr = slaves_req[8].aw.addr;
+   assign o_sdr_awlen = slaves_req[8].aw.len;
+   assign o_sdr_awsize = slaves_req[8].aw.size;
+   assign o_sdr_awburst = slaves_req[8].aw.burst;
+   assign o_sdr_awlock = slaves_req[8].aw.lock;
+   assign o_sdr_awcache = slaves_req[8].aw.cache;
+   assign o_sdr_awprot = slaves_req[8].aw.prot;
+   assign o_sdr_awregion = slaves_req[8].aw.region;
+   assign o_sdr_awqos = slaves_req[8].aw.qos;
+   assign o_sdr_awvalid = slaves_req[8].aw_valid;
+   assign slaves_resp[8].aw_ready = i_sdr_awready;
+   assign o_sdr_arid = slaves_req[8].ar.id;
+   assign o_sdr_araddr = slaves_req[8].ar.addr;
+   assign o_sdr_arlen = slaves_req[8].ar.len;
+   assign o_sdr_arsize = slaves_req[8].ar.size;
+   assign o_sdr_arburst = slaves_req[8].ar.burst;
+   assign o_sdr_arlock = slaves_req[8].ar.lock;
+   assign o_sdr_arcache = slaves_req[8].ar.cache;
+   assign o_sdr_arprot = slaves_req[8].ar.prot;
+   assign o_sdr_arregion = slaves_req[8].ar.region;
+   assign o_sdr_arqos = slaves_req[8].ar.qos;
+   assign o_sdr_arvalid = slaves_req[8].ar_valid;
+   assign slaves_resp[8].ar_ready = i_sdr_arready;
+   assign o_sdr_wdata = slaves_req[8].w.data;
+   assign o_sdr_wstrb = slaves_req[8].w.strb;
+   assign o_sdr_wlast = slaves_req[8].w.last;
+   assign o_sdr_wvalid = slaves_req[8].w_valid;
+   assign slaves_resp[8].w_ready = i_sdr_wready;
+   assign slaves_resp[8].b.id = i_sdr_bid;
+   assign slaves_resp[8].b.resp = i_sdr_bresp;
+   assign slaves_resp[8].b_valid = i_sdr_bvalid;
+   assign o_sdr_bready = slaves_req[8].b_ready;
+   assign slaves_resp[8].r.id = i_sdr_rid;
+   assign slaves_resp[8].r.data = i_sdr_rdata;
+   assign slaves_resp[8].r.resp = i_sdr_rresp;
+   assign slaves_resp[8].r.last = i_sdr_rlast;
+   assign slaves_resp[8].r_valid = i_sdr_rvalid;
+   assign o_sdr_rready = slaves_req[8].r_ready;
 `endif
 
 axi_xbar

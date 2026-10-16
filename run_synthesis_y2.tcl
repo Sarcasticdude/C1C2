@@ -1827,6 +1827,15 @@ if {[info exists ::DMA_EN] && $::DMA_EN} {
         read_verilog -sv $SOC_DIR/dma/$_f
     }
 }
+## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8, only with ::SDCARD_EN (needs ::DMA_EN) ----------
+if {[info exists ::SDCARD_EN] && $::SDCARD_EN} {
+    if {!([info exists ::DMA_EN] && $::DMA_EN)} { error "SDCARD_EN needs DMA_EN" }
+    lappend DEFINES SDCARD_EN=1
+    # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
+    if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} { lappend DEFINES SDCARD_NATIVE=1 }
+    read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
+    read_verilog -sv $SOC_DIR/sdcard/sdcard_wrap.sv
+}
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
@@ -2083,6 +2092,12 @@ read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
 # MIG DDR2 pin/timing constraints
 if {$AXKU5} {
     read_xdc $SRC_DIR/axku5/axku5_pins.xdc
+    # micro-SD pins: native 4-bit (SDCARD_NATIVE) or SPI mode (default), never both
+    if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} {
+        read_xdc $SRC_DIR/axku5/axku5_sd_native.xdc
+    } else {
+        read_xdc $SRC_DIR/axku5/axku5_sd_spi.xdc
+    }
 } else {
 read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 

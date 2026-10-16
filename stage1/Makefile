@@ -29,6 +29,23 @@ ifeq ($(DMA_SD),1)
 CFLAGS += -DDMA_SD=1
 endif
 
+# SD_NATIVE=1: SD card in native 4-bit mode on the LiteSDCard controller (needs an
+# SDCARD_NATIVE bitstream). SD_HS=0 keeps the card at 25 MHz. SIM_REAL_ID=1 (with SIM=1)
+# identifies the card at the real <= 400 kHz clock instead of the fast simulation clock.
+ifeq ($(SD_NATIVE),1)
+CFLAGS += -DSD_NATIVE=1
+endif
+ifeq ($(SD_HS),0)
+CFLAGS += -DSD_HS=0
+endif
+ifeq ($(SIM_REAL_ID),1)
+CFLAGS += -DSIM_REAL_ID=1
+endif
+# SD_CORE_HZ=<Hz>: core clock for the native SD dividers only (CORE_HZ also sets the UART).
+ifneq ($(SD_CORE_HZ),)
+CFLAGS += -DSD_CORE_HZ=$(SD_CORE_HZ)u
+endif
+
 # CORE_HZ=<Hz>: UART and SD-SPI dividers for a non-production core clock (1300 MHz / CDIV).
 # CORE46=1 is shorthand for the 46.428571 MHz build (AXKU5_CORE_CDIV 28).
 ifeq ($(CORE46),1)

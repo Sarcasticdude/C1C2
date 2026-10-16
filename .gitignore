@@ -192,3 +192,11 @@ tests/benchmarks/**/*.bin
 !tests/dv/*.o
 !tests/directed/dtest2/*.bin
 !tests/xv6/*.bin
+
+# ---- SD controller verification (verif/sdcard) ----
+verif/sdcard/soc/*.elf
+verif/sdcard/soc/*.bin
+verif/sdcard/tb/obj/
+verif/sdcard/tb/*.log
+verif/sdcard/tb/obj_cm/
+verif/sdcard/tb/run.out

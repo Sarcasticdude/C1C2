@@ -51,6 +51,14 @@ module soc_top_synth_wrapper
 
     output logic [3:0]  LED,            // LED1..LED4, active high
 
+`ifdef SDCARD_NATIVE
+    // micro-SD in native 4-bit mode (LiteSDCard, sdcard_wrap). Pins and pull-ups:
+    // src/axku5/axku5_sd_native.xdc. The IOBUFs are below.
+    output logic        sd_clk,
+    inout  wire         sd_cmd,
+    inout  wire  [3:0]  sd_dat,
+    input  logic        sd_cd,
+`else
     // micro-SD in SPI mode (SPI2), same mapping as the Nexys build:
     //   sd_sck <- SPI2 sck, sd_cmd <- MOSI, sd_dat0 -> MISO, sd_dat3 <- CS (active low)
     output logic        sd_sck,
@@ -58,6 +66,7 @@ module soc_top_synth_wrapper
     input  logic        sd_dat0,
     output logic        sd_dat3,
     input  logic        sd_cd,
+`endif
 
     // DDR4 (2x MT40A512M16LY-062E, 32-bit)
     output wire         c0_ddr4_act_n,
@@ -153,13 +162,25 @@ module soc_top_synth_wrapper
     // SPI2 MISO; o_gpio[0]/[2]/[3] are SPI2 MOSI/SCK/CS; sd_cd at GPIO[16]).
     // No switches on this board: the switch inputs read 0.
     // ---------------------------------------------------------------------------
-    wire [31:0] i_gpio_w = {15'b0, sd_cd, 14'b0, sd_dat0, 1'b0};
     wire [31:0] o_gpio_w;
     assign LED = {o_gpio_w[5:4], core_reset_n, init_calib_complete_w};
+`ifdef SDCARD_NATIVE
+    // SD on the native controller: pin = oe ? o : Z (pull-ups in the XDC). SPI2 has no card:
+    // its MISO input (GPIO[1]) reads idle-high. Card detect stays on GPIO[16].
+    wire        sdn_cmd_o, sdn_cmd_oe, sdn_cmd_i, sdn_dat_oe;
+    wire [3:0]  sdn_dat_o, sdn_dat_i;
+    IOBUF u_sd_cmd_iobuf (.IO (sd_cmd), .I (sdn_cmd_o), .T (~sdn_cmd_oe), .O (sdn_cmd_i));
+    for (genvar gi = 0; gi < 4; gi++) begin : g_sd_dat_iobuf
+        IOBUF u_iobuf (.IO (sd_dat[gi]), .I (sdn_dat_o[gi]), .T (~sdn_dat_oe), .O (sdn_dat_i[gi]));
+    end
+    wire [31:0] i_gpio_w = {15'b0, sd_cd, 14'b0, 1'b1, 1'b0};
+`else
+    wire [31:0] i_gpio_w = {15'b0, sd_cd, 14'b0, sd_dat0, 1'b0};
 
     assign sd_cmd  = o_gpio_w[0];
     assign sd_sck  = o_gpio_w[2];
     assign sd_dat3 = o_gpio_w[3];
+`endif
 
     soc_top #(
         .P               (P),
@@ -177,6 +198,15 @@ module soc_top_synth_wrapper
 
         .o_uart1_tx             (o_uart_tx),
         .i_uart1_rx             (i_uart_rx),
+`ifdef SDCARD_NATIVE
+        .sd_clk_o               (sd_clk),
+        .sd_cmd_o               (sdn_cmd_o),
+        .sd_cmd_oe              (sdn_cmd_oe),
+        .sd_cmd_i               (sdn_cmd_i),
+        .sd_dat_o               (sdn_dat_o),
+        .sd_dat_oe              (sdn_dat_oe),
+        .sd_dat_i               (sdn_dat_i),
+`endif
 
         .c0_ddr4_act_n          (c0_ddr4_act_n),
         .c0_ddr4_adr            (c0_ddr4_adr),
