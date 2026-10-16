@@ -6,6 +6,11 @@
 - 150 MHz boot ROM `rom_native.mem` (DIV_ID 380 / DIV_RUN 6, 7fed68f) and `stage1/stage1-150m-sdnative.bin` (69bfb1d5).
 - Builds `m150_d10` / `m150_d10e` (the d8 set + SDCARD_EN SDCARD_NATIVE), regression `m150d10` (adds the `sdcard` suite and the
   native sdboot tests). Card script `scripts/card_150m_sdnative.sh`.
+- d10 signoff at 6.538 ns: `m150_d10` -0.558, `m150_d10e` -0.543. No failing path touches the SD controller; the core
+  families that d8e met at exactly 0.000 moved over (divider rs1_q -> u_divu -0.56; exe_mem -> D-TLB -> precheck / uc; satp ->
+  walker; precheck_saf -> ROB; xbar in-flight counter -> aw_spill). `DIV_PIPE` (8d8d09c) cuts the divider family.
+- d11 (d10 + DIV_PIPE): `m150_d11` / `m150_d11e` / `m150_d11n` at CDIV 8.5, `m150_d11t` at CDIV 7.0 (5.385 ns; the peer's
+  m200_f186 achieved ~6.38 ns at that target).
 
 **Result (2026-10-15 21:05): timing closed at 150.000 MHz with the DMA.**
 - Build: `m150_d8e` (`wrap_axku5_m150_d8e.tcl`, Explore placement, CDIV 8.5). The flags are the d8 set:
@@ -162,6 +167,7 @@ DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`
 | d7 = d6 + `DC_IDLE_CAPTURE LSUDQ_BUSY_Q` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d6 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass |
 | d8 = d7 + `DPORT_STALL_NOACK` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d7 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass; `a_dport_noack` silent |
 | d10 = d8 + `SDCARD_EN SDCARD_NATIVE` (native SD controller) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d8 (536/536); dma 1/1, sdcard 3/3, sdboot 9/9 (native, all variants), bootrom 1/1 (after the rom_native.mem harness fix a3ecbc2), dhrystone 1/1 |
+| d11 = d10 + `DIV_PIPE` (+1 cycle per DIV/REM) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | +0.017% over 533 tests (timer tests excluded: their interrupt alignment shifts), worst +2.9% (`t5_div_ld`, mostly divides); dma, sdcard 3/3, sdboot 9/9, bootrom, dhrystone pass; `a_div_lzc_q` silent |
 
 Signoff so far at 6.538 ns: r1 -1.000 / r1e -0.722; r4 -1.283 / r4e -1.203 (r4's flags do not touch the worst family,
 the lsu busy -> D-TLB -> D$ adapter / precheck front, so its WNS is that family's placement noise). That front is cut by
