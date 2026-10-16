@@ -254,13 +254,64 @@ assertions check:
 
 ## Booting
 
-Boot images depend on the core clock. The kernel image does not.
+Booting has two parts:
+1. **Write the SD card**, with the card in the PC. This is manual.
+2. **Boot the board**, with the card in the board: `make boot`.
 
-| Clock | stage1 slot | opensbi slot | dtb slot |
+### Card layout
+
+| Where on the card | What | Loaded to | Depends on |
 |---|---|---|---|
-| 10.16 MHz | `Concordia-2/stage1/stage1.bin` (`4e6fb13f`) | `fw_jump.bin` (`f6387a9d`) | `my-soc-custom.dtb` (`5232d515`) |
-| 100 MHz | `stage1-100m.bin` (`f37c1452`) | `fw_jump-100m.bin` (`c7ba2c54`) | `my-soc-100m.dtb` (`2496b3c2`) |
-| 100 MHz, DMA bitstream | `stage1/stage1-100m-dma.bin` (`9c9271dd`, `make DMA_SD=1 CORE_HZ=100000000`) | `fw_jump-100m.bin` | `my-soc-100m.dtb` |
+| LBA 64 (64 blocks) | stage 1 | `0x80100000` | the bitstream: SD mode (SPI or native), DMA, core clock |
+| partition 1 start (LBA 2048), +0 | OpenSBI `fw_jump` | `0x80000000` | the core clock |
+| partition 1 +1024 | Linux kernel `Image` | `0x80200000` | nothing |
+| partition 1 +82944 | device tree (`.dtb`) | `0x87F00000` | the core clock |
+
+Stage 0 is in the bitstream's boot ROM and loads stage 1. Stage 1 then loads the other three.
+
+OpenSBI `fw_jump` copies its **embedded** device tree over the card's DTB. Bootargs and DTB edits on
+the card therefore have no effect.
+
+### Writing the SD card
+
+Do this with the card in the PC. The scripts find the card themselves: they refuse anything that is
+not a single removable disk, and they read every write back with `O_DIRECT` to verify it.
+
+1. **New card only (once).** Partition it. This **erases the card**. Find its device with
+   `lsblk -d -o NAME,SIZE,RM` (`RM=1` means removable), then:
+   ```bash
+   sudo scripts/prepare_sd_card.sh /dev/<the card>
+   ```
+   It writes the default 10 MHz images from `linux/` (`fw_jump.bin`, `Image-console.bin`,
+   `my-soc-custom.dtb`) and `stage1/stage1.bin`, and stops if one is missing. Step 3 replaces them
+   with the images your bitstream needs.
+2. **Build the stage 1 that matches the bitstream:**
+   ```bash
+   make stage1                 # newest bitstream; or: make stage1 BIT=path/to.bit
+   ```
+   - It reads the SD mode, DMA and core clock from the bitstream's build log.
+   - The result is `stage1/stage1-for-<bitstream md5>.bin`.
+   - If the build log is not in this tree, pass the settings yourself:
+     `SDCARD_NATIVE=0|1 DMA_EN=0|1 CORE_HZ=<Hz>`.
+3. **Print the write commands, then run them:**
+   ```bash
+   make card-cmds              # LINUX_DIR=<dir> if the images are not in linux/
+   ```
+   - It prints one `sudo tools/write_stage1.sh` and one `sudo tools/write_slot.sh <slot> <file>` per
+     payload. It does not run them.
+   - Images are picked by the core clock: `fw_jump-<MHz>m.bin`, `my-soc-<MHz>m.dtb` and
+     `Image-console-fast.bin`.
+   - Override any of them with `OPENSBI=`, `DTB=` or `KERNEL=`.
+   - Only stage 1 changes between bitstreams of the same clock. Rewrite the payloads when the clock
+     changes.
+4. **Card into the board.**
+
+Images by core clock:
+
+| Core clock | OpenSBI slot | DTB slot | Kernel slot |
+|---|---|---|---|
+| 10.16 MHz | `fw_jump.bin` (`f6387a9d`) | `my-soc-custom.dtb` (`5232d515`) | any `Image-console*.bin` |
+| 100 MHz | `fw_jump-100m.bin` (`c7ba2c54`) | `my-soc-100m.dtb` (`2496b3c2`) | `Image-console-fast.bin` (`ff9beb04`) |
 
 **Fast-boot kernel:**
 - built by `linux/make_image_fastboot.py`, from `Image-console-noRSA-lmb.bin`;
@@ -269,13 +320,39 @@ Boot images depend on the core clock. The kernel image does not.
 - **not secure**; lab use only;
 - it also removes sshd/host-key generation and the failing network script.
 
-OpenSBI `fw_jump` copies its **embedded** device tree over the card's DTB, so bootargs and DTB edits
-on the card have no effect.
+### Booting the board (`make`)
 
-```bash
-sudo tools/write_slot.sh kernel /path/to/Image-console-fast.bin    # plus the 3 clock-matched slots
-WAIT_LOGIN=1 scripts/boot_sd.sh src/out_axku5_m100_cq_burst_fetch/soc_top_synth_wrapper_y2.bit
+The Makefile names no specific file, so it works on any branch.
+- **Bitstream:** the newest `.bit` in `bitstream/` or `src/out_*/`, unless you pass `BIT=...`.
+- **Settings:** read from that bitstream's build log by `scripts/boot_info.sh`.
+
+| Command | What it does |
+|---|---|
+| `make info` | Shows the bitstream it picked, its SD mode / DMA / core clock, and whether the console and JTAG cable are present. Run this first |
+| `make boot` | Programs the FPGA over JTAG, captures the console (`sdboot_axku5_<date>/console.log`, timestamped), and follows the boot to `login:` |
+| `make login` | Same, then logs in as root |
+| `make boot-only` | Programs and starts the capture, then returns |
+| `make program` | Programs the FPGA only |
+| `make release` | Stops a console capture an earlier boot left running (it holds the console) |
+
+**Power-cycle the board when you switch between an SPI-mode and a native-mode SD bitstream.** A card
+keeps the mode it was first started in until it loses power. Reprogramming over JTAG does not
+remove power.
+
+What a good native boot prints:
 ```
+=== Concordia-2 stage 1 ===
+sd: native 4-bit, high speed, divider 002
+OpenSBI -> 80000000  ok
+kernel  -> 80200000  ok
+dtb     -> 87f00000  ok
+stage1: jumping to OpenSBI
+```
+
+If stage 1 reports read errors at high speed:
+- build it at 25 MHz: `make -C stage1 clean && make -C stage1 SD_NATIVE=1 DMA_SD=1 SD_HS=0 CORE_HZ=<Hz>`;
+- write it with `sudo STAGE1_BIN=stage1/stage1.bin tools/write_stage1.sh`. Without `STAGE1_BIN` the
+  script writes the main tree's `stage1.bin`.
 
 More: [docs/SD_BOOT_HOWTO.md](docs/SD_BOOT_HOWTO.md), [docs/AXKU5_BUILD_GUIDE.md](docs/AXKU5_BUILD_GUIDE.md),
 [docs/REGRESSION_SUITES.md](docs/REGRESSION_SUITES.md).
