@@ -25,15 +25,8 @@ set_property PACKAGE_PIN F13 [get_ports {LED[2]}]
 set_property PACKAGE_PIN H12 [get_ports {LED[3]}]
 set_property IOSTANDARD  LVCMOS33 [get_ports {LED[*]}]
 
-## micro-SD (SPI mode), bank 84: CLK=SCK, CMD=MOSI, DAT0=MISO, DAT3=CS. DAT1/DAT2 unused.
-set_property PACKAGE_PIN Y13  [get_ports sd_sck]
-set_property PACKAGE_PIN AA13 [get_ports sd_cmd]
-set_property PACKAGE_PIN W13  [get_ports sd_dat0]
-set_property PACKAGE_PIN AF14 [get_ports sd_dat3]
-set_property PACKAGE_PIN AD14 [get_ports sd_cd]
-set_property IOSTANDARD  LVCMOS33 [get_ports {sd_sck sd_cmd sd_dat0 sd_dat3 sd_cd}]
-set_property PULLUP true [get_ports sd_dat0]
-set_property PULLUP true [get_ports sd_cd]
+## micro-SD: in axku5_sd_spi.xdc (SPI mode, default) or axku5_sd_native.xdc (SDCARD_NATIVE);
+## run_synthesis_y2.tcl reads exactly one of them.
 
 ## DDR4: data bank 67, address/command bank 66. IOSTANDARDs come from the DDR4 IP XDC.
 set_property PACKAGE_PIN C16 [get_ports {c0_ddr4_dq[0]}]

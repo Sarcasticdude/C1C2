@@ -218,6 +218,48 @@ wire        dmar_rlast;
 wire        dmar_rvalid;
 wire        dmar_rready;
 `endif
+`ifdef SDCARD_EN
+// LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): xbar slave 8 = sdr_* (its register window).
+wire  [5:0] sdr_awid;
+wire [31:0] sdr_awaddr;
+wire  [7:0] sdr_awlen;
+wire  [2:0] sdr_awsize;
+wire  [1:0] sdr_awburst;
+wire        sdr_awlock;
+wire  [3:0] sdr_awcache;
+wire  [2:0] sdr_awprot;
+wire  [3:0] sdr_awregion;
+wire  [3:0] sdr_awqos;
+wire        sdr_awvalid;
+wire        sdr_awready;
+wire  [5:0] sdr_arid;
+wire [31:0] sdr_araddr;
+wire  [7:0] sdr_arlen;
+wire  [2:0] sdr_arsize;
+wire  [1:0] sdr_arburst;
+wire        sdr_arlock;
+wire  [3:0] sdr_arcache;
+wire  [2:0] sdr_arprot;
+wire  [3:0] sdr_arregion;
+wire  [3:0] sdr_arqos;
+wire        sdr_arvalid;
+wire        sdr_arready;
+wire [63:0] sdr_wdata;
+wire  [7:0] sdr_wstrb;
+wire        sdr_wlast;
+wire        sdr_wvalid;
+wire        sdr_wready;
+wire  [5:0] sdr_bid;
+wire  [1:0] sdr_bresp;
+wire        sdr_bvalid;
+wire        sdr_bready;
+wire  [5:0] sdr_rid;
+wire [63:0] sdr_rdata;
+wire  [1:0] sdr_rresp;
+wire        sdr_rlast;
+wire        sdr_rvalid;
+wire        sdr_rready;
+`endif
 
 // SPI2 slave (xbar mst port 3)
 wire  [5:0] spiax_awid;
@@ -1032,6 +1074,48 @@ axi_intercon axi_intercon
     .i_dmar_rlast (dmar_rlast),
     .i_dmar_rvalid (dmar_rvalid),
     .o_dmar_rready (dmar_rready)
+`endif
+`ifdef SDCARD_EN
+    ,
+    .o_sdr_awid (sdr_awid),
+    .o_sdr_awaddr (sdr_awaddr),
+    .o_sdr_awlen (sdr_awlen),
+    .o_sdr_awsize (sdr_awsize),
+    .o_sdr_awburst (sdr_awburst),
+    .o_sdr_awlock (sdr_awlock),
+    .o_sdr_awcache (sdr_awcache),
+    .o_sdr_awprot (sdr_awprot),
+    .o_sdr_awregion (sdr_awregion),
+    .o_sdr_awqos (sdr_awqos),
+    .o_sdr_awvalid (sdr_awvalid),
+    .i_sdr_awready (sdr_awready),
+    .o_sdr_arid (sdr_arid),
+    .o_sdr_araddr (sdr_araddr),
+    .o_sdr_arlen (sdr_arlen),
+    .o_sdr_arsize (sdr_arsize),
+    .o_sdr_arburst (sdr_arburst),
+    .o_sdr_arlock (sdr_arlock),
+    .o_sdr_arcache (sdr_arcache),
+    .o_sdr_arprot (sdr_arprot),
+    .o_sdr_arregion (sdr_arregion),
+    .o_sdr_arqos (sdr_arqos),
+    .o_sdr_arvalid (sdr_arvalid),
+    .i_sdr_arready (sdr_arready),
+    .o_sdr_wdata (sdr_wdata),
+    .o_sdr_wstrb (sdr_wstrb),
+    .o_sdr_wlast (sdr_wlast),
+    .o_sdr_wvalid (sdr_wvalid),
+    .i_sdr_wready (sdr_wready),
+    .i_sdr_bid (sdr_bid),
+    .i_sdr_bresp (sdr_bresp),
+    .i_sdr_bvalid (sdr_bvalid),
+    .o_sdr_bready (sdr_bready),
+    .i_sdr_rid (sdr_rid),
+    .i_sdr_rdata (sdr_rdata),
+    .i_sdr_rresp (sdr_rresp),
+    .i_sdr_rlast (sdr_rlast),
+    .i_sdr_rvalid (sdr_rvalid),
+    .o_sdr_rready (sdr_rready)
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,

@@ -38,6 +38,19 @@ module soc_top import cvw::*; #(
     // uart signal
     output logic        o_uart1_tx,
     input logic         i_uart1_rx
+
+`ifdef SDCARD_NATIVE
+    ,
+    // SD card, native 4-bit bus (LiteSDCard, sdcard_wrap). The board top owns the IOBUFs:
+    // pin = oe ? o : Z, with pull-ups on CMD and DAT[3:0]. The card-detect pin stays on GPIO.
+    output logic        sd_clk_o,
+    output logic        sd_cmd_o,
+    output logic        sd_cmd_oe,
+    input  logic        sd_cmd_i,
+    output logic [3:0]  sd_dat_o,
+    output logic        sd_dat_oe,
+    input  logic [3:0]  sd_dat_i
+`endif
     
 `ifndef USE_FPGA_JTAG
     , 
@@ -1885,6 +1898,99 @@ module soc_top import cvw::*; #(
    // ignored by the bridge; dmar_ar*/aw* fields not listed above stay unconnected.
 `endif
 
+`ifdef SDCARD_EN
+   // =====================================================================
+   // LiteSDCard SD native 4-bit host (src/soc/sdcard/sdcard_wrap.sv): registers on xbar
+   // slave 8 (0x20003000-0x20003FFF), uncached 32-bit lw/sw, map in litesdcard_csr.csv.
+   // The SD pins stay on SPI2 (boot is unchanged; a card initialised in SPI mode stays in
+   // SPI mode until power-cycled), so in the bitstream the pad inputs are tied idle and the
+   // pad outputs are unused; in simulation a card model is attached (below). Card data is
+   // read by the SoC DMA (master 3) from RX_DATA; the irq is not wired to the PLIC.
+   // =====================================================================
+`ifdef SDCARD_NATIVE
+`ifndef SDCARD_EN
+   `error "SDCARD_NATIVE needs SDCARD_EN"
+`endif
+   // SD pins on this controller (native 4-bit). SPI2 no longer reaches the card.
+   logic       sdc_clk_unused, sdc_cmd_o_unused, sdc_cmd_oe_unused, sdc_dat_oe_unused, sdc_irq;
+   logic [3:0] sdc_dat_o_unused;
+   logic       sdc_cmd_in;
+   logic [3:0] sdc_dat_in;
+   assign sd_clk_o   = sdc_clk_unused;
+   assign sd_cmd_o   = sdc_cmd_o_unused;
+   assign sd_cmd_oe  = sdc_cmd_oe_unused;
+   assign sd_dat_o   = sdc_dat_o_unused;
+   assign sd_dat_oe  = sdc_dat_oe_unused;
+   assign sdc_cmd_in = sd_cmd_i;
+   assign sdc_dat_in = sd_dat_i;
+`else
+   logic       sdc_clk_unused, sdc_cmd_o_unused, sdc_cmd_oe_unused, sdc_dat_oe_unused, sdc_irq;
+   logic [3:0] sdc_dat_o_unused;
+   logic       sdc_cmd_in;
+   logic [3:0] sdc_dat_in;
+`ifndef SYNTHESIS
+   // SIMULATION ONLY: an SD card model (verif/sdcard/model, LiteSDCard's emulator; every block
+   // holds the words 0..127) on the controller's pads, so SoC tests can read a card end to end
+   // (verif/sdcard/soc/s3_card_dma.c). Pull-ups as on the board. Never synthesised: Vivado
+   // defines SYNTHESIS, and run_synthesis_y2.tcl does not read the model.
+   logic       sdm_cmd_o, sdm_cmd_t;
+   logic [3:0] sdm_dat_o, sdm_dat_t;
+   wire        sdm_host_cmd = sdc_cmd_oe_unused ? sdc_cmd_o_unused : 1'b1;
+   wire  [3:0] sdm_host_dat = sdc_dat_oe_unused ? sdc_dat_o_unused : 4'hF;
+   assign sdc_cmd_in = sdm_cmd_t ? sdm_host_cmd : sdm_cmd_o;
+   for (genvar gi = 0; gi < 4; gi++) begin : g_sdm_dat
+       assign sdc_dat_in[gi] = sdm_dat_t[gi] ? sdm_host_dat[gi] : sdm_dat_o[gi];
+   end
+   sd_emulator sd_card_model (
+       .pads_clk (sdc_clk_unused), .pads_cmd_i (sdc_cmd_in), .pads_cmd_o (sdm_cmd_o), .pads_cmd_t (sdm_cmd_t),
+       .pads_dat_i (sdc_dat_in), .pads_dat_o (sdm_dat_o), .pads_dat_t (sdm_dat_t),
+       .sys_clk (clk), .sys_rst (~(reset_n & ~dbg_ndmreset))
+   );
+`else
+   assign sdc_cmd_in = 1'b1;                 // pins stay on SPI2: inputs idle (pulled up)
+   assign sdc_dat_in = 4'hF;
+`endif
+`endif
+   sdcard_wrap #(.SLV_ID_WIDTH(6)) sdcard_wrap_inst (
+       .clk   (clk),
+       .rst_n (reset_n & ~dbg_ndmreset),
+       .s_awvalid (sdr_awvalid),
+       .s_awready (sdr_awready),
+       .s_awaddr  (sdr_awaddr),
+       .s_awid    (sdr_awid),
+       .s_awlen   (sdr_awlen),
+       .s_wvalid  (sdr_wvalid),
+       .s_wready  (sdr_wready),
+       .s_wdata   (sdr_wdata),
+       .s_wstrb   (sdr_wstrb),
+       .s_wlast   (sdr_wlast),
+       .s_bvalid  (sdr_bvalid),
+       .s_bready  (sdr_bready),
+       .s_bresp   (sdr_bresp),
+       .s_bid     (sdr_bid),
+       .s_arvalid (sdr_arvalid),
+       .s_arready (sdr_arready),
+       .s_araddr  (sdr_araddr),
+       .s_arid    (sdr_arid),
+       .s_arlen   (sdr_arlen),
+       .s_rvalid  (sdr_rvalid),
+       .s_rready  (sdr_rready),
+       .s_rdata   (sdr_rdata),
+       .s_rid     (sdr_rid),
+       .s_rlast   (sdr_rlast),
+       .s_rresp   (sdr_rresp),
+       .sd_clk    (sdc_clk_unused),
+       .sd_cmd_i  (sdc_cmd_in),
+       .sd_cmd_o  (sdc_cmd_o_unused),
+       .sd_cmd_oe (sdc_cmd_oe_unused),
+       .sd_dat_i  (sdc_dat_in),
+       .sd_dat_o  (sdc_dat_o_unused),
+       .sd_dat_oe (sdc_dat_oe_unused),
+       .sd_cd     (1'b1),          // pulled-up CD pin (status only; the core does not act on it)
+       .irq       (sdc_irq)
+   );
+`endif
+
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) spi2_axi_inst (
@@ -2335,7 +2441,11 @@ assign wb_s2m_imem_ack = 1'b0;
         .WORDS     (256),           // 1 KB, matches BOOTROM_RANGE and the AddrMap rule.
                                     // Stage 0 is budgeted at 150-250 instructions; 4 KB was
                                     // three-quarters waste on a design at ~91% LUT.
+`ifdef SDCARD_NATIVE
+        .INIT_FILE ("rom_native.mem"),  // rom_stage0_native.S: SD card in native 4-bit mode
+`else
         .INIT_FILE ("rom.mem"),     // 32-bit words -- soc/core/rom.mem, the SAME file rom.sv uses
+`endif
         .ID_WIDTH  (6)              // AxiIdWidthSlaves = 4 + $clog2(3)
     ) boot_rom_axi_inst (
         .clk        (clk),

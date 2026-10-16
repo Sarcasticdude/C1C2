@@ -315,6 +315,16 @@ module tb_mig_top;
     );
 `endif
 
+`ifdef SDCARD_NATIVE
+    // native SD bus between soc_top and the card model (model instance further down)
+    wire       sdn_clk, sdn_cmd_o, sdn_cmd_oe, sdn_dat_oe;
+    wire [3:0] sdn_dat_o;
+    wire       sdn_card_cmd_o, sdn_card_cmd_t;
+    wire [3:0] sdn_card_dat_o, sdn_card_dat_t;
+    wire       sdn_cmd_line = sdn_card_cmd_t ? (sdn_cmd_oe ? sdn_cmd_o : 1'b1) : sdn_card_cmd_o;
+    wire [3:0] sdn_dat_line;
+`endif
+
     // ========================================================================
     // DUT: soc_top with MIG DDR2 inside
     // ========================================================================
@@ -330,6 +340,15 @@ module tb_mig_top;
         .en_gpio        (en_gpio),
         .o_uart1_tx     (O_UART_TX_PAD),
         .i_uart1_rx     (I_UART_RX_PAD),
+`ifdef SDCARD_NATIVE
+        .sd_clk_o       (sdn_clk),
+        .sd_cmd_o       (sdn_cmd_o),
+        .sd_cmd_oe      (sdn_cmd_oe),
+        .sd_cmd_i       (sdn_cmd_line),
+        .sd_dat_o       (sdn_dat_o),
+        .sd_dat_oe      (sdn_dat_oe),
+        .sd_dat_i       (sdn_dat_line),
+`endif
         .tck_i          (I_TCK_PAD),
         .tdi_i          (I_TDI_PAD),
         .tms_i          (I_TMS_PAD),
@@ -611,6 +630,46 @@ module tb_mig_top;
         end
     end
 `endif // PERIF_TEST
+
+    // =========================================================================
+    // SD CARD, NATIVE 4-BIT (SDCARD_NATIVE): verif/sdcard/model/sd_card_native_model.sv on
+    // soc_top's sd_* ports. Lines resolved as on the board: card drive, else host drive, else
+    // pull-up. Disk: +sd_disk=<file> (sdboot passes sim_disk.hex); without it every block holds
+    // the words 0..127 (verif/sdcard/soc tests). Plusargs: see the model header.
+    // =========================================================================
+`ifdef SDCARD_NATIVE
+    for (genvar gi = 0; gi < 4; gi++) begin : g_sdn_dat
+        assign sdn_dat_line[gi] = sdn_card_dat_t[gi] ? (sdn_dat_oe ? sdn_dat_o[gi] : 1'b1)
+                                                     : sdn_card_dat_o[gi];
+    end
+    sd_card_native_model #(.DISK_BLOCKS(256)) u_sd_native (
+        .sys_clk (soc_clk), .sys_rst (~soc_reset_n), .sd_clk (sdn_clk),
+        .cmd_i (sdn_cmd_line), .cmd_o (sdn_card_cmd_o), .cmd_t (sdn_card_cmd_t),
+        .dat_i (sdn_dat_line), .dat_o (sdn_card_dat_o), .dat_t (sdn_card_dat_t)
+    );
+
+    // +sd_rate: per 512-byte block, how long the card took to FILL the RX FIFO (64 pushes) and
+    // how long the reader (DMA or CPU) took to DRAIN it (64 pops). Measurement only. Divide by the
+    // core clock period of the run (default ui_clk/8; TB_CORE_DIV2: ui_clk/2) to get cycles.
+    bit        sdr_on;
+    int        sdr_push = 0, sdr_pop = 0;
+    realtime   sdr_push_t0, sdr_pop_t0;
+    initial sdr_on = $test$plusargs("sd_rate");
+    always @(posedge soc_clk) if (sdr_on) begin
+        if (DUT.sdcard_wrap_inst.push) begin
+            if (sdr_push % 64 == 0) sdr_push_t0 = $realtime;
+            sdr_push++;
+            if (sdr_push % 64 == 0)
+                $display("[SD_RATE] block %0d filled in %0.0f ns", sdr_push / 64, ($realtime - sdr_push_t0) / 1000.0);
+        end
+        if (DUT.sdcard_wrap_inst.fifo_pop) begin
+            if (sdr_pop % 64 == 0) sdr_pop_t0 = $realtime;
+            sdr_pop++;
+            if (sdr_pop % 64 == 0)
+                $display("[SD_RATE] block %0d drained in %0.0f ns", sdr_pop / 64, ($realtime - sdr_pop_t0) / 1000.0);
+        end
+    end
+`endif
 
     // =========================================================================
     // SD CARD MODEL (sim only, +define+SD_MODEL). See tb/sd_card_spi_model.sv.

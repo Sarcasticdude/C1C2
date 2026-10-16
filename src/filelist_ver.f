@@ -385,6 +385,16 @@ soc/dma/deps/opentitan/prim_subreg_ext.sv
 soc/dma/deps/opentitan/prim_xnor2.sv
 soc/dma/dma_lite_bridge.sv
 soc/dma/dma_wrap.sv
+# ---- LiteSDCard (src/soc/sdcard): compiled always, instantiated only with SDCARD_EN ----
+soc/sdcard/litesdcard_core.v
+soc/sdcard/sdcard_wrap.sv
+# SD card model, simulation only (instantiated in soc_top under SDCARD_EN, `ifndef SYNTHESIS)
++incdir+../verif/sdcard/model
+../verif/sdcard/model/sd_common.v
+../verif/sdcard/model/sd_phy.v
+../verif/sdcard/model/sd_link.v
+../verif/sdcard/model/sd_emulator.v
+../verif/sdcard/model/sd_card_native_model.sv
 soc/soc_top.sv
 tb/core_logger.sv
 tb/axi_behavioral_mem.sv

@@ -67,7 +67,7 @@ DEFAULTS = {
     "sail": os.environ.get("SAIL") or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": str(TESTS / "dv/sail.json"),
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "dhrystone", "bootrom", "sdboot",
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "sdcard", "dhrystone", "bootrom", "sdboot",
               "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
@@ -355,6 +355,13 @@ def suite_lsuq(cfg, out, sims):
     return magic_suite("lsuq", ROOT / "tests/directed/lsulq", sims, walls={"l11_amoq": 300})
 
 
+def suite_sdcard(cfg, out, sims):
+    # LiteSDCard register-slave tests (src/soc/sdcard): need a simulator built with SDCARD_EN.
+    if "SDCARD_EN=1" not in cfg.get("defines", []):
+        return None, "simulator built without SDCARD_EN"
+    return magic_suite("sdcard", ROOT / "verif/sdcard/soc", sims)
+
+
 def suite_dma(cfg, out, sims):
     # DMA directed tests (docs/DMA_INTEGRATION_PLAN.md): need a simulator built with DMA_EN.
     if "DMA_EN=1" not in cfg.get("defines", []):
@@ -477,12 +484,99 @@ def suite_sdboot(cfg, out, sims):
         if has(logf, "jumping to OpenSBI") and x29 == 0x6C5:
             return "PASS", "stage1 handed off to OpenSBI"
         return ("TIMEOUT" if rc is None else "FAIL"), "x29=%s" % (hex(x29) if x29 is not None else "?")
+    if "SDCARD_NATIVE=1" in cfg.get("defines", []):
+        return native_sdboot_tests(st, sims), ""
     tests = [Test("sdboot", "sd_boot_stage0_stage1", fn)]
     if "DMA_EN=1" in cfg.get("defines", []):
         # the same boot with the payload block data moved by the DMA (stage1 DMA_SD=1)
         tests.append(Test("sdboot", "sd_boot_stage1_dma",
                           lambda work, logf: fn(work, logf, extra=("DMA_SD=1",))))
     return tests, ""
+
+
+def fnv1a(data):
+    h = 0x811C9DC5
+    for x in data:
+        h = ((h ^ x) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def native_sdboot_tests(st, sims):
+    """SD card in native 4-bit mode (SDCARD_NATIVE): rom_stage0_native.S + stage1 SD_NATIVE=1,
+    disk image served by verif/sdcard/model/sd_card_native_model.sv (+sd_disk). Every test checks
+    the hand-off (x29 = 0x6C5) AND the FNV-1a of the three copied artifacts against the image."""
+    # artifact layout of the SIM image: must match stage1/mkdisk.py (PART_FIRST, SIM dict)
+    PART_FIRST = 200
+    PARTS = {"OpenSBI": (0, 2), "kernel": (2, 2), "dtb": (4, 1)}
+
+    def fn(work, logf, mk=(), plus=(), rom="rom_native_sim.mem", wall=10800, cycles=400000000,
+           expect=(), expect_twice=()):
+        (work / "rom_native.mem").symlink_to(SRC / "soc/core" / rom)
+        s1 = work / "stage1"
+        shutil.copytree(st, s1)
+        for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1", "SD_NATIVE=1"] + list(mk) + ["stage1.bin"],
+                    [sys.executable, "mkdisk.py"]):
+            rc, _ = run_cmd(cmd, s1, logf, 600)
+            if rc != 0:
+                return "ERROR", "stage1 sim-disk build failed: %s" % " ".join(cmd)
+        shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
+        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=%d" % cycles, "+sd_disk=sim_disk.hex"] + list(plus),
+                        work, logf, wall)
+        log = Path(logf).read_text(errors="replace")
+        if "%Fatal" in log:
+            return "FAIL", "fatal error in simulation: %s" % re.search(r"%Fatal[^\n]*", log).group(0)[:160]
+        x29 = reg(logf, 29)
+        if not ("jumping to OpenSBI" in log and x29 == 0x6C5):
+            return ("TIMEOUT" if rc is None else "FAIL"), "no hand-off, x29=%s" % (hex(x29) if x29 is not None else "?")
+        disk = bytes(int(l, 16) for l in (work / "sim_disk.hex").read_text().split())
+        for name, (off, cnt) in PARTS.items():
+            m = re.search(re.escape(name) + r"[^\n]*fnv=([0-9a-fA-F]+)", log)
+            lba = PART_FIRST + off
+            want = fnv1a(disk[lba * 512:(lba + cnt) * 512])
+            if not m or int(m.group(1), 16) != want:
+                return "FAIL", "%s bytes differ from the disk image (got %s, want %08x)" % (
+                    name, m.group(1) if m else "none", want)
+        for e in expect:
+            if e not in log:
+                return "FAIL", "missing: %s" % e
+        for blk in expect_twice:
+            if log.count("[SD_NATIVE] read starts at block %d " % blk) < 2:
+                return "FAIL", "no retry of the read at block %d" % blk
+        return "PASS", "hand-off, artifacts byte-exact"
+
+    HS = "sd: native 4-bit, high speed"
+    DS = "sd: native 4-bit, default speed"
+    return [
+        Test("sdboot", "sd_boot_native_cpu",
+             lambda w, l: fn(w, l, expect=(HS,))),
+        Test("sdboot", "sd_boot_native_dma",
+             lambda w, l: fn(w, l, mk=("DMA_SD=1",), expect=(HS,))),
+        Test("sdboot", "sd_boot_native_cpu_25mhz",
+             lambda w, l: fn(w, l, mk=("SD_HS=0",), expect=(DS,))),
+        Test("sdboot", "sd_boot_native_dma_25mhz",
+             lambda w, l: fn(w, l, mk=("DMA_SD=1", "SD_HS=0"), expect=(DS,))),
+        # LBA 70 = inside stage 0's 64-block read of stage 1 (LBA 64..127): stage 0 must read LBA 64 again
+        Test("sdboot", "sd_boot_native_crc_stage0",
+             lambda w, l: fn(w, l, plus=("+sd_crc_flip_lba=70",), expect=("injected a DAT0",),
+                             expect_twice=(64,))),
+        # LBA 201 = the 2nd OpenSBI block: the DMA copy fails its CRC and stage 1 reads LBA 200
+        # again on the CPU path
+        Test("sdboot", "sd_boot_native_crc_stage1_dma",
+             lambda w, l: fn(w, l, mk=("DMA_SD=1",), plus=("+sd_crc_flip_lba=201",),
+                             expect=("injected a DAT0",), expect_twice=(200,))),
+        Test("sdboot", "sd_boot_native_acmd41_busy",
+             lambda w, l: fn(w, l, plus=("+sd_acmd41_busy=5",))),
+        Test("sdboot", "sd_boot_native_late_powerup",
+             lambda w, l: fn(w, l, plus=("+sd_powerup_us=2000",), expect=("card powers up",))),
+        # the REAL ROM image (identification <= 400 kHz) and stage 1's real identification
+        # clock, with the model enforcing the 400 kHz limit. Stage 1's SD dividers are computed
+        # for the simulated 100 MHz core (SD_CORE_HZ; CORE_HZ would also slow the UART to real
+        # baud and the run to many hours). Long.
+        Test("sdboot", "sd_boot_native_real_rom",
+             lambda w, l: fn(w, l, mk=("SIM_REAL_ID=1", "DMA_SD=1", "SD_CORE_HZ=100000000"),
+                             plus=("+sd_id_clock_check",),
+                             rom="rom_native.mem", wall=6 * 3600, cycles=4000000000)),
+    ]
 
 
 def suite_xv6(cfg, out, sims):
@@ -555,7 +649,7 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dma": suite_dma, "dhrystone": suite_dhrystone,
+          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dma": suite_dma, "sdcard": suite_sdcard, "dhrystone": suite_dhrystone,
           "bootrom": suite_bootrom,
           "sdboot": suite_sdboot, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
