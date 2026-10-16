@@ -2,3 +2,6 @@ f6387a9d82c4b00d0d27feee93d19ab9  fw_jump.bin
 0ba0a41d2483e71c01d110e6d6069cea  Image-console.bin
 48dbdefd0ef559b5c521b9a1b16d6562  Image-rvc-console.bin
 5232d51534e3a2a4732defb747e2eb58  my-soc-custom.dtb
+c7ba2c5495a72aa395db9cc01099de29  fw_jump-100m.bin
+2496b3c22783d67ff8c080b14698aa65  my-soc-100m.dtb
+ff9beb0418db6cce69bc7ab590217c2a  Image-console-fast.bin
