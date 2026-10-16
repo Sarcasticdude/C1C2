@@ -161,6 +161,7 @@ DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32`; `m150r6` = r5 + `IRQ_DEST_FIX TRAP_PC_PRE`
 | d6 = r6 + `DMA_EN` (dma-integration merged, 044442a) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to r6 (535/535); also dma 1/1, bootrom 1/1, sdboot 2/2 (CPU and DMA), dhrystone 1/1 |
 | d7 = d6 + `DC_IDLE_CAPTURE LSUDQ_BUSY_Q` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d6 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass |
 | d8 = d7 + `DPORT_STALL_NOACK` | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d7 (536/536); dma, bootrom, sdboot 2/2, dhrystone pass; `a_dport_noack` silent |
+| d10 = d8 + `SDCARD_EN SDCARD_NATIVE` (native SD controller) | 310/312 | 109 | 13/13 | 9 PASS | 18/18 | 10/10 | identical to d8 (536/536); dma 1/1, sdcard 3/3, sdboot 9/9 (native, all variants), bootrom 1/1 (after the rom_native.mem harness fix a3ecbc2), dhrystone 1/1 |
 
 Signoff so far at 6.538 ns: r1 -1.000 / r1e -0.722; r4 -1.283 / r4e -1.203 (r4's flags do not touch the worst family,
 the lsu busy -> D-TLB -> D$ adapter / precheck front, so its WNS is that family's placement noise). That front is cut by
