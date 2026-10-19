@@ -1086,14 +1086,10 @@ module data_path import cvw::*; #(
             .rd_exe(rd_exe),
             .valid_exe(valid_exe_to_rst),
 `ifdef RST_BYP_EXE
-`ifdef RST_BYP_NOCLR
             // RST_BYP_NOCLR (2026-10-12): drop ~exe_mem_reg_clr (trap/branch/sfence/fence.i/
             // div_conflict/halt): in those cycles every reader of the bypass is masked or the ID
             // instruction is squashed with clear/trap_flush/forced-PC priority (family F2).
             .valid_exe_byp(inst_valid_exe & ~exe_inserted),
-`else
-            .valid_exe_byp(inst_valid_exe & ~exe_mem_reg_clr & ~exe_inserted),
-`endif
 `endif
             .reg_write_exe(reg_write_exe),
             .rob_id_exe(rob_id_exe),

@@ -226,7 +226,6 @@ set ::BP_BTB 1
 ## ---- 150 MHz (2026-10-14, branch axku5-150m): round 6 (minus WDATA_SRC_LIVE: not proven with LSUDQ),
 ## round 8 and the /512 boot ROM. Placed and routed at CDIV 8.5 (152.94 MHz), then retargeted to
 ## exactly 150.000 MHz with scripts/retarget_clk.tcl <dcp> <out> 6.0 8.0 (docs/FMAX_RESULTS.md).
-set ::RST_BYP_NOCLR 1
 set ::ROB_CLR_CTRL 1
 set ::PRECHK_1CLEAN 1
 set ::DTLB_VA_CORE 1
