@@ -290,12 +290,8 @@ module ifu_v2b import riscv_types::*; #(
     wire  fetch_redir = redirect_any;
 `endif
     wire xlat_ok  = ~sel_hptw & ~sel_hptw_q & ~ifault_settle & ~ITLBMissF_o;
-`ifdef BP_PREDECODE_Q
     logic p_v;                                         // P stage holds a word (see the P stage below)
     wire credit   = (int'(q_occ) + int'(c_v) + int'(p_v)) < DEPTH;   // room for P's, C's and A's words
-`else
-    wire credit   = (int'(q_occ) + int'(c_v)) < DEPTH;   // registered values only: room for C's word and A's
-`endif
     logic inval_q;                                     // registered extra invalidate (spec 3.6, 4.4)
     wire want     = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop
                   & ~fetch_redir & ~inval_q;
@@ -309,16 +305,12 @@ module ifu_v2b import riscv_types::*; #(
     // no commit at an edge after which an invalidate fires (it must not meet a live C read, S4)
     wire inval_next = c_done & ((c_killed & c_fik) | c_err);
     wire commit   = want & credit & xlat_ok & ~wk_valid & ~icache_cstall & ~inval_next
-`ifdef BP_PREDECODE_Q
                   & ~(p_v & p_fault)                     // ...also while it waits in P (pushed next)
-`endif
                   & ~(c_push & c_fault);                 // the earliest fault ends the stream
     // walks: A missed in the TLB; only with C idle (the older access completes first, spec 4.3)
     wire can_walk = core_running & ~core_halted & ~barrier & ~trap_ret_delay & ~xret_wait_q & ~fault_stop & ~inval_q
                   & credit & ~c_v & ~wk_valid & ~fetch_redir
-`ifdef BP_PREDECODE_Q
                   & ~p_v
-`endif
                   ;
     assign ifu_walk_inhibit = ~(can_walk & ~sel_hptw);
 
@@ -327,7 +319,6 @@ module ifu_v2b import riscv_types::*; #(
                    & (hptw_instr_page_fault | hptw_instr_access_fault)
                    & (iptw_vaddr_stable[63:2] == fva[63:2]);
 
-`ifdef BP_PREDECODE_Q
 `ifndef BP_JAL
     `error "BP_PREDECODE_Q is a predictor timing option (needs BP_JAL)"
 `endif
@@ -376,19 +367,6 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_BTB
     wire        s_btb_hit [2];  assign s_btb_hit[0] = p_btb_hit[0]; assign s_btb_hit[1] = p_btb_hit[1];
     wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = p_btb_tgt[0]; assign s_btb_tgt[1] = p_btb_tgt[1];
-`endif
-`else
-    wire        s_push  = c_push;
-    wire [31:0] s_data  = icache_rdata;
-    wire [63:0] s_va    = c_va;
-    wire        s_half  = c_half, s_pf = c_pf, s_af = ~c_pf & (c_pma | c_pmp_e | c_err), s_fault = c_fault;
-`ifdef BP_BHT
-    wire [2:0]  s_bht [2];  assign s_bht[0] = c_bht[0]; assign s_bht[1] = c_bht[1];
-`endif
-`ifdef BP_BTB
-    wire        s_btb_hit [2];  assign s_btb_hit[0] = c_btb_hit[0]; assign s_btb_hit[1] = c_btb_hit[1];
-    wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = c_btb_tgt[0]; assign s_btb_tgt[1] = c_btb_tgt[1];
-`endif
 `endif
     // push (one source at a time: the C/P word and a walk are never both live)
     wire        push      = s_push | wk_fault;
@@ -787,14 +765,9 @@ module ifu_v2b import riscv_types::*; #(
     logic        exp_v;
     logic [63:0] exp_pc;
     always_ff @(posedge clk) if (reset_n) begin
-`ifdef BP_PREDECODE_Q
         assert ((int'(q_occ) + int'(c_v) + int'(p_v)) <= DEPTH)
             else $error("ifu_v2b: credit overflow occ=%0d c=%0d p=%0d", q_occ, c_v, p_v);
         assert (!(wk_valid & p_v)) else $error("ifu_v2b: a walk and a P word both live");
-`else
-        assert ((int'(q_occ) + int'(c_v)) <= DEPTH)
-            else $error("ifu_v2b: credit overflow occ=%0d c=%0d", q_occ, c_v);
-`endif
         assert (!(push & ~redirect_any & (q_occ == (PW+1)'(DEPTH)) & ~pop))
             else $error("ifu_v2b: push into a full FIFO");
         assert (!(icache_ack & ~c_rw)) else $error("ifu_v2b: cache response without a C access");
