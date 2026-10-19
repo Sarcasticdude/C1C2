@@ -785,7 +785,6 @@ end
         endcase
     endfunction
 
-`ifdef PMU_EV_Q
     // PMU_EV_Q (2026-10-15, fmax): the HPM counters count the PREVIOUS cycle's events. The event
     // inputs are deep (e.g. pmu_ev4 = stall diagnostics, behind the I-TLB -> walker -> atomic_unit_stall
     // cone) and fed ~2,000 hpm_cnt clock enables at -1.64 ns @152.9 MHz on the combined core.
@@ -805,13 +804,6 @@ end
     `define HPM_EV2 pmu_ev2_q
     `define HPM_EV3 pmu_ev3_q
     `define HPM_EV4 pmu_ev4_q
-`else
-    `define HPM_EN  pmu_count_en_i
-    `define HPM_CAT pmu_cat_i
-    `define HPM_EV2 pmu_ev2_i
-    `define HPM_EV3 pmu_ev3_i
-    `define HPM_EV4 pmu_ev4_i
-`endif
     // Does selector `sel` fire this cycle?
     function automatic logic hpm_hit(input logic [31:0] sel);
         logic [23:0] cat_1h;
@@ -857,9 +849,6 @@ end
     // PMU_EV_Q's HPM counters. pmu_cat_i (commit-slot category) is behind the LSU issue / stall cone
     // and fed 1,536 cls_cnt clock enables (m150_bppe what-if: lsu iss_q -> cls_cnt -0.85 ns). mcycle
     // stays live, so the bank's sum trails mcycle by at most one cycle when read.
-`ifndef PMU_EV_Q
-    `error "CLS_EV_Q reuses PMU_EV_Q's pmu_cat_q"
-`endif
     logic cnt_cy_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) cnt_cy_q <= 1'b0;
