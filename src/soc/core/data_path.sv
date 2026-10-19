@@ -2582,24 +2582,16 @@ module data_path import cvw::*; #(
     // anyway. The sticky giveup_fault_q below still turns every give-up into a precise access fault on
     // the next valid MEM instruction (stval = give-up address). Only a bus give-up changes behaviour.
     wire l2_giveup_err_mem = 1'b0;
-`ifdef DFAULT_Q
     // DFAULT_Q (2026-10-08): D-MMU faults reach the MEM stage only through the precheck flops,
     // never live. The live D-TLB -> PA -> PMP -> fault cone headed every failing path of the
     // 81.25 MHz cut4b build (-> exception_mem / LSU request gating / dfault arming -> ROB).
     // dprecheck_hold holds MEM through the detect cycle, so the fault is delivered one cycle
     // later from the flop instead: +1 cycle on a faulting paged access, nothing otherwise.
     assign load_access_fault_mem      = (mmu_active_w ? precheck_laf_q : pma_load_fault_mem)
-`else
-    assign load_access_fault_mem      = (mmu_active_w ? ((`DMMU_LAF & dmmu_serve_mem) | precheck_laf_q) : pma_load_fault_mem)
-`endif
                                         | (l2_giveup_err_mem & mem_to_reg_req_mem)
                                         | atomic_malign_laf
                                         ;
-`ifdef DFAULT_Q
     assign store_amo_access_fault_mem = (mmu_active_w ? precheck_saf_q : pma_store_amo_fault_mem)
-`else
-    assign store_amo_access_fault_mem = (mmu_active_w ? ((`DMMU_SAF & dmmu_serve_mem) | precheck_saf_q) : pma_store_amo_fault_mem)
-`endif
                                         | (l2_giveup_err_mem & (mem_write_req_mem | is_atomic_mem))
                                         | atomic_malign_saf
                                         ;
@@ -2796,9 +2788,6 @@ module data_path import cvw::*; #(
     assign lsulq_pa_w      = mmu_active_w ? lsulq_pa_q : mem_addr;
     assign lsulq_cacheable = mmu_active_w ? lsulq_pa_cacheable_q : mem_stage_cacheable;
 `endif
-`ifndef DFAULT_Q
-  `error "PRECHK_HOLD_Q requires DFAULT_Q"
-`endif
     // PRECHK_HOLD_Q (2026-10-09): release on "this MEM op was clean LAST cycle" (precheck_clean_q)
     // instead of the live precheck_resolved = clean & clean_q, taking the D-TLB -> PA -> PMP
     // verdict off hptw_pipeline_stall -> atomic_unit_stall -> every pipeline enable (the 81 MHz
@@ -2833,15 +2822,10 @@ module data_path import cvw::*; #(
     // pre-checked store's ROB entry can retire before the fault is known, so a plain
     // MEM-stage exception has no live entry and is dropped. They use the deferred path too.
     // Misaligned faults stay excluded: they are not DMMU faults.
-`ifdef DFAULT_Q
     // DFAULT_Q: arm from the registered fault (a level until MEM advances; dfault_armed_q stops a
     // re-arm). MEM still holds the faulting access on this cycle (dprecheck_hold above), so
     // current_pc_mem / rob_id_mem are still its own.
     wire         pf_now      = precheck_lpf_q | precheck_spf_q | precheck_laf_q | precheck_saf_q;
-`else
-    wire         pf_now      = dmmu_serve_mem & (LSULoadPageFaultM | LSUStoreAmoPageFaultM
-                                                | `DMMU_LAF | `DMMU_SAF);
-`endif
     logic        pf_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            pf_q <= 1'b0;
@@ -2911,13 +2895,8 @@ module data_path import cvw::*; #(
                                   & (LSUStoreAmoPageFaultM | `DMMU_SAF);
     // The HPTW-originated terms are NOT gated by dmmu_serve_mem: during a walk the DMMU is
     // not serving the MEM stage, which is exactly why these faults were being dropped.
-`ifdef DFAULT_Q
     assign lpf_mem_eff = precheck_lpf_q | hptw_lpf_own;   // hptw_*_own come from the walker's Delay flops
     assign spf_mem_eff = precheck_spf_q | hptw_spf_own;
-`else
-    assign lpf_mem_eff = (LSULoadPageFaultM     & dmmu_serve_mem) | precheck_lpf_q | hptw_lpf_own;
-    assign spf_mem_eff = (LSUStoreAmoPageFaultM & dmmu_serve_mem) | precheck_spf_q | hptw_spf_own;
-`endif
 
     // Determine VIPT usage
     logic dcache_use_vipt;
