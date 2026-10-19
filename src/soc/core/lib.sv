@@ -333,9 +333,7 @@ package riscv_types;
         logic        pred_taken;
         logic [63:0] pred_target;
 `endif
-`ifdef BP_RAS
         logic [2:0]  ras_ptr;      // return-stack pointer after this instruction's push/pop (mispredict repair)
-`endif
     } if2_id_reg_t;
 
     // ID/EX Register Structure
@@ -392,9 +390,7 @@ package riscv_types;
         logic        pred_taken;
         logic [63:0] pred_target;
 `endif
-`ifdef BP_RAS
         logic [2:0]  ras_ptr;      // return-stack pointer after this instruction's push/pop (mispredict repair)
-`endif
         } id_exe_reg_t;
     // EX/MEM Register Structure
     typedef struct packed {
@@ -442,9 +438,7 @@ package riscv_types;
         logic        pred_taken;
         logic        pred_tgt_mismatch;   // EXE: actual target != predicted target (registered compare)
 `endif
-`ifdef BP_RAS
         logic [2:0]  ras_ptr;
-`endif
         `ifdef tracer
             logic [4:0]  rs1;
         `endif

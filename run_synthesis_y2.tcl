@@ -143,7 +143,7 @@ foreach _f {IF2_HOLD_ONLY SPAN_VA_CMP PC_CORR_BIT1} {
     if {[info exists ::$_f] && [set ::$_f]} { error "$_f cuts the pre-ifu_v2b fetch path and no longer exists; drop it from the wrap" }
 }
 ## Branch predictor phases (docs/BRANCH_PREDICTOR_PLAN.md); each implies the previous one.
-foreach _f {BP_PLUMB BP_RAS} {
+foreach _f {BP_PLUMB} {
     if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
 }
 foreach _f {WDATA_SRC_LIVE ROM_SD_DIV512 ROB_XRET_UNBLK DMMU_TP_SPLIT DTLB_VA_CORE IAFW_Q LSU_BUSY_Q LSU_ADDR_Q ITLB_16 DTLB_16} {

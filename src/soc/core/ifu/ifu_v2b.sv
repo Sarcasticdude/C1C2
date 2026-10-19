@@ -47,9 +47,7 @@ module ifu_v2b import riscv_types::*; #(
     input  logic        btb_upd_v,
     input  logic [63:0] btb_upd_pc,
     input  logic [63:0] btb_upd_tgt,
-`ifdef BP_RAS
     input  logic [2:0]  ras_restore_ptr,       // stack pointer after the instruction in MEM (used when it mispredicts)
-`endif
     // BHT update: a conditional branch resolved in MEM (once per instruction, data_path)
     input  logic        bht_upd_v,
     input  logic [63:0] bht_upd_pc,
@@ -208,7 +206,6 @@ module ifu_v2b import riscv_types::*; #(
     localparam int BHT_ROWS = 128;
     logic [2:0]    bht   [BHT_ROWS][2];
     logic [2:0]    c_bht [2];
-`ifdef BP_RAS
     // Return address stack (phase 4): 8 entries, circular, updated at the push in program order.
     // Link registers are x1 / x5 (RISC-V hint convention). Each FIFO word records the pointer before
     // and after its push/pop and where the op is; tokens carry the pointer after their own op so a
@@ -221,10 +218,6 @@ module ifu_v2b import riscv_types::*; #(
     logic [2:0]    q_rp1 [DEPTH];      // pointer after it
     logic          q_rop [DEPTH];      // the word has a RAS op
     logic          q_roh [DEPTH];      // ... at its upper halfword
-`endif
-`ifndef BP_RAS
-    `error "BP_BTB builds on BP_RAS"
-`endif
     // BTB (phase 5): targets of indirect jumps that are not returns. BTB_ROWS rows x 2 halfword slots,
     // row = va[6:2], slot = va[1], 8-bit partial tag va[14:7]. Read with fva at the A->C commit
     // (c_btb), used at the push; written from MEM on a target mispredict. Empty at reset; cleared on
@@ -342,7 +335,6 @@ module ifu_v2b import riscv_types::*; #(
     wire [63:0] imm_j    = {{44{pw[31]}}, pw[19:12], pw[20], pw[30:21], 1'b0};
     wire [63:0] imm_cjl  = {{53{pw[12]}}, pw[8], pw[10:9], pw[6], pw[7], pw[2], pw[11], pw[5:3], 1'b0};
     wire [63:0] imm_cjh  = {{53{pw[28]}}, pw[24], pw[26:25], pw[22], pw[23], pw[18], pw[27], pw[21:19], 1'b0};
-`ifdef BP_RAS
     // ---- calls / returns (link = x1 or x5) ----
     function automatic logic is_link(input logic [4:0] r); return (r == 5'd1) | (r == 5'd5); endfunction
     wire [4:0]  lo_rd    = pw[11:7],  lo_rs1 = pw[19:15];
@@ -370,7 +362,6 @@ module ifu_v2b import riscv_types::*; #(
     // other indirect jumps (not returns): the BTB target of the slot
     wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & s_btb_hit[0];
     wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & s_btb_hit[1];
-`endif
     // conditional branches: beq.. (full word at the low half; a 32-bit branch at the upper half
     // straddles and is not predicted), c.beqz / c.bnez at either half. Direction: the BHT counter if
     // the slot is valid, else static (backward = taken).
@@ -382,7 +373,6 @@ module ifu_v2b import riscv_types::*; #(
     wire [63:0] imm_cbh  = {{56{pw[28]}}, pw[22:21], pw[18], pw[27:26], pw[20:19], 1'b0};
     wire        dir_lo   = s_bht[0][2] ? s_bht[0][1] : (lo_br ? pw[31] : pw[12]);
     wire        dir_hi   = s_bht[1][2] ? s_bht[1][1] : pw[28];
-`ifdef BP_RAS
     wire        pd_lo    = lo_jal | lo_cj | ((lo_br | lo_cb) & dir_lo) | lo_ret_pred | lo_ind_pred;
     // the upper half is only reached when the low half did not end the word
     wire        pd_hi    = ~lo_uncond & ~pd_lo & (hi_cj | (hi_cb & dir_hi) | hi_ret_pred | hi_ind_pred);
@@ -397,22 +387,12 @@ module ifu_v2b import riscv_types::*; #(
     wire        r_op     = s_push & ~s_fault & (r_lo | r_hi);
     wire [2:0]  r_tos1   = r_pop ? ras_tos - 3'd1 : ras_tos;            // after the pop
     wire [2:0]  r_tos2   = r_push ? r_tos1 + 3'd1 : r_tos1;             // after the push
-`else
-    wire        pd_lo    = lo_jal | lo_cj | ((lo_br | lo_cb) & dir_lo);
-    wire        pd_hi    = hi_cj | (hi_cb & dir_hi);
-    wire [63:0] imm_lo   = lo_jal ? imm_j : lo_cj ? imm_cjl : lo_br ? imm_b : imm_cbl;
-    wire [63:0] imm_hi   = hi_cj ? imm_cjh : imm_cbh;
-`endif
     wire        pd_hit   = s_push & ~s_fault & (pd_lo | pd_hi);
-`ifdef BP_RAS
     wire        pd_ret   = pd_lo ? lo_ret_pred : hi_ret_pred;
     wire        pd_ind   = pd_lo ? lo_ind_pred : hi_ind_pred;
     wire [63:0] pd_tgt   = pd_ret ? ras_top
                          : pd_ind ? (pd_lo ? s_btb_tgt[0] : s_btb_tgt[1])
                          : pd_lo ? (s_va + imm_lo) : (s_va + 64'd2 + imm_hi);
-`else
-    wire [63:0] pd_tgt   = pd_lo ? (s_va + imm_lo) : (s_va + 64'd2 + imm_hi);
-`endif
 
     // fence.i: a request killed by the fence that completes after the barrier released may have
     // installed a line after the final invalidate; invalidate once more, in the next cycle (registered:
@@ -486,11 +466,9 @@ module ifu_v2b import riscv_types::*; #(
     // next PC from parallel adders on the head address (no carry chain behind the decoded length)
     wire [63:0] t_pc_next = eo ? (t_comp ? h_va4 : h_va6) : (t_comp ? h_va2 : h_va4);
     wire        pop       = transfer & ((tk == T_W_LO) | (tk == T_C_HI) | (tk == T_STRADDLE) | t_pred);
-`ifdef BP_RAS
     // pointer after this token's own op: a token at or past its word's op position sees the op
     wire        t_hi      = eo;                                         // token starts in the upper half
     wire [2:0]  t_rptr    = (hv & q_rop[q_rd] & (q_roh[q_rd] ? t_hi : 1'b1)) ? q_rp1[q_rd] : q_rp0[q_rd];
-`endif
 
     // ------------------------------------------------------------------------------------------
     // Sequential state
@@ -575,10 +553,8 @@ module ifu_v2b import riscv_types::*; #(
             q_va[q_wr] <= push_va; q_data[q_wr] <= push_data; q_pf[q_wr] <= push_pf; q_af[q_wr] <= push_af;
             q_half[q_wr] <= push_half;
             q_pv[q_wr] <= pd_hit; q_ph[q_wr] <= ~pd_lo; q_pt[q_wr] <= pd_tgt;
-`ifdef BP_RAS
             q_rp0[q_wr] <= ras_tos; q_rp1[q_wr] <= r_op ? r_tos2 : ras_tos;
             q_rop[q_wr] <= r_op;    q_roh[q_wr] <= ~r_lo;
-`endif
         end
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
@@ -602,7 +578,6 @@ module ifu_v2b import riscv_types::*; #(
             btb_tag[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_pc[14:7];
             btb_tgt[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_tgt;
         end
-`ifdef BP_RAS
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             ras_tos <= '0;
@@ -614,7 +589,6 @@ module ifu_v2b import riscv_types::*; #(
             if (r_push) begin ras_a[r_tos2] <= r_addr; ras_v[r_tos2] <= 1'b1; end
             ras_tos <= r_tos2;
         end
-`endif
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             pr_v <= 1'b0; pr_tgt <= '0; ps_strad <= 1'b0;
@@ -645,9 +619,7 @@ module ifu_v2b import riscv_types::*; #(
                                      inst_valid: out_valid, final_instr_pf: t_pf, final_instr_af: t_af,
                                      final_instr_fhi: (tk == T_FAULT_N)
                                      , pred_taken: t_pred, pred_target: q_pt[q_rd]
-`ifdef BP_RAS
                                      , ras_ptr: t_rptr
-`endif
                                      };
     assign prv_fetch_busy        = (tk == T_WAIT);
     assign if_fault_pending_q    = fault_stop;

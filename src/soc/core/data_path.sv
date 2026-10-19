@@ -766,9 +766,7 @@ module data_path import cvw::*; #(
 `ifdef BP_PLUMB
             .pc_sel_mem_v           (bp_redirect_mem),      // mispredict, not "taken"
             .pc_jump_mem            (bp_redir_target_mem),  // actual target, or pc+4 if not taken
-`ifdef BP_RAS
             .ras_restore_ptr        (exe_mem_bus_o.ras_ptr),   // applied on a mispredict redirect
-`endif
             .btb_upd_v              (btb_upd_v),
             .btb_upd_pc             (current_pc_mem),
             .btb_upd_tgt            (pc_jump_mem),
@@ -1246,9 +1244,7 @@ module data_path import cvw::*; #(
             , if2_id_bus_o.pred_taken
             , if2_id_bus_o.pred_target
 `endif
-`ifdef BP_RAS
             , if2_id_bus_o.ras_ptr
-`endif
         };
 
     n_bit_reg_wclr #(
@@ -1932,9 +1928,7 @@ module data_path import cvw::*; #(
     , pred_taken_exe
     , (pc_jump_exe != pred_target_exe)
 `endif
-`ifdef BP_RAS
     , id_exe_bus_o.ras_ptr
-`endif
 `ifdef tracer
         ,rs1_exe
 `endif
