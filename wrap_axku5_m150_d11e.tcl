@@ -258,7 +258,6 @@ set ::GIVEUP_STICKY_ONLY 1
 ## round r6 (2026-10-15): + DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32 IRQ_DEST_FIX TRAP_PC_PRE
 set ::DC_WORDSEL_SPLIT 1
 set ::DC_RD_HITWAY 1
-set ::BARE_ADDR_ADD 1
 set ::PMP_PA32 1
 set ::TRAP_PC_PRE 1
 ## DMA build (2026-10-15, user request): xbar master 3 + register slave 7 at 0x20002000

@@ -2576,7 +2576,6 @@ module data_path import cvw::*; #(
     // would cost a cycle; this costs none. The inputs it reads that can change between EXE and
     // MEM are the PMP CSRs and mstatus (MPRV/MPP): a write to those is a refetch barrier
     // (csr_bar_mem) so no younger op carries a pre-write verdict. a_bare_pmp_exe checks equality.
-`ifdef BARE_ADDR_ADD
     // BARE_ADDR_ADD (2026-10-13): a dedicated rs1 + imm adder for the EXE-stage bare check, so the
     // ALU operand-2 mux (fo 82), op select and result mux are not in front of the PMP compare
     // (ALU -> bare_fault_reg, -0.289 @152.9 MHz). A load/store address is rs1 + imm, which is
@@ -2586,9 +2585,6 @@ module data_path import cvw::*; #(
 `ifndef SYNTHESIS
     a_bare_addr_add: assert property (@(posedge clk) disable iff (!reset_n)
         (inst_valid_exe & ~is_atomic_exe & (mem_to_reg_exe | mem_write_exe)) |-> (bare_ls_addr_exe == result_exe));
-`endif
-`else
-    wire [63:0] bare_addr_exe = is_atomic_exe ? rdata1_frw_exe : result_exe;
 `endif
     wire [4:0]  bare_fun5_exe = csr_addr_exe[11:7];
     wire        bare_wr_exe   = mem_write_exe | (is_atomic_exe & (bare_fun5_exe != 5'b00010));
