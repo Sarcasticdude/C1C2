@@ -1352,7 +1352,6 @@ logic valid_m_soft_M, valid_m_timer_M, valid_m_ext_M;
 // Last letter show which mode it should trap into like valid_s_soft_S <-- this S show it should trap to S mode
 // -----------------------------
 // S-mode interrupts (only from U or S-mode)
-`ifdef IRQ_PEND_3WAY
 // IRQ_PEND_3WAY (2026-10-12): evaluate the nine interrupt-valid terms for the three possible
 // post-commit states (no xRET / after mret / after sret) from flops only, and let the committing
 // xRET (xret_m_now / xret_s_now, from the ROB head) pick one at the very end. Bit-identical to the
@@ -1378,19 +1377,6 @@ wire [8:0] irq_vs = irq_vec(priv_lvl_t'({1'b0, mstatus_reg[8]}), mstatus_reg[3],
 wire [8:0] irq_vsel = xret_m_now ? irq_vm : (xret_s_now ? irq_vs : irq_v0);
 assign {valid_m_ext_M, valid_m_timer_M, valid_m_soft_M, valid_s_ext_M, valid_s_timer_M,
         valid_s_soft_M, valid_s_ext_S, valid_s_timer_S, valid_s_soft_S} = irq_vsel;
-`else
-assign valid_s_soft_S  = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_soft  && ssie && ssip;
-assign valid_s_timer_S = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_timer && stie && stip;
-assign valid_s_ext_S   = ((int_is_u_mode) || (int_is_s_mode && int_glb_SIE)) && deleg_s_ext   && seie && seip;
-
-assign valid_s_soft_M  =  ~deleg_s_soft  && ssie && ssip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
-assign valid_s_timer_M =  ~deleg_s_timer && stie && stip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
-assign valid_s_ext_M   =  ~deleg_s_ext   && seie && seip && ((int_is_m_mode) ? int_glb_MIE : 1'b1);
-
-assign valid_m_soft_M  = msie && msip && (int_is_m_mode ? int_glb_MIE : 1'b1);
-assign valid_m_timer_M = mtie && mtip && (int_is_m_mode ? int_glb_MIE : 1'b1);
-assign valid_m_ext_M   = meie && meip && (int_is_m_mode ? int_glb_MIE : 1'b1);
-`endif
 
 logic delegated_exception;
 // Exception is delegated only if from U/S mode AND bit set in medeleg
