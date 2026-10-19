@@ -35,12 +35,10 @@ module ifu_v2b import riscv_types::*; #(
     input  logic        fencei_busy,              // fence.i D$ drain in progress (the new code is not yet in DRAM)
     input  logic        sfencevmaM,
     input  logic        satp_wr_mem,
-`ifdef BARE_PMP_EXE
     // BARE_PMP_EXE refetch barrier: a write to mstatus / pmpcfg / pmpaddr in MEM. Redirects to
     // pc+4 like satp_wr_mem so younger instructions re-run the EXE-stage bare PMP/PMA check with
     // the new CSR values; no translation settle is needed (no satp change).
     input  logic        csr_bar_mem,
-`endif
     input  logic        fenceiM,
     input  logic [63:0] pc_plus_4_mem,
     input  logic        pc_sel_mem_v,
@@ -124,30 +122,18 @@ module ifu_v2b import riscv_types::*; #(
     logic        redirect_any;
     logic [63:0] redir_target;
     always_comb begin
-`ifdef BARE_PMP_EXE
         redirect_any = dbg_ret | trap | trap_ret_mem | sfencevmaM | satp_wr_mem | csr_bar_mem | fenceiM | pc_sel_mem_v;
-`else
-        redirect_any = dbg_ret | trap | trap_ret_mem | sfencevmaM | satp_wr_mem | fenceiM | pc_sel_mem_v;
-`endif
         if      (dbg_ret)                         redir_target = dpc;
         else if (trap)                            redir_target = trap_pc;
         else if (trap_ret_mem)                    redir_target = trap_return_pc;
-`ifdef BARE_PMP_EXE
         else if (sfencevmaM | satp_wr_mem | csr_bar_mem | fenceiM) redir_target = pc_plus_4_mem;
-`else
-        else if (sfencevmaM | satp_wr_mem | fenceiM) redir_target = pc_plus_4_mem;
-`endif
         else                                      redir_target = pc_jump_mem;
     end
     // barriers: levels held while the instruction drains in MEM; no fetch while they last
     // fence.i: the instruction is in MEM for one cycle, then the D$ drain (fencei_busy) writes the new code
     // back; the pipeline is frozen meanwhile but this unit is not, so the drain is part of the barrier. The
     // drain's last cycle re-invalidates the I$, so the first request after it misses and reads DRAM.
-`ifdef BARE_PMP_EXE
     wire barrier = fenceiM | fencei_busy | sfencevmaM | satp_wr_mem | csr_bar_mem;
-`else
-    wire barrier = fenceiM | fencei_busy | sfencevmaM | satp_wr_mem;
-`endif
 
     // xRET / satp settle (unchanged from v1: no I$ request for two cycles after the event)
     logic trd_q1, trd_q2, swd_q1, swd_q2;

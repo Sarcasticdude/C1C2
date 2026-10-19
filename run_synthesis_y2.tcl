@@ -147,7 +147,7 @@ foreach _f {IF2_HOLD_ONLY SPAN_VA_CMP PC_CORR_BIT1} {
 foreach _f {BP_PLUMB BP_JAL BP_BHT BP_RAS} {
     if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
 }
-foreach _f {WDATA_SRC_LIVE ROM_SD_DIV512 ROB_XRET_UNBLK DMMU_TP_SPLIT DTLB_VA_CORE BARE_PMP_EXE IAFW_Q LSU_BUSY_Q LSU_ADDR_Q ITLB_16 DTLB_16} {
+foreach _f {WDATA_SRC_LIVE ROM_SD_DIV512 ROB_XRET_UNBLK DMMU_TP_SPLIT DTLB_VA_CORE IAFW_Q LSU_BUSY_Q LSU_ADDR_Q ITLB_16 DTLB_16} {
     if {[info exists ::$_f] && [set ::$_f]} { lappend DEFINES ${_f}=1 }
 }
 # 2026-06-22 ★ HPTW_NATIVE_INTACK: THE silicon boot fix. Derives the HPTW own-ack from

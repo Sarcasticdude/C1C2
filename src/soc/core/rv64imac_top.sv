@@ -177,9 +177,7 @@ module rv64imac_top import cvw::*; #(
     logic trap_ret_mem;
     logic sfencevmaM;
     logic satp_wr_mem;              // from data_path (.*): CSR op on satp in MEM = fetch barrier
-`ifdef BARE_PMP_EXE
     logic csr_bar_mem;              // from data_path (.*): mstatus/PMP write in MEM = refetch barrier
-`endif
     logic fenceiM;
     // Re-invalidate the I$ when the fence.i D$ drain releases: the I$ refilled stale DRAM
     // during the drain (see data_path.sv). Bound via .* from data_path_inst.

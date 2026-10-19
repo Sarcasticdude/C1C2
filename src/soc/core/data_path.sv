@@ -155,9 +155,7 @@ module data_path import cvw::*; #(
     output logic trap_ret_mem,
     output logic sfencevmaM,
     output logic satp_wr_mem,      // CSR op on satp in MEM: treated as a fetch barrier (refetch pc+4)
-`ifdef BARE_PMP_EXE
     output logic csr_bar_mem,      // write to mstatus / pmpcfg / pmpaddr in MEM: refetch barrier
-`endif
     output logic fenceiM,
     output logic fencei_icache_reinval,  // I$ invalidate on the fence.i drain's last stalled cycle
 
@@ -766,9 +764,7 @@ module data_path import cvw::*; #(
             .fencei_busy            (ifu_fencei_busy),
             .sfencevmaM             (sfencevmaM),
             .satp_wr_mem            (satp_wr_mem),
-`ifdef BARE_PMP_EXE
             .csr_bar_mem            (csr_bar_mem),
-`endif
             .fenceiM                (fenceiM),
             .pc_plus_4_mem          (pc_plus_4_mem),
 `ifdef BP_PLUMB
@@ -2065,13 +2061,11 @@ module data_path import cvw::*; #(
     // refetches pc+4 (the sfence.vma path); the top holds I-fetch 2 cycles so the refetch
     // translates with the committed satp.
     assign satp_wr_mem = csr_en_mem & inst_valid_mem & (csr_addr_mem == 12'h180);
-`ifdef BARE_PMP_EXE
     // Refetch barrier for writes to the CSRs the EXE-stage bare check reads: mstatus (MPRV/MPP),
     // pmpcfg0-15 (0x3a0-0x3af), pmpaddr0-63 (0x3b0-0x3ef). Same redirect as satp_wr_mem (flush
     // younger, re-fetch pc+4) but no TLB flush, no store drain, no fetch settle.
     assign csr_bar_mem = csr_en_mem & inst_valid_mem
                        & ((csr_addr_mem == 12'h300) | ((csr_addr_mem >= 12'h3a0) & (csr_addr_mem <= 12'h3ef)));
-`endif
     assign trap_mret_mem        = exe_mem_bus_o.trap_mret;
     assign trap_sret_mem        = exe_mem_bus_o.trap_sret;
     assign is_atomic_mem       = exe_mem_bus_o.is_atomic;
@@ -2307,15 +2301,11 @@ module data_path import cvw::*; #(
         .rob_commit_valid_i(commit_store),
         .rob_commit_rob_id_i(commit_rob_id),
 
-`ifdef BARE_PMP_EXE
         // csr_bar_mem flushes the younger ROB entries (flush_rst) but must not reach lsu_ql: its
         // amo_unit drops the LR reservation on rob_flush_i, so a csrw mstatus between LR and SC
         // failed the SC (ACT sv39_exceptions_Zalrsc_Mmode). MEM then holds the CSR op, so every
         // flush_rst that cycle comes from the barrier and holds no LSU state.
         .rob_flush_i((flush_rst & ~csr_bar_mem) | trap),
-`else
-        .rob_flush_i(flush_rst | trap),
-`endif
         .rob_flush_rob_id_i(rob_id_mem),
         .rob_head_i(rob_head),
         .rob_n_i(rob_n),
@@ -2406,7 +2396,6 @@ module data_path import cvw::*; #(
         .PMPLoadAccessFaultM(pmp_bare_load_fault),
         .PMPStoreAmoAccessFaultM(pmp_bare_store_fault)
     );
-`ifdef BARE_PMP_EXE
     // BARE_PMP_EXE (2026-10-13): the bare-mode PMA + PMP access check runs on the EXE-stage
     // address and its verdict rides in a flop beside exe_mem_reg (same wen / clear), so MEM reads
     // a register instead of pmpaddr/pmpcfg -> TOR compare -> fault -> exception -> ROB (1,098
@@ -2453,13 +2442,6 @@ module data_path import cvw::*; #(
     a_bare_pmp_exe: assert property (@(posedge clk) disable iff (!reset_n)
         (inst_valid_mem & ~lsu_txn_busy) |-> (bare_fault_q == {pma_load_fault_pma | pmp_bare_load_fault,
                                                                pma_store_amo_fault_pma | pmp_bare_store_fault}));
-`endif
-`else
-    assign pma_load_fault_mem      = pma_load_fault_pma      | pmp_bare_load_fault;
-`ifndef LSULQ_SV39
-    assign lsulq_cacheable = mem_stage_cacheable;
-`endif
-    assign pma_store_amo_fault_mem = pma_store_amo_fault_pma | pmp_bare_store_fault;
 `endif
 
     // Zicclsm: when ZICCLSM_SUPPORTED and address is cacheable, misaligned
@@ -4997,11 +4979,7 @@ module data_path import cvw::*; #(
         .div_rob_id     (div_rob_id),
         .div_rd_data    (div_result),
         .trap_flush     (rob_flush_all),
-`ifdef BARE_PMP_EXE
         .sfencevmaM     (sfencevmaM | satp_wr_mem | csr_bar_mem),
-`else
-        .sfencevmaM     (sfencevmaM | satp_wr_mem),
-`endif
         .fenceiM        (fenceiM),
 
         .commit_reg     (commit_reg     ),
