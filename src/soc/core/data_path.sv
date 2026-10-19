@@ -4775,16 +4775,12 @@ module data_path import cvw::*; #(
         else          atomic_unit_stall_q <= atomic_unit_stall;
     wire int_walk_busy = (sel_hptw | (state_q == WAIT_ACCEPT) | (state_q == WAIT_ACK))
                        & ~hptw_wdog_release & ~l2ack_wdog_release;
-`ifdef INTB_SFENCE_Q
     // INTB_SFENCE_Q (2026-10-08): sfence_drain_stall carries l2_store_settled = ~D$ CacheStall
     // (cvw_cache_wrap.sv:350), the one live D-side term left in `trap` after TRAP_DMMU_CUT --
     // it headed every failing path of the cut3 50 MHz build. sfencevmaM is the MEM-register
     // decode the drain stall is ANDed from, so this only ADDS busy cycles: an interrupt waits
     // while an sfence / satp write sits in MEM, at most ~1 cycle past the drain.
     wire int_sfence_busy = sfencevmaM;
-`else
-    wire int_sfence_busy = sfence_drain_stall;
-`endif
     wire int_committed_busy = int_walk_busy | lsu_txn_busy | uncached_stall | int_sfence_busy
                             | fencei_drain_stall | wfi_wait_stall | atomic_unit_stall_q
                             | int_store_busy;
