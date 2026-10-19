@@ -686,9 +686,7 @@ module data_path import cvw::*; #(
             // (see iptw_vaddr_stable / hptw_pcspill below). When not walking,
             // VAdr is the live fetch PC so TLB-hit fetches see zero latency.
             .VAdr({2'b00, hptw_pcspill}),
-`ifdef DTLB_VA_CORE
             .VAdrTLB({2'b00, itlb_va}),        // ITLB_VA_NOPRIV: no privilege term in front of the I-TLB CAM
-`endif
             .Size(2'b10),
             .PTE(PTE),  //From hptw
             .PageTypeWriteVal(PageType),    //From hptw
@@ -1641,9 +1639,6 @@ module data_path import cvw::*; #(
     // the IMMU the live PC then.
     // VCS-XZ-FIX: plain continuous assign; the net is forward-declared above. Continuous
     // assignments are order-independent, so only the NET DECLARATION had to precede first use.
-  `ifndef DTLB_VA_CORE
-    `error "ITLB_VA_NOPRIV requires DTLB_VA_CORE (the mmu VAdrTLB port)"
-  `endif
     // ITLB_VA_NOPRIV (2026-10-15, fmax): the I-TLB looks up sel ? stable : pc without the
     // immu_priv_eff != M term. That term only matters when the I-MMU is in M-mode, where
     // Translate=0 gates every I-TLB output (tlbcontrol.sv), so the TLB result is unused there; the
@@ -1822,9 +1817,7 @@ module data_path import cvw::*; #(
       // and braces so a pre-check can never be passed untranslated.
       .PrivilegeModeW(dmmu_priv_eff), .DisableTranslation(sel_hptw | (lsulq_bg_req & ~dmmu_serve_mem)),
       .VAdr(dmmu_vaddr),
-`ifdef DTLB_VA_CORE
       .VAdrTLB({2'b00, dmmu_core_va}),    // no walker address in front of the D-TLB CAM
-`endif
       .Size(fun3_mem[1 : 0]),
       .PTE(PTE), 
       .PageTypeWriteVal(PageType), 
@@ -1842,13 +1835,11 @@ module data_path import cvw::*; #(
       );
 
     assign DTLBMissOrUpdateDAM = DTLBMissM | (P.SVADU_SUPPORTED & DataUpdateDAM);
-`ifdef DTLB_VA_CORE
 `ifndef SYNTHESIS
     // The D-TLB key written on a fill must be the VPN the walk translated (hptw_vaddr_stable,
     // latched at walk start); MEM holds the op through the walk, so dmmu_core_va still carries it.
     a_dtlb_fill_key: assert property (@(posedge clk) disable iff (!reset_n)
         DTLBWriteM |-> (dmmu_core_va[P.VPN_BITS+11:12] == hptw_vaddr_stable[P.VPN_BITS+11:12]));
-`endif
 `endif
 
 

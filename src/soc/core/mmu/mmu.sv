@@ -40,14 +40,12 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   input  logic [1:0]           PrivilegeModeW,     // Current privilege level of the processeor
   input  logic                 DisableTranslation, // virtual address translation disabled during D$ flush and HPTW walk that use physical addresses
   input  logic [P.XLEN+1:0]    VAdr,               // virtual/physical address from IEU or physical address from HPTW
-`ifdef DTLB_VA_CORE
   // DTLB_VA_CORE (2026-10-13): the TLB (CAM, PTE RAM, tlbcontrol) looks up VAdrTLB, which never
   // carries the walker's PTE address. VAdr stays the bypass arm of addressmux, the PMA/PMP
   // address when Translate=0, and the misalignment input. Every TLB output is Translate-gated
   // except the LRU hit update (tlbcontrol TLBHit), so VAdrTLB may differ from VAdr only while
   // DisableTranslation=1.
   input  logic [P.XLEN+1:0]    VAdrTLB,
-`endif
   input  logic [1:0]           Size,               // access size: 00 = 8 bits, 01 = 16 bits, 10 = 32 bits , 11 = 64 bits
   input  logic [P.XLEN-1:0]    PTE,                // page table entry
   input  logic [1:0]           PageTypeWriteVal,   // page type
@@ -104,11 +102,8 @@ module mmu import cvw::*;  #(parameter cvw_t P,
           .clk, .reset,
           .SATP_MODE(SATP_REGW[P.XLEN-1:P.XLEN-P.SVMODE_BITS]),
           .SATP_ASID(SATP_REGW[P.ASID_BASE+P.ASID_BITS-1:P.ASID_BASE]),
-`ifdef DTLB_VA_CORE
           .VAdr(VAdrTLB[P.XLEN-1:0]), .STATUS_MXR,
-`else
-          .VAdr(VAdr[P.XLEN-1:0]), .STATUS_MXR,
-`endif .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE, .ENVCFG_ADUE,
+          .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE, .ENVCFG_ADUE,
           .EffectivePrivilegeModeW, .ReadAccess, .WriteAccess, .CMOpM,
           .DisableTranslation, .PTE, .PageTypeWriteVal,
           .TLBWrite, .TLBFlush, .TLBPAdr, .TLBMiss,

@@ -1,1 +1,1 @@
- --define C2_SAIL_COUNTER_COMPAT --define DTLB_VA_CORE=1
+ --define C2_SAIL_COUNTER_COMPAT
