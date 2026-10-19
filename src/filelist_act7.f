@@ -72,7 +72,6 @@
 // SIMULATION/TEST ONLY: software-controlled MEIP/SEIP lines for ACT (not for FPGA builds)
 +define+SIM_INT_GEN
 // WFI: illegal in U-mode; waits in MEM until a locally enabled interrupt is pending
-+define+CDC_RDATA_SYNC_FIX
 +define+FENCEI_L1_DRAIN
 // fence.i: re-invalidate the I-cache when the D-cache drain releases (needs FENCEI_ICACHE_INVAL + FENCEI_DCACHE_DRAIN)
 +define+DPRECHECK_FIX

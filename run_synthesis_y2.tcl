@@ -1117,7 +1117,6 @@ if {[info exists ::CDC_VALDROP_PROBE] && $::CDC_VALDROP_PROBE} { lappend DEFINES
 # max_delay/false_path targets (gen_sync*/i_sync/reg_q_reg[0], the async endpoint at
 # any depth) and REFILL_DATA_PROBE / CDCP_DEBUG taps are unchanged. FUNCTIONAL — ON by
 # default for production; set ::CDC_RDATA_SYNC_FIX 0 to A/B against the old 2-stage RTL.
-if {![info exists ::CDC_RDATA_SYNC_FIX] || $::CDC_RDATA_SYNC_FIX} { lappend DEFINES CDC_RDATA_SYNC_FIX=1 }
 # CDC_RDATA_COTIMED: 2026-07-22 — the STRONGER, correct-by-construction R-data settle
 # fix (supersedes/composes over CDC_RDATA_SYNC_FIX). Applied to the mig->core R-data
 # axi_cdc FIFO (i_cdc_fifo_gray_r) ONLY. Two co-timing guarantees:

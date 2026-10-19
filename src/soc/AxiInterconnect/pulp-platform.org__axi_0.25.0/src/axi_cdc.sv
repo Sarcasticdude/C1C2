@@ -98,12 +98,8 @@ module axi_cdc #(
     localparam int RDataWptrSync = 3;
     localparam bit RDataCotimed  = 1'b0;
     localparam bit RDataDstReg   = 1'b1;
-`elsif CDC_RDATA_SYNC_FIX
-    localparam int RDataWptrSync = 3;
-    localparam bit RDataCotimed  = 1'b0;
-    localparam bit RDataDstReg   = 1'b0;
 `else
-    localparam int RDataWptrSync = 2;
+    localparam int RDataWptrSync = 3;
     localparam bit RDataCotimed  = 1'b0;
     localparam bit RDataDstReg   = 1'b0;
 `endif
