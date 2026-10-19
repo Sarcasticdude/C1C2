@@ -1,1 +1,1 @@
- --define LSULQ_SV39=1 --define C2_SAIL_COUNTER_COMPAT --define LSUDQ_CQ=1 --define BP_PLUMB=1 --define BP_JAL=1 --define BP_BHT=1 --define BP_RAS=1 --define DTLB_VA_CORE=1
+ --define LSULQ_SV39=1 --define C2_SAIL_COUNTER_COMPAT --define LSUDQ_CQ=1 --define BP_PLUMB=1 --define BP_JAL=1 --define BP_RAS=1 --define DTLB_VA_CORE=1

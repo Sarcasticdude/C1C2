@@ -50,12 +50,10 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_RAS
     input  logic [2:0]  ras_restore_ptr,       // stack pointer after the instruction in MEM (used when it mispredicts)
 `endif
-`ifdef BP_BHT
     // BHT update: a conditional branch resolved in MEM (once per instruction, data_path)
     input  logic        bht_upd_v,
     input  logic [63:0] bht_upd_pc,
     input  logic        bht_upd_taken,
-`endif
     // pipeline control
     input  logic        if_id_reg_en,
     input  logic        if_id_reg_clr,
@@ -206,7 +204,6 @@ module ifu_v2b import riscv_types::*; #(
     logic          pr_v;         // registered prediction: redirect fva in the next cycle
     logic [63:0]   pr_tgt;
 `endif
-`ifdef BP_BHT
 `ifndef BP_JAL
     `error "BP_BHT needs BP_JAL (the push-side predecode and the predicted redirect)"
 `endif
@@ -216,11 +213,7 @@ module ifu_v2b import riscv_types::*; #(
     localparam int BHT_ROWS = 128;
     logic [2:0]    bht   [BHT_ROWS][2];
     logic [2:0]    c_bht [2];
-`endif
 `ifdef BP_RAS
-`ifndef BP_BHT
-    `error "BP_RAS builds on BP_BHT"
-`endif
     // Return address stack (phase 4): 8 entries, circular, updated at the push in program order.
     // Link registers are x1 / x5 (RISC-V hint convention). Each FIFO word records the pointer before
     // and after its push/pop and where the op is; tokens carry the pointer after their own op so a
@@ -316,9 +309,7 @@ module ifu_v2b import riscv_types::*; #(
     logic [31:0] p_data;
     logic [63:0] p_va;
     logic        p_half, p_pf, p_af;
-`ifdef BP_BHT
     logic [2:0]  p_bht [2];
-`endif
     logic        p_btb_hit [2];
     logic [63:0] p_btb_tgt [2];
     wire         p_fault = p_pf | p_af;
@@ -329,9 +320,7 @@ module ifu_v2b import riscv_types::*; #(
         if (c_push) begin
             p_data <= icache_rdata; p_va <= c_va; p_half <= c_half;
             p_pf <= c_pf; p_af <= ~c_pf & (c_pma | c_pmp_e | c_err);
-`ifdef BP_BHT
             p_bht[0] <= c_bht[0]; p_bht[1] <= c_bht[1];
-`endif
             p_btb_hit[0] <= c_btb_hit[0]; p_btb_hit[1] <= c_btb_hit[1];
             p_btb_tgt[0] <= c_btb_tgt[0]; p_btb_tgt[1] <= c_btb_tgt[1];
         end
@@ -339,9 +328,7 @@ module ifu_v2b import riscv_types::*; #(
     wire [31:0] s_data  = p_data;
     wire [63:0] s_va    = p_va;
     wire        s_half  = p_half, s_pf = p_pf, s_af = p_af, s_fault = p_fault;
-`ifdef BP_BHT
     wire [2:0]  s_bht [2];  assign s_bht[0] = p_bht[0]; assign s_bht[1] = p_bht[1];
-`endif
     wire        s_btb_hit [2];  assign s_btb_hit[0] = p_btb_hit[0]; assign s_btb_hit[1] = p_btb_hit[1];
     wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = p_btb_tgt[0]; assign s_btb_tgt[1] = p_btb_tgt[1];
     // push (one source at a time: the C/P word and a walk are never both live)
@@ -397,7 +384,6 @@ module ifu_v2b import riscv_types::*; #(
     wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & s_btb_hit[0];
     wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & s_btb_hit[1];
 `endif
-`ifdef BP_BHT
     // conditional branches: beq.. (full word at the low half; a 32-bit branch at the upper half
     // straddles and is not predicted), c.beqz / c.bnez at either half. Direction: the BHT counter if
     // the slot is valid, else static (backward = taken).
@@ -429,12 +415,6 @@ module ifu_v2b import riscv_types::*; #(
     wire        pd_hi    = hi_cj | (hi_cb & dir_hi);
     wire [63:0] imm_lo   = lo_jal ? imm_j : lo_cj ? imm_cjl : lo_br ? imm_b : imm_cbl;
     wire [63:0] imm_hi   = hi_cj ? imm_cjh : imm_cbh;
-`endif
-`else
-    wire        pd_lo    = lo_jal | lo_cj;
-    wire        pd_hi    = hi_cj;
-    wire [63:0] imm_lo   = lo_jal ? imm_j : imm_cjl;
-    wire [63:0] imm_hi   = imm_cjh;
 `endif
     wire        pd_hit   = s_push & ~s_fault & (pd_lo | pd_hi);
 `ifdef BP_RAS
@@ -554,9 +534,7 @@ module ifu_v2b import riscv_types::*; #(
                 c_v <= 1'b1; c_killed <= 1'b0; c_first <= 1'b1; c_fik <= 1'b0;
                 c_va <= fva; c_half <= fva_half; c_pa <= current_pc_if[55:0];
                 c_pf <= instr_page_fault_if; c_pma <= ~instr_page_fault_if & immu_pma_af; c_pmp <= 1'b0;
-`ifdef BP_BHT
                 c_bht[0] <= bht[fva[8:2]][0]; c_bht[1] <= bht[fva[8:2]][1];
-`endif
                 for (int k = 0; k < 2; k++) begin
                     c_btb_hit[k] <= btb_v[fva[6:2]][k] & (btb_tag[fva[6:2]][k] == fva[14:7]);
                     c_btb_tgt[k] <= btb_tgt[fva[6:2]][k];
@@ -634,7 +612,6 @@ module ifu_v2b import riscv_types::*; #(
             q_rop[q_wr] <= r_op;    q_roh[q_wr] <= ~r_lo;
 `endif
         end
-`ifdef BP_BHT
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             for (int r = 0; r < BHT_ROWS; r++) begin bht[r][0] <= 3'b010; bht[r][1] <= 3'b010; end
@@ -644,7 +621,6 @@ module ifu_v2b import riscv_types::*; #(
                 {1'b1, bht_upd_taken ? ((ctr == 2'b11) ? ctr : ctr + 2'b01)
                                      : ((ctr == 2'b00) ? ctr : ctr - 2'b01)};
         end
-`endif
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             for (int r = 0; r < BTB_ROWS; r++) for (int k = 0; k < 2; k++) btb_v[r][k] <= 1'b0;

@@ -360,9 +360,7 @@ module data_path import cvw::*; #(
         logic        pred_taken_exe, pred_taken_mem, pred_tgt_mismatch_mem;
         logic [63:0] pred_target_exe;
         logic [63:0] bp_redir_target_mem;
-`ifdef BP_BHT
         logic        bht_upd_v;     // conditional branch resolved in MEM, once per instruction
-`endif
         logic        btb_upd_v;     // indirect jump (not a return) mispredicted in MEM, once per instruction
 `endif
         logic [63:0] result_wb;                                     // also should be 64 bits!
@@ -776,11 +774,9 @@ module data_path import cvw::*; #(
             .btb_upd_v              (btb_upd_v),
             .btb_upd_pc             (current_pc_mem),
             .btb_upd_tgt            (pc_jump_mem),
-`ifdef BP_BHT
             .bht_upd_v              (bht_upd_v),
             .bht_upd_pc             (current_pc_mem),
             .bht_upd_taken          (pc_sel_mem),
-`endif
 `else
             .pc_sel_mem_v           (pc_sel_mem_v),
             .pc_jump_mem            (pc_jump_mem),
@@ -2007,7 +2003,6 @@ module data_path import cvw::*; #(
     assign bp_redirect_mem     = (pc_sel_mem != pred_taken_mem)
                                | (pc_sel_mem & pred_taken_mem & pred_tgt_mismatch_mem);
     assign bp_redir_target_mem = pc_sel_mem ? pc_jump_mem : pc_plus_4_mem;
-`ifdef BP_BHT
     // pc_sel_mem / branch_mem are levels while MEM is held: train the BHT once per ROB id
     logic                         bht_upd_q;
     logic [$clog2(ROB_DEPTH)-1:0] bht_upd_id_q;
@@ -2016,7 +2011,6 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin bht_upd_q <= 1'b0; bht_upd_id_q <= '0; end
         else          begin bht_upd_q <= bht_br_mem; bht_upd_id_q <= rob_id_mem; end
-`endif
     // jalr (decompressed: c.jr / c.jalr too) whose rs1 is not a link register unless rd is the same
     // link (a return is the RAS's job): train on a mispredict, once per ROB id
     wire  bp_jalr_mem  = inst_valid_mem & (inst_mem[6:0] == 7'b1100111);
