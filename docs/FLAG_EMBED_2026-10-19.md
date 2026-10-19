@@ -172,3 +172,13 @@ The two runs agree test by test:
 - Assertion hits are the same per test: 4 tests, the baseline hits.
 
 The design is cycle-for-cycle the m150d11 design.
+
+### With EXE_ID_FWD (commit 37ca7b0, `regress_scratch/flagless_fwd`)
+
+- **Status:** every suite gives the same result as above. All 552 tests have the same status.
+- **Cycles:** 545 tests changed their cycle count, as intended. Summed over every test that prints
+  `[GUARDCNT]`, the total is −0.88%. Most of these tests are dominated by traps, MMU and memory rather
+  than dependent ALU code. The CPI gain on benchmarks still has to be measured on the board.
+- **Assertions:** the same three fire as in the baseline: `a_exc_entry_unsafe` 1, `unnamedblk7` 24 and
+  `fml_completion_never_dropped`. The last one moves with interrupt timing: 6 hits before, 5 now.
+  `t1b_timer` went from 4 to 5 hits and `l6_irqlive` from 2 to 0.
