@@ -191,9 +191,6 @@ module rob #(
   } rob_entry_t;
 
 `ifdef ROB_CLR_CTRL
-`ifndef ROB_ALLOC_FREE
-  `error "ROB_CLR_CTRL requires ROB_ALLOC_FREE (it zeroes mtval_value in the tail payload write)"
-`endif
   // ROB_CLR_CTRL (2026-10-12): trap_flush / younger-flush / commit clear only the control bits.
   // Every payload field is read only under .valid (or exception/pc_select), and the payload of a
   // newly allocated entry is written by the ROB_ALLOC_FREE tail write (mtval_value zeroed there).
@@ -325,7 +322,6 @@ module rob #(
       end
     end else begin
       // --- Dispatch: allocate the tail entry, mark valid & incomplete ---
-`ifdef ROB_ALLOC_FREE
       // ROB_ALLOC_FREE (2026-10-09): write the payload into the free tail slot whenever the ROB is
       // not full, independent of valid_id (= rob_insert_id, which carries id_exe_reg_en and so the
       // whole stall network). The slot is not valid until valid_id allocates it, every reader is
@@ -353,25 +349,6 @@ module rob #(
         rob_entries[tail].exception <= 1'b0;
         tail <= (tail + 1) % DEPTH;
       end
-`else
-      if (valid_id && !rob_full) begin
-        rob_entries[tail].valid <= 1'b1;
-        rob_entries[tail].complete <= 1'b0;
-        rob_entries[tail].rd <= rd_id;
-        rob_entries[tail].pc <= pc_id;
-        rob_entries[tail].seq_next_pc <= seq_next_pc_id;
-        rob_entries[tail].reg_write <= reg_write_id;
-        rob_entries[tail].pc_select <= 1'b0;
-        rob_entries[tail].exception <= 1'b0;
-        rob_entries[tail].is_store  <= is_store_id;
-        rob_entries[tail].is_atomic <= is_atomic_id;
-        rob_entries[tail].iclass    <= iclass_id;
-`ifdef tracer
-        rob_entries[tail].inst <= inst_id;
-`endif
-        tail <= (tail + 1) % DEPTH;
-      end
-`endif
 
       // --- MEM stage: record branch/trap outcome on the instruction's own entry ---
       // Requires a LIVE entry, and is skipped for one cycle after a trap (trap_flush_prev),
