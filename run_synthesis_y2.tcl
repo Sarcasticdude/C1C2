@@ -1016,7 +1016,6 @@ if {[info exists ::FENCEI_L1_DRAIN] && $::FENCEI_L1_DRAIN} { lappend DEFINES FEN
 # See docs/ACT_TEST_STATUS.md 'RTL fixes'. SIM_INT_GEN is simulation-only and deliberately has no hook.
 if {[info exists ::DFAULT_ROB_DELIVER] && $::DFAULT_ROB_DELIVER} { lappend DEFINES DFAULT_ROB_DELIVER=1 }
 if {[info exists ::DPRECHECK_FIX] && $::DPRECHECK_FIX} { lappend DEFINES DPRECHECK_FIX=1 }
-if {[info exists ::DFAULT_DEFER_EPC] && $::DFAULT_DEFER_EPC} { lappend DEFINES DFAULT_DEFER_EPC=1 }
 # DFAULT_ATTRIB_FIX (2026-09-22): stamp a DEFERRED store page fault on the FAULTING STORE's
 # own ROB entry instead of on rob_head. Blaming the head flushed OLDER in-flight loads whose
 # writebacks were then lost (epc jumps past them, so they never re-execute) -> page copies

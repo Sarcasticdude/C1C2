@@ -2561,9 +2561,7 @@ module tb_mig_top;
         if (pc_serve & (|txn_shadow32[7:0])  & ~pc_busy) c_shadow8  <= c_shadow8  + 1;
         if (pc_serve & (|txn_shadow32[15:0]) & ~pc_busy) c_shadow16 <= c_shadow16 + 1;
         if (pc_serve & (|txn_shadow32)       & ~pc_busy) c_shadow32 <= c_shadow32 + 1;
-`ifdef DFAULT_DEFER_EPC
         if (`DATA_PATH.dfault_fire) c_dfault <= c_dfault + 1;
-`endif
         if (pc_pf) c_pcfault <= c_pcfault + 1;
     end
     final $display("[PRECOND] serve=%0d uc_lend=%0d (rd=%0d wr=%0d) serve_while_busy=%0d dfault_fire=%0d precheck_fault=%0d lend_in_txn_shadow=%0d (1cyc=%0d) w8=%0d w16=%0d w32=%0d | STORES arrived=%0d enqueued=%0d DROPPED=%0d",

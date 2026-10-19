@@ -77,7 +77,6 @@
 +define+FENCEI_L1_DRAIN
 // fence.i: re-invalidate the I-cache when the D-cache drain releases (needs FENCEI_ICACHE_INVAL + FENCEI_DCACHE_DRAIN)
 +define+DPRECHECK_FIX
-+define+DFAULT_DEFER_EPC
 +define+DBG_AXI_MEM
 +define+L2_OUTPORT_WDOG_RETRIES=63
 

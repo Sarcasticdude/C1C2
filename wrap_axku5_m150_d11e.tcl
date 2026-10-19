@@ -37,7 +37,6 @@ set ::ROUTE_DIRECTIVE     Explore
 set ::EXTRA_PLACE_PHYSOPT 1
 set ::FENCEI_L1_DRAIN 1
 set ::DPRECHECK_FIX 1
-set ::DFAULT_DEFER_EPC 1
 
 ## ---- 2026-09-14/15 ACT + xv6 fixes ----
 
