@@ -608,13 +608,8 @@ else if (outport_arvalid_o && outport_arready_i)
 // the rvalid term — but a true lost beat (no rvalid) trips here.
 else if (read_active_q && rd_wdog_to_w)
     read_active_q <= 1'b0;
-`ifdef AXI_BURST_DFILL
 else if (read_active_q && outport_rvalid_i && outport_rlast_i)
     read_active_q <= 1'b0;                       // burst: one AR, active until rlast
-`else
-else if (read_active_q && outport_rvalid_i)
-    read_active_q <= 1'b0;
-`endif
 
 // Beat index 0-3, persists across the 4 single-beat ARs of one line fill.
 always @ (posedge clk_i)
@@ -657,13 +652,8 @@ if (rst_i)
 // the 4-beat branch's give-up at the read_giveup_q term.
 else if (read_giveup_q)
     read_done_q <= 1'b1;
-`ifdef AXI_BURST_DFILL
 else                                             // burst: the SAME term that ends read_active_q
     read_done_q <= (read_active_q && outport_rvalid_i && outport_rlast_i);
-`else
-else
-    read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
-`endif
 
 // Error tracking: sticky across the 4 beats of one fill, cleared at idle.
 always @ (posedge clk_i)
@@ -682,14 +672,9 @@ else if (read_active_q && outport_rvalid_i && (|outport_rresp_i))
 
 // AR for the NEXT beat: re-issue when not active and the line isn't done.
 assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
-`ifdef AXI_BURST_DFILL
 // AXI_BURST_DFILL: the whole 32-byte line is ONE INCR4 read burst from the line base.
 assign outport_araddr_o  = request_addr_w;
 assign outport_arlen_o   = 8'd3;       // 4 beats
-`else
-assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
-assign outport_arlen_o   = 8'd0;       // SINGLE beat
-`endif
 assign outport_arid_o    = AXI_ID;
 assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
 
@@ -735,7 +720,6 @@ assign gd_wdog_retry_cnt_o = read_retry_cnt_q[3:0];
 
 `ifdef VERILATOR
 // Sim-only AXI burst checks (pulp's own xbar assertions are compiled out under Verilator).
-`ifdef AXI_BURST_DFILL
 reg        sva_arv_q;
 reg [31:0] sva_ara_q;
 always @ (posedge clk_i)
@@ -755,7 +739,6 @@ end else begin
     sva_arv_q <= outport_arvalid_o && !outport_arready_i;
     sva_ara_q <= outport_araddr_o;
 end
-`endif
 `ifdef AXI_BURST_DWB
 reg        sva_awv_q;
 reg [31:0] sva_awa_q;

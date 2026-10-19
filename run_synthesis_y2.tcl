@@ -136,7 +136,6 @@ if {[info exists ::LSUDQ_CQ] && $::LSUDQ_CQ} { lappend DEFINES LSUDQ_CQ=1 }
 # hold-off) / I$ refill of DRAM lines. The single-beat workaround dates from the DDR2 MIG (bug#4,
 # never root-caused; the later CDC R-data fixes are the likelier cause). Off by default; set in
 # wrap_axku5_lsudq_cq_burst.tcl. Silicon validates them: the behavioral DDR model is lossless.
-if {[info exists ::AXI_BURST_DFILL] && $::AXI_BURST_DFILL} { lappend DEFINES AXI_BURST_DFILL=1 }
 if {[info exists ::AXI_BURST_DWB]   && $::AXI_BURST_DWB}   { lappend DEFINES AXI_BURST_DWB=1 }
 if {[info exists ::AXI_BURST_IFILL] && $::AXI_BURST_IFILL} { lappend DEFINES AXI_BURST_IFILL=1 }
 # fmax cuts (2026-10-07, plan: fix the fmax50 top-10 critical paths). Default off.

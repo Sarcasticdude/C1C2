@@ -203,7 +203,6 @@ set ::LSULQ_SV39 1
 set ::LSUDQ 1
 set ::LSUDQ_CQ 1
 ## AXI bursts: one INCR4 per 32-byte line (D$ refill / D$ writeback / I$ DRAM refill).
-set ::AXI_BURST_DFILL 1
 set ::AXI_BURST_DWB 1
 set ::AXI_BURST_IFILL 1
 ## ---- merged 2026-10-13 (branch lsudq-cq-m100-fetch): perf/fetch-pipeline 21397c3 (Qamar Moavia) ----
