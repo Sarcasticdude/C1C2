@@ -107,15 +107,13 @@ WAIVERS = {
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
                     "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault",
                     "irq_dest"}
-# The shipped core: lsu_ql trap-safe fix + separate load/store queues (LSUDQ); wrap_axku5.tcl sets
-# the same LSU flags for the bitstream. Optional extensions: --define LSUDQ_FWD=1 (forwarding) and
-# LSUDQ_AMOQ=1 (queued AMOs, needs LSUDQ_FWD), given together with the defines below.
+# The shipped 150 MHz core needs no defines: every design flag (LSUDQ+CQ, AXI bursts, branch predictor,
+# DMA, native SD, the 150 MHz timing cuts and the fixes) is built into the RTL (branch
+# sdcard-150mhz-flagless, docs/FLAG_EMBED_2026-10-19.md). Only simulation switches remain:
 # C2_SAIL_COUNTER_COMPAT (perf/fetch-pipeline PMU, merged 2026-10-13): mcycle/minstret count like
 # Sail so ACT and riscv-dv traces still match. Sim only; the bitstream has the real PMU. Pass
 # --define without it to simulate the silicon counters.
-# IRQ_DEST_FIX (2026-10-15, user decision: new branches only): M-target interrupts are never sent to S;
-# dtest2 irq_dest fails without it.
-SHIPPED_DEFINES = [ "C2_SAIL_COUNTER_COMPAT"]
+SHIPPED_DEFINES = ["C2_SAIL_COUNTER_COMPAT"]
 BAD_STATUS = {"FAIL", "TIMEOUT", "ERROR"}
 
 _print_lock = threading.Lock()
