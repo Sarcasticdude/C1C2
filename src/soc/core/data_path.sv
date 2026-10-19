@@ -1553,9 +1553,7 @@ module data_path import cvw::*; #(
     
 
     bit hptw_stall;       // Stalls pipeline during page walk
-`ifdef DSTALL_NO_DTLB
     logic hptw_stall_pipe;  // HPTWStall without the IDLE & DTLBMissOrUpdateDAM term (pipeline enables only)
-`endif
     wire  dmmu_serve_mem;
 `ifdef DMMU_TP_SPLIT
     wire  tp_core_miss, tp_core_cacheable, tp_hold;   // assigned after the precheck flops
@@ -1670,9 +1668,6 @@ module data_path import cvw::*; #(
     // An I-walk now starts only when the miss was pending last cycle too, and the stall term reads
     // that flop alone (hptw ITLBMissStallF), so every walk start is still covered by a stall.
     // +1 cycle per I-walk; imiss_q without a live miss (fetch redirected) only adds a stall cycle.
-`ifndef DSTALL_NO_DTLB
-    `error "ITLB_Q cuts the HPTWStallNoD term; it needs DSTALL_NO_DTLB"
-`endif
     logic imiss_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) imiss_q <= 1'b0;
@@ -1816,9 +1811,7 @@ module data_path import cvw::*; #(
       .IEUAdrExtM({2'b00, hptw_ieuadr}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw_raw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr_raw), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
       .SelHPTWQi(sel_hptw_qi), .SelHPTWQd(sel_hptw_qd),
-`ifdef DSTALL_NO_DTLB
       .HPTWStallNoD(hptw_stall_pipe),
-`endif
       .HPTWLoadPageFaultOwn(hptw_lpf_own), .HPTWStoreAmoPageFaultOwn(hptw_spf_own),
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       // these four were left DANGLING, so every HPTW-originated
@@ -2313,7 +2306,6 @@ module data_path import cvw::*; #(
 `endif
         .lsu_req_addr_o     (lsu_req_addr),
         .lsu_txn_busy_q_o   (lsu_txn_busy_q),
-`ifdef DSTALL_NO_DTLB
         // DSTALL_NO_DTLB: in T_IDLE / A_IDLE without serving, the dmmu access type is 0, so
         // DTLBMissM is 0 there; in every other state the FSM itself blocks a start.
 `ifdef DMMU_TP_SPLIT
@@ -2322,9 +2314,6 @@ module data_path import cvw::*; #(
         .mem_hold_i         (sel_hptw | uncached_stall | dmmu_serve_mem | tp_hold),
 `else
         .mem_hold_i         (sel_hptw | uncached_stall | dmmu_serve_mem),
-`endif
-`else
-        .mem_hold_i         (DTLBMissM | sel_hptw | uncached_stall | dmmu_serve_mem),
 `endif
 
         .lsu_rob_complete_o (lsu_rob_complete_mem),
@@ -4113,18 +4102,10 @@ module data_path import cvw::*; #(
 
         case (state_q)
             IDLE: begin
-`ifdef DSTALL_NO_DTLB
                 // DSTALL_NO_DTLB: hptw_req_active (dcache_rd_gated: ~DTLBMissM & is_dcacheable) is
                 // only ever 1 while lsu_ql is in T_BUSY / an AMO state, where lsu_stall is already
                 // 1, so this arm adds nothing to the enables -- it only carried the live D-TLB.
                 hptw_pipeline_stall = 1'b0;
-`else
-                // Stall if active request, UNLESS we already serviced this PC
-                if (hptw_req_active)
-                    hptw_pipeline_stall = 1'b1;
-                else
-                    hptw_pipeline_stall = 1'b0;
-`endif
             end
             WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;
             // DPORT_STALL_NOACK (2026-10-15): ~dummy_ack is the D$ ack (C_ACTIVE & ~CacheStall, the tag
@@ -4332,7 +4313,6 @@ module data_path import cvw::*; #(
     // through this stall. A CSR instruction never sits in MEM with loads queued (rob_stall_id
     // holds it in ID until the ROB and the queue are empty), so the term is not needed here.
     wire lsulq_exc_hold = lsulq_exc_mem & inst_valid_mem & lsulq_busy;
-`ifdef DSTALL_NO_DTLB
     // DSTALL_NO_DTLB + LSULQ (merged 2026-10-12): hptw_stall_pipe drops HPTWStall's IDLE &
     // DTLBMissOrUpdateDAM term. A D-TLB access happens only while the pre-check serves
     // (dprecheck_hold) or the LSU blocking path runs (T_BUSY / AMO: lsu_stall); queued requests
@@ -4345,22 +4325,11 @@ module data_path import cvw::*; #(
     assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
 `endif
 `else
-`ifdef LSULQ_SV39
-    // dprecheck_hold is OR'd into hptw_pipeline_stall; it belongs to the MEM instruction, so
-    // it must survive the background-request mask (a Sv39 load's pre-check holds MEM).
-    assign atomic_unit_stall = ((hptw_stall | (hptw_pipeline_stall & ~lsulq_bg_req) | dprecheck_hold) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
-`else
-    assign atomic_unit_stall = ((hptw_stall | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
-`endif
-`endif
-`elsif DSTALL_NO_DTLB
     // DSTALL_NO_DTLB: hptw_stall_pipe = HPTWStall without its IDLE & DTLBMissOrUpdateDAM term. A
     // D-TLB access happens only while the pre-check serves (dprecheck_hold=1) or lsu_ql is in
     // T_BUSY / an AMO state (lsu_stall=1), so that term never decided an enable; it only put the
     // live D-TLB on the enable network. hptw_stall_o (I$ request gate) keeps the full HPTWStall.
     assign atomic_unit_stall = ((hptw_stall_pipe | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
-`else
-    assign atomic_unit_stall = ((hptw_stall | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `endif
 
 
@@ -5436,7 +5405,6 @@ module data_path import cvw::*; #(
         hptw_iwalk_accept |-> $past(ITLBMissOrUpdateAF));
     a_itlbq_cover: assert property (@(posedge clk) disable iff (!reset_n)
         (~sel_hptw & hptw_imiss_in) |-> hptw_stall_pipe);
-`ifdef DSTALL_NO_DTLB
     // DSTALL_NO_DTLB equivalence: every dropped stall term must be covered by lsu_stall or the
     // pre-check hold in the same cycle.
 `ifdef LSULQ
@@ -5458,7 +5426,6 @@ module data_path import cvw::*; #(
         ((hptw_stall & ~hptw_stall_pipe) | ((state_q == IDLE) & hptw_req_active))
         |-> (lsu_stall | dprecheck_hold)
     );
-`endif
 `endif
 `endif
 

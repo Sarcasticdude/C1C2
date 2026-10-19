@@ -68,9 +68,7 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   // starts its select at a flop instead of the state decode + its fan-out-59/94 net.
   output logic              SelHPTWQi, SelHPTWQd,
   output logic              HPTWStall,
-`ifdef DSTALL_NO_DTLB
   output logic              HPTWStallNoD,   // HPTWStall minus the IDLE & DTLBMissOrUpdateDAM term
-`endif
   output logic              HPTWLoadPageFaultOwn,      // TakeHPTWFault & the registered walker fault
   output logic              HPTWStoreAmoPageFaultOwn,
   input  logic              LSULoadAccessFaultM, LSUStoreAmoAccessFaultM,
@@ -356,11 +354,9 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   a_selhptw_q: assert property (@(posedge clk) disable iff (reset) (SelHPTWQi == SelHPTW) && (SelHPTWQd == SelHPTW));
 `endif
   assign HPTWStall = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & TLBMissOrUpdateDA);
-`ifdef DSTALL_NO_DTLB
   // ITLB_Q: data_path starts an I-walk only when the miss was also pending last cycle
   // (ITLBMissOrUpdateAF = live & ITLBMissStallF), so this flop-only term covers every I-walk start.
   assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissStallF);
-`endif
 
   // HTPW address/data/control muxing
 

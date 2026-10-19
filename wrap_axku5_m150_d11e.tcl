@@ -188,7 +188,6 @@ set ::BOARD_AXKU5 1
 ## The board-tested bitstream d3abb18f was built with it off.
 set ::HOLD_CLEAN_GATE 0
 set ::AXKU5_CORE_CDIV 8.5
-set ::DSTALL_NO_DTLB 1
 ## ---- merged 2026-10-12 (branch lsudq-cq-m100): LSU queues + committed store queue on the m100_c7 set ----
 set ::LSULQ 1
 set ::LSULQ_SV39 1
