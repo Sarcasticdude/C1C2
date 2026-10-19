@@ -334,9 +334,7 @@ module data_path import cvw::*; #(
         // declaration (same class as hptw_pcspill below). Verilator and Vivado resolve these by
         // whole-file elaboration; VCS creates an implicit 1-bit undriven net at the use site.
         bit          sel_hptw;             // HPTW owns the bus
-`ifdef SELHPTW_Q
         logic        sel_hptw_qi, sel_hptw_qd;   // registered copies of sel_hptw (I / D VA selects)
-`endif
         logic [63:0] itlb_va;                    // I-TLB lookup VA (no privilege term)
         logic        if_fault_pending_q;   // IFAULT_DELIVER_FIX
         logic        ifu_walk_inhibit, ifu_iwalk_start;   // fetch unit (ifu) <-> I-walk start; declared before first use (VCS)
@@ -1701,9 +1699,6 @@ module data_path import cvw::*; #(
     // the IMMU the live PC then.
     // VCS-XZ-FIX: plain continuous assign; the net is forward-declared above. Continuous
     // assignments are order-independent, so only the NET DECLARATION had to precede first use.
-  `ifndef SELHPTW_Q
-    `error "ITLB_VA_NOPRIV requires SELHPTW_Q"
-  `endif
   `ifndef DTLB_VA_CORE
     `error "ITLB_VA_NOPRIV requires DTLB_VA_CORE (the mmu VAdrTLB port)"
   `endif
@@ -1718,11 +1713,7 @@ module data_path import cvw::*; #(
     a_itlb_va_nopriv: assert property (@(posedge clk) disable iff (!reset_n)
         (immu_priv_eff != 2'b11) |-> (itlb_va == hptw_pcspill));
 `endif
-`ifdef SELHPTW_Q
     assign hptw_pcspill = (sel_hptw_qi && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
-`else
-    assign hptw_pcspill = (sel_hptw && immu_priv_eff != 2'b11) ? iptw_vaddr_stable : corrected_pc_if1;
-`endif
 `ifdef SPAN_VA_CMP
     assign fetch_va_o   = hptw_pcspill;    // the VA the I-MMU translates into current_pc_if
 `endif
@@ -1824,9 +1815,7 @@ module data_path import cvw::*; #(
       .WriteDataM(atomic_unit_wdata_intermediate), .Funct3M(mem_op_mem), .LSUFunct3M(), .Funct7M(fun7_mem), .LSUFunct7M(),
       .IEUAdrExtM({2'b00, hptw_ieuadr}), .PTE(PTE), .IHWriteDataM(mem_wdata_mem), .PageType(PageType), .PreLSURWM(hptw_muxed_rw_raw), .LSUAtomicM(LSUAtomicM),
       .IHAdrM(hptw_muxed_addr_raw), .CMOpM('b0), .LSUCMOpM(), .HPTWStall(hptw_stall), .SelHPTW(sel_hptw),
-`ifdef SELHPTW_Q
       .SelHPTWQi(sel_hptw_qi), .SelHPTWQd(sel_hptw_qd),
-`endif
 `ifdef DSTALL_NO_DTLB
       .HPTWStallNoD(hptw_stall_pipe),
 `endif
@@ -1855,11 +1844,7 @@ module data_path import cvw::*; #(
     // and write the right DTLB entry while the lookup still used the LSU's (idle = 0) VA ->
     // miss -> walk -> miss forever ([DTLB_WR] key 0x80400 / [DTLB_LK] VAdr=0, u_fetch stuck
     // at its 2nd trip). The D$ keeps hptw_muxed_addr; only the DMMU sees the pre-check VA.
-`ifdef SELHPTW_Q
     wire [65:0] dmmu_vaddr = sel_hptw_qd ? hptw_muxed_addr_raw : {2'b00, dmmu_core_va};
-`else
-    wire [65:0] dmmu_vaddr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, dmmu_core_va};
-`endif
 
     // ILA companion: low 16 bits of the load/store virtual address (the wedge
     // is on `ld s0,8(sp)` at VA ...80008296 — low bits pin the offending access).
