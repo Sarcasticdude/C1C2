@@ -365,9 +365,7 @@ module data_path import cvw::*; #(
 `ifdef BP_BHT
         logic        bht_upd_v;     // conditional branch resolved in MEM, once per instruction
 `endif
-`ifdef BP_BTB
         logic        btb_upd_v;     // indirect jump (not a return) mispredicted in MEM, once per instruction
-`endif
 `endif
         logic [63:0] result_wb;                                     // also should be 64 bits!
         logic [63:0] tvec, trap_base_pc, trap_pc,  trap_return_pc, misa_csr_reg;
@@ -784,11 +782,9 @@ module data_path import cvw::*; #(
 `ifdef BP_RAS
             .ras_restore_ptr        (exe_mem_bus_o.ras_ptr),   // applied on a mispredict redirect
 `endif
-`ifdef BP_BTB
             .btb_upd_v              (btb_upd_v),
             .btb_upd_pc             (current_pc_mem),
             .btb_upd_tgt            (pc_jump_mem),
-`endif
 `ifdef BP_BHT
             .bht_upd_v              (bht_upd_v),
             .bht_upd_pc             (current_pc_mem),
@@ -2038,7 +2034,6 @@ module data_path import cvw::*; #(
         if (!reset_n) begin bht_upd_q <= 1'b0; bht_upd_id_q <= '0; end
         else          begin bht_upd_q <= bht_br_mem; bht_upd_id_q <= rob_id_mem; end
 `endif
-`ifdef BP_BTB
     // jalr (decompressed: c.jr / c.jalr too) whose rs1 is not a link register unless rd is the same
     // link (a return is the RAS's job): train on a mispredict, once per ROB id
     wire  bp_jalr_mem  = inst_valid_mem & (inst_mem[6:0] == 7'b1100111);
@@ -2052,7 +2047,6 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin btb_upd_q <= 1'b0; btb_upd_id_q <= '0; end
         else          begin btb_upd_q <= btb_cand; btb_upd_id_q <= rob_id_mem; end
-`endif
 `endif
     assign rs2_mem         = exe_mem_bus_o.rs2;
     assign fun3_mem        = exe_mem_bus_o.fun3;

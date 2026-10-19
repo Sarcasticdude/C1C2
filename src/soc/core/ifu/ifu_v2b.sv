@@ -45,12 +45,10 @@ module ifu_v2b import riscv_types::*; #(
     input  logic [63:0] pc_plus_4_mem,
     input  logic        pc_sel_mem_v,
     input  logic [63:0] pc_jump_mem,
-`ifdef BP_BTB
     // BTB update: an indirect jump (not a return) mispredicted in MEM (once per instruction, data_path)
     input  logic        btb_upd_v,
     input  logic [63:0] btb_upd_pc,
     input  logic [63:0] btb_upd_tgt,
-`endif
 `ifdef BP_RAS
     input  logic [2:0]  ras_restore_ptr,       // stack pointer after the instruction in MEM (used when it mispredicts)
 `endif
@@ -250,7 +248,6 @@ module ifu_v2b import riscv_types::*; #(
     logic          q_rop [DEPTH];      // the word has a RAS op
     logic          q_roh [DEPTH];      // ... at its upper halfword
 `endif
-`ifdef BP_BTB
 `ifndef BP_RAS
     `error "BP_BTB builds on BP_RAS"
 `endif
@@ -264,7 +261,6 @@ module ifu_v2b import riscv_types::*; #(
     logic [63:0]   btb_tgt [BTB_ROWS][2];
     logic          c_btb_hit [2];
     logic [63:0]   c_btb_tgt [2];
-`endif
     // aligner
     logic        off;
 
@@ -337,10 +333,8 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_BHT
     logic [2:0]  p_bht [2];
 `endif
-`ifdef BP_BTB
     logic        p_btb_hit [2];
     logic [63:0] p_btb_tgt [2];
-`endif
     wire         p_fault = p_pf | p_af;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) p_v <= 1'b0;
@@ -352,10 +346,8 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_BHT
             p_bht[0] <= c_bht[0]; p_bht[1] <= c_bht[1];
 `endif
-`ifdef BP_BTB
             p_btb_hit[0] <= c_btb_hit[0]; p_btb_hit[1] <= c_btb_hit[1];
             p_btb_tgt[0] <= c_btb_tgt[0]; p_btb_tgt[1] <= c_btb_tgt[1];
-`endif
         end
     wire        s_push  = p_v & ~fetch_redir;
     wire [31:0] s_data  = p_data;
@@ -364,10 +356,8 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_BHT
     wire [2:0]  s_bht [2];  assign s_bht[0] = p_bht[0]; assign s_bht[1] = p_bht[1];
 `endif
-`ifdef BP_BTB
     wire        s_btb_hit [2];  assign s_btb_hit[0] = p_btb_hit[0]; assign s_btb_hit[1] = p_btb_hit[1];
     wire [63:0] s_btb_tgt [2];  assign s_btb_tgt[0] = p_btb_tgt[0]; assign s_btb_tgt[1] = p_btb_tgt[1];
-`endif
     // push (one source at a time: the C/P word and a walk are never both live)
     wire        push      = s_push | wk_fault;
     wire [31:0] push_data = s_data;         // unqualified: a fault entry's data is never read (timing: no Hit-
@@ -417,13 +407,9 @@ module ifu_v2b import riscv_types::*; #(
     // a return is predicted only with a valid top and (32-bit) a zero immediate
     wire        lo_ret_pred = lo_pop & ras_top_v & (~lo_jalr | (pw[31:20] == 12'd0));
     wire        hi_ret_pred = hi_c_pop & ras_top_v;
-`ifdef BP_BTB
     // other indirect jumps (not returns): the BTB target of the slot
     wire        lo_ind_pred = (lo_jalr | lo_cjr | lo_cjalr) & ~lo_pop & s_btb_hit[0];
     wire        hi_ind_pred = (hi_cjr | hi_cjalr) & ~hi_c_pop & s_btb_hit[1];
-`else
-    wire        lo_ind_pred = 1'b0, hi_ind_pred = 1'b0;
-`endif
 `endif
 `ifdef BP_BHT
     // conditional branches: beq.. (full word at the low half; a 32-bit branch at the upper half
@@ -585,12 +571,10 @@ module ifu_v2b import riscv_types::*; #(
 `ifdef BP_BHT
                 c_bht[0] <= bht[fva[8:2]][0]; c_bht[1] <= bht[fva[8:2]][1];
 `endif
-`ifdef BP_BTB
                 for (int k = 0; k < 2; k++) begin
                     c_btb_hit[k] <= btb_v[fva[6:2]][k] & (btb_tag[fva[6:2]][k] == fva[14:7]);
                     c_btb_tgt[k] <= btb_tgt[fva[6:2]][k];
                 end
-`endif
             end else if (c_done) begin
                 c_v <= 1'b0;
             end else if (c_v) begin
@@ -675,7 +659,6 @@ module ifu_v2b import riscv_types::*; #(
                                      : ((ctr == 2'b00) ? ctr : ctr - 2'b01)};
         end
 `endif
-`ifdef BP_BTB
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             for (int r = 0; r < BTB_ROWS; r++) for (int k = 0; k < 2; k++) btb_v[r][k] <= 1'b0;
@@ -689,7 +672,6 @@ module ifu_v2b import riscv_types::*; #(
             btb_tag[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_pc[14:7];
             btb_tgt[btb_upd_pc[6:2]][btb_upd_pc[1]] <= btb_upd_tgt;
         end
-`endif
 `ifdef BP_RAS
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
