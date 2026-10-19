@@ -142,7 +142,6 @@ if {[info exists ::AXI_BURST_DWB]   && $::AXI_BURST_DWB}   { lappend DEFINES AXI
 if {[info exists ::ICACHE_PADR_Q] && $::ICACHE_PADR_Q} { lappend DEFINES ICACHE_PADR_Q=1 }
 # HPTW_WALKPC_Q: walker PCSpillF = iptw_vaddr_stable (removes PC -> walker -> dmmu_vaddr).
 # TRAP_DMMU_CUT: precise_block_w / int_committed_busy from registered terms (dmmu out of `trap`).
-if {[info exists ::TRAP_DMMU_CUT] && $::TRAP_DMMU_CUT} { lappend DEFINES TRAP_DMMU_CUT=1 }
 # fmax cuts, round 2 (2026-10-08): next chain after cut3 (dsettle -> D-TLB -> D$ -> trap -> front end -> ROB).
 ## perf/fetch-pipeline merge (2026-10-13): these cut the old IF1/IF2 front end, which ifu_v2b replaced.
 foreach _f {IF2_HOLD_ONLY SPAN_VA_CMP PC_CORR_BIT1} {

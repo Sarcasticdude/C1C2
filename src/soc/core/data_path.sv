@@ -1642,9 +1642,6 @@ module data_path import cvw::*; #(
     logic [63:0] hptw_vaddr_stable;
 
 `ifdef DMMU_VA_REG
-`ifndef TRAP_DMMU_CUT
-  `error "DMMU_VA_REG requires TRAP_DMMU_CUT: the non-cut precise_block_w reads is_dcacheable ungated"
-`endif
     // DMMU_VA_REG (2026-10-08): select the D-TLB lookup / walker VA with REGISTERED state
     // (lsu_txn_busy = lsu_ql txn_q/amo_q, sel_hptw = walker state) instead of dmmu_serve_mem,
     // whose dsettle / precheck / uncached_stall terms headed every failing path of the cut3
@@ -2694,7 +2691,6 @@ module data_path import cvw::*; #(
     // resolves and holding it is a circular wait. Release on fault DELIVERY, not detection;
     // exactly one of precheck_done_q, dfault_delivered_q or mem_wb_reg_clr always arrives.
     logic dfault_delivered_q;   // assigned below, after dfault_fire is declared
-`ifdef TRAP_DMMU_CUT
     // TRAP_DMMU_CUT (2026-10-07): the live is_dcacheable put the whole dmmu (TLB CAM, PMA, PMP
     // on mem_addr) into rob head_blocked -> commit_exception / rob_head_commit -> `trap`, the
     // front half of every fmax50 top-10 path. pb_uc_q is the same discriminator proven by a
@@ -2716,12 +2712,6 @@ module data_path import cvw::*; #(
                          & ~pb_exc_q
                          & ~precheck_done_q
                          & ~dfault_delivered_q;
-`else
-    wire precise_block_w = memop_in_mem & mem_write_req_mem
-                         & is_dcacheable
-                         & ~precheck_done_q
-                         & ~dfault_delivered_q;
-`endif
     assign dmmu_serve_mem = memop_in_mem & ~precheck_done_q & ~precheck_fault_q
                           & ~uncached_stall & ~dsettle & ~lsu_txn_busy;
     wire  dfault_any_now = LSULoadPageFaultM | LSUStoreAmoPageFaultM
@@ -2731,7 +2721,6 @@ module data_path import cvw::*; #(
         if (!reset_n)                            precheck_clean_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_clean_q <= 1'b0;
         else                                     precheck_clean_q <= precheck_clean;
-`ifdef TRAP_DMMU_CUT
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                              pb_uc_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr)   pb_uc_q <= 1'b0;
@@ -2740,7 +2729,6 @@ module data_path import cvw::*; #(
         if (!reset_n)                              pb_exc_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr)   pb_exc_q <= 1'b0;
         else if (exception_mem & inst_valid_mem)   pb_exc_q <= 1'b1;
-`endif
 `ifdef DMMU_TP_SPLIT
     // DMMU_TP_SPLIT (2026-10-12): the core D$ / uncached request gating no longer reads the live
     // D-TLB (DTLBMissM) or the PMA on its PA (is_dcacheable). At 152.9 MHz the walker-state ->
@@ -4685,7 +4673,6 @@ module data_path import cvw::*; #(
 `else
     wire int_store_busy = ~lsu_store_drained;
 `endif
-`ifdef TRAP_DMMU_CUT
     // TRAP_DMMU_CUT: atomic_unit_stall carries LIVE dmmu/immu terms into `trap` (HPTWStall's
     // IDLE&TLBMiss, hptw_req_active, dprecheck_hold, WAIT_ACK's dummy_ack). Use only FSM state
     // and flops: sel_hptw for a walk in flight, the D$ request FSM for an in-flight access,
@@ -4711,9 +4698,6 @@ module data_path import cvw::*; #(
     wire int_committed_busy = int_walk_busy | lsu_txn_busy | uncached_stall | int_sfence_busy
                             | fencei_drain_stall | wfi_wait_stall | atomic_unit_stall_q
                             | int_store_busy;
-`else
-    wire int_committed_busy = atomic_unit_stall | int_store_busy;
-`endif
     wire int_boundary_ok    = rob_head_commit & ~int_committed_busy;
     // debug halt (F11): everything dispatched has retired and committed stores are globally visible
 `ifdef LSULQ
