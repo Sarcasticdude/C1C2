@@ -124,7 +124,6 @@ module wb_mux
 
    assign wbs_adr_o = {num_slaves{wbm_adr_i}};
    assign wbs_dat_o = {num_slaves{wbm_dat_i}};
-`ifdef WB_SEL_WIDTH_FIX
    // WB_SEL_WIDTH_FIX (audit B1): wbs_sel_o is num_slaves*4 bits wide (4-bit
    // sel per 32-bit slave), but wbm_sel_i is 8 bits (full 64-bit AXI WSTRB).
    // The original `{num_slaves{wbm_sel_i}}` replicates the 8-bit master sel
@@ -133,9 +132,6 @@ module wb_mux
    // already rotates the active 32-bit word's strobes into wbm_sel_i[3:0]
    // via addr[2], so every slave must receive wbm_sel_i[3:0].
    assign wbs_sel_o = {num_slaves{wbm_sel_i[3:0]}};
-`else
-   assign wbs_sel_o = {num_slaves{wbm_sel_i}};
-`endif
    assign wbs_we_o  = {num_slaves{wbm_we_i}};
 /* verilator lint_off WIDTH */
 

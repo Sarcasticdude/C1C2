@@ -38,7 +38,6 @@
 +define+STQ_COMPVALID_FIX=1
 
 # ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----
-+define+WB_SEL_WIDTH_FIX
 +define+Y2_DUAL_CLOCK
 
 # ---- defines: remaining production fixes (were passed on the command line before) ----

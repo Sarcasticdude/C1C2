@@ -879,8 +879,6 @@ if {[info exists ::HPTW_HELDLVL_FIX] && $::HPTW_HELDLVL_FIX} { lappend DEFINES H
 # stores (sel = all-ones in active 4) unaffected. ifdef-gated, macro-off byte-
 # identical (Verilator lint: 2 WIDTHTRUNC warnings eliminated, 0 new). Default-on so
 # every bitstream carries the verified fix. Set via ::WB_SEL_WIDTH_FIX.
-if {![info exists ::WB_SEL_WIDTH_FIX]} { set ::WB_SEL_WIDTH_FIX 1 }
-if {[info exists ::WB_SEL_WIDTH_FIX] && $::WB_SEL_WIDTH_FIX} { lappend DEFINES WB_SEL_WIDTH_FIX=1 }
 # MMIO_HPTW_WDOG: 2026-06-20 silent-freeze->bus-fault-trap watchdog. The kernel
 # init_IRQ first S-mode PLIC access (ioremap'd) does an HPTW page-table walk then
 # an uncached MMIO transaction; EITHER can hang forever on silicon with NO timeout

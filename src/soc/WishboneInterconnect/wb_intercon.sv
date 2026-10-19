@@ -41,7 +41,6 @@ module wb_intercon
     // DATA MEM
     output [31:0] wb_dmem_adr_o,
     output [63:0] wb_dmem_dat_o,
-`ifdef WB_SEL_WIDTH_FIX
     // WB_SEL_WIDTH_FIX (audit B1): dmem slave is a 32-bit WB slave like every
     // other peripheral, so its sel is 4 bits. The original [7:0] made the
     // wbs_sel_o concat 48 bits wide against the 44-bit wb_mux port -> 4-bit
@@ -49,9 +48,6 @@ module wb_intercon
     // on this SoC -- wb_dmem_ack_i is tied 0 and the slave is commented out in
     // soc_top.sv -- so narrowing the unused upper nibble is safe.)
     output  [3:0] wb_dmem_sel_o,
-`else
-    output  [7:0] wb_dmem_sel_o,
-`endif
     output        wb_dmem_we_o, 
     output        wb_dmem_cyc_o,
     output        wb_dmem_stb_o,
