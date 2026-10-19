@@ -1633,7 +1633,6 @@ module data_path import cvw::*; #(
     // that DTLBMissOrUpdateDAM fires.
     logic [63:0] hptw_vaddr_stable;
 
-`ifdef DMMU_VA_REG
     // DMMU_VA_REG (2026-10-08): select the D-TLB lookup / walker VA with REGISTERED state
     // (lsu_txn_busy = lsu_ql txn_q/amo_q, sel_hptw = walker state) instead of dmmu_serve_mem,
     // whose dsettle / precheck / uncached_stall terms headed every failing path of the cut3
@@ -1672,16 +1671,11 @@ module data_path import cvw::*; #(
 `else
     wire [63:0] dmmu_core_va = lsu_txn_busy ? mem_addr_mem_virt : mem_addr;
 `endif
-`endif
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
             hptw_vaddr_stable <= '0;
         else if (DTLBMissOrUpdateDAM && !sel_hptw)
-`ifdef DMMU_VA_REG
             hptw_vaddr_stable <= dmmu_core_va;
-`else
-            hptw_vaddr_stable <= dmmu_serve_mem ? mem_addr : mem_addr_mem_virt;
-`endif
     end
 
     // I-side analogue of the stable-VA latch above. The instruction-side walk was fed
@@ -1839,7 +1833,6 @@ module data_path import cvw::*; #(
     // live corrected_pc_if1 in IDLE only built a path PC -> walker -> IHAdrM -> dmmu_vaddr ->
     // D-PMP -> exception_mem (fmax50 top-10 rows 5-10). The IMMU VAdr keeps the live PC.
     wire [63:0] hptw_walk_pcspill = iptw_vaddr_stable;
-`ifdef DMMU_VA_REG
     // MemRWM / IEUAdrExtM only matter while the walker runs (sel_hptw=1): IEUAdrExtM's idle arm
     // reaches nothing (IHAdrM is consumed only under sel_hptw; UpperBitsUnequalD is read in
     // LEAF), and during a walk serve and ~busy agree (MEM is held by mem_hold_i, a PTE fault
@@ -1847,10 +1840,6 @@ module data_path import cvw::*; #(
     // SetDirty/UpdatePTE -> HPTWWriteAdrMux -> IHAdrM -> dmmu_vaddr's sel_hptw leg.
     wire [1:0]  hptw_memrw_sel = lsu_txn_busy ? hptw_memrw_in : {mem_to_reg_req_mem, dmmu_wr_req_mem};
     wire [63:0] hptw_ieuadr    = hptw_vaddr_stable;
-`else
-    wire [1:0]  hptw_memrw_sel = dmmu_serve_mem ? {mem_to_reg_req_mem, dmmu_wr_req_mem} : hptw_memrw_in;
-    wire [63:0] hptw_ieuadr    = sel_hptw ? hptw_vaddr_stable : (dmmu_serve_mem ? mem_addr : hptw_idle_addr);
-`endif
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_sel), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
 `ifdef ITLB_Q
       .ITLBMissStallF(imiss_q),
@@ -1893,15 +1882,10 @@ module data_path import cvw::*; #(
     // and write the right DTLB entry while the lookup still used the LSU's (idle = 0) VA ->
     // miss -> walk -> miss forever ([DTLB_WR] key 0x80400 / [DTLB_LK] VAdr=0, u_fetch stuck
     // at its 2nd trip). The D$ keeps hptw_muxed_addr; only the DMMU sees the pre-check VA.
-`ifdef DMMU_VA_REG
 `ifdef SELHPTW_Q
     wire [65:0] dmmu_vaddr = sel_hptw_qd ? hptw_muxed_addr_raw : {2'b00, dmmu_core_va};
 `else
     wire [65:0] dmmu_vaddr = sel_hptw ? hptw_muxed_addr_raw : {2'b00, dmmu_core_va};
-`endif
-`else
-    wire [65:0] dmmu_vaddr = sel_hptw ? hptw_muxed_addr_raw
-                           : (dmmu_serve_mem ? {2'b00, mem_addr} : {2'b00, mem_addr_mem_virt});
 `endif
 
     // ILA companion: low 16 bits of the load/store virtual address (the wedge
@@ -1945,9 +1929,6 @@ module data_path import cvw::*; #(
 `endif
       .VAdr(dmmu_vaddr),
 `ifdef DTLB_VA_CORE
-  `ifndef DMMU_VA_REG
-    `error "DTLB_VA_CORE requires DMMU_VA_REG (dmmu_core_va)"
-  `endif
       .VAdrTLB({2'b00, dmmu_core_va}),    // no walker address in front of the D-TLB CAM
 `endif
       .Size(fun3_mem[1 : 0]),
