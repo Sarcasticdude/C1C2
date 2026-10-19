@@ -190,7 +190,6 @@ module rob #(
 `endif
   } rob_entry_t;
 
-`ifdef ROB_CLR_CTRL
   // ROB_CLR_CTRL (2026-10-12): trap_flush / younger-flush / commit clear only the control bits.
   // Every payload field is read only under .valid (or exception/pc_select), and the payload of a
   // newly allocated entry is written by the ROB_ALLOC_FREE tail write (mtval_value zeroed there).
@@ -201,7 +200,6 @@ module rob #(
       rob_entries[ix].pc_select <= 1'b0; rob_entries[ix].exception <= 1'b0; \
       rob_entries[ix].trap_mret <= 1'b0; rob_entries[ix].trap_sret <= 1'b0; \
   end
-`endif
 
 
   logic rob_full;
@@ -314,11 +312,7 @@ module rob #(
       num_entries <= '0;
       head <= '0;
       for (int i = 0; i < DEPTH; i++) begin
-`ifdef ROB_CLR_CTRL
         `ROB_CLR_CTRL_ENTRY(i)
-`else
-        rob_entries[i] <= '0;
-`endif
       end
     end else begin
       // --- Dispatch: allocate the tail entry, mark valid & incomplete ---
@@ -328,9 +322,7 @@ module rob #(
       // qualified by .valid / num_entries, and later statements in this block (flush, commit)
       // still win. Takes the stall -> 132-fanout payload clock enable off the critical path.
       if (!rob_full) begin
-`ifdef ROB_CLR_CTRL
         rob_entries[tail].mtval_value <= '0;   // no longer zeroed by the clears; an interrupt reads it
-`endif
         rob_entries[tail].rd <= rd_id;
         rob_entries[tail].pc <= pc_id;
         rob_entries[tail].seq_next_pc <= seq_next_pc_id;
@@ -370,11 +362,7 @@ module rob #(
         // Entry i is younger if its circular distance from head > rob_id_mem's distance from head
         for (int i = 0; i < DEPTH; i++) begin
           if ((i[PTR_WIDTH-1:0] - head) > (rob_id_mem - head))
-`ifdef ROB_CLR_CTRL
             `ROB_CLR_CTRL_ENTRY(i)
-`else
-            rob_entries[i] <= '0;
-`endif
         end
         tail <= (rob_id_mem + 1) % DEPTH;
         num_entries <= flush_valid_count;
@@ -424,11 +412,7 @@ module rob #(
 
       // --- Commit: retire the head entry ---
       if (commit) begin
-`ifdef ROB_CLR_CTRL
         `ROB_CLR_CTRL_ENTRY(head)
-`else
-        rob_entries[head] <= '0;
-`endif
         head <= (head + 1) % DEPTH;
       end else begin
         if(num_entries !=0 && ~rob_entries[head].valid) begin // head is pointing to flushed instruction should move onwards
