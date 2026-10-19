@@ -1868,11 +1868,7 @@ module data_path import cvw::*; #(
     // iptw_vaddr_stable; that latch fires on exactly the I-walk StartWalk condition. Feeding the
     // live corrected_pc_if1 in IDLE only built a path PC -> walker -> IHAdrM -> dmmu_vaddr ->
     // D-PMP -> exception_mem (fmax50 top-10 rows 5-10). The IMMU VAdr keeps the live PC.
-`ifdef HPTW_WALKPC_Q
     wire [63:0] hptw_walk_pcspill = iptw_vaddr_stable;
-`else
-    wire [63:0] hptw_walk_pcspill = hptw_pcspill;
-`endif
 `ifdef DMMU_VA_REG
     // MemRWM / IEUAdrExtM only matter while the walker runs (sel_hptw=1): IEUAdrExtM's idle arm
     // reaches nothing (IHAdrM is consumed only under sel_hptw; UpperBitsUnequalD is read in

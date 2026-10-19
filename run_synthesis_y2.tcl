@@ -143,7 +143,6 @@ if {[info exists ::AXI_BURST_IFILL] && $::AXI_BURST_IFILL} { lappend DEFINES AXI
 # ICACHE_PADR_Q: I$ adapter drives PAdr from addr_q in C_IDLE -- breaks all 5 combinational loops.
 if {[info exists ::ICACHE_PADR_Q] && $::ICACHE_PADR_Q} { lappend DEFINES ICACHE_PADR_Q=1 }
 # HPTW_WALKPC_Q: walker PCSpillF = iptw_vaddr_stable (removes PC -> walker -> dmmu_vaddr).
-if {[info exists ::HPTW_WALKPC_Q] && $::HPTW_WALKPC_Q} { lappend DEFINES HPTW_WALKPC_Q=1 }
 # TRAP_DMMU_CUT: precise_block_w / int_committed_busy from registered terms (dmmu out of `trap`).
 if {[info exists ::TRAP_DMMU_CUT] && $::TRAP_DMMU_CUT} { lappend DEFINES TRAP_DMMU_CUT=1 }
 # fmax cuts, round 2 (2026-10-08): next chain after cut3 (dsettle -> D-TLB -> D$ -> trap -> front end -> ROB).

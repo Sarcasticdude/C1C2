@@ -193,7 +193,6 @@ set ::LSU_QL_TRAPSAFE 1
 ## The board-tested bitstream d3abb18f was built with it off.
 set ::HOLD_CLEAN_GATE 0
 set ::AXKU5_CORE_CDIV 8.5
-set ::HPTW_WALKPC_Q 1
 set ::TRAP_DMMU_CUT 1
 set ::INTB_SFENCE_Q 1
 set ::DCACHE_PADR_Q 1
