@@ -377,7 +377,6 @@ module cvw_cache_wrap #(
 
   // "Settled" = cache has no in-flight miss/refill/writeback (not stalling). Feeds
   // the sfence.vma / fence.i drain gate in data_path.sv.
-`ifdef DC_SETTLED_FSM
   // DC_SETTLED_FSM (2026-10-15): ~CacheStall carries the tag compare (AnyMiss) into the sfence.vma /
   // fence.i drain stall, so into atomic_unit_stall and every pipeline enable (m150_bppe). Use flops
   // only: the adapter is idle (CacheRW = 00, so AnyMiss = 0), the FSM is in STATE_ACCESS
@@ -386,9 +385,6 @@ module cvw_cache_wrap #(
   assign store_settled_o = inport_accept_o & ~w_CacheCommitted & ~fencei_l1_req_q;
 `ifndef SYNTHESIS
   a_settled_fsm: assert property (@(posedge clk_i) disable iff (rst_i) store_settled_o |-> ~w_CacheStall);
-`endif
-`else
-  assign store_settled_o = ~w_CacheStall;
 `endif
   // CVW asserts CacheAccess on the lookup AND on the post-refill ADDRESS_SETUP replay (where it
   // also asserts CacheMiss), and CacheMiss on a fence.i flush exit with no request. Count one
