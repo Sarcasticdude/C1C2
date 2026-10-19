@@ -515,13 +515,8 @@ wire        ram_rready;
 // from the uncached master so aximrd2wbsp.v:260,301 derives a precise read SEL
 // instead of a blanket 0xFF over-read. DM-driven accesses (DBG_AXI_MEM, core_halted)
 // stay at 8B since the abstract-mem engine issues full 64-bit beats.
-`ifdef DBG_AXI_MEM
 assign sb_awsize    = core_halted ? 3'b011 : uncached_axi_awsize_o;
 assign sb_arsize    = core_halted ? 3'b011 : uncached_axi_arsize_o;
-`else
-assign sb_awsize    = uncached_axi_awsize_o;
-assign sb_arsize    = uncached_axi_arsize_o;
-`endif
 `else
 assign sb_awsize    = 3'b011;
 assign sb_arsize    = 3'b011;
@@ -537,7 +532,6 @@ assign sb_arprot    = 3'd0;
 assign sb_arregion  = 4'd0;
 assign sb_arqos     = 4'd0;
 
-`ifdef DBG_AXI_MEM
 // Bug #3: when core_halted the debug Access-Memory FSM (soc_top) owns the SB
 // (uncached) master; otherwise the core's uncached path does. dbg_sb_* are
 // declared/driven in soc_top.sv (forward-referenced here; same module).
@@ -572,39 +566,6 @@ assign uncached_axi_rresp_i  = sb_rresp;
 assign uncached_axi_rlast_i  = sb_rlast;
 assign uncached_axi_rvalid_i = core_halted ? 1'b0  : sb_rvalid;
 assign sb_rready    = core_halted ? dbg_sb_rready  : uncached_axi_rready_o;
-`else
-assign sb_awid      = uncached_axi_awid_o[0];
-assign sb_awaddr    = uncached_axi_awaddr_o;
-assign sb_awlen     = uncached_axi_awlen_o;
-assign sb_awburst   = uncached_axi_awburst_o;
-assign sb_awvalid   = uncached_axi_awvalid_o;
-assign uncached_axi_awready_i = sb_awready;
-
-assign sb_arid      = uncached_axi_arid_o[0];
-assign sb_araddr    = uncached_axi_araddr_o;
-assign sb_arlen     = uncached_axi_arlen_o;
-assign sb_arburst   = uncached_axi_arburst_o;
-assign sb_arvalid   = uncached_axi_arvalid_o;
-assign uncached_axi_arready_i = sb_arready;
-
-assign sb_wdata     = uncached_axi_wdata_o;
-assign sb_wstrb     = uncached_axi_wstrb_o;
-assign sb_wlast     = uncached_axi_wlast_o;
-assign sb_wvalid    = uncached_axi_wvalid_o;
-assign uncached_axi_wready_i = sb_wready;
-
-assign uncached_axi_bid_i    = {3'b0, sb_bid};
-assign uncached_axi_bresp_i  = sb_bresp;
-assign uncached_axi_bvalid_i = sb_bvalid;
-assign sb_bready    = uncached_axi_bready_o;
-
-assign uncached_axi_rid_i    = {3'b0, sb_rid};
-assign uncached_axi_rdata_i  = sb_rdata;
-assign uncached_axi_rresp_i  = sb_rresp;
-assign uncached_axi_rlast_i  = sb_rlast;
-assign uncached_axi_rvalid_i = sb_rvalid;
-assign sb_rready    = uncached_axi_rready_o;
-`endif
 
 // ============================================
 // IO slave port — driven by axi2wb_bridge in soc_top.sv (lines ~899-...).

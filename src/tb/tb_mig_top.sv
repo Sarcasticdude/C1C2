@@ -4488,7 +4488,6 @@ module tb_mig_top;
     jdmi_read(JA_DATA0, val);
   endtask
 
-`ifdef DBG_AXI_MEM
   // DIAGNOSTIC monitor: print each completed debug AXI transaction.
   always @(posedge soc_clk) if (DUT.dbg_am_done)
     $display("  [AMMON] am_ad=%08h wr=%b st=%0d beat=%016h am_di=%08h",
@@ -4505,7 +4504,6 @@ module tb_mig_top;
       dbga_prev_dbg <= DUT.dbga_state; amen_prev_dbg <= DUT.dbg_am_en;
     end
   end
-`endif
 
   initial begin : jtag_directed_test
     logic [63:0] dr; logic [31:0] rd, st; int guard;
@@ -4726,7 +4724,6 @@ module tb_mig_top;
 `endif
 
     // ---- Abstract Access Memory round-trip (the boot_load.gdb DRAM path) -
-`ifdef DBG_AXI_MEM
     // With the debug->AXI bridge (bug #3 fix) the halted-debug Access-Memory
     // engine reaches DRAM via the uncached AXI master. Assert a real multi-word
     // round-trip (the contiguous-word boot-image-load pattern) plus a direct
@@ -4846,23 +4843,6 @@ module tb_mig_top;
       // (PMA range tests run on HW — sim behavioral mem is only 256KB so it
       //  cannot represent the 128MB DRAM range; see run_pma_range_tests.sh.)
     end
-`else
-    // Without the bridge, the halted-debug path can't reach DRAM (routes to the
-    // read-only icache / absent dmem) so the abstract op hangs busy. Keep this
-    // INFORMATIONAL (not a check) so the no-DBG_AXI_MEM regression stays green.
-    begin
-      automatic logic [31:0] csr1, amrd;
-      $display("  ---- abstract Access Memory diagnostic (informational; no DBG_AXI_MEM) ----");
-      jam_write(32'h8000_1000, 32'hAAAA_0000);
-      jdmi_read(JA_ABSTRACTCS, csr1);
-      $display("  [AM] busy after write = %0d (1 => no DRAM write path)", csr1[12]);
-`ifdef BEHAVIORAL_DDR
-      $display("  [AM] DRAM byte[0x1002] = 0x%02h (00 => write did not reach DRAM)", DUT.u_behavioral_mem.mem[32'h0000_1002]);
-`endif
-      jam_read(32'h8000_1000, amrd);
-      $display("  [AM] read-back = 0x%08h (data0 echo, not a real read)", amrd);
-    end
-`endif
 
     // ---- Resume ---------------------------------------------------------
     jdmi_write(JA_DMCONTROL, 32'h4000_0001);   // resumereq | dmactive

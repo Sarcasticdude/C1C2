@@ -90,7 +90,6 @@ set LIVENESS_STATUS 0
 # DBG_AXI_MEM=1: route halted-debug Access-Memory to DRAM via the uncached AXI
 # master (bug #3 fix) + enable cache flush-on-resume so debug-loaded images are
 # fetched/executed. Required for boot_load.gdb to load + RUN images over JTAG.
-set DBG_AXI_MEM 1
 
 # SBEAT_FILL=1: icache line fill via 4 single-beat reads instead of one 4-beat
 # burst. bug#4 fix — the real-MIG 4-beat burst read returns CORRUPT data on HW
@@ -207,7 +206,6 @@ if {$ONBOARD_JTAG} {
     if {$LED_DEBUG} { lappend DEFINES BSCAN_LED_DEBUG=1 }
 }
 if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
-if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
 # ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
 # run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
 # NOTE: only when ILA_TARGET is "icache" (default) or unset; the dbg_sb ILA
