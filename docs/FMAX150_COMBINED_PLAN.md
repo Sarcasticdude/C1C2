@@ -1,5 +1,10 @@
 # 150 MHz on the full-feature core (branch axku5-150m)
 
+**Native SD controller closed at 150.000 MHz (2026-10-19):** `m150_d11e` (-0.147) + `postroute_opt.tcl` -> -0.091,
+retargeted to 150.000 MHz: WNS **+0.036**, true hold +0.011, 0 loops, DRC identical ->
+`bitstream/concordia2_axku5_m150_sdnative_e97e02a8.bit`. Other d11 placements: d11 -0.256, d11n -0.150 (PO no gain),
+d11t at CDIV 7.0 -1.358 (6.74 ns achieved; the tighter target did not help).
+
 **Native SD controller (2026-10-16, user request):**
 - Merged from `sdcard-axi-slave` 0fc16638 (d0c3d40): LiteSDCard native 4-bit SD on crossbar slave 8, flags
   SDCARD_EN + SDCARD_NATIVE, needs DMA_EN.

@@ -1,5 +1,17 @@
 # bitstream/ — FPGA images that boot Linux
 
+## `concordia2_axku5_m150_sdnative_e97e02a8.bit` — AXKU5, 150.000 MHz, full features + DMA + native SD controller
+
+| | |
+|---|---|
+| md5 | `e97e02a8` (full hash in `MANIFEST.md5`) |
+| Built from | `wrap_axku5_m150_d11e.tcl`, branch `axku5-150m` at dcf6835 (RTL as of 8d8d09c, clean tree): placed and routed at 152.94 MHz, `scripts/postroute_opt.tcl` (-0.147 -> -0.091), then the core MMCM retargeted to 6.0/8.0 = 150.000 MHz (`src/out_axku5_m150_d11e_150m`) |
+| Features | everything in `ab853263` below, plus the LiteSDCard native 4-bit SD controller (SDCARD_EN, SDCARD_NATIVE; crossbar slave 8; from `sdcard-axi-slave` 0fc16638) and DIV_PIPE |
+| Timing | WNS **+0.036 ns** setup at 150.000 MHz; true hold **+0.011 ns** (inside the DDR4 IP); 0 combinational loops; fully routed; DRC identical to the source build |
+| Verification | regression `m150d11` (same define set): act 310/312, rvtests 109 (+5 N/A), dv 13/13, dtest2 9 PASS, lsuq 18/18, trapsafe 10/10, dma 1/1, sdcard 3/3, sdboot 9/9 (native SD, CPU and DMA, default and high speed), bootrom, dhrystone; only the baseline assertion hits |
+| Cycle cost vs `ab853263` | DIV_PIPE: +1 cycle per DIV/REM (+0.017% over 533 tests, worst +2.9% on a divide stress test) |
+| Boot | `sudo bash scripts/card_150m_sdnative.sh`: `stage1/stage1-150m-sdnative.bin` (SD ID 399 kHz, 25 MHz, high speed 37.5 MHz), `linux/fw_jump-150m.bin`, `linux/my-soc-150m.dtb`, kernel `Image-console-fast.bin`. Boot ROM `rom_native.mem` is built for 150 MHz (ID 395 kHz, run 25 MHz). **Not yet booted on silicon.** |
+
 ## `concordia2_axku5_m150_dma_ab853263.bit` — Alinx AXKU5 (xcku5p), 150.000 MHz, full features + DMA
 
 | | |
