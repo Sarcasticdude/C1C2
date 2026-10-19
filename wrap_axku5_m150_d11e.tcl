@@ -196,7 +196,6 @@ set ::DCACHE_PADR_Q 1
 set ::DMMU_VA_REG 1
 set ::RST_BYP_EXE 1
 set ::DFAULT_Q 1
-set ::PRECHK_HOLD_Q 1
 set ::DSTALL_NO_DTLB 1
 set ::HPTW_OWN_Q 1
 ## ---- merged 2026-10-12 (branch lsudq-cq-m100): LSU queues + committed store queue on the m100_c7 set ----

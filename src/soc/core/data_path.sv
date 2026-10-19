@@ -2792,9 +2792,6 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            precheck_done_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_done_q <= 1'b0;
-`ifndef PRECHK_HOLD_Q
-  `error "PRECHK_1CLEAN requires PRECHK_HOLD_Q"
-`endif
         // PRECHK_1CLEAN (2026-10-12): one clean cycle resolves the pre-check. While MEM holds the
         // op its translation inputs cannot change (satp/status/priv/PMP only via MEM instructions,
         // traps or flushes, which clear these flops; D-TLB written only by a D-walk). The one
@@ -2861,7 +2858,6 @@ module data_path import cvw::*; #(
     assign lsulq_pa_w      = mmu_active_w ? lsulq_pa_q : mem_addr;
     assign lsulq_cacheable = mmu_active_w ? lsulq_pa_cacheable_q : mem_stage_cacheable;
 `endif
-`ifdef PRECHK_HOLD_Q
 `ifndef DFAULT_Q
   `error "PRECHK_HOLD_Q requires DFAULT_Q"
 `endif
@@ -2872,15 +2868,6 @@ module data_path import cvw::*; #(
     // reachable only with sel_hptw=1 (an I-walk start); hptw_stall is then 1 in the same OR, so
     // atomic_unit_stall is unchanged. precheck_done_q still needs two clean cycles.
     assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_fault_q & ~precheck_clean_q;
-`elsif DFAULT_Q
-    // DFAULT_Q: no ~precheck_fault_now -- hold through the detect cycle; the fault is delivered
-    // from precheck_*_q the next cycle, when precheck_fault_q releases the hold.
-    assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
-                          & ~precheck_fault_q;
-`else
-    assign dprecheck_hold = memop_in_mem & ~precheck_done_q & ~precheck_resolved
-                          & ~precheck_fault_now & ~precheck_fault_q;
-`endif
     assign dprecheck_st_pending = dprecheck_hold & mem_write_req_mem;
     // The store commits BEFORE it is translated (proved: gating that commit starves the page
     // walker — the LSU then has no address, lsu_va=0, and the walk loops forever). So let it
@@ -5561,7 +5548,6 @@ module data_path import cvw::*; #(
 
 
 `ifndef SYNTHESIS
-`ifdef PRECHK_HOLD_Q
     // PRECHK_HOLD_Q equivalence: the new hold may differ from the DFAULT_Q form only while the
     // walker owns the pipeline (hptw_stall=1 in the same atomic_unit_stall OR).
     a_prechk_hold_equiv: assert property (
@@ -5569,7 +5555,6 @@ module data_path import cvw::*; #(
         (dprecheck_hold != (memop_in_mem & ~precheck_done_q & ~precheck_resolved & ~precheck_fault_q))
         |-> hptw_stall
     );
-`endif
 `ifdef LSULQ
     // DPORT_STALL_NOACK: the dropped ack release must be covered by lsu_stall / the pre-check hold
     a_dport_noack: assert property (@(posedge clk) disable iff (!reset_n)
