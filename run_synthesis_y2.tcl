@@ -86,7 +86,6 @@ set LIVENESS_STATUS 0
 # core-clk-cycle watchdog in core_dbg_fsm.sv (frequency-portable, 20–100 MHz).
 # Dormant unless a debugger asserts haltreq, so normal execution is unaffected.
 # See ONBOARD_JTAG_BRINGUP_PLAN.md / BSCAN_ONBOARD_JTAG_FINDINGS.md "Option (A)".
-set HALTREQ_FORCE 1
 
 # DBG_AXI_MEM=1: route halted-debug Access-Memory to DRAM via the uncached AXI
 # master (bug #3 fix) + enable cache flush-on-resume so debug-loaded images are
@@ -97,13 +96,10 @@ set DBG_AXI_MEM 1
 # burst. bug#4 fix — the real-MIG 4-beat burst read returns CORRUPT data on HW
 # (HW-confirmed: force-icache-miss still gave garbage; single-beat debug reads
 # are good). Single-beat refills are slower but correct.
-set SBEAT_FILL 1
 
 set DEFINES [list \
     USE_MIG_DDR2=1 \
     Y2_DUAL_CLOCK=1 \
-    HPTW_NATIVE_ACK=1 \
-    HPTW_NATIVE_INTACK=1 \
 ]
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
 if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
@@ -215,11 +211,6 @@ foreach _f {INTB_SFENCE_Q DCACHE_PADR_Q DMMU_VA_REG RST_BYP_EXE DFAULT_Q CSR_ILL
 # HPTWFIX, HPTW_STORE_ORDER_FIX, L2_RDSEL_TXNALIGN (all orthogonal).
 # Force-enable the load-return/PTE-read alignment + ordering fixes the native ack
 # contract depends on (AUDIT_CACHE_VS_UPSTREAM.md #2/#3):
-if {![info exists ::L2_RDSEL_TXNALIGN]} { set ::L2_RDSEL_TXNALIGN 1 }
-if {![info exists ::LDRET_ACKLATCH]}    { set ::LDRET_ACKLATCH 1 }
-if {![info exists ::HPTW_STALE_ACK_FIX]} { set ::HPTW_STALE_ACK_FIX 1 }
-if {![info exists ::HPTWFIX]}           { set ::HPTWFIX 1 }
-if {![info exists ::HPTW_STORE_ORDER_FIX]} { set ::HPTW_STORE_ORDER_FIX 1 }
 if {$ONBOARD_JTAG} {
     lappend DEFINES USE_FPGA_JTAG=1
     # BSCAN_UPDATE_FIX: latch the USER3 DMI request on the canonical negedge-TCK
@@ -229,9 +220,7 @@ if {$ONBOARD_JTAG} {
     if {$LED_DEBUG} { lappend DEFINES BSCAN_LED_DEBUG=1 }
 }
 if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
-if {$HALTREQ_FORCE}   { lappend DEFINES HALTREQ_FORCE=1 }
 if {$DBG_AXI_MEM}     { lappend DEFINES DBG_AXI_MEM=1 }
-if {$SBEAT_FILL}      { lappend DEFINES SBEAT_FILL=1 }
 # ILA_ICACHE: mark_debug the icache AXI read nets for the bug-#4 ILA. Set by
 # run_ila_icache_build.tcl via ::ILA_BUILD. OFF for normal/production builds.
 # NOTE: only when ILA_TARGET is "icache" (default) or unset; the dbg_sb ILA
@@ -301,20 +290,14 @@ if {[info exists ::CAP_BUILD] && $::CAP_BUILD} { lappend DEFINES ICACHE_CAP=1 }
 # IDX_FIX  = stabilize the I-cache live combinational BRAM read index (l2_cache_core_32_vipt.v).
 # IADU_FIX = stabilize current_pc oscillation feeding the I-cache index (data_path.sv).
 # Both ifdef-gated so one read-only src tree builds all variants. Set via ::IDX_FIX / ::IADU_FIX.
-if {[info exists ::IDX_FIX]  && $::IDX_FIX}  { lappend DEFINES IDX_FIX=1 }
 if {[info exists ::IADU_FIX] && $::IADU_FIX} { lappend DEFINES IADU_FIX=1 }
     if {[info exists ::IMM_SEXT_FF] && $::IMM_SEXT_FF} {lappend DEFINES IMM_SEXT_FF=1}
     if {[info exists ::STFWD_AUIPC_SETTLE] && $::STFWD_AUIPC_SETTLE} {lappend DEFINES STFWD_AUIPC_SETTLE=1}
-if {[info exists ::SPANFIX]  && $::SPANFIX}  { lappend DEFINES SPANFIX=1 }
-if {[info exists ::HPTWFIX]  && $::HPTWFIX}  { lappend DEFINES HPTWFIX=1 }
-if {[info exists ::STDATFWFIX] && $::STDATFWFIX} { lappend DEFINES STDATFWFIX=1 }
-if {[info exists ::STFWD_HIWORD_FIX] && $::STFWD_HIWORD_FIX} { lappend DEFINES STFWD_HIWORD_FIX=1 }
 # STFWD_STALL: 2026-06-19 FUNCTIONAL fix for the silicon *w->sd store-data high-word
 # drop (the Linux login blocker). Stalls a store one cycle when its rs2 store-data is
 # forwarded back-to-back from a *w (word-op) producer in EXE, so the high word is read
 # from a settled source (mirrors the working 4-nop-gap). Supersedes the placement-only
 # STDATFWFIX / STFWD_HIWORD_FIX (which do NOT settle the high word). data_path.sv.
-if {[info exists ::STFWD_STALL] && $::STFWD_STALL} { lappend DEFINES STFWD_STALL=1 }
 # STFWD_LD_SETTLE: 2026-06-20 FUNCTIONAL fix for the silicon store-to-LOAD-forward
 # high-word drop (the ___slab_alloc boot blocker). A back-to-back sd;ld (same addr)
 # forwards the store's 64-bit value; the wide per-byte forward cone (store_unit
@@ -323,14 +306,12 @@ if {[info exists ::STFWD_STALL] && $::STFWD_STALL} { lappend DEFINES STFWD_STALL
 # Stalls a forwarding load one cycle (deassert ld_ready_o -> lsu_stall holds it ->
 # cone settles -> enqueue settled). One-shot, no deadlock, sim byte-identical.
 # load_unit.sv. 70/70 PASS @ ITER=10. Set via ::STFWD_LD_SETTLE.
-if {[info exists ::STFWD_LD_SETTLE] && $::STFWD_LD_SETTLE} { lappend DEFINES STFWD_LD_SETTLE=1 }
 # LDALIGN_HIWORD_FIX: 2026-06-19 silicon load-ALIGNER sign-extension high-word drop
 # (current Linux login blocker; on-silicon ILA confirmed a sign-ext -0xFDD loaded as
 # 0x00000000_fffff023). lb/lh/lw sign-extension in alignment_units.sv builds [63:32]
 # from a bare 1->N sign-bit replicate downstream of LDRET into the ROB capture edge —
 # the one uncovered fresh replicate on the load path. Buffered dont_touch/max_fanout=8
 # copies (mirrors STFWD_HIWORD_FIX). Value-EXACT -> INERT in sim; macro-off byte-identical.
-if {[info exists ::LDALIGN_HIWORD_FIX] && $::LDALIGN_HIWORD_FIX} { lappend DEFINES LDALIGN_HIWORD_FIX=1 }
 # LDALIGN_LATCH: 2026-06-19 the REAL fix for the silicon load-ALIGNER sign-extension
 # high-word drop (LDALIGN_HIWORD_FIX placement-only was INSUFFICIENT on silicon, same
 # as STFWD_HIWORD_FIX -> STFWD_STALL). Registers the load/AMO/store-fwd ROB completion
@@ -339,7 +320,6 @@ if {[info exists ::LDALIGN_HIWORD_FIX] && $::LDALIGN_HIWORD_FIX} { lappend DEFIN
 # timing unchanged (lsu_st_rob_id_o/lsu_comm_rob_id_o stay combinational). +1 latency
 # only, value-exact, back-to-back-safe (same proof as LDRET data_rd_q); macro-off
 # byte-identical. Set via ::LDALIGN_LATCH. Enable for silicon bitstreams.
-if {[info exists ::LDALIGN_LATCH] && $::LDALIGN_LATCH} { lappend DEFINES LDALIGN_LATCH=1 }
 # BRAMCOLFIX: 2026-06-16 silicon dual-port BRAM cross-port collision fix in the
 # L2 data BRAMs (l2_cache_data_ram.sv / l2_cache_data_ram_32.v). PORT0 read
 # (data_addr_x_r) collides with PORT1 write (data_addr_m_r) during a line REFILL;
@@ -347,7 +327,6 @@ if {[info exists ::LDALIGN_LATCH] && $::LDALIGN_LATCH} { lappend DEFINES LDALIGN
 # evicted-line writeback corruption. Byte-merges the PORT1 write data into the
 # PORT0 read on a same-address collision (WRITE_FIRST bypass), zero added latency,
 # ifdef-gated (macro-off = byte-identical baseline). Set via ::BRAMCOLFIX.
-if {[info exists ::BRAMCOLFIX] && $::BRAMCOLFIX} { lappend DEFINES BRAMCOLFIX=1 }
 # LDRET_ACKLATCH: 2026-06-16 silicon normal-load return high-word drop fix in
 # l2_cache_core_vipt.sv. The external inport_data_rd_o is a combinational
 # sync-RAM-read -> 4:1 way -> 4:1 word mux cone the core samples on the SAME
@@ -358,7 +337,6 @@ if {[info exists ::BRAMCOLFIX] && $::BRAMCOLFIX} { lappend DEFINES BRAMCOLFIX=1 
 # keeping the internal combinational inport_ack_r for the request-buffer/error_q
 # clears (internal throughput stays 1/cycle). ifdef-gated (macro-off = byte-
 # identical baseline). Set via ::LDRET_ACKLATCH.
-if {[info exists ::LDRET_ACKLATCH] && $::LDRET_ACKLATCH} { lappend DEFINES LDRET_ACKLATCH=1 }
 # HPTW_STALE_ACK_FIX: 2026-06-17 source-side fix for the LDRET stale-external-ack
 # pulse. The +1 ack-delay (LDRET_ACKLATCH) fires for STORES too, so a store-hit
 # latches a stale Read-First port-0 doubleword + a +1 ack pulse that can masquerade
@@ -366,7 +344,6 @@ if {[info exists ::LDRET_ACKLATCH] && $::LDRET_ACKLATCH} { lappend DEFINES LDRET
 # stale PTE on silicon (clock-to-Q skew). Fix arms the +1 delay for READ hits only and
 # presents store acks same-cycle. Sim-proven: stale-acks-seen 16->0, 70/70 + memsys +
 # cache TB pass; macro-off byte-identical. Set via ::HPTW_STALE_ACK_FIX.
-if {[info exists ::HPTW_STALE_ACK_FIX] && $::HPTW_STALE_ACK_FIX} { lappend DEFINES HPTW_STALE_ACK_FIX=1 }
 # L2_GIVEUP_FAULT: 2026-06-27 Fix #1+#1b+#1c — route the previously-DROPPED cache refill
 # give-up / AXI bus-error (dcache+icache inport_error_o were unconnected) into a clean
 # load/store/instruction ACCESS-FAULT instead of silently consuming the zeroed/stale
@@ -375,7 +352,6 @@ if {[info exists ::HPTW_STALE_ACK_FIX] && $::HPTW_STALE_ACK_FIX} { lappend DEFIN
 # on a withheld icache beat and the core hangs forever in IC_WAIT_ACK (faithful-sim
 # VERDICT-C). Macro-off byte-identical; riscv-dv 70/70 PASS with it ON (out_giveup*).
 # Decisive silicon experiment: fault-instead-of-corrupt/hang. Set via ::L2_GIVEUP_FAULT.
-if {[info exists ::L2_GIVEUP_FAULT] && $::L2_GIVEUP_FAULT} { lappend DEFINES L2_GIVEUP_FAULT=1 }
 # GIVEUP_DETECT (2026-08-01): observation-only sticky give-up detector -> RO CSR 0xFC0 (bit0=D,bit1=I). No control-flow. Macro-off byte-identical.
 if {[info exists ::GIVEUP_DETECT] && $::GIVEUP_DETECT} { lappend DEFINES GIVEUP_DETECT=1 }
 # AMO_RMW_STALE_FIX: 2026-06-23 prod15 Candidate #1 — the store/AMO-RMW-result side of
@@ -383,7 +359,6 @@ if {[info exists ::GIVEUP_DETECT] && $::GIVEUP_DETECT} { lappend DEFINES GIVEUP_
 # HPTW_STALE_ACK_FIX, LDALIGN_LATCH) do not cover. Settles the AMO load-return doubleword
 # one extra cycle before the RMW computes on it (lsu.sv ~:155). Macro-off byte-identical to
 # prod14. Set via ::AMO_RMW_STALE_FIX (run_login_prod15/wrap_prod15.tcl).
-if {[info exists ::AMO_RMW_STALE_FIX] && $::AMO_RMW_STALE_FIX} { lappend DEFINES AMO_RMW_STALE_FIX=1 }
 # L2_OUTPORT_WDOG: 2026-06-18 lost-AXI-beat recovery in the L2 outport (read re-issue /
 # write safe-complete, bounded retries, visible fault on give-up) + the matching
 # axi_mig_id_adapter AR_WAIT_R inflight-release. The create_linear silicon wedge is a
@@ -391,7 +366,6 @@ if {[info exists ::AMO_RMW_STALE_FIX] && $::AMO_RMW_STALE_FIX} { lappend DEFINES
 # outport (exhaustive 51-scenario cache FSM verify proved no functional gap). Macro-off
 # byte-identical (verilator -E -P identical to HEAD). tb_l2_hang +DROP_R/+DROP_B HANG->PASS.
 # Set via ::L2_OUTPORT_WDOG (optional ::L2_OUTPORT_WDOG_TIMEOUT, default 4096 in RTL).
-if {[info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG} { lappend DEFINES L2_OUTPORT_WDOG=1 }
 # RDBLK_WPEND_TO: 2026-06-23 the L2 refill dirty-evict stall fix (the silicon
 # "memory-access-slowness" — L2_REFILL_STALL_AUDIT_2026_06_23.md candidate #1).
 # (1) decouples the NEXT write-burst START + FIFO advance from the prior write's
@@ -406,11 +380,8 @@ if {[info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG} { lappend DEFINES L2_
 # identical (verilator -E -P: 0 fix tokens leak, original exprs intact).
 # tb_l2_hang +SLSTREAM/+SLSAME: bounded stall, all DROP_*/recovery still PASS.
 # Optional ::RDBLK_WPEND_TO_TIMEOUT (default 64), ::WR_OUTSTANDING_MAX (default 2).
-if {[info exists ::RDBLK_WPEND_TO] && $::RDBLK_WPEND_TO} {
-    lappend DEFINES RDBLK_WPEND_TO=1
-    if {[info exists ::RDBLK_WPEND_TO_TIMEOUT]} { lappend DEFINES RDBLK_WPEND_TO_TIMEOUT=$::RDBLK_WPEND_TO_TIMEOUT }
-    if {[info exists ::WR_OUTSTANDING_MAX]}     { lappend DEFINES WR_OUTSTANDING_MAX=$::WR_OUTSTANDING_MAX }
-}
+if {[info exists ::RDBLK_WPEND_TO_TIMEOUT]} { lappend DEFINES RDBLK_WPEND_TO_TIMEOUT=$::RDBLK_WPEND_TO_TIMEOUT }
+if {[info exists ::WR_OUTSTANDING_MAX]}     { lappend DEFINES WR_OUTSTANDING_MAX=$::WR_OUTSTANDING_MAX }
 # SBEAT_RDWDOG: 2026-06-21 wire the L2_OUTPORT_WDOG read-side retry/give-up into
 # the SINGLE-BEAT fill FSM (the +SBEAT_FILL path the silicon bitstream actually
 # synthesizes). The watchdog above lived ONLY in the 4-beat-burst branch, so with
@@ -423,12 +394,6 @@ if {[info exists ::RDBLK_WPEND_TO] && $::RDBLK_WPEND_TO} {
 # HEAD on the SBEAT path). tb_l2_hang +define+SBEAT_FILL +DROP_R: HANG->PASS.
 # Auto-enabled whenever L2_OUTPORT_WDOG is on so every silicon bitstream gets the
 # read-side recovery on the path it actually uses; force-off with ::SBEAT_RDWDOG 0.
-if {([info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG) || \
-    ([info exists ::SBEAT_RDWDOG] && $::SBEAT_RDWDOG)} {
-    if {!([info exists ::SBEAT_RDWDOG] && $::SBEAT_RDWDOG == 0)} {
-        lappend DEFINES SBEAT_RDWDOG=1
-    }
-}
 # SBEAT_LINECLR: 2026-07-17 clear read_data_q at each SBEAT fill start so a read
 # watchdog GIVE-UP can never commit a 64-bit slot inherited from a PRIOR fill (the
 # foreign/stale kernel-pointer corruption reproduced in sim: a withheld beat ->
@@ -436,7 +401,6 @@ if {([info exists ::L2_OUTPORT_WDOG] && $::L2_OUTPORT_WDOG) || \
 # Additive/ifdef-guarded in l2_cache_outport.sv, byte-identical when off; fires only
 # at the beat-0 AR accept (read_active_q low) so it never races a per-beat capture.
 # riscv-dv 70/70 + custom+VM 15/15 GREEN with it on. Set via ::SBEAT_LINECLR.
-if {[info exists ::SBEAT_LINECLR] && $::SBEAT_LINECLR} { lappend DEFINES SBEAT_LINECLR=1 }
 # SBEAT_WRITE: 2026-07-18 write-side analog of SBEAT_FILL. The real Xilinx-MIG DDR2
 # connection CORRUPTS a 4-beat INCR WRITE burst on the L2 D-cache writeback path
 # (HW-confirmed, same failure mode that forced the read path to single-beat under
@@ -448,7 +412,6 @@ if {[info exists ::SBEAT_LINECLR] && $::SBEAT_LINECLR} { lappend DEFINES SBEAT_L
 # bypassed. Macro-off = byte-identical to HEAD. NOT on by default; enable per-build
 # via ::SBEAT_WRITE (mirrors the SBEAT_FILL gate). Behavioral-DDR Verilator confirms
 # functional correctness only (lossless model cannot show the physical burst fix).
-if {[info exists ::SBEAT_WRITE] && $::SBEAT_WRITE} { lappend DEFINES SBEAT_WRITE=1 }
 # L2_BRAM_OUTREG: 2026-07-28 BRAM output-register (DOA_REG) on the L2 data-RAM tiles.
 # Registers each tile read INSIDE the hard macro so the 64-bit read launches from
 # per-tile flops (no cross-tile combinational CLK-to-OUT skew at the capture edge =
@@ -479,13 +442,7 @@ if {[info exists ::L2_SDP_DEPTHSPLIT] && $::L2_SDP_DEPTHSPLIT} { lappend DEFINES
 # byte-identical. Set via ::L2WR_GIVEUP (optional ::L2WR_GIVEUP_TIMEOUT). Auto-on
 # whenever SBEAT_WRITE is enabled (the silicon writeback path), force-off with
 # ::L2WR_GIVEUP 0.
-if {([info exists ::SBEAT_WRITE] && $::SBEAT_WRITE) || \
-    ([info exists ::L2WR_GIVEUP] && $::L2WR_GIVEUP)} {
-    if {!([info exists ::L2WR_GIVEUP] && $::L2WR_GIVEUP == 0)} {
-        lappend DEFINES L2WR_GIVEUP=1
-        if {[info exists ::L2WR_GIVEUP_TIMEOUT]} { lappend DEFINES L2WR_GIVEUP_TIMEOUT=$::L2WR_GIVEUP_TIMEOUT }
-    }
-}
+if {[info exists ::L2WR_GIVEUP_TIMEOUT]} { lappend DEFINES L2WR_GIVEUP_TIMEOUT=$::L2WR_GIVEUP_TIMEOUT }
 # L2_OUTPORT_WDOG_RETRIES: raise the read-side retry budget (RTL default 3) so a
 # recoverable late beat is re-fetched CORRECT before the give-up fires (the transient
 # case returns good data), reserving the fault for a genuinely-lost beat. Read as a
@@ -502,12 +459,10 @@ if {[info exists ::L2_OUTPORT_WDOG_RETRIES]} { lappend DEFINES L2_OUTPORT_WDOG_R
 # Additive/ifdef-guarded in l2_cache_core_vipt.sv, byte-identical when off. Directed core
 # TB (tb_l2_poison_noinstall): OFF=POISON_PRESENT, ON=POISON_CLOSED + no wedge. riscv-dv
 # 70/70 + custom+VM 23/23 GREEN with it on. Set via ::L2_POISON_NOINSTALL.
-if {[info exists ::L2_POISON_NOINSTALL] && $::L2_POISON_NOINSTALL} { lappend DEFINES L2_POISON_NOINSTALL=1 }
 # L2ACK_WDOG: L2-core inport-ack watchdog (data_path.sv). Wedge backstop — converts any
 # residual refill/ack stall (cached load or HPTW PTE read that never acks) into a clean
 # load/store access-fault at L2ACK_WDOG_TIMEOUT_BIT (65536 cyc). Verified by tb_l2ack_wdog
 # (ALL CHECKS PASS ON, silent-freeze REPRO OFF). Macro-off byte-identical. Set via ::L2ACK_WDOG.
-if {[info exists ::L2ACK_WDOG] && $::L2ACK_WDOG} { lappend DEFINES L2ACK_WDOG=1 }
 # GIVEUP_FAULT_ALLPATHS: 2026-07-18 make EVERY L2 read give-up (demand load/store,
 # squashed/speculative, OR HPTW PTE-read) surface as a clean load/store access-fault
 # at the NEXT valid MEM instruction (scause 5/7, stval = give-up phys addr). The
@@ -516,12 +471,10 @@ if {[info exists ::L2ACK_WDOG] && $::L2ACK_WDOG} { lappend DEFINES L2ACK_WDOG=1 
 # poisonfix "hangs at RCU, no oops" symptom). Sticky path-agnostic latch + inject.
 # Silicon decision bitstream: clean oops => give-up CONFIRMED+localized; silent hang
 # => NO give-up => torn-but-arriving beat. Macro-off byte-identical. Set via ::GIVEUP_FAULT_ALLPATHS.
-if {[info exists ::GIVEUP_FAULT_ALLPATHS] && $::GIVEUP_FAULT_ALLPATHS} { lappend DEFINES GIVEUP_FAULT_ALLPATHS=1 }
 # ICWAIT_REDIRECT_FIX: 2026-06-18 fetch-FSM deadlock fix. IC_WAIT_ACK aborts to IC_IDLE on a
 # redirect (sfence.vma/fence.i/branch) when the superseded fetch's ack never lands on silicon
 # = the create_linear boot hang (core ILA core_wedge.csv: IC_WAIT_ACK + redirect_pending + no ack).
 # Macro-off byte-identical. Set via ::ICWAIT_REDIRECT_FIX.
-if {[info exists ::ICWAIT_REDIRECT_FIX] && $::ICWAIT_REDIRECT_FIX} { lappend DEFINES ICWAIT_REDIRECT_FIX=1 }
 # CORE_CLK_MMCM: 2026-06-19 replace the fabric /8 counter+BUFG core_clk generator
 # with a dedicated MMCME2_BASE (ui_clk*8/64 = ui_clk/8 = 10.156 MHz, SAME freq) for
 # a clean 50%-duty / deterministic-phase / jitter-filtered core_clk. Targets the
@@ -546,7 +499,6 @@ if {[info exists ::LSU_TXN_BUSY_FIX] && $::LSU_TXN_BUSY_FIX} { lappend DEFINES L
 # LSU_QUEUELESS (2026-09-23): select lsu_ql.sv (queueless, MEM-blocking LSU) instead of
 # lsu.sv. See docs/LSU_QUEUE_REMOVAL_PLAN.md. Verified in sim: ACT 243/243 pass, xv6 boots
 # to [10] scheduler. Both modules are read_verilog'd; data_path.sv:3270 picks one.
-if {[info exists ::LSU_QUEUELESS] && $::LSU_QUEUELESS} { lappend DEFINES LSU_QUEUELESS=1 }
 # CT_B_SET1_ONLY (2026-09-22): restrict the CT_MULTISRC B (refill-line) source to cache
 # set 1 (PAdr[11:5]==1) -- the set holding every corrupt line -- so the flight recorder
 # captures the failing fills at 1/128th the DRAM traffic.
@@ -562,7 +514,6 @@ if {[info exists ::HPTW_UC_RDATA_FIX] && $::HPTW_UC_RDATA_FIX} { lappend DEFINES
 # original l2_cache_32 I$ (rv64imac_top.sv:1018 ifdef). Complete-CVW config (D$+I$ both CVW).
 # a538 MUXINTERVAL=32 cross-line-fetch fix; gate-green 70/70 + VM 9/9 on Verilator + VCS.
 # Set via ::CVW_ICACHE. The cvw_icache_wrap + deps are read_verilog'd in the CVW D$ block above.
-if {[info exists ::CVW_ICACHE] && $::CVW_ICACHE} { lappend DEFINES CVW_ICACHE=1 }
 # CVW_DATA_DOREG: 2026-07-30 anti-tear — force the BRAM internal output register
 # (DOA_REG, 2-stage registered read) on the CVW cache DATA RAMs so all 4 RAMB36E1
 # tiles latch on ONE internal edge, curing the cross-tile clk-to-out read-out skew
@@ -625,7 +576,6 @@ if {[info exists ::MIGMARGIN_250MHZ] && $::MIGMARGIN_250MHZ} { lappend DEFINES M
 # edge). Unlike LDRET (a timing-margin re-time), this removes the trigger and is
 # module-verifiable (run_memsys_matrix.sh: SIL_ADDRTRANS CORRUPT->PASS). ifdef-
 # gated (macro-off = byte-identical baseline). Set via ::DCACHE_B2B_STALL.
-if {[info exists ::DCACHE_B2B_STALL] && $::DCACHE_B2B_STALL} { lappend DEFINES DCACHE_B2B_STALL=1 }
 # L2RD_SETTLE_STALL: 2026-06-18 the ROBUST generalisation of DCACHE_B2B_STALL for the
 # silicon L2 data-RAM high-word-zero. Grounded from out_*/build.log: each
 # l2_cache_data_ram (2K x 64) maps to 4 RAMB36E1 tiles (16b each), Synth 8-4480 could
@@ -640,7 +590,6 @@ if {[info exists ::DCACHE_B2B_STALL] && $::DCACHE_B2B_STALL} { lappend DEFINES D
 # read whose real row transitions -> no predictor mismatch, no LOOKUP-only blind spot.
 # Strict one-shot (settle1_stalled_q), no deadlock. Composes with DCACHE_B2B_STALL.
 # ifdef-gated (macro-off = byte-identical baseline). Set via ::L2RD_SETTLE_STALL.
-if {[info exists ::L2RD_SETTLE_STALL] && $::L2RD_SETTLE_STALL} { lappend DEFINES L2RD_SETTLE_STALL=1 }
 # L2RD_SETTLE_STALL2: 2026-06-19 hardened SUPERSET of L2RD_SETTLE_STALL. Same
 # one-cycle settle bubble on every STATE_LOOKUP read whose data-RAM row transitions,
 # PLUS a bubble on (A) the first LOOKUP read exiting any non-LOOKUP state (post
@@ -650,7 +599,6 @@ if {[info exists ::L2RD_SETTLE_STALL] && $::L2RD_SETTLE_STALL} { lappend DEFINES
 # (eviction read proven settled: tb_l2_evict_hiword ev_atrans=0). Strict one-shot,
 # no deadlock, ifdef-gated (macro-off = byte-identical). Set via ::L2RD_SETTLE_STALL2
 # INSTEAD OF ::L2RD_SETTLE_STALL for maximum silicon read-row coverage.
-if {[info exists ::L2RD_SETTLE_STALL2] && $::L2RD_SETTLE_STALL2} { lappend DEFINES L2RD_SETTLE_STALL2=1 }
 # L2_RDSEL_TXNALIGN: 2026-06-20 CVA6 cross-check F-1 defence-in-depth. Derives the
 # read 64-bit word-select from data_addr_x_r[2:1] (the row presented to the BRAM)
 # registered one cycle, so the word and the fetched row are provably the SAME
@@ -660,7 +608,6 @@ if {[info exists ::L2RD_SETTLE_STALL2] && $::L2RD_SETTLE_STALL2} { lappend DEFIN
 # tb_l2_f1_txnskew) -> NO behavioural change on this silicon; it only removes the
 # latent landmine if the two inport index ports are ever un-tied. ifdef-gated
 # (macro-off = byte-identical baseline). Set via ::L2_RDSEL_TXNALIGN.
-if {[info exists ::L2_RDSEL_TXNALIGN] && $::L2_RDSEL_TXNALIGN} { lappend DEFINES L2_RDSEL_TXNALIGN=1 }
 # L2RD_SETTLE_ROWHOLD: 2026-07-18 pin the L2 BRAM read-port row (data_addr_x_r) to
 # the settle-target row across a settle/B2B bubble, so a MOVING upstream request
 # cannot slide addr0_i off the row being settled (the residual silicon read-return
@@ -670,7 +617,6 @@ if {[info exists ::L2_RDSEL_TXNALIGN] && $::L2_RDSEL_TXNALIGN} { lappend DEFINES
 # (STATE_LOOKUP). Reproduced (tb_l2_move_hiword + silmodel): non-holding driver
 # defeats the settle -> ack_on_atrans 0->4001; with this fix ack_on_atrans->0.
 # ifdef-gated, byte-identical on the holding path (all sims / DV 70/70). Set via ::L2RD_SETTLE_ROWHOLD.
-if {[info exists ::L2RD_SETTLE_ROWHOLD] && $::L2RD_SETTLE_ROWHOLD} { lappend DEFINES L2RD_SETTLE_ROWHOLD=1 }
 # L2RD_SWAP_DEFER: 2026-07-18 close the L2RD_SETTLE_ROWHOLD divergence. ROWHOLD pins
 # the leading-edge settle-target row; if the upstream RE-DIRECTS the demanded load
 # mid-settle (an HPTW walk step / LSU re-prioritisation) the ACCEPTED load differs
@@ -683,7 +629,6 @@ if {[info exists ::L2RD_SETTLE_ROWHOLD] && $::L2RD_SETTLE_ROWHOLD} { lappend DEF
 # sims / DV 70/70 / plan_e / VM incl vm_adv_giga_span). Positive control (tb_l2_move_hiword
 # +REDIR): OFF=CORRUPT 1000 wrong-row loads, ON=PASS 0, ack_on_atrans stays 0. Set via
 # ::L2RD_SWAP_DEFER (requires ::L2RD_SETTLE_ROWHOLD).
-if {[info exists ::L2RD_SWAP_DEFER] && $::L2RD_SWAP_DEFER} { lappend DEFINES L2RD_SWAP_DEFER=1 }
 # --- 2026-07-27 L2RD_CAPHOLD: proof-backed read-out capture-hold (c7 ILA verdict) ---
 if {[info exists ::L2RD_CAPHOLD] && $::L2RD_CAPHOLD} { lappend DEFINES L2RD_CAPHOLD=1 }
 # --- 2026-07-28 L2RD_DUALREAD_CHECK: runtime double-read+compare+retry read-return tear fix (#3) ---
@@ -734,7 +679,6 @@ if {[info exists ::STLD_SAMELINE_STALL] && $::STLD_SAMELINE_STALL > 0} { lappend
 if {[info exists ::DUP_SERIALIZE_FIX] && $::DUP_SERIALIZE_FIX} { lappend DEFINES DUP_SERIALIZE_FIX=1 }
 if {[info exists ::L2SWAPDEFER_MISS_ON_ESCAPE] && $::L2SWAPDEFER_MISS_ON_ESCAPE} { lappend DEFINES L2SWAPDEFER_MISS_ON_ESCAPE=1 }
 # ICLDRET_ACKLATCH: 2026-07-20 icache read-return ack-latch (dcache LDRET_ACKLATCH analog). Set via ::ICLDRET_ACKLATCH.
-if {[info exists ::ICLDRET_ACKLATCH] && $::ICLDRET_ACKLATCH} { lappend DEFINES ICLDRET_ACKLATCH=1 }
 # ADP_R_INFLIGHT_GATE: 2026-07-21 close the SBEAT read-beat MIS-ATTRIBUTION window in
 # axi_mig_id_adapter.sv — a stale/duplicate MIG R beat (from a timed-out prior AR, when
 # the adapter releases inflight at half the outport WDOG and the outport re-issues at the
@@ -752,15 +696,11 @@ if {[info exists ::ADP_R_INFLIGHT_GATE] && $::ADP_R_INFLIGHT_GATE} { lappend DEF
 # on the REGISTERED accept, never the live combinational accept). Byte-identical in
 # sim (address already held across a stall). Set via ::L2REQ_HOLD_ON_STALL.
 if {[info exists ::L2REQ_HOLD_ON_STALL] && $::L2REQ_HOLD_ON_STALL} { lappend DEFINES L2REQ_HOLD_ON_STALL=1 }
-if {[info exists ::HPTW_UC_SETTLE] && $::HPTW_UC_SETTLE} { lappend DEFINES HPTW_UC_SETTLE=1 }
 if {[info exists ::UC_SPEC_GUARD] && $::UC_SPEC_GUARD} { lappend DEFINES UC_SPEC_GUARD=1 }
-if {[info exists ::UC_FLUSH_AXI_SAFE] && $::UC_FLUSH_AXI_SAFE} { lappend DEFINES UC_FLUSH_AXI_SAFE=1 }
 # G8 (2026-06-24): fence.i drains write-back D-cache to DDR before I-cache refill
 # (SMC/execve store->ifetch coherence). Sim-verified execve FAIL->PASS + DV 70/70.
-if {[info exists ::FENCEI_DCACHE_DRAIN] && $::FENCEI_DCACHE_DRAIN} { lappend DEFINES FENCEI_DCACHE_DRAIN=1 }
 # G13 (2026-06-24): don't suppress a committed-store UC write's ack on a younger fence
 # flush (UC_FLUSH_AXI_SAFE re-fire livelock). Sim-verified perif_probe FAIL->PASS, PLIC intact, DV 70/70.
-if {[info exists ::UC_FLUSH_COMMITSTORE_FIX] && $::UC_FLUSH_COMMITSTORE_FIX} { lappend DEFINES UC_FLUSH_COMMITSTORE_FIX=1 }
 # DENTRY-RACE (2026-06-24): L2 read-return data_rd_q skips the latch + delays ack one
 # cycle on a same-row colliding store-hit-write, to capture fully-settled data (not the
 # half-settled WRITE_FIRST merge). Hypothesis for the intra-cycle refcount corruption.
@@ -778,12 +718,7 @@ if {[info exists ::LDRET_COLSETTLE_FIX] && $::LDRET_COLSETTLE_FIX} { lappend DEF
 # byte-identical and the FULL set (these + UC_FLUSH_AXI_SAFE + UC_SPEC_GUARD) passes
 # riscv-dv 70/70 @ ITER=10. RVC_RESERVED_TRAP is INTENTIONALLY left OUT (known latent
 # C.OR/C.AND mis-decode when on). Set each via the matching ::VAR in the wrap tcl.
-if {[info exists ::INT_BOUNDARY_GATE] && $::INT_BOUNDARY_GATE} { lappend DEFINES INT_BOUNDARY_GATE=1 }
-if {[info exists ::INST_AF_ENABLE] && $::INST_AF_ENABLE} { lappend DEFINES INST_AF_ENABLE=1 }
-if {[info exists ::FENCEI_ICACHE_INVAL] && $::FENCEI_ICACHE_INVAL} { lappend DEFINES FENCEI_ICACHE_INVAL=1 }
-if {[info exists ::SYS_TW_TVM_TRAP] && $::SYS_TW_TVM_TRAP} { lappend DEFINES SYS_TW_TVM_TRAP=1 }
 if {[info exists ::UC_AXSIZE_REAL] && $::UC_AXSIZE_REAL} { lappend DEFINES UC_AXSIZE_REAL=1 }
-if {[info exists ::PMP_DATA_FAULT_ENFORCE] && $::PMP_DATA_FAULT_ENFORCE} { lappend DEFINES PMP_DATA_FAULT_ENFORCE=1 }
 # IMMU_PMP_TLBMISS_Q (2026-09-24): ROOT CAUSE of the Linux instruction-access-fault.
 # mmu.sv:260 gates InstrAccessFaultF with the CURRENT-cycle ~TLBMiss, but the I-side
 # PMP verdict is computed from PhysicalAddress_q / EffectivePrivilegeModeW_q, registered
@@ -795,7 +730,6 @@ if {[info exists ::PMP_DATA_FAULT_ENFORCE] && $::PMP_DATA_FAULT_ENFORCE} { lappe
 # it was computed from -- PMA with the live TLBMiss, the I-side PMP with TLBMiss_q. Costs
 # the csr_file PMP CARRY4 cascade back in the fetch path). Reproduced + fixed in Verilator:
 # mret_pmp LO/HI (TOR PMP + Sv39) FAULT without it, PASS with it. Macro-off byte-identical.
-if {[info exists ::IMMU_PMP_TLBMISS_Q] && $::IMMU_PMP_TLBMISS_Q} { lappend DEFINES IMMU_PMP_TLBMISS_Q=1 }
 # NO_FWD / NO_FWD_EXE (2026-09-24, BISECTION -- docs/NO_FWD_BISECTION_PLAN.md): disable the
 # operand-bypass network and route every in-flight dependency through the ROB (3'b100),
 # relying on the pre-existing rob_read_stall. Purpose: determine whether the ld.so l_addr
@@ -824,7 +758,6 @@ if {[info exists ::NO_FWD_EXE] && $::NO_FWD_EXE} { lappend DEFINES NO_FWD_EXE=1 
 # edge; the store still commits + acks this cycle (ack/buffer-clear independent of
 # accept). Strict one-shot (wb2b_stalled_q), no deadlock; pure-store-burst throughput
 # 1/2 cyc. ifdef-gated (macro-off = byte-identical baseline). Set via ::DCACHE_WB2B_STALL.
-if {[info exists ::DCACHE_WB2B_STALL] && $::DCACHE_WB2B_STALL} { lappend DEFINES DCACHE_WB2B_STALL=1 }
 # L2LOOKUP_ESCAPE: 2026-06-21 STATE_LOOKUP permanent-stall watchdog — the robust
 # escape for the on-silicon Linux-boot D-cache freeze proved by the ILA capture
 # freeze_immediate.csv (1024 IDENTICAL samples = static permanent wedge):
@@ -845,14 +778,6 @@ if {[info exists ::DCACHE_WB2B_STALL] && $::DCACHE_WB2B_STALL} { lappend DEFINES
 # diff vs pre-edit working tree = 0 lines). Auto-enabled whenever the read-row settle
 # fixes are on (it is their deadlock backstop) so every silicon bitstream gets the
 # escape; force-off with ::L2LOOKUP_ESCAPE 0. Set via ::L2LOOKUP_ESCAPE.
-if {([info exists ::L2LOOKUP_ESCAPE] && $::L2LOOKUP_ESCAPE) || \
-    ([info exists ::DCACHE_B2B_STALL] && $::DCACHE_B2B_STALL) || \
-    ([info exists ::L2RD_SETTLE_STALL] && $::L2RD_SETTLE_STALL) || \
-    ([info exists ::L2RD_SETTLE_STALL2] && $::L2RD_SETTLE_STALL2)} {
-    if {!([info exists ::L2LOOKUP_ESCAPE] && $::L2LOOKUP_ESCAPE == 0)} {
-        lappend DEFINES L2LOOKUP_ESCAPE=1
-    }
-}
 # ICACHE_B2B_STALL: 2026-06-16 the LOGICAL fix for the silicon FETCH-corruption
 # high-PARCEL drop (word-spanning 32-bit instruction's upper half captured wrong;
 # silicon high parcel 0x715d from a foreign line) in l2_cache_core_32_vipt.v. The
@@ -865,7 +790,6 @@ if {([info exists ::L2LOOKUP_ESCAPE] && $::L2LOOKUP_ESCAPE) || \
 # port pointed at last cycle. ONLY guard that flips sil SIL_ADDRTRANS CORRUPT->PASS
 # (IDX_FIX/BRAMCOLFIX do not); composes with IDX_FIX (arm held one cycle during the
 # bubble). ifdef-gated (macro-off = byte-identical baseline). Set via ::ICACHE_B2B_STALL.
-if {[info exists ::ICACHE_B2B_STALL] && $::ICACHE_B2B_STALL} { lappend DEFINES ICACHE_B2B_STALL=1 }
 # HPTW_ACKWIDE_FIX: 2026-06-17 silicon create_linear_mapping_page_table HPTW re-walk
 # HANG (the "memory-access-slowness" blocker). hptw_own_ack = dcache_ack_o &
 # hptw_rd_accepted_q is a ONE-CYCLE combinational AND of two INDEPENDENT flops (cache
@@ -916,7 +840,6 @@ if {[info exists ::HPTW_HELDLVL_FIX] && $::HPTW_HELDLVL_FIX} { lappend DEFINES H
 # flop for the catch; cleared on leaving RD (no ADR carry). ifdef-gated, macro-off byte-
 # identical. Set ::HPTW_FSMEDGE_FIX. DO NOT also set ::HPTW_HELDLVL_FIX / ::HPTW_ACKWIDE_FIX
 # / ::TLB_REWALK_FIX.
-if {[info exists ::HPTW_FSMEDGE_FIX] && $::HPTW_FSMEDGE_FIX} { lappend DEFINES HPTW_FSMEDGE_FIX=1 }
 # SFENCE_DRAIN_FIX: 2026-06-17 silicon create_linear_mapping_page_table / __set_fixmap
 # HANG (store->implicit-walk PTE-visibility race). sfence.vma does NOT drain the LSU
 # store queue (no `sfence` handling in lsu/*.sv; sfencevmaM only drives TLBFlush +
@@ -929,7 +852,6 @@ if {[info exists ::HPTW_FSMEDGE_FIX] && $::HPTW_FSMEDGE_FIX} { lappend DEFINES H
 # before TLBFlush+re-fetch. Store path drains independently (AMO_DRAIN precedent) -> no
 # deadlock; empty-queue sfence does not stall. ifdef-gated (macro-off byte-identical).
 # Set via ::SFENCE_DRAIN_FIX. Orthogonal to / compatible with HPTW_FSMEDGE_FIX.
-if {[info exists ::SFENCE_DRAIN_FIX] && $::SFENCE_DRAIN_FIX} { lappend DEFINES SFENCE_DRAIN_FIX=1 }
 # HPTW_STORE_ORDER_FIX: 2026-06-20 silicon create_linear_mapping store->HPTW-walk
 # STALE-PTE race that SFENCE_DRAIN_FIX (LSU-queue-empty only) does not fully close. A
 # PTE store and the subsequent HPTW walk-read hit the same L2 data-RAM row close
@@ -944,7 +866,6 @@ if {[info exists ::SFENCE_DRAIN_FIX] && $::SFENCE_DRAIN_FIX} { lappend DEFINES S
 # read delivers fresh data with zero added latency. Keep LDRET_ACKLATCH/
 # HPTW_STALE_ACK_FIX/HPTW_FSMEDGE_FIX (orthogonal). Macro-off byte-identical.
 # Set via ::HPTW_STORE_ORDER_FIX.
-if {[info exists ::HPTW_STORE_ORDER_FIX] && $::HPTW_STORE_ORDER_FIX} { lappend DEFINES HPTW_STORE_ORDER_FIX=1 }
 # WB_SEL_WIDTH_FIX: 2026-06-21 latent WB byte-strobe width truncation (audit B1,
 # AUDIT_AXI_BRIDGE_VS_UPSTREAM.md). wb_mux.v:127 `{num_slaves{wbm_sel_i}}`
 # replicates the 8-bit master sel (full 64-bit AXI WSTRB) into the num_slaves*4
@@ -1019,7 +940,6 @@ if {[info exists ::NOPROG_WDOG] && $::NOPROG_WDOG} { lappend DEFINES NOPROG_WDOG
 # MMIO_HPTW_WDOG / L2_OUTPORT_WDOG: NEVER fires in normal operation (riscv-dv 70/70
 # unaffected) and macro-off is byte-identical. data_path.sv L2ACK_WDOG blocks +
 # tb/tb_l2ack_wdog.sv. Set via ::L2ACK_WDOG (diagnostic bitstream).
-if {[info exists ::L2ACK_WDOG] && $::L2ACK_WDOG} { lappend DEFINES L2ACK_WDOG=1 }
 # UC_RSKID: 2026-06-21 ROOT-CAUSE fix for the silicon S-mode PLIC first-read FREEZE.
 # Two on-silicon ILA captures PROVED the Linux kernel wedges on the first S-mode PLIC
 # read (readl of the enable reg ~PA 0x21002080, uncached 0x21xxxxxx) with the L2 cache
@@ -1043,7 +963,6 @@ if {[info exists ::L2ACK_WDOG] && $::L2ACK_WDOG} { lappend DEFINES L2ACK_WDOG=1 
 # stall clears, correct read data. Same bounded discipline as the watchdogs above:
 # NEVER changes behaviour on real traffic (riscv-dv 70/70 unaffected) and macro-off is
 # byte-identical (everything `ifdef-gated). Set via ::UC_RSKID (silicon bitstream).
-if {[info exists ::UC_RSKID] && $::UC_RSKID} { lappend DEFINES UC_RSKID=1 }
 # UC_BSKID: 2026-06-23 WRITE-path twin of UC_RSKID — ROOT-CAUSE fix for the silicon
 # uncached-MMIO-STORE wedge (the prod16 boot blocker: core uncached store to a
 # peripheral — scrtest2 `sw -> UART SCR @0x2000001c`, OpenSBI's first UART write —
@@ -1067,7 +986,6 @@ if {[info exists ::UC_RSKID] && $::UC_RSKID} { lappend DEFINES UC_RSKID=1 }
 # (everything `ifdef-gated; verilator -E -P diff = 0 deletions). riscv-dv 70/70
 # unaffected (B always lands the same; NEVER changes behaviour on real traffic). Set
 # via ::UC_BSKID (silicon bitstream).
-if {[info exists ::UC_BSKID] && $::UC_BSKID} { lappend DEFINES UC_BSKID=1 }
 # The PC redirect to mepc on `mret` fires at the MEM stage (trap_mret_mem) but
 # current_priv_mode updates at COMMIT (commit_trap_mret), >=1 cycle later, so the
 # first mepc fetch is translated by the I-MMU while PrivilegeModeW still reads M(3).
@@ -1092,45 +1010,10 @@ if {[info exists ::HPTWPROBE] && $::HPTWPROBE} { lappend DEFINES HPTWPROBE=1 }
 # combination can never be half-enabled. Diagnostic only; OFF for production.
 if {[info exists ::CT_VALUEPATH] && $::CT_VALUEPATH} { lappend DEFINES CT_VALUEPATH=1 }
 if {[info exists ::CT_COMMITONLY] && $::CT_COMMITONLY} { lappend DEFINES CT_COMMITONLY=1 }
-if {[info exists ::EPC_INT_NEXT] && $::EPC_INT_NEXT} { lappend DEFINES EPC_INT_NEXT=1 }
-if {[info exists ::ROB_STALE_EXC_FIX] && $::ROB_STALE_EXC_FIX} { lappend DEFINES ROB_STALE_EXC_FIX=1 }
 if {[info exists ::FENCEI_DRAIN_WDOG_WIDE] && $::FENCEI_DRAIN_WDOG_WIDE} { lappend DEFINES FENCEI_DRAIN_WDOG_WIDE=1 }
 if {[info exists ::FENCEI_L1_DRAIN] && $::FENCEI_L1_DRAIN} { lappend DEFINES FENCEI_L1_DRAIN=1 }
 # ---- 2026-09-14/15 ACT + xv6 fixes (verified in Verilator: ACT 243/243, xv6 boots to sh). ----
 # See docs/ACT_TEST_STATUS.md 'RTL fixes'. SIM_INT_GEN is simulation-only and deliberately has no hook.
-if {[info exists ::FENCEI_ICACHE_POSTDRAIN] && $::FENCEI_ICACHE_POSTDRAIN} { lappend DEFINES FENCEI_ICACHE_POSTDRAIN=1 }
-if {[info exists ::COUNTEREN_TM] && $::COUNTEREN_TM} { lappend DEFINES COUNTEREN_TM=1 }
-if {[info exists ::CSR_NONEXIST_READ_TRAP] && $::CSR_NONEXIST_READ_TRAP} { lappend DEFINES CSR_NONEXIST_READ_TRAP=1 }
-if {[info exists ::ZERO_INST_ILLEGAL] && $::ZERO_INST_ILLEGAL} { lappend DEFINES ZERO_INST_ILLEGAL=1 }
-if {[info exists ::DPRECHECK_AF_LATCH] && $::DPRECHECK_AF_LATCH} { lappend DEFINES DPRECHECK_AF_LATCH=1 }
-if {[info exists ::ATOMIC_MISALIGN_AF] && $::ATOMIC_MISALIGN_AF} { lappend DEFINES ATOMIC_MISALIGN_AF=1 }
-if {[info exists ::ATOMIC_ACCESS_TYPE] && $::ATOMIC_ACCESS_TYPE} { lappend DEFINES ATOMIC_ACCESS_TYPE=1 }
-if {[info exists ::AMO_TRAP_KILL] && $::AMO_TRAP_KILL} { lappend DEFINES AMO_TRAP_KILL=1 }
-if {[info exists ::IMMU_MMODE_LIVE_PC] && $::IMMU_MMODE_LIVE_PC} { lappend DEFINES IMMU_MMODE_LIVE_PC=1 }
-if {[info exists ::PMP_BARE_DATA_CHECK] && $::PMP_BARE_DATA_CHECK} { lappend DEFINES PMP_BARE_DATA_CHECK=1 }
-if {[info exists ::STORE_FAULT_CANCEL] && $::STORE_FAULT_CANCEL} { lappend DEFINES STORE_FAULT_CANCEL=1 }
-if {[info exists ::TVM_SATP_READ_TRAP] && $::TVM_SATP_READ_TRAP} { lappend DEFINES TVM_SATP_READ_TRAP=1 }
-if {[info exists ::IFAULT_HOLD_REDIRECT_CLR] && $::IFAULT_HOLD_REDIRECT_CLR} { lappend DEFINES IFAULT_HOLD_REDIRECT_CLR=1 }
-if {[info exists ::PMPADDR_WARL_54] && $::PMPADDR_WARL_54} { lappend DEFINES PMPADDR_WARL_54=1 }
-if {[info exists ::PMP_LOCK_RULES] && $::PMP_LOCK_RULES} { lappend DEFINES PMP_LOCK_RULES=1 }
-if {[info exists ::PTW_AF_ACCESS_TYPE] && $::PTW_AF_ACCESS_TYPE} { lappend DEFINES PTW_AF_ACCESS_TYPE=1 }
-if {[info exists ::SENVCFG_CSR] && $::SENVCFG_CSR} { lappend DEFINES SENVCFG_CSR=1 }
-if {[info exists ::UC_WADDR_8B_FIX] && $::UC_WADDR_8B_FIX} { lappend DEFINES UC_WADDR_8B_FIX=1 }
-if {[info exists ::CLINT_WB64] && $::CLINT_WB64} { lappend DEFINES CLINT_WB64=1 }
-if {[info exists ::XRET_INT_POSTSTATE] && $::XRET_INT_POSTSTATE} { lappend DEFINES XRET_INT_POSTSTATE=1 }
-if {[info exists ::WFI_U_ILLEGAL] && $::WFI_U_ILLEGAL} { lappend DEFINES WFI_U_ILLEGAL=1 }
-if {[info exists ::WFI_WAIT] && $::WFI_WAIT} { lappend DEFINES WFI_WAIT=1 }
-if {[info exists ::XRET_PRIV_ILLEGAL] && $::XRET_PRIV_ILLEGAL} { lappend DEFINES XRET_PRIV_ILLEGAL=1 }
-if {[info exists ::MSTATUS_WARL] && $::MSTATUS_WARL} { lappend DEFINES MSTATUS_WARL=1 }
-if {[info exists ::MENVCFG_FIOM] && $::MENVCFG_FIOM} { lappend DEFINES MENVCFG_FIOM=1 }
-if {[info exists ::SRET_MPRV_CLR] && $::SRET_MPRV_CLR} { lappend DEFINES SRET_MPRV_CLR=1 }
-if {[info exists ::MEDELEG_18_19] && $::MEDELEG_18_19} { lappend DEFINES MEDELEG_18_19=1 }
-if {[info exists ::ZICNTR_M] && $::ZICNTR_M} { lappend DEFINES ZICNTR_M=1 }
-if {[info exists ::SRET_PRIV_FETCH] && $::SRET_PRIV_FETCH} { lappend DEFINES SRET_PRIV_FETCH=1 }
-if {[info exists ::XRET_STALL_HOLD] && $::XRET_STALL_HOLD} { lappend DEFINES XRET_STALL_HOLD=1 }
-if {[info exists ::AXI_WAIT_NO_FORCE] && $::AXI_WAIT_NO_FORCE} { lappend DEFINES AXI_WAIT_NO_FORCE=1 }
-if {[info exists ::IFAULT_DELIVER_FIX] && $::IFAULT_DELIVER_FIX} { lappend DEFINES IFAULT_DELIVER_FIX=1 }
-if {[info exists ::SATP_WRITE_REFETCH] && $::SATP_WRITE_REFETCH} { lappend DEFINES SATP_WRITE_REFETCH=1 }
 if {[info exists ::DFAULT_ROB_DELIVER] && $::DFAULT_ROB_DELIVER} { lappend DEFINES DFAULT_ROB_DELIVER=1 }
 if {[info exists ::DPRECHECK_FIX] && $::DPRECHECK_FIX} { lappend DEFINES DPRECHECK_FIX=1 }
 if {[info exists ::DFAULT_DEFER_EPC] && $::DFAULT_DEFER_EPC} { lappend DEFINES DFAULT_DEFER_EPC=1 }
@@ -1138,7 +1021,6 @@ if {[info exists ::DFAULT_DEFER_EPC] && $::DFAULT_DEFER_EPC} { lappend DEFINES D
 # own ROB entry instead of on rob_head. Blaming the head flushed OLDER in-flight loads whose
 # writebacks were then lost (epc jumps past them, so they never re-execute) -> page copies
 # came out displaced by one unrolled block. Sim A/B: stale lsu completions 12 -> 0.
-if {[info exists ::DFAULT_ATTRIB_FIX] && $::DFAULT_ATTRIB_FIX} { lappend DEFINES DFAULT_ATTRIB_FIX=1 }
 ## ---- 2026-09-26 C2FIX8: four VERIFIED flags that had NO pass-through here ----
 ## Each is present in src/filelist_ver.f (the Verilator-verified config) but had no
 ## `lappend` line, so setting it in a wrap tcl was SILENTLY DROPPED from the netlist.
@@ -1154,35 +1036,25 @@ if {[info exists ::DFAULT_ATTRIB_FIX] && $::DFAULT_ATTRIB_FIX} { lappend DEFINES
 ## DFAULT_PRECISE2: release the head-hold on fault DELIVERY, not detection.
 ## IWALK_EXACT: exact-PC staleness check on walker fetch faults (was page-granular, so a
 ##   fault for PC X was charged to any other PC in X's page).
-if {[info exists ::RVC_RESERVED_TRAP] && $::RVC_RESERVED_TRAP} { lappend DEFINES RVC_RESERVED_TRAP=1 }
-if {[info exists ::ROB_NO_RETIRE_EXC] && $::ROB_NO_RETIRE_EXC} { lappend DEFINES ROB_NO_RETIRE_EXC=1 }
-if {[info exists ::DFAULT_PRECISE2]   && $::DFAULT_PRECISE2}   { lappend DEFINES DFAULT_PRECISE2=1 }
-if {[info exists ::IWALK_EXACT]       && $::IWALK_EXACT}       { lappend DEFINES IWALK_EXACT=1 }
 ## C2_BUSERR_QUAL (2026-09-26): address-qualify the I$ bus-error delivery. ROOT-CAUSE fix for
 ## the last Linux instruction access fault, measured via GIVEUP_DETECT (CSR 0xFC0 bit[1]=1).
 ## cvw_icache_wrap.sv `mo_err_hold_q` is sticky with no line association, so a wrong-path
 ## fetch's error was delivered on the next legitimate fetch's ack. Macro-off byte-identical.
-if {[info exists ::C2_BUSERR_QUAL]    && $::C2_BUSERR_QUAL}    { lappend DEFINES C2_BUSERR_QUAL=1 }
 ## C2_BUSERR_ADDR now gates ONLY the erroring-address PORT (the sim-only counters/$display/final
 ## moved to C2_BUSERR_COUNT on 2026-09-26), so it is safe to synthesise and is REQUIRED by
 ## C2_IAF_WITNESS. C2_IAF_WITNESS is observation-only: sticky capture of the first delivered
 ## instruction-access fault -- which of the three af_if1_raw terms won, the erroring line address
 ## and the PC it was charged to -- exposed as read-only CSRs 0xFC1/0xFC2. Off byte-identical.
-if {[info exists ::C2_BUSERR_ADDR]    && $::C2_BUSERR_ADDR}    { lappend DEFINES C2_BUSERR_ADDR=1 }
-if {[info exists ::C2_IAF_WITNESS]    && $::C2_IAF_WITNESS}    { lappend DEFINES C2_IAF_WITNESS=1 }
 ## C2_BUSERR_PCQUAL (2026-09-26): second stage of the bus-error attribution fix -- gate
 ## icache_fetch_err_i against current_pc_if at 32-BYTE line granularity. Requires C2_BUSERR_ADDR.
-if {[info exists ::C2_BUSERR_PCQUAL]  && $::C2_BUSERR_PCQUAL}  { lappend DEFINES C2_BUSERR_PCQUAL=1 }
 ## C2_BUSERR_DRAMONLY (2026-09-26): drop I$ bus errors whose erroring address is outside DRAM.
 ## Such a fetch is already faulted by PMA synchronously; the bus error only adds a LATE fault
 ## after the wrong path is squashed (~4836/boot, measured via CSR 0xFC2). Errors on valid DRAM
 ## lines are still delivered. Requires C2_BUSERR_QUAL (uses its latched erroring address).
-if {[info exists ::C2_BUSERR_DRAMONLY] && $::C2_BUSERR_DRAMONLY} { lappend DEFINES C2_BUSERR_DRAMONLY=1 }
 # DFAULT_PRECISE (2026-09-23): hold a STORE's ROB entry at the head until its MEM-stage
 # translation pre-check resolves (BOOM's unsafe-until-safe invariant). Without it the store
 # retires early, a late page fault has no live entry, and the design blames rob_head --
 # flushing OLDER in-flight loads whose register writebacks are then lost.
-if {[info exists ::DFAULT_PRECISE] && $::DFAULT_PRECISE} { lappend DEFINES DFAULT_PRECISE=1 }
 # AMOCAP: 2026-06-23 — expose the AMO RMW datapath (amo_rdata_latched/settled,
 # compute_en/_dly, RMW result/wdata/addr/op/width) as dbg_amo_* output ports threaded
 # lsu -> data_path -> rv64imac_top -> soc_top (mark_debug there). PROD14 Candidate #1
@@ -1322,7 +1194,6 @@ if {[info exists ::HIWORDPROBE] && $::HIWORDPROBE} { lappend DEFINES HIWORDPROBE
 # transaction by rob_id and self-clear it once a DIFFERENT load is in flight. Without this the
 # flag latches forever when a flush cancels the outstanding request (no ack ever arrives), and
 # every subsequent cache-load completion is suppressed -> core silently stops retiring.
-if {[info exists ::LDORPHAN_ROBID_SCOPE] && $::LDORPHAN_ROBID_SCOPE} { lappend DEFINES LDORPHAN_ROBID_SCOPE=1 }
 # LDORPHAN_ASSERT: sim-only witness -- prints how many cycles `load_orphaned_q` stays high.
 if {[info exists ::LDORPHAN_ASSERT] && $::LDORPHAN_ASSERT} { lappend DEFINES LDORPHAN_ASSERT=1 }
 # STFWD_BSEL_NONZERO: 2026-08-04 hardening -- a ZERO head_ld_bsel makes the store-forward compare

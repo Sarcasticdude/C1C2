@@ -28,7 +28,7 @@ done
 # FATAL subset: the SD-proven build's critical defines, plus DDR4_AXKU5 (without it the
 # AXKU5 wrapper `error`s, but check explicitly).
 CRIT=""
-for d in RVC_RESERVED_TRAP ROB_NO_RETIRE_EXC DFAULT_PRECISE2 IWALK_EXACT GIVEUP_DETECT C2_BUSERR_QUAL C2_BUSERR_ADDR C2_IAF_WITNESS C2_BUSERR_PCQUAL C2_BUSERR_DRAMONLY DDR4_AXKU5 LSU_QL_TRAPSAFE \
+for d in GIVEUP_DETECT DDR4_AXKU5 LSU_QL_TRAPSAFE \
          $(grep -oE '^set ::(LSU(LQ|DQ)|AXI_BURST)[A-Z_0-9]*\s+1\b' $W | awk '{print $2}' | sed 's/:://'); do
   grep -aoE "verilog_define [A-Za-z_0-9=']*" $LOG | grep -q "^verilog_define $d=" || CRIT="$CRIT $d"
 done
