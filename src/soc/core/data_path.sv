@@ -2845,7 +2845,6 @@ module data_path import cvw::*; #(
     // the MEM instruction until it leaves MEM, exactly like precheck_done_q.
     logic [63:0] lsulq_pa_q;
     logic        lsulq_pa_cacheable_q;
-`ifdef LSULQ_PA_SERVE
     // LSULQ_PA_SERVE (200 MHz plan, cut Q, 2026-10-14): load on EVERY serve cycle instead of only
     // the clean one. The clean cycle is the last serve cycle (precheck_done_q sets and drops
     // dmmu_serve_mem), so the register still holds the clean cycle's PA when it is used; earlier
@@ -2855,15 +2854,6 @@ module data_path import cvw::*; #(
     `error "LSULQ_PA_SERVE assumes PRECHK_1CLEAN (done on the first clean cycle)"
 `endif
     wire lsulq_pa_latch = dmmu_serve_mem;
-`elsif PRECHK_1CLEAN
-    // PRECHK_1CLEAN (merge 2026-10-14): the pre-check now resolves on its FIRST clean cycle
-    // (precheck_done_q <= precheck_clean & ~DTLBMissOrUpdateDAM) and serve drops right after, so
-    // precheck_resolved (two clean cycles) never fires: latch on the cycle done_q sets instead,
-    // or a queued Sv39 load would carry a stale PA. a_lsulq_pa_fresh checks it.
-    wire lsulq_pa_latch = precheck_clean & ~DTLBMissOrUpdateDAM;
-`else
-    wire lsulq_pa_latch = precheck_resolved;
-`endif
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)               begin lsulq_pa_q <= '0;           lsulq_pa_cacheable_q <= 1'b0; end
         else if (lsulq_pa_latch)    begin lsulq_pa_q <= mem_addr_mem; lsulq_pa_cacheable_q <= is_dcacheable; end
@@ -2871,7 +2861,6 @@ module data_path import cvw::*; #(
     // The PA must be captured on the very cycle the pre-check resolves (precheck_done_q sets).
     a_lsulq_pa_fresh: assert property (@(posedge clk) disable iff (!reset_n)
         $rose(precheck_done_q) |-> $past(lsulq_pa_latch));
-`ifdef LSULQ_PA_SERVE
     // reference copy with the original latch condition; equal whenever the PA is used
     logic [63:0] lsulq_pa_ref_q; logic lsulq_pa_ref_c_q;
     always_ff @(posedge clk) if (precheck_clean & ~DTLBMissOrUpdateDAM) begin
@@ -2879,7 +2868,6 @@ module data_path import cvw::*; #(
     a_lsulq_pa_serve: assert property (@(posedge clk) disable iff (!reset_n)
         (mmu_active_w & memop_in_mem & precheck_done_q & ~precheck_fault_q)
         |-> (lsulq_pa_q == lsulq_pa_ref_q) && (lsulq_pa_cacheable_q == lsulq_pa_ref_c_q));
-`endif
 `endif
     // Bare: PA == VA (bare PMA checker). Sv39 S/U: only after a clean pre-check. Effective-M
     // loads with satp != Bare (memop_in_mem = 0) are not queued: their D-MMU fault checks run
