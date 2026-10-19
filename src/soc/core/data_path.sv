@@ -550,7 +550,6 @@ module data_path import cvw::*; #(
         // exception bit, unrelated to whether THIS cycle's trap is an interrupt — on an
         // interrupt+exception collision it wrongly routed the interrupt to BASE. Use the
         // real is_interrupt_w (= csr_file take_interrupt) instead.
-`ifdef TRAP_VEC_SPLIT
         // TRAP_VEC_SPLIT (2026-10-15): cause << 2 is at most 252, so only the low 8 bits add; the carry
         // selects tvec[63:8] or csr_file's tvec_hi_inc (adders on the CSR flops). Removes the 64-bit
         // carry chain after trap_to_s_mode (fo 87) on the commit -> trap-PC -> fetch-PC path.
@@ -561,9 +560,6 @@ module data_path import cvw::*; #(
 `ifndef SYNTHESIS
         a_trap_vec_split: assert property (@(posedge clk) disable iff (!reset_n)
             trap_pc_tmp == ((tvec[1:0] == 2'b01 && is_interrupt_w) ? (trap_base_pc + (trap_cause << 2)) : trap_base_pc));
-`endif
-`else
-        assign trap_pc_tmp  = (tvec[1:0] == 2'b01 && is_interrupt_w) ? (trap_base_pc + (trap_cause << 2)) : {1'b0,trap_base_pc};
 `endif
         logic [63:0] trap_pc_pre;
         assign trap_pc      = trap_pc_pre;
@@ -4779,9 +4775,7 @@ module data_path import cvw::*; #(
         .priv_lvl        (current_priv_mode),
         .trap            (trap          ),
         .tvec            (tvec          ),
-`ifdef TRAP_VEC_SPLIT
         .tvec_hi_inc     (tvec_hi_inc   ),
-`endif
         .trap_pc_pre     (trap_pc_pre   ),
         .epc             (trap_return_pc), // EPC: Exception Program Counter
         .trap_cause      (trap_cause    ),

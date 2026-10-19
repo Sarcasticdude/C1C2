@@ -88,9 +88,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
     output logic         trap,
     output logic [63:0]  tvec,
-`ifdef TRAP_VEC_SPLIT
     output logic [55:0]  tvec_hi_inc,   // TRAP_VEC_SPLIT: selected vector's [63:8] + 1, adders on CSR flops
-`endif
     output logic [63:0]  trap_pc_pre,   // TRAP_PC_PRE: the trap target, a priority select of precomputed PCs
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
@@ -1452,13 +1450,11 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                          g_s_soft_S  ? tvec_tgt(stvec_reg, 6'd1)  :
                          g_s_timer_S ? tvec_tgt(stvec_reg, 6'd5)  :
                          delegated_exception ? {stvec_reg[63:2], 2'b00} : {mtvec_reg[63:2], 2'b00};
-`ifdef TRAP_VEC_SPLIT
     // the +1 of a vectored trap PC's upper bits, computed from the CSR flops for both modes; only
     // trap_to_s_mode's select is late (data_path adds cause << 2 to the low 8 bits)
     wire [55:0] mtvec_hi_inc = mtvec_reg[63:8] + 56'd1;
     wire [55:0] stvec_hi_inc = stvec_reg[63:8] + 56'd1;
     assign tvec_hi_inc = trap_to_s_mode ? stvec_hi_inc : mtvec_hi_inc;
-`endif
 
     `define CSR_CHK_ADDR csr_addr_pipe
     logic non_existent;
