@@ -91,9 +91,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 `ifdef TRAP_VEC_SPLIT
     output logic [55:0]  tvec_hi_inc,   // TRAP_VEC_SPLIT: selected vector's [63:8] + 1, adders on CSR flops
 `endif
-`ifdef TRAP_PC_PRE
     output logic [63:0]  trap_pc_pre,   // TRAP_PC_PRE: the trap target, a priority select of precomputed PCs
-`endif
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
     // True "this trap is an
@@ -1434,7 +1432,6 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // REG READ LOGIC
     assign epc = trap_mret_mem ? mepc_reg : sepc_reg; // use MEM-stage signal for EPC selection (PC redirect at MEM stage)
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
-`ifdef TRAP_PC_PRE
     // TRAP_PC_PRE (2026-10-15): the trap target without the late cause encoder, tvec mux and
     // vector adder. Every candidate (each interrupt cause at its destination mode, or the exception
     // base) is computed from the CSR flops; the g_* interrupt grants pick one in trap_cause's
@@ -1455,7 +1452,6 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                          g_s_soft_S  ? tvec_tgt(stvec_reg, 6'd1)  :
                          g_s_timer_S ? tvec_tgt(stvec_reg, 6'd5)  :
                          delegated_exception ? {stvec_reg[63:2], 2'b00} : {mtvec_reg[63:2], 2'b00};
-`endif
 `ifdef TRAP_VEC_SPLIT
     // the +1 of a vectored trap PC's upper bits, computed from the CSR flops for both modes; only
     // trap_to_s_mode's select is late (data_path adds cause << 2 to the low 8 bits)
