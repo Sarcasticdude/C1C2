@@ -127,10 +127,8 @@ module lsudq #(
     , input  logic                mem_cacheable_i  // MEM access is to cacheable memory (PMA)
     , output logic                lq_bg_req_o      // memory-port request is a queued load
     , output logic                lq_busy_o        // queue non-empty (incl. a killed in-flight entry)
-`ifdef LSUDQ_CQ
     , output logic                spec_drained_o   // LQ + speculative stores empty (interrupt boundary)
     , output logic                cq_busy_o        // committed stores not yet written (CSR ordering)
-`endif
     , output logic [ADDR_WIDTH-1:0] lsu_req_addr_o // address of the access on the port, registered
     , output logic                lsu_txn_busy_q_o // registered copy of lsu_txn_busy_o (from next state)
 );
@@ -139,20 +137,13 @@ module lsudq #(
 `ifndef LSUDQ_FWD
     `error "LSUDQ_AMOQ needs LSUDQ_FWD"
 `endif
-`ifdef LSUDQ_CQ
     `error "LSUDQ_CQ does not support LSUDQ_AMOQ yet"
-`endif
 `endif
     localparam int LQD = LOAD_QUEUE_DEPTH;
     localparam int LQW = $clog2(LOAD_QUEUE_DEPTH);
-`ifdef LSUDQ_CQ
     // one store buffer holding both regions (committed + speculative)
     localparam int SQD = 2 * STORE_QUEUE_DEPTH;
     localparam int SQW = $clog2(2 * STORE_QUEUE_DEPTH);
-`else
-    localparam int SQD = STORE_QUEUE_DEPTH;
-    localparam int SQW = $clog2(STORE_QUEUE_DEPTH);
-`endif
 
     // =====================================================================
     // Request classification
@@ -224,7 +215,6 @@ module lsudq #(
     wire     sq_full  = (sq_cnt_q == SQD[SQW:0]);
     sq_ent_t sq_head;
     assign   sq_head  = sq_mem[sq_head_q];
-`ifdef LSUDQ_CQ
     // [sq_head_q, sq_cm_q) = COMMITTED stores (retired; still to be written, in order);
     // [sq_cm_q, sq_tail_q) = SPECULATIVE stores (not retired; dropped by a trap). sq_cnt_q counts
     // both, sp_cnt_q the speculative part. A store keeps its slot from push to write, so the
@@ -242,7 +232,6 @@ module lsudq #(
             if (k < int'(sq_cnt_q) - int'(sp_cnt_q)) cq_mask[SQW'(sq_head_q + SQW'(k))] = 1'b1;
     end
     logic cq_move;                         // the ROB-head store joins the committed region
-`endif
 
     // =====================================================================
     // Load queue
@@ -344,13 +333,9 @@ module lsudq #(
 `else
     wire st_ack   = q_ack &  iss_st_q;
 `endif
-`ifdef LSUDQ_CQ
     // The SQ head on the port is always a COMMITTED store: it drains whenever the port is free
     // (ahead of queued loads, like the head store before). Speculative stores never issue.
     wire sq_ready = ~cq_empty;
-`else
-    wire sq_ready = ~sq_empty & (sq_head.rob_id == rob_head_i);
-`endif
 `ifdef LSUDQ_FWD
     // A forwarded head never uses the port (it completes through lq_fwd_go below).
     wire lq_ready = ~lq_empty & ~lq_head.fwd & (lq_head.dep == '0);
@@ -394,15 +379,10 @@ module lsudq #(
     always_comb begin
         fwd_hit = 1'b0; fwd_cover = 1'b0; fwd_src_data = '0; mem_ovl = '0;
         for (int k = 0; k < SQD; k++) begin
-`ifdef LSUDQ_CQ
             // forwarding sources: the SPECULATIVE region only. An overlap with a committed
             // store alone gives fwd_hit = 0, so the load waits for that store's write (ld_dep_new).
             automatic logic [SQW-1:0] sl = sq_cm_q + SQW'(k);
             if (k < int'(sp_cnt_q) && sq_valid_q[sl]
-`else
-            automatic logic [SQW-1:0] sl = sq_head_q + SQW'(k);
-            if (k < int'(sq_cnt_q) && sq_valid_q[sl]
-`endif
                 && (sq_mem[sl].addr[ADDR_WIDTH-1:3] == push_pa[ADDR_WIDTH-1:3])
                 && (|(sq_mem[sl].wsel & mem_rd_bsel))) begin
                 mem_ovl[sl]  = 1'b1;
@@ -472,10 +452,7 @@ module lsudq #(
             iss_q <= 1'b0; iss_st_q <= 1'b0; iss_killed_q <= 1'b0;
             for (int i = 0; i < LQD; i++) lq_mem[i] <= '0;
             for (int i = 0; i < SQD; i++) sq_mem[i] <= '0;
-`ifdef LSUDQ_CQ
             sq_cm_q <= '0; sp_cnt_q <= '0;
-`endif
-`ifdef LSUDQ_CQ
         end else if (trap_i) begin
             // Committed stores are OLDER than the trap: they stay, and a drain already on the
             // port finishes normally -- it pops on its ack, even in this cycle. Only the
@@ -505,28 +482,6 @@ module lsudq #(
                     iss_q <= 1'b0; iss_killed_q <= 1'b0;
                 end
             end
-`else
-        end else if (trap_i) begin
-            // Every queued entry is younger than the trap (stores only issue as ROB head, an
-            // exception traps only from the head, interrupts wait for empty queues): drop
-            // them all. An access already on the port finishes its handshake, killed.
-            if (iss_q && !txn_resolve) begin
-                iss_killed_q <= 1'b1;
-                if (iss_st_q) begin
-                    sq_tail_q <= sq_head_q + 1'b1; sq_cnt_q <= {{SQW{1'b0}}, 1'b1};
-                    sq_valid_q <= sq_valid_q & (SQD'(1) << sq_head_q);
-                    lq_head_q <= lq_tail_q;        lq_cnt_q <= '0;
-                end else begin
-                    lq_tail_q <= lq_head_q + 1'b1; lq_cnt_q <= {{LQW{1'b0}}, 1'b1};
-                    for (int i = 0; i < LQD; i++) lq_mem[i].dep <= '0;
-                    sq_head_q <= sq_tail_q;        sq_cnt_q <= '0; sq_valid_q <= '0;
-                end
-            end else begin
-                lq_head_q <= lq_tail_q; lq_cnt_q <= '0;
-                sq_head_q <= sq_tail_q; sq_cnt_q <= '0; sq_valid_q <= '0;
-                iss_q <= 1'b0; iss_killed_q <= 1'b0;
-            end
-`endif
         end else begin
             // push
             if (lq_push) begin
@@ -603,11 +558,9 @@ module lsudq #(
             lq_cnt_q <= lq_cnt_q + {{LQW{1'b0}}, lq_push} - {{LQW{1'b0}}, ld_ack};
 `endif
             sq_cnt_q <= sq_cnt_q + {{SQW{1'b0}}, sq_push} - {{SQW{1'b0}}, st_ack};
-`ifdef LSUDQ_CQ
             // commit move: the oldest speculative store crosses into the committed region
             if (cq_move) sq_cm_q <= sq_cm_q + 1'b1;
             sp_cnt_q <= sp_cnt_q + {{SQW{1'b0}}, sq_push} - {{SQW{1'b0}}, cq_move};
-`endif
         end
     end
 
@@ -660,14 +613,10 @@ module lsudq #(
                    & (qa_q == QA_IDLE)
                    & ~mem_hold_i & (txn_q == T_IDLE) & lq_empty
                    & ~iss_q & ~start_st & amo_src_ok;
-`elsif LSUDQ_CQ
+`else
     // committed stores are not forwarding sources: the AMO also waits until none is pending
     wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_here & ~trap_i
                    & ~mem_hold_i & (txn_q == T_IDLE) & lq_empty & cq_empty
-                   & ~iss_q & ~start_st & amo_src_ok;
-`else
-    wire amo_start = (amo_q == A_IDLE) & req_amo_raw & ~amo_done_here & ~trap_i
-                   & ~mem_hold_i & (txn_q == T_IDLE) & lq_empty
                    & ~iss_q & ~start_st & amo_src_ok;
 `endif
     wire amo_fwd   = fwd_hit & fwd_cover;
@@ -919,9 +868,6 @@ module lsudq #(
                           : iss_q                ? 8'h00
                           : ((txn_q == T_BUSY && ctx_killed_q && ctx_q.is_st) ? ctx_q.wsel : st_bsel);
 
-`ifndef LSUDQ_CQ
-    `error "LSUDQ_BUSY_Q: next-state derived for the LSUDQ_CQ trap arm only"
-`endif
 `ifdef LSUDQ_AMOQ
     `error "LSUDQ_BUSY_Q is proven only without LSUDQ_AMOQ"
 `endif
@@ -1007,13 +953,10 @@ module lsudq #(
     wire plain_done = (txn_q == T_BUSY) & txn_resolve;
 `ifdef LSUDQ_AMOQ
     wire q_done     = q_ack & ~qa_rd_ack & ~iss_killed_q & ~trap_i;   // an AMO read ack is not the end
-`elsif LSUDQ_CQ
-    wire q_done     = q_ack & ~iss_st_q & ~iss_killed_q & ~trap_i;   // a store drain completes nothing
 `else
-    wire q_done     = q_ack & ~iss_killed_q & ~trap_i;
+    wire q_done     = q_ack & ~iss_st_q & ~iss_killed_q & ~trap_i;   // a store drain completes nothing
 `endif
     wire amo_done   = (amo_q == A_DONE);
-`ifdef LSUDQ_CQ
     // Commit move: the oldest speculative store is the ROB head -> it joins the committed region
     // and completes now, so the ROB retires it without waiting for its D$ write. Takes the single
     // completion port only in a cycle no load ack, blocking access or AMO needs it.
@@ -1022,17 +965,14 @@ module lsudq #(
     // store_drained -- gating on it deadlocks them (found by L15).
     assign cq_move = ~sp_empty & (sq_cmh.rob_id == rob_head_i) & ~trap_i
                    & ~(q_ack & ~iss_st_q) & ~plain_done & ~amo_done;
-`endif
 `ifdef LSUDQ_FWD
     // Forwarded LQ head: completes when no other completion uses the port this cycle.
 `ifdef LSUDQ_AMOQ
     assign lq_fwd_go = ~lq_empty & lq_head.fwd & ~q_ack & ~plain_done & ~amo_done & ~trap_i
                      & ~qa_nowr_pop;
-`elsif LSUDQ_CQ
+`else
     assign lq_fwd_go = ~lq_empty & lq_head.fwd & ~q_ack & ~plain_done & ~amo_done & ~trap_i
                      & ~cq_move;
-`else
-    assign lq_fwd_go = ~lq_empty & lq_head.fwd & ~q_ack & ~plain_done & ~amo_done & ~trap_i;
 `endif
     logic [63:0] fwd_aligned;
     load_aligner u_fwd_align (
@@ -1052,7 +992,6 @@ module lsudq #(
             rob_id_q   <= '0;
             rob_data_q <= '0;
         end else begin
-`ifdef LSUDQ_CQ
             // exclusive by construction: cq_move excludes load acks / plain / AMO completions,
             // lq_fwd_go excludes all of them and cq_move; a store drain (q_ack & iss_st_q)
             // completes nothing (q_done)
@@ -1075,41 +1014,6 @@ module lsudq #(
                         : amo_done  ? amo_u_result
                         : q_ack     ? ld_aligned
                         : (ctx_q.is_ld ? ld_aligned : '0);
-`else
-`ifdef LSUDQ_FWD
-`ifdef LSUDQ_AMOQ
-            rob_cmpl_q <= (plain_done & ~ctx_killed_q & ~kill_now) | q_done | amo_done | lq_fwd_go
-                        | qa_nowr_pop;
-            rob_id_q   <= qa_nowr_pop       ? sq_head.rob_id
-                        : lq_fwd_go         ? lq_head.rob_id
-`else
-            rob_cmpl_q <= (plain_done & ~ctx_killed_q & ~kill_now) | q_done | amo_done | lq_fwd_go;
-            rob_id_q   <= lq_fwd_go         ? lq_head.rob_id
-`endif
-                        : amo_done          ? amo_ctx.rob_id
-`else
-            rob_cmpl_q <= (plain_done & ~ctx_killed_q & ~kill_now) | q_done | amo_done;
-            rob_id_q   <= amo_done          ? amo_ctx.rob_id
-`endif
-                        : (q_ack & iss_st_q) ? sq_head.rob_id
-                        : q_ack              ? lq_head.rob_id
-                        :                      ctx_q.rob_id;
-`ifdef LSUDQ_FWD
-`ifdef LSUDQ_AMOQ
-            rob_data_q <= qa_nowr_pop ? amo_u_result
-                        : (q_ack & iss_st_q & sq_head.is_amo) ? qa_result_q
-                        : lq_fwd_go ? fwd_aligned
-                        : amo_done ? amo_u_result
-`else
-            rob_data_q <= lq_fwd_go ? fwd_aligned
-                        : amo_done ? amo_u_result
-`endif
-`else
-            rob_data_q <= amo_done ? amo_u_result
-`endif
-                        : q_ack    ? (iss_st_q ? '0 : ld_aligned)
-                        : (ctx_q.is_ld ? ld_aligned : '0);
-`endif
         end
     end
     assign lsu_rob_complete_o = rob_cmpl_q;
@@ -1135,15 +1039,11 @@ module lsudq #(
     assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active | iss_q;
 
     assign lq_bg_req_o = iss_q;
-`ifdef LSUDQ_CQ
     // entries that still hold a ROB id (the exception hold and the CSR wait use this);
     // committed stores are reported separately (cq_busy_o) and survive traps
     assign lq_busy_o      = ~(lq_empty & sp_empty);
     assign spec_drained_o = lq_empty & sp_empty;
     assign cq_busy_o      = ~cq_empty;
-`else
-    assign lq_busy_o   = ~q_empty;
-`endif
 
     // Load-use hazard for a load in MEM (queued loads: the ROB read path holds consumers).
     assign load_hazard_o = req_ld_raw &
@@ -1178,16 +1078,10 @@ module lsudq #(
                     if (i < int'(lq_cnt_q) && !(i == 0 && iss_killed_q && !iss_st_q)
                         && lq_mem[LQW'(lq_head_q + LQW'(i))].rob_id == mem_rob_id_mem_i)
                         $error("lsudq: rob_id %0d queued twice (LQ)", mem_rob_id_mem_i);
-`ifdef LSUDQ_CQ
                 // committed stores have retired: their (stale) rob_ids may be reused
                 end else if ((i - LQD) < int'(sp_cnt_q)
                         && sq_mem[SQW'(sq_cm_q + SQW'(i - LQD))].rob_id == mem_rob_id_mem_i)
                         $error("lsudq: rob_id %0d queued twice (SQ)", mem_rob_id_mem_i);
-`else
-                end else if ((i - LQD) < int'(sq_cnt_q) && !((i - LQD) == 0 && iss_killed_q && iss_st_q)
-                        && sq_mem[SQW'(sq_head_q + SQW'(i - LQD))].rob_id == mem_rob_id_mem_i)
-                        $error("lsudq: rob_id %0d queued twice (SQ)", mem_rob_id_mem_i);
-`endif
             end
         // a queued load never issues while an overlapping older store is still queued
         if (start_ld)
@@ -1196,7 +1090,6 @@ module lsudq #(
                     $error("lsudq: load rob_id %0d issued ahead of overlapping store slot %0d",
                            lq_head.rob_id, i);
     end
-`ifdef LSUDQ_CQ
     // Committed-store scoreboard: every store that commits is written exactly once, in commit
     // order, with the address/strobe/data it committed with; a trap never touches the committed
     // region; nothing is lost at the end.
@@ -1248,7 +1141,6 @@ module lsudq #(
         $error("lsudq-cq: %0d stores committed, %0d written, %0d pending", cq_moved, cq_written, cq_sb.size());
     final $display("LSUDQ_CQ: %0d stores committed early, %0d written, %0d pending at end",
                    cq_moved, cq_written, cq_sb.size());
-`endif
 `endif
 
 `ifdef AXKU5_ILA

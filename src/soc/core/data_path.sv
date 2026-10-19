@@ -577,17 +577,13 @@ module data_path import cvw::*; #(
         //csr_file signals
         bit [63 : 0] SATP_REGW;
         logic csr_int_pending;   // csr_file: an interrupt would be taken at the next boundary
-`ifdef LSUDQ_CQ
-`endif
         // lsulq (load request queue) <-> data_path: queued load on the D$ port / queue
         // non-empty / MEM-stage access is cacheable (bare-mode PMA).
         logic lsulq_bg_req, lsulq_busy, lsulq_cacheable;
         logic lsulq_exc_mem;   // exception in MEM, excluding the CSR illegal-access term
-`ifdef LSUDQ_CQ
         // LSUDQ_CQ: LQ + speculative stores empty (interrupt boundary) / committed stores
         // still to be written (CSRs wait for them too)
         logic lsulq_spec_drained, lsulq_cq_busy;
-`endif
         // Interrupt liveness (merged 2026-10-13 with perf/fetch-pipeline): an interrupt is taken
         // only at a commit with the load queue / speculative stores empty (int_committed_busy).
         // The old front end left fetch bubbles that let the queue drain; ifu_v2b keeps a load
@@ -1149,19 +1145,12 @@ module data_path import cvw::*; #(
         // LSULQ: a CSR instruction (satp, pmp*, mstatus, ...) must not overtake a queued
         // load: the queue issues under the translation state its loads were checked under.
         // lsulq_busy also covers a trap-killed load still finishing on the D$ port.
-`ifdef LSUDQ_CQ
         // LSUDQ_CQ: stores retire before they are written; a CSR also waits for those.
         assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy | lsulq_cq_busy))
                             | rob_read_stall | stfwd_auipc_hazard
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard
                             | halt_drain      // debug halt: dispatch nothing more, let the ROB drain
                             | int_drain_stall; // pending interrupt: let the load queue drain
-`else
-        assign rob_stall_id = rob_stall | (csr_inst_id & (~rob_empty | lsulq_busy)) | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard | stfwd_ld_base_hazard
-                            | halt_drain      // debug halt: dispatch nothing more, let the ROB drain
-                            | int_drain_stall; // pending interrupt: let the load queue drain
-`endif
         assign rob_id_id   = next_rob_id;
 
 
@@ -2188,10 +2177,8 @@ module data_path import cvw::*; #(
         .mem_cacheable_i (lsulq_cacheable),
         .lq_bg_req_o     (lsulq_bg_req),
         .lq_busy_o       (lsulq_busy),
-`ifdef LSUDQ_CQ
         .spec_drained_o  (lsulq_spec_drained),
         .cq_busy_o       (lsulq_cq_busy),
-`endif
         .st_cancel_i(store_fault_cancel_mem),
         .st_cancel_rob_id_i(rob_id_mem),
         .clk(clk),
@@ -4435,12 +4422,8 @@ module data_path import cvw::*; #(
     // to be globally visible, so a just-committed store is not double-issued by a
     // mid-flight ROB reset. The synchronous-exception path is unchanged (already
     // ROB-commit-gated).
-`ifdef LSUDQ_CQ
     // committed stores survive the trap, so an interrupt waits only for the speculative side
     wire int_store_busy = ~lsulq_spec_drained;
-`else
-    wire int_store_busy = ~lsu_store_drained;
-`endif
     // TRAP_DMMU_CUT: atomic_unit_stall carries LIVE dmmu/immu terms into `trap` (HPTWStall's
     // IDLE&TLBMiss, hptw_req_active, dprecheck_hold, WAIT_ACK's dummy_ack). Use only FSM state
     // and flops: sel_hptw for a walk in flight, the D$ request FSM for an in-flight access,

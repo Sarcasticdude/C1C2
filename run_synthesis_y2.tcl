@@ -126,7 +126,6 @@ if {[info exists ::LSUDQ_AMOQ] && $::LSUDQ_AMOQ} { lappend DEFINES LSUDQ_AMOQ=1 
 # LSUDQ_CQ (2026-10-09): committed store queue -- a store retires as soon as it is the ROB head
 # and is written to the D$ afterwards, in order. Needs LSUDQ; not with LSUDQ_AMOQ. Off by
 # default; set in wrap_axku5_lsudq_cq.tcl.
-if {[info exists ::LSUDQ_CQ] && $::LSUDQ_CQ} { lappend DEFINES LSUDQ_CQ=1 }
 # AXI_BURST_DFILL / AXI_BURST_DWB / AXI_BURST_IFILL (2026-10-09): one INCR4 AXI burst per 32-byte
 # line instead of 4 single-beat transactions -- D$ refill / D$ writeback (+ axi_mig_id_adapter AW
 # hold-off) / I$ refill of DRAM lines. The single-beat workaround dates from the DDR2 MIG (bug#4,
