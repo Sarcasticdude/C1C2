@@ -1612,12 +1612,10 @@ module tb_mig_top;
         os_flush_prev = `DATA_PATH.flush_rst;
 
         // --- UC watchdog trip (the silicon wedge symptom) ---
-`ifdef MMIO_HPTW_WDOG
         if (`DATA_PATH.uc_wdog_to_w && !os_ucwdog_prev)
             $display("[OS-UCWDOG] @t=%0t *** UC-FSM WATCHDOG TRIPPED — uncached MMIO never acked (WEDGE) *** addr=%h state=%0d",
                      $time, `DATA_PATH.uc_addr_q, `DATA_PATH.uc_state_q);
         os_ucwdog_prev = `DATA_PATH.uc_wdog_to_w;
-`endif
 
         // --- S-trap taken (the timer IRQ -> handler -> sret) ---
         if (`DATA_PATH.trap_sret_mem) begin

@@ -20,7 +20,6 @@
 ##   - SIM_INT_GEN (simulation-only MEIP/SEIP register) is NOT set.
 ## Every `set` line must stay ABOVE the `source` line.
 ## =============================================================================
-set ::MMIO_HPTW_WDOG    1
 set ::WB_SEL_WIDTH_FIX   1
 set ::L2LOOKUP_ESCAPE 0
 set ::UC_SPEC_GUARD 0

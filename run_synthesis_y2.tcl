@@ -896,7 +896,6 @@ if {[info exists ::WB_SEL_WIDTH_FIX] && $::WB_SEL_WIDTH_FIX} { lappend DEFINES W
 # L2_OUTPORT_WDOG / ICWAIT_REDIRECT_FIX: the bound is far above any real latency so
 # it NEVER fires in normal operation (riscv-dv 70/70 unaffected) and macro-off is
 # byte-identical. Set via ::MMIO_HPTW_WDOG (diagnostic bitstream).
-if {[info exists ::MMIO_HPTW_WDOG] && $::MMIO_HPTW_WDOG} { lappend DEFINES MMIO_HPTW_WDOG=1 }
 # NOPROG_WDOG: 2026-06-21 general "no-forward-progress" watchdog. MMIO_HPTW_WDOG
 # only catches a freeze on the uncached-MMIO FSM (uc_state_q) or an HPTW walk
 # (sel_hptw); it MISSES a cached d-cache/L2/MIG-refill stall, a generic lsu_stall,
