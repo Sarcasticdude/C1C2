@@ -112,7 +112,6 @@ if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
 # LSULQ (2026-10-07): select lsu/lsulq.sv = lsu_ql + load request queue (cacheable loads with
 # satp=Bare leave MEM at once; data_path drops the per-access hold for them). On in wrap_axku5.tcl.
-if {[info exists ::LSULQ] && $::LSULQ} { lappend DEFINES LSULQ=1 }
 # LSULQ_SV39 (2026-10-07): stage 2 of lsulq -- also queue loads under Sv39 (PA latched by the MEM
 # pre-check, background requests bypass the D-MMU). Needs LSULQ. On in wrap_axku5.tcl.
 if {[info exists ::LSULQ_SV39] && $::LSULQ_SV39} { lappend DEFINES LSULQ_SV39=1 }

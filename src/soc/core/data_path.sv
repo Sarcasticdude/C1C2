@@ -585,12 +585,8 @@ module data_path import cvw::*; #(
         //csr_file signals
         bit [63 : 0] SATP_REGW;
         logic csr_int_pending;   // csr_file: an interrupt would be taken at the next boundary
-`ifndef LSULQ
-        `error "LSUDQ (lsudq.sv) builds on the LSULQ hooks: define LSULQ too."
-`endif
 `ifdef LSUDQ_CQ
 `endif
-`ifdef LSULQ
         // lsulq (load request queue) <-> data_path: queued load on the D$ port / queue
         // non-empty / MEM-stage access is cacheable (bare-mode PMA).
         logic lsulq_bg_req, lsulq_busy, lsulq_cacheable;
@@ -615,7 +611,6 @@ module data_path import cvw::*; #(
 `ifdef LSULQ_SV39
         logic        lsulq_en_w;   // MEM load may be queued (Bare, or Sv39 pre-check passed)
         logic [63:0] lsulq_pa_w;   // its PHYSICAL address
-`endif
 `endif
         bit STATUS_MXR;
         bit STATUS_SUM;
@@ -1172,7 +1167,6 @@ module data_path import cvw::*; #(
         // bubble, so the load reads its base from the settled MEM-forward next cycle.
         logic stfwd_ld_base_hazard;
         assign stfwd_ld_base_hazard = mem_to_reg_id & (forward_rd1_id == 3'b001);
-`ifdef LSULQ
         // LSULQ: a CSR instruction (satp, pmp*, mstatus, ...) must not overtake a queued
         // load: the queue issues under the translation state its loads were checked under.
         // lsulq_busy also covers a trap-killed load still finishing on the D$ port.
@@ -1188,11 +1182,6 @@ module data_path import cvw::*; #(
                             | stfwd_wsd_hazard | stfwd_ld_base_hazard
                             | halt_drain      // debug halt: dispatch nothing more, let the ROB drain
                             | int_drain_stall; // pending interrupt: let the load queue drain
-`endif
-`else
-        assign rob_stall_id = rob_stall | (csr_inst_id & ~rob_empty) | rob_read_stall | stfwd_auipc_hazard
-                            | stfwd_wsd_hazard | stfwd_ld_base_hazard
-                            | halt_drain;     // debug halt: dispatch nothing more, let the ROB drain
 `endif
         assign rob_id_id   = next_rob_id;
 
@@ -1617,14 +1606,12 @@ module data_path import cvw::*; #(
     // implies serve=0, so the selects differ only when serve=0 & busy=0 & sel_hptw=0: then
     // core_mem_read/write are 0, every TLB/PMA/PMP output is access-gated to 0, and the
     // ungated ones (PA -> idle D$ set-up read, is_dcacheable) are unused under TRAP_DMMU_CUT.
-`ifdef LSULQ
   `ifdef LSU_BUSY_Q
     `error "LSU_BUSY_Q / LSU_ADDR_Q add ports to lsu_ql only; not available with LSULQ/LSUDQ"
   `endif
   `ifdef DMMU_TP_SPLIT
     `error "DMMU_TP_SPLIT assumes the blocking lsu_ql (no queued requests); not available with LSULQ/LSUDQ"
   `endif
-`endif
 `ifdef LSU_ADDR_Q
   `ifndef LSU_BUSY_Q
     `error "LSU_ADDR_Q requires LSU_BUSY_Q"
@@ -2230,7 +2217,6 @@ module data_path import cvw::*; #(
     wire         giveup_lsu_suppress = giveup_fault_q;
     // Queueless LSU (docs/LSU_QUEUE_REMOVAL_PLAN.md). Port-identical to `lsu`,
     // so the connection list below is shared verbatim between both variants.
-`ifdef LSULQ
     // LSULQ: lsu_ql + a load request queue (lsu/lsulq.sv): cacheable loads with satp=Bare
     // leave MEM after one cycle and complete into the ROB later. Same connections + lq_*.
     // LSUDQ: lsulq + STORES in the same in-order queue (lsu/lsudq.sv); a store retires from
@@ -2248,9 +2234,6 @@ module data_path import cvw::*; #(
 `ifdef LSUDQ_CQ
         .spec_drained_o  (lsulq_spec_drained),
         .cq_busy_o       (lsulq_cq_busy),
-`endif
-`else
-    lsu_ql lsu_inst (
 `endif
         .st_cancel_i(store_fault_cancel_mem),
         .st_cancel_rob_id_i(rob_id_mem),
@@ -2338,14 +2321,10 @@ module data_path import cvw::*; #(
         .rob_n_i(rob_n),
         .rob_head_is_store_i(rob_head_is_store),
         .lsu_st_direct_valid_o(lsu_st_direct_valid),
-`ifdef LSULQ
         // merged 2026-10-13 (perf/fetch-pipeline): the ROB/RST are also flushed by a debug resume
         // (rob_flush_all = trap | dbg_ret, rob.sv trap_flush resets head/tail), so the queued and
         // speculative LSU entries must be dropped with it -- their ROB ids are reused afterwards.
         .trap_i(rob_flush_all),
-`else
-        .trap_i(trap),
-`endif
         .lsu_stall_o(lsu_stall), // to be sent to the pipeline controller
 
         // hazard detection interface
@@ -2477,10 +2456,8 @@ module data_path import cvw::*; #(
 `endif
 `else
     assign pma_load_fault_mem      = pma_load_fault_pma      | pmp_bare_load_fault;
-`ifdef LSULQ
 `ifndef LSULQ_SV39
     assign lsulq_cacheable = mem_stage_cacheable;
-`endif
 `endif
     assign pma_store_amo_fault_mem = pma_store_amo_fault_pma | pmp_bare_store_fault;
 `endif
@@ -4293,7 +4270,6 @@ module data_path import cvw::*; #(
     // makes any store-vs-walk same-row collision return fresh data, so this Layer 1
     // is belt-and-suspenders for the drain-then-walk ordering.)
     wire sfence_drain_stall = sfencevmaM & ~(lsu_store_drained & l2_store_settled);
-`ifdef LSULQ
     // LSULQ: a queued load on the D$ port (lsulq_bg_req) does not belong to the MEM-stage
     // instruction, so the per-access hold (hptw_pipeline_stall) must not freeze the pipeline
     // for it -- removing that hold is the point of the queue.
@@ -4317,13 +4293,6 @@ module data_path import cvw::*; #(
     assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req) | dprecheck_hold) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
 `else
     assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
-`endif
-`else
-    // DSTALL_NO_DTLB: hptw_stall_pipe = HPTWStall without its IDLE & DTLBMissOrUpdateDAM term. A
-    // D-TLB access happens only while the pre-check serves (dprecheck_hold=1) or lsu_ql is in
-    // T_BUSY / an AMO state (lsu_stall=1), so that term never decided an enable; it only put the
-    // live D-TLB on the enable network. hptw_stall_o (I$ request gate) keeps the full HPTWStall.
-    assign atomic_unit_stall = ((hptw_stall_pipe | hptw_pipeline_stall) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall;
 `endif
 
 
@@ -4466,7 +4435,6 @@ module data_path import cvw::*; #(
         .load_page_fault         (lpf_mem_eff & ~atomic_malign_mem),
         .store_amo_page_fault    (spf_mem_eff & ~atomic_malign_mem)
     );
-`ifdef LSULQ
     // Same encoder without the CSR illegal-access term (see lsulq_exc_hold). Only exception_o
     // is used; synthesis keeps just that OR.
     exception_encoder lsulq_exc_nocsr_inst (
@@ -4491,7 +4459,6 @@ module data_path import cvw::*; #(
         .load_page_fault         (lpf_mem_eff & ~atomic_malign_mem),
         .store_amo_page_fault    (spf_mem_eff & ~atomic_malign_mem)
     );
-`endif
 
 
     // ============================================
@@ -4562,14 +4529,10 @@ module data_path import cvw::*; #(
                             | int_store_busy;
     wire int_boundary_ok    = rob_head_commit & ~int_committed_busy;
     // debug halt (F11): everything dispatched has retired and committed stores are globally visible
-`ifdef LSULQ
     // merged 2026-10-13 (F11 + LSUDQ_CQ): the ROB can be empty while committed stores are still
     // queued (LSUDQ_CQ) or being written; halt only once every store is in the D$ (debug memory
     // accesses then see them), like fence.i / sfence.vma.
     assign core_quiet = rob_empty & ~int_committed_busy & lsu_store_drained & l2_store_settled;
-`else
-    assign core_quiet = rob_empty & ~int_committed_busy;
-`endif
 `ifndef SYNTHESIS
     // core_dbg_fsm halts on last cycle's core_quiet (sampled under halt_drain). With dispatch blocked
     // it must still hold now for everything an instruction creates: an empty ROB, no queued store.
@@ -5388,11 +5351,9 @@ module data_path import cvw::*; #(
         (dprecheck_hold != (memop_in_mem & ~precheck_done_q & ~precheck_resolved & ~precheck_fault_q))
         |-> hptw_stall
     );
-`ifdef LSULQ
     // DPORT_STALL_NOACK: the dropped ack release must be covered by lsu_stall / the pre-check hold
     a_dport_noack: assert property (@(posedge clk) disable iff (!reset_n)
         ((state_q == WAIT_ACK) & ~lsulq_bg_req) |-> (lsu_stall | dprecheck_hold));
-`endif
     // ITLB_Q: an I-walk the walker accepts had its miss pending the cycle before, and the cycle an
     // I-walk starts the pipeline is stalled (the flop-only HPTWStallNoD term covers the live start).
     a_itlbq_start: assert property (@(posedge clk) disable iff (!reset_n)
@@ -5401,7 +5362,6 @@ module data_path import cvw::*; #(
         (~sel_hptw & hptw_imiss_in) |-> hptw_stall_pipe);
     // DSTALL_NO_DTLB equivalence: every dropped stall term must be covered by lsu_stall or the
     // pre-check hold in the same cycle.
-`ifdef LSULQ
     // With LSULQ (merged 2026-10-12) the reference -- the LSULQ atomic_unit_stall without the
     // cut -- already masks hptw_pipeline_stall with ~lsulq_bg_req: a queued (background) request
     // never stalled the pipeline, so only MEM-owned requests must be covered. The dropped D-TLB
@@ -5414,13 +5374,6 @@ module data_path import cvw::*; #(
         @(posedge clk) disable iff (!reset_n)
         ((state_q == IDLE) & hptw_req_active & ~lsulq_bg_req) |-> (lsu_stall | dprecheck_hold)
     );
-`else
-    a_dstall_nodtlb_covered: assert property (
-        @(posedge clk) disable iff (!reset_n)
-        ((hptw_stall & ~hptw_stall_pipe) | ((state_q == IDLE) & hptw_req_active))
-        |-> (lsu_stall | dprecheck_hold)
-    );
-`endif
 `endif
 
 
