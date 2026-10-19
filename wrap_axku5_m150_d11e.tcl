@@ -217,7 +217,6 @@ set ::SELHPTW_Q 1
 set ::BARE_PMP_EXE 1
 set ::ROM_SD_DIV512 1
 ## round r1 (2026-10-15): DBG_QUIET_Q, WANDER_ILA_OFF + the axku5-200m round-1 cuts
-set ::LSUDQ_HEAD_Q 1
 ## round r4 (2026-10-15): + DC_SETTLED_FSM, ITLB_Q (costs cycles), TRAP_VEC_SPLIT, CLS_EV_Q, GIVEUP_STICKY_ONLY
 ## round r6 (2026-10-15): + DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32 IRQ_DEST_FIX TRAP_PC_PRE
 ## DMA build (2026-10-15, user request): xbar master 3 + register slave 7 at 0x20002000

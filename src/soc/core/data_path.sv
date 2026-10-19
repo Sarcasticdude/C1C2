@@ -1566,12 +1566,7 @@ module data_path import cvw::*; #(
 `ifdef LSU_BUSY_Q
     wire  lsu_txn_busy_qa, lsu_txn_busy_qb;
 `endif
-`ifdef LSUDQ_HEAD_Q
     wire [63:0] lsu_req_addr;      // lsudq: registered address of the access on the port
-`endif
-`ifndef LSUDQ_HEAD_Q
-    `error "LSUDQ_BUSY_Q selects lsu_req_addr: needs LSUDQ_HEAD_Q"
-`endif
     wire        lsu_txn_busy_q;    // lsudq: registered copy of lsu_txn_busy (a_busy_q)
 `ifdef LSU_ADDR_Q
     wire [63:0] lsu_busy_addr;
@@ -1649,13 +1644,11 @@ module data_path import cvw::*; #(
     // Two registered copies of lsu_txn_busy split the 64-bit select (halves) so neither drives fo 87.
     wire [63:0] dmmu_core_va = {lsu_txn_busy_qa ? mem_addr_mem_virt[63:32] : mem_addr[63:32],
                                 lsu_txn_busy_qb ? mem_addr_mem_virt[31:0]  : mem_addr[31:0]};
-`elsif LSUDQ_HEAD_Q
+`else
     // LSUDQ_HEAD_Q: the busy leg is lsudq's registered request address (a_req_addr_q proves it
     // equals mem_addr_mem_virt whenever an access is presented), so both legs are flops.
     // LSUDQ_BUSY_Q: the select is a flop too (lsudq busy_q, next-state derived, max_fanout 24)
     wire [63:0] dmmu_core_va = lsu_txn_busy_q ? lsu_req_addr : mem_addr;
-`else
-    wire [63:0] dmmu_core_va = lsu_txn_busy ? mem_addr_mem_virt : mem_addr;
 `endif
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
@@ -2333,9 +2326,7 @@ module data_path import cvw::*; #(
 `ifdef LSU_ADDR_Q
         .lsu_busy_addr_o    (lsu_busy_addr),
 `endif
-`ifdef LSUDQ_HEAD_Q
         .lsu_req_addr_o     (lsu_req_addr),
-`endif
         .lsu_txn_busy_q_o   (lsu_txn_busy_q),
 `ifdef DSTALL_NO_DTLB
         // DSTALL_NO_DTLB: in T_IDLE / A_IDLE without serving, the dmmu access type is 0, so

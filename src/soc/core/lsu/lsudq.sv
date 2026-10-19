@@ -133,9 +133,7 @@ module lsudq #(
     , output logic                spec_drained_o   // LQ + speculative stores empty (interrupt boundary)
     , output logic                cq_busy_o        // committed stores not yet written (CSR ordering)
 `endif
-`ifdef LSUDQ_HEAD_Q
     , output logic [ADDR_WIDTH-1:0] lsu_req_addr_o // address of the access on the port, registered
-`endif
     , output logic                lsu_txn_busy_q_o // registered copy of lsu_txn_busy_o (from next state)
 );
 
@@ -966,7 +964,6 @@ module lsudq #(
     // a_wdata_q_equiv (LSUDQ_WDATA_Q) checks the new store-data select against the old there.
     wire wdata_sample_st = sq_push | amo_start | ((txn_q == T_BUSY) & ~ctx_killed_q & ctx_q.is_st);
 `endif
-`ifdef LSUDQ_HEAD_Q
 `ifdef LSUDQ_FWD
     `error "LSUDQ_HEAD_Q is proven only without LSUDQ_FWD (A_WAITST lets queued stores issue mid-AMO)"
 `endif
@@ -994,7 +991,6 @@ module lsudq #(
 `ifndef SYNTHESIS
     a_req_addr_q: assert property (@(posedge clk) disable iff (!reset_n)
         (mem_read_mem_o | mem_write_mem_o) |-> (req_addr_q == mem_addr_mem_o));
-`endif
 `endif
 
     // Observability aliases (tb_mig_top GUARDCNT probes these names).
