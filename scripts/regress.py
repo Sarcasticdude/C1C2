@@ -466,34 +466,9 @@ def suite_sdboot(cfg, out, sims):
     st = ROOT / "stage1"
     if not st.is_dir():
         return None, "missing %s" % st
-
-    def fn(work, logf, extra=()):
-        (work / "rom.mem").symlink_to(SRC / "soc/core/rom.mem")   # stage 0; resolved from CWD
-        (work / "rom_512.mem").symlink_to(SRC / "soc/core/rom_512.mem")  # ROM_SD_DIV512 build
-        s1 = work / "stage1"                      # scratch copy: never touch the real stage1.bin
-        shutil.copytree(st, s1)
-        for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1"] + list(extra) + ["stage1.bin"],
-                    [sys.executable, "mkdisk.py"]):
-            rc, _ = run_cmd(cmd, s1, logf, 600)
-            if rc != 0:
-                return "ERROR", "stage1 sim-disk build failed: %s" % " ".join(cmd)
-        shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
-        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=130000000"], work, logf, 14400)   # 900 ms was 99% used by the 150 MHz flag set
-        x29 = reg(logf, 29)
-        if extra and (has(logf, "CRC16 mismatch") or has(logf, "DMA error")):
-            # a DMA data error would otherwise be repaired silently by the CPU-path retry
-            return "FAIL", "DMA path: CRC mismatch or DMA error"
-        if has(logf, "jumping to OpenSBI") and x29 == 0x6C5:
-            return "PASS", "stage1 handed off to OpenSBI"
-        return ("TIMEOUT" if rc is None else "FAIL"), "x29=%s" % (hex(x29) if x29 is not None else "?")
-    if "SDCARD_NATIVE=1" in cfg.get("defines", []):
-        return native_sdboot_tests(st, sims), ""
-    tests = [Test("sdboot", "sd_boot_stage0_stage1", fn)]
-    # the same boot with the payload block data moved by the DMA (stage1 DMA_SD=1)
-    tests.append(Test("sdboot", "sd_boot_stage1_dma",
-                      lambda work, logf: fn(work, logf, extra=("DMA_SD=1",))))
-    return tests, ""
-
+    # The SD controller in native 4-bit mode is built into the RTL (formerly SDCARD_NATIVE), so the
+    # boot ROM is rom_native.mem; the SPI-mode boot (rom_stage0.S over SPI2) is no longer selectable.
+    return native_sdboot_tests(st, sims), ""
 
 def fnv1a(data):
     h = 0x811C9DC5

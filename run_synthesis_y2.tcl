@@ -98,7 +98,7 @@ set LIVENESS_STATUS 0
 
 set DEFINES [list]   ;# board / build-flow defines only: the design flags are built into the RTL
 # Built-in features, logged so scripts/boot_info.sh can read them from a build log.
-set C2_BUILTIN {DMA_EN=1 SDCARD_EN=1}
+set C2_BUILTIN {DMA_EN=1 SDCARD_EN=1 SDCARD_NATIVE=1}
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
 if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
@@ -1673,7 +1673,6 @@ foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg
 }
 ## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8 (built in) ----------
 # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
-if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} { lappend DEFINES SDCARD_NATIVE=1 }
 read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
 read_verilog -sv $SOC_DIR/sdcard/sdcard_wrap.sv
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
@@ -1932,12 +1931,8 @@ read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
 # MIG DDR2 pin/timing constraints
 if {$AXKU5} {
     read_xdc $SRC_DIR/axku5/axku5_pins.xdc
-    # micro-SD pins: native 4-bit (SDCARD_NATIVE) or SPI mode (default), never both
-    if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} {
-        read_xdc $SRC_DIR/axku5/axku5_sd_native.xdc
-    } else {
-        read_xdc $SRC_DIR/axku5/axku5_sd_spi.xdc
-    }
+    # micro-SD pins: native 4-bit (the SD controller is built in; axku5_sd_spi.xdc is the old SPI mode)
+    read_xdc $SRC_DIR/axku5/axku5_sd_native.xdc
 } else {
 read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 

@@ -315,7 +315,6 @@ module tb_mig_top;
     );
 `endif
 
-`ifdef SDCARD_NATIVE
     // native SD bus between soc_top and the card model (model instance further down)
     wire       sdn_clk, sdn_cmd_o, sdn_cmd_oe, sdn_dat_oe;
     wire [3:0] sdn_dat_o;
@@ -323,7 +322,6 @@ module tb_mig_top;
     wire [3:0] sdn_card_dat_o, sdn_card_dat_t;
     wire       sdn_cmd_line = sdn_card_cmd_t ? (sdn_cmd_oe ? sdn_cmd_o : 1'b1) : sdn_card_cmd_o;
     wire [3:0] sdn_dat_line;
-`endif
 
     // ========================================================================
     // DUT: soc_top with MIG DDR2 inside
@@ -340,7 +338,6 @@ module tb_mig_top;
         .en_gpio        (en_gpio),
         .o_uart1_tx     (O_UART_TX_PAD),
         .i_uart1_rx     (I_UART_RX_PAD),
-`ifdef SDCARD_NATIVE
         .sd_clk_o       (sdn_clk),
         .sd_cmd_o       (sdn_cmd_o),
         .sd_cmd_oe      (sdn_cmd_oe),
@@ -348,7 +345,6 @@ module tb_mig_top;
         .sd_dat_o       (sdn_dat_o),
         .sd_dat_oe      (sdn_dat_oe),
         .sd_dat_i       (sdn_dat_line),
-`endif
         .tck_i          (I_TCK_PAD),
         .tdi_i          (I_TDI_PAD),
         .tms_i          (I_TMS_PAD),
@@ -637,7 +633,6 @@ module tb_mig_top;
     // pull-up. Disk: +sd_disk=<file> (sdboot passes sim_disk.hex); without it every block holds
     // the words 0..127 (verif/sdcard/soc tests). Plusargs: see the model header.
     // =========================================================================
-`ifdef SDCARD_NATIVE
     for (genvar gi = 0; gi < 4; gi++) begin : g_sdn_dat
         assign sdn_dat_line[gi] = sdn_card_dat_t[gi] ? (sdn_dat_oe ? sdn_dat_o[gi] : 1'b1)
                                                      : sdn_card_dat_o[gi];
@@ -669,7 +664,6 @@ module tb_mig_top;
                 $display("[SD_RATE] block %0d drained in %0.0f ns", sdr_pop / 64, ($realtime - sdr_pop_t0) / 1000.0);
         end
     end
-`endif
 
     // =========================================================================
     // SD CARD MODEL (sim only, +define+SD_MODEL). See tb/sd_card_spi_model.sv.
