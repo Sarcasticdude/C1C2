@@ -74,7 +74,6 @@
 +define+SIM_INT_GEN
 // WFI: illegal in U-mode; waits in MEM until a locally enabled interrupt is pending
 // fence.i: re-invalidate the I-cache when the D-cache drain releases (needs FENCEI_ICACHE_INVAL + FENCEI_DCACHE_DRAIN)
-+define+DPRECHECK_FIX
 +define+DBG_AXI_MEM
 +define+L2_OUTPORT_WDOG_RETRIES=63
 

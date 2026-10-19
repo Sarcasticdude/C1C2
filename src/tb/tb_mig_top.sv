@@ -2429,7 +2429,6 @@ module tb_mig_top;
   `define MON_EVERY 100000
 `endif
 
-`ifdef DPRECHECK_FIX
 `ifdef WEDGE_WD
     // per-core-cycle trace of the pre-check resolve chain once the core has stopped retiring
     integer dpt_n; initial dpt_n = 0;
@@ -2449,8 +2448,6 @@ module tb_mig_top;
         end
     end
 `endif
-`endif
-`ifdef DPRECHECK_FIX
 `ifdef WEDGE_WD
     // 48-cycle ring of pipeline state, dumped at the first wedge dump: shows how the duplicate formed
     string dpr_ring [0:47]; integer dpr_wp; integer dpr_i; integer dpr_dumped; integer dpr_seen; initial begin dpr_wp = 0; dpr_dumped = 0; dpr_seen = 0; end
@@ -2475,7 +2472,6 @@ module tb_mig_top;
             end
         end
     end
-`endif
 `endif
 `ifdef DUPCHECK
     // base-compatible: count cycles where EXE and MEM hold the same valid PC (a duplicated instruction)
@@ -2502,13 +2498,9 @@ module tb_mig_top;
     final $display("[DUP] total duplicate-cycles=%0d  would-dup-cycles=%0d", dup_n, wd_n);
 `endif
 `ifdef PRECOND
-`ifdef DPRECHECK_FIX
     wire pc_serve = `DATA_PATH.dmmu_serve_mem;  wire pc_busy = `DATA_PATH.lsu_txn_busy;
     wire pc_ucr   = `DATA_PATH.uncached_rd_req; wire pc_ucw  = `DATA_PATH.uncached_wr_req;
     wire pc_pf    = `DATA_PATH.precheck_fault_now;
-`else
-    wire pc_serve = 1'b0; wire pc_busy = 1'b0; wire pc_ucr = 1'b0; wire pc_ucw = 1'b0; wire pc_pf = 1'b0;
-`endif
     // Precondition counters: is each hazard my DPRECHECK change could create even REACHABLE?
     integer c_serve, c_uclend, c_ucrd, c_ucwr, c_servebusy, c_dfault, c_pcfault, c_shadow, c_shadow1;
     logic [3:0] txn_shadow; logic [31:0] txn_shadow32; integer c_shadow32, c_shadow8, c_shadow16, c_arrive, c_enq, c_drop; logic [31:0] sd_commits; logic sd_valid_q, sd_pending, sd_hold; logic [7:0] sd_rob_q; logic [63:0] sd_pc;
@@ -2534,20 +2526,14 @@ module tb_mig_top;
             // a new store arrived: close out the previous one first
             if (sd_pending) begin c_drop <= c_drop + 1; if (c_drop < 6) $display("[STDROP] pc=%h rob=%0d hold_seen=%b t=%0t", sd_pc, sd_rob_q, sd_hold, $time); end
             c_arrive <= c_arrive + 1; sd_pending <= 1'b1; sd_pc <= `DATA_PATH.current_pc_mem;
-`ifdef DPRECHECK_FIX
             sd_hold <= `DATA_PATH.dprecheck_hold;
-`else
-            sd_hold <= 1'b0;
-`endif
         end else if (~`SU.st_valid_i & sd_valid_q & sd_pending) begin
             c_drop <= c_drop + 1; sd_pending <= 1'b0;
             if (c_drop < 6) $display("[STDROP] pc=%h rob=%0d hold_seen=%b t=%0t (left MEM)", sd_pc, sd_rob_q, sd_hold, $time);
         end
         if (`SU.st_valid_i & (`SU.do_enq | `SU.is_duplicate | `SU.bypass_direct)) sd_pending <= 1'b0;
         if (`SU.st_valid_i & `SU.do_enq) c_enq <= c_enq + 1;
-`ifdef DPRECHECK_FIX
         if (`SU.st_valid_i & `DATA_PATH.dprecheck_hold) sd_hold <= 1'b1;
-`endif
         if (`SU.flush_i | `SU.trap_i) sd_pending <= 1'b0;   // flushed stores are legitimately not enqueued
         // periodic report so a wall-clock-killed run still yields the accounting (final only runs on $finish)
         if (`DATA_PATH.commit_reg) sd_commits <= sd_commits + 1;
@@ -2613,7 +2599,6 @@ module tb_mig_top;
           $display("[WEDGE_WD] lsu: memVA=%h memPA=%h store=%b mem_ack=%b dummy_ack=%b",
                    `DATA_PATH.mem_addr_mem_virt, `DATA_PATH.mem_addr_mem,
                    `DATA_PATH.mem_write_req_mem, `DATA_PATH.mem_ack_mem, `DATA_PATH.dummy_ack);
-`ifdef DPRECHECK_FIX
           $display("[WEDGE_WD] dp: serve=%b done_q=%b clean_q=%b fault_q=%b hold=%b busy=%b memop=%b dsettle=%b ucstall=%b | rd_g=%b wr_g=%h DTLBmiss=%b cacheable=%b accept=%b ack=%b | memVA_mem=%h dmmu_va=%h | lsu: ld_ip=%b st_ip=%b sel_ld=%b sel_st=%b",
                    `DATA_PATH.dmmu_serve_mem, `DATA_PATH.precheck_done_q, `DATA_PATH.precheck_clean_q, `DATA_PATH.precheck_fault_q,
                    `DATA_PATH.dprecheck_hold, `DATA_PATH.lsu_txn_busy, `DATA_PATH.memop_in_mem, `DATA_PATH.dsettle, `DATA_PATH.uncached_stall,
@@ -2621,14 +2606,11 @@ module tb_mig_top;
                    `DATA_PATH.dcache_cpu_accept_o, `DATA_PATH.dcache_ack_o,
                    `DATA_PATH.mem_addr, `DATA_PATH.dmmu_vaddr,
                    `DATA_PATH.lsu_inst.load_in_progress, `DATA_PATH.lsu_inst.store_in_progress, `DATA_PATH.lsu_inst.sel_ld_o, `DATA_PATH.lsu_inst.sel_st_o);
-`endif
-`ifdef DPRECHECK_FIX
           $display("[WEDGE_WD] dp2: clean=%b resolved=%b fault_now=%b | lpf=%b spf=%b laf=%b saf=%b | wb_en=%b wb_clr=%b core_running=%b exe_mem_en=%b | hptw_pipe_stall=%b hptw_stall=%b effpriv=%0d mmu_active=%b",
                    `DATA_PATH.precheck_clean, `DATA_PATH.precheck_resolved, `DATA_PATH.precheck_fault_now,
                    `DATA_PATH.LSULoadPageFaultM, `DATA_PATH.LSUStoreAmoPageFaultM, `DATA_PATH.LSULoadAccessFaultM, `DATA_PATH.LSUStoreAmoAccessFaultM,
                    `DATA_PATH.mem_wb_reg_en, `DATA_PATH.mem_wb_reg_clr, `DATA_PATH.core_running, `DATA_PATH.exe_mem_reg_en,
                    `DATA_PATH.hptw_pipeline_stall, `DATA_PATH.hptw_stall, `DATA_PATH.effective_priv, `DATA_PATH.mmu_active_w);
-`endif
           wd_nocommit <= 0;
           if (wd_dumps + 1 >= WD_MAXDUMP) begin
             $display("[WEDGE_WD] max dumps reached — finishing.");

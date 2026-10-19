@@ -33,7 +33,6 @@ set ::PLACE_DIRECTIVE     Explore
 set ::PHYSOPT_DIRECTIVE   AggressiveExplore
 set ::ROUTE_DIRECTIVE     Explore
 set ::EXTRA_PLACE_PHYSOPT 1
-set ::DPRECHECK_FIX 1
 
 ## ---- 2026-09-14/15 ACT + xv6 fixes ----
 
