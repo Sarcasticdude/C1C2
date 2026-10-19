@@ -1441,16 +1441,11 @@ assign g_s_timer_S = valid_s_timer_S & take_interrupt;
 logic any_m_target_int;
 assign any_m_target_int = g_m_ext_M | g_m_soft_M | g_m_timer_M |
                           g_s_ext_M | g_s_soft_M | g_s_timer_M;
-`ifdef IRQ_DEST_FIX
 // IRQ_DEST_FIX (2026-10-15): an M-target interrupt outranks every S-target one (trap_cause below
 // already says so), but the S-target terms were ORed in unmasked: with an M-target and an S-target
 // interrupt valid together (S-mode, SIE=1: e.g. MTIP + a delegated SEIP/STIP/SSIP), the trap went to
 // S via stvec with the M interrupt's cause (scause = 7 for MTIP). tests/directed/dtest2/irq_dest.S.
 assign trap_to_s_mode = ~any_m_target_int & (g_s_soft_S | g_s_timer_S | g_s_ext_S | delegated_exception);
-`else
-assign trap_to_s_mode = g_s_soft_S | g_s_timer_S | g_s_ext_S |
-                        (delegated_exception & ~any_m_target_int);
-`endif
 
 
 
@@ -1482,9 +1477,6 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // base) is computed from the CSR flops; the g_* interrupt grants pick one in trap_cause's
     // priority order. The order only agrees with trap_to_s_mode once an M-target interrupt masks the
     // S-target ones, hence IRQ_DEST_FIX. data_path's a_trap_pc_pre compares with the old target.
-`ifndef IRQ_DEST_FIX
-    `error "TRAP_PC_PRE selects the destination by priority, which needs IRQ_DEST_FIX"
-`endif
     function automatic logic [63:0] tvec_tgt(input logic [63:0] tv, input logic [5:0] c);
         logic [63:0] base;
         base = {tv[63:2], 2'b00};
