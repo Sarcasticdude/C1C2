@@ -88,7 +88,6 @@ module core_dbg_fsm #(
     end
     wire halt_force = (halt_force_cnt >= HALT_FORCE_TIMEOUT);
     assign halt_drain_o = DRAIN_HALT & (pstate == RUNNING) & dbg_haltreq_i;
-`ifdef DBG_QUIET_Q
     // DBG_QUIET_Q (2026-10-15): core_quiet_i carries the live D$ CacheStall (l2_store_settled) into
     // dont_trap, then through xret_m_now, the irq select, trap_to_s_mode and the trap-PC adder to the
     // fetch PC (m150_bppe -1.375). Use last cycle's core_quiet, sampled only while dispatch was
@@ -99,9 +98,6 @@ module core_dbg_fsm #(
         if (reset_i) quiet_q <= 1'b0;
         else         quiet_q <= halt_drain_o & core_quiet_i;
     wire halt_drained = DRAIN_HALT & dbg_haltreq_i & quiet_q;
-`else
-    wire halt_drained = DRAIN_HALT & dbg_haltreq_i & core_quiet_i;   // drained halt (see DRAIN_HALT)
-`endif
 
     always_comb
     begin

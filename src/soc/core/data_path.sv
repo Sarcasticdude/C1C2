@@ -4793,13 +4793,11 @@ module data_path import cvw::*; #(
 `else
     assign core_quiet = rob_empty & ~int_committed_busy;
 `endif
-`ifdef DBG_QUIET_Q
 `ifndef SYNTHESIS
     // core_dbg_fsm halts on last cycle's core_quiet (sampled under halt_drain). With dispatch blocked
     // it must still hold now for everything an instruction creates: an empty ROB, no queued store.
     a_dbg_quiet_q: assert property (@(posedge clk) disable iff (!reset_n)
         ($past(halt_drain & core_quiet) & halt_drain) |-> (rob_empty & lsu_store_drained));
-`endif
 `endif
 
     logic dbg_csr_write;

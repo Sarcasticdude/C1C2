@@ -236,7 +236,6 @@ set ::ROM_SD_DIV512 1
 set ::PMU_EV_Q 1
 set ::ITLB_VA_NOPRIV 1
 ## round r1 (2026-10-15): DBG_QUIET_Q, WANDER_ILA_OFF + the axku5-200m round-1 cuts
-set ::DBG_QUIET_Q 1
 set ::LSUDQ_HEAD_Q 1
 set ::LSULQ_PA_SERVE 1
 set ::LSUDQ_WDATA_Q 1
