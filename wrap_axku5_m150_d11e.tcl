@@ -229,7 +229,6 @@ set ::DTLB_VA_CORE 1
 set ::SELHPTW_Q 1
 set ::BARE_PMP_EXE 1
 set ::ROM_SD_DIV512 1
-set ::ITLB_VA_NOPRIV 1
 ## round r1 (2026-10-15): DBG_QUIET_Q, WANDER_ILA_OFF + the axku5-200m round-1 cuts
 set ::LSUDQ_HEAD_Q 1
 set ::BP_PREDECODE_Q 1
