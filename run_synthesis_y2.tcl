@@ -1005,7 +1005,6 @@ if {[info exists ::HPTWPROBE] && $::HPTWPROBE} { lappend DEFINES HPTWPROBE=1 }
 if {[info exists ::CT_VALUEPATH] && $::CT_VALUEPATH} { lappend DEFINES CT_VALUEPATH=1 }
 if {[info exists ::CT_COMMITONLY] && $::CT_COMMITONLY} { lappend DEFINES CT_COMMITONLY=1 }
 if {[info exists ::FENCEI_DRAIN_WDOG_WIDE] && $::FENCEI_DRAIN_WDOG_WIDE} { lappend DEFINES FENCEI_DRAIN_WDOG_WIDE=1 }
-if {[info exists ::FENCEI_L1_DRAIN] && $::FENCEI_L1_DRAIN} { lappend DEFINES FENCEI_L1_DRAIN=1 }
 # ---- 2026-09-14/15 ACT + xv6 fixes (verified in Verilator: ACT 243/243, xv6 boots to sh). ----
 # See docs/ACT_TEST_STATUS.md 'RTL fixes'. SIM_INT_GEN is simulation-only and deliberately has no hook.
 if {[info exists ::DFAULT_ROB_DELIVER] && $::DFAULT_ROB_DELIVER} { lappend DEFINES DFAULT_ROB_DELIVER=1 }

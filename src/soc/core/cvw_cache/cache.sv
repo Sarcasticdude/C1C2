@@ -45,9 +45,7 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   input  logic [WORDLEN-1:0]     WriteData,    // Data to write to cache (D$ only)
   output logic                   CacheCommitted,    // Cache has started bus operation that shouldn't be interrupted
   output logic                   CacheStall,        // Cache stalls pipeline during multicycle operation
-`ifdef FENCEI_L1_DRAIN
   output logic                   FlushDone,         // fence.i drain: whole-cache flush finished (pulse)
-`endif
   output logic [WORDLEN-1:0]     ReadDataWord,      // Word read from cache (goes to CPU and bus)
 `ifdef DC_WORDSEL_SPLIT
   // DC_WORDSEL_SPLIT (2026-10-13): the CPU's copy of the read word, selected by PAdr only. The
@@ -285,9 +283,7 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   cachefsm #(READ_ONLY_CACHE) cachefsm(.clk, .reset, .CacheBusRW, .CacheBusAck,
     .FlushStage, .CacheRW, .Stall,
     .Hit, .LineDirty, .HitLineDirty, .CacheStall, .CacheCommitted,
-`ifdef FENCEI_L1_DRAIN
     .FlushDone,
-`endif
     .CacheMiss, .CacheAccess, .SelAdrData, .SelAdrTag, .SelVictim,
     .ClearDirty, .SetDirty, .SetValid, .ClearValid, .SelWriteback,
     .FlushAdrCntEn, .FlushWayCntEn, .FlushCntRst,

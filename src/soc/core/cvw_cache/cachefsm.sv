@@ -36,9 +36,7 @@ module cachefsm #(parameter READ_ONLY_CACHE = 0) (
   input  logic       FlushStage,        // Pipeline flush of second stage (prevent writes and bus operations)
   output logic       CacheCommitted,    // Cache has started bus operation that shouldn't be interrupted
   output logic       CacheStall,        // Cache stalls pipeline during multicycle operation
-`ifdef FENCEI_L1_DRAIN
   output logic       FlushDone,         // 1-cycle pulse: whole-cache flush has visited the last set/way (fence.i drain)
-`endif
   // inputs from IEU
   input  logic [1:0] CacheRW,           // [1] Read, [0] Write
   input  logic       FlushCache,        // Flush all dirty lines back to memory
@@ -147,11 +145,9 @@ module cachefsm #(parameter READ_ONLY_CACHE = 0) (
   // com back to CPU
   assign CacheCommitted = (CurrState != STATE_ACCESS) & ~(READ_ONLY_CACHE & (CurrState == STATE_ADDRESS_SETUP));
   assign StallConditions =  FlushCache | AnyMiss | CMOWriteback;     // exclusion-tag: icache FlushCache
-`ifdef FENCEI_L1_DRAIN
   // The cycle the FSM decides to leave the flush: last set+way reached with nothing left to write back.
   assign FlushDone = ((CurrState == STATE_FLUSH) & ~LineDirty & FlushFlag) |
                      ((CurrState == STATE_FLUSH_WRITEBACK) & CacheBusAck & FlushFlag);
-`endif
   assign CacheStall = (CurrState == STATE_ACCESS & StallConditions) | // exclusion-tag: icache StallStates
                       (CurrState == STATE_FETCH) |
                       (CurrState == STATE_WRITEBACK) |
