@@ -1577,12 +1577,10 @@ module data_path import cvw::*; #(
 `endif
     wire [63:0] lsu_req_addr;      // lsudq: registered address of the access on the port
 `endif
-`ifdef LSUDQ_BUSY_Q
 `ifndef LSUDQ_HEAD_Q
     `error "LSUDQ_BUSY_Q selects lsu_req_addr: needs LSUDQ_HEAD_Q"
 `endif
     wire        lsu_txn_busy_q;    // lsudq: registered copy of lsu_txn_busy (a_busy_q)
-`endif
 `ifdef LSU_ADDR_Q
     wire [63:0] lsu_busy_addr;
 `endif
@@ -1662,12 +1660,8 @@ module data_path import cvw::*; #(
 `elsif LSUDQ_HEAD_Q
     // LSUDQ_HEAD_Q: the busy leg is lsudq's registered request address (a_req_addr_q proves it
     // equals mem_addr_mem_virt whenever an access is presented), so both legs are flops.
-`ifdef LSUDQ_BUSY_Q
     // LSUDQ_BUSY_Q: the select is a flop too (lsudq busy_q, next-state derived, max_fanout 24)
     wire [63:0] dmmu_core_va = lsu_txn_busy_q ? lsu_req_addr : mem_addr;
-`else
-    wire [63:0] dmmu_core_va = lsu_txn_busy ? lsu_req_addr : mem_addr;
-`endif
 `else
     wire [63:0] dmmu_core_va = lsu_txn_busy ? mem_addr_mem_virt : mem_addr;
 `endif
@@ -2357,9 +2351,7 @@ module data_path import cvw::*; #(
 `ifdef LSUDQ_HEAD_Q
         .lsu_req_addr_o     (lsu_req_addr),
 `endif
-`ifdef LSUDQ_BUSY_Q
         .lsu_txn_busy_q_o   (lsu_txn_busy_q),
-`endif
 `ifdef DSTALL_NO_DTLB
         // DSTALL_NO_DTLB: in T_IDLE / A_IDLE without serving, the dmmu access type is 0, so
         // DTLBMissM is 0 there; in every other state the FSM itself blocks a start.

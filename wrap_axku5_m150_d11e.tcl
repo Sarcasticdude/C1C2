@@ -228,7 +228,6 @@ set ::DC_RD_HITWAY 1
 ## DMA build (2026-10-15, user request): xbar master 3 + register slave 7 at 0x20002000
 set ::DMA_EN 1
 ## round d8 (2026-10-15): + DC_IDLE_CAPTURE LSUDQ_BUSY_Q DPORT_STALL_NOACK
-set ::LSUDQ_BUSY_Q 1
 ## round d10 (2026-10-16, user request): + native 4-bit SD controller (LiteSDCard, xbar slave 8; boot ROM rom_native.mem built for 150 MHz)
 set ::SDCARD_EN 1
 set ::SDCARD_NATIVE 1

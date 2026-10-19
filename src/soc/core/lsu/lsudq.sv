@@ -136,9 +136,7 @@ module lsudq #(
 `ifdef LSUDQ_HEAD_Q
     , output logic [ADDR_WIDTH-1:0] lsu_req_addr_o // address of the access on the port, registered
 `endif
-`ifdef LSUDQ_BUSY_Q
     , output logic                lsu_txn_busy_q_o // registered copy of lsu_txn_busy_o (from next state)
-`endif
 );
 
 `ifdef LSUDQ_AMOQ
@@ -929,7 +927,6 @@ module lsudq #(
                           : iss_q                ? 8'h00
                           : ((txn_q == T_BUSY && ctx_killed_q && ctx_q.is_st) ? ctx_q.wsel : st_bsel);
 
-`ifdef LSUDQ_BUSY_Q
 `ifndef LSUDQ_CQ
     `error "LSUDQ_BUSY_Q: next-state derived for the LSUDQ_CQ trap arm only"
 `endif
@@ -962,7 +959,6 @@ module lsudq #(
     assign lsu_txn_busy_q_o = busy_q;
 `ifndef SYNTHESIS
     a_busy_q: assert property (@(posedge clk) disable iff (!reset_n) busy_q == lsu_txn_busy_o);
-`endif
 `endif
 `ifndef SYNTHESIS
     // sim-only: cycles in which store data (mem_wdata_frw_mem / st_wdata_aligned) is sampled --
