@@ -35,7 +35,6 @@
 +define+ROB_STENQ=1
 
 # ---- defines: prod16 boot stack (wrap_fixes.tcl, Sept 2026) ----
-+define+Y2_DUAL_CLOCK
 
 # ---- defines: remaining production fixes (were passed on the command line before) ----
 // CSR: read-only access to a non-existent CSR traps (not only writes)

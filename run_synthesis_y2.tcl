@@ -96,9 +96,7 @@ set LIVENESS_STATUS 0
 # (HW-confirmed: force-icache-miss still gave garbage; single-beat debug reads
 # are good). Single-beat refills are slower but correct.
 
-set DEFINES [list \
-    Y2_DUAL_CLOCK=1 \
-]
+set DEFINES [list]   ;# board / build-flow defines only: the design flags are built into the RTL
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
 if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.

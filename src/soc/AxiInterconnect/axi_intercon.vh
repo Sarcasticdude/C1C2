@@ -577,13 +577,8 @@ assign sb_rready    = core_halted ? dbg_sb_rready  : uncached_axi_rready_o;
 axi_intercon axi_intercon
    (.clk_i          (clk),
     .rst_ni         (reset_n),
-`ifdef Y2_DUAL_CLOCK
     .dst_clk_i      (mig_clk_for_xbar),
     .dst_rst_ni     (mig_aresetn_for_xbar),
-`else
-    .dst_clk_i      (clk),
-    .dst_rst_ni     (reset_n),
-`endif
     .i_ifu_arid     (ifu_arid),
     .i_ifu_araddr   (ifu_araddr),
     .i_ifu_arlen    (ifu_arlen),

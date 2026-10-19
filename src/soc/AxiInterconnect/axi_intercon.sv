@@ -1096,7 +1096,6 @@ module axi_intercon
    assign o_rom_rready = slaves_req[2].r_ready;
 
    //Slave ram
-`ifdef Y2_DUAL_CLOCK
    // Y2: axi_cdc between xbar RAM-slave (clk_i) and MIG side (dst_clk_i).
    // Five gray-pointer async FIFOs, LogDepth=2 (depth=4).
    // See CLAUDE.md Common Issues #32, #33.
@@ -1224,48 +1223,6 @@ module axi_intercon
    wire        dbg_rd_cdc_hidrop = slaves_resp[1].r_valid
                                  && (slaves_resp[1].r.data[63:32] == 32'b0)
                                  && (slaves_resp[1].r.data[31] == 1'b1);
-`endif
-`else
-   // Y2 off: direct wiring (byte-identical to pre-Y2 RTL).
-   assign o_ram_awid = slaves_req[1].aw.id;
-   assign o_ram_awaddr = slaves_req[1].aw.addr;
-   assign o_ram_awlen = slaves_req[1].aw.len;
-   assign o_ram_awsize = slaves_req[1].aw.size;
-   assign o_ram_awburst = slaves_req[1].aw.burst;
-   assign o_ram_awlock = slaves_req[1].aw.lock;
-   assign o_ram_awcache = slaves_req[1].aw.cache;
-   assign o_ram_awprot = slaves_req[1].aw.prot;
-   assign o_ram_awregion = slaves_req[1].aw.region;
-   assign o_ram_awqos = slaves_req[1].aw.qos;
-   assign o_ram_awvalid = slaves_req[1].aw_valid;
-   assign slaves_resp[1].aw_ready = i_ram_awready;
-   assign o_ram_arid = slaves_req[1].ar.id;
-   assign o_ram_araddr = slaves_req[1].ar.addr;
-   assign o_ram_arlen = slaves_req[1].ar.len;
-   assign o_ram_arsize = slaves_req[1].ar.size;
-   assign o_ram_arburst = slaves_req[1].ar.burst;
-   assign o_ram_arlock = slaves_req[1].ar.lock;
-   assign o_ram_arcache = slaves_req[1].ar.cache;
-   assign o_ram_arprot = slaves_req[1].ar.prot;
-   assign o_ram_arregion = slaves_req[1].ar.region;
-   assign o_ram_arqos = slaves_req[1].ar.qos;
-   assign o_ram_arvalid = slaves_req[1].ar_valid;
-   assign slaves_resp[1].ar_ready = i_ram_arready;
-   assign o_ram_wdata = slaves_req[1].w.data;
-   assign o_ram_wstrb = slaves_req[1].w.strb;
-   assign o_ram_wlast = slaves_req[1].w.last;
-   assign o_ram_wvalid = slaves_req[1].w_valid;
-   assign slaves_resp[1].w_ready = i_ram_wready;
-   assign slaves_resp[1].b.id = i_ram_bid;
-   assign slaves_resp[1].b.resp = i_ram_bresp;
-   assign slaves_resp[1].b_valid = i_ram_bvalid;
-   assign o_ram_bready = slaves_req[1].b_ready;
-   assign slaves_resp[1].r.id = i_ram_rid;
-   assign slaves_resp[1].r.data = i_ram_rdata;
-   assign slaves_resp[1].r.resp = i_ram_rresp;
-   assign slaves_resp[1].r.last = i_ram_rlast;
-   assign slaves_resp[1].r_valid = i_ram_rvalid;
-   assign o_ram_rready = slaves_req[1].r_ready;
 `endif
 
 `ifdef DMA_EN
