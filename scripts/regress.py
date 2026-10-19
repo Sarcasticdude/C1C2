@@ -446,8 +446,7 @@ def suite_bootrom(cfg, out, sims):
         d = b.read_bytes()
         img = "".join("%08x\n" % int.from_bytes(d[i:i + 4], "little") for i in range(0, len(d), 4))
         (work / "rom.mem").write_text(img)
-        (work / "rom_512.mem").write_text(img)    # ROM_SD_DIV512 builds read this name instead
-        (work / "rom_native.mem").write_text(img) # ...and SDCARD_NATIVE builds this one
+        (work / "rom_native.mem").write_text(img) # the boot ROM image soc_top reads (native SD built in)
         # the SD model $fatal()s without a GPT signature ("EFI PART" at byte 512)
         (work / "sim_disk.hex").write_text("@200\n" + "\n".join("%02x" % c for c in b"EFI PART") + "\n")
         rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=20000"], work, logf, 600)

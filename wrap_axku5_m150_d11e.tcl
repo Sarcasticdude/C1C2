@@ -199,7 +199,6 @@ set ::AXKU5_CORE_CDIV 8.5
 ## ---- 150 MHz (2026-10-14, branch axku5-150m): round 6 (minus WDATA_SRC_LIVE: not proven with LSUDQ),
 ## round 8 and the /512 boot ROM. Placed and routed at CDIV 8.5 (152.94 MHz), then retargeted to
 ## exactly 150.000 MHz with scripts/retarget_clk.tcl <dcp> <out> 6.0 8.0 (docs/FMAX_RESULTS.md).
-set ::ROM_SD_DIV512 1
 ## round r1 (2026-10-15): DBG_QUIET_Q, WANDER_ILA_OFF + the axku5-200m round-1 cuts
 ## round r4 (2026-10-15): + DC_SETTLED_FSM, ITLB_Q (costs cycles), TRAP_VEC_SPLIT, CLS_EV_Q, GIVEUP_STICKY_ONLY
 ## round r6 (2026-10-15): + DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32 IRQ_DEST_FIX TRAP_PC_PRE
