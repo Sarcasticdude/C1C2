@@ -4809,9 +4809,7 @@ module data_path import cvw::*; #(
         .csr_chk_en      (core_halted ? dbg_csr_write   : (csr_en_mem & ~exception_inflight)),
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
-`ifdef DBG_CSR_ILL_PIPE
         .csr_addr_pipe   (csr_addr_mem),
-`endif
         .csr_wdata       (core_halted ? dbg_ar_do       : csr_wdata_mem ),
         .csr_rdata       (csr_rdata_mem ),
         .cinst_pc        (commit_exception_pc      ),

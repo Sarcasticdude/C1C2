@@ -25,14 +25,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         csr_chk_en,   // csr_en without the MEM->WB stall enable (illegal check only)
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
-`ifdef DBG_CSR_ILL_PIPE
     // DBG_CSR_ILL_PIPE (2026-10-13): the pipeline's own CSR address (csr_addr_mem). The legality
     // checks below (non_existent / illegal_decode / illegal_exec) only matter for a pipeline CSR
     // instruction (illegal_access is gated by csr_inst); reading the debug-muxed csr_addr put
     // dm command_reg -> dbg_ar_ad into exception_mem -> ROB (2,766 endpoints, -0.533 @152.9 MHz).
     // Identical to csr_addr whenever core_halted=0.
     input  logic [11:0]  csr_addr_pipe,
-`endif
     input  logic [63:0]  csr_wdata,
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
@@ -1466,11 +1464,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     assign tvec_hi_inc = trap_to_s_mode ? stvec_hi_inc : mtvec_hi_inc;
 `endif
 
-`ifdef DBG_CSR_ILL_PIPE
     `define CSR_CHK_ADDR csr_addr_pipe
-`else
-    `define CSR_CHK_ADDR csr_addr
-`endif
     logic non_existent;
     assign non_existent = ~((`CSR_CHK_ADDR == ADDR_MSTATUS)
                             |(`CSR_CHK_ADDR == ADDR_MIE)
