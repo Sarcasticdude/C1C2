@@ -1,4 +1,4 @@
-# Concordia-2 — branch `sdcard-axi-slave-150mhz`
+# Concordia-2 — branch `sdcard-150mhz-flagless`
 
 `dma-integration` plus an **SD card controller in native 4-bit mode**. The controller is LiteSDCard, an
 AXI slave at `0x2000_3000`. The boot loaders use it to read the card at up to 50 MHz, and the DMA
@@ -7,9 +7,16 @@ copies the data into DRAM. The SD copy at boot drops from **33 s to about 2 s**.
 - Block diagram: [docs/SD_CARD.md](docs/SD_CARD.md)
 - Tests and status: [verif/sdcard/VERIFICATION_PLAN.md](verif/sdcard/VERIFICATION_PLAN.md)
 
-This branch is `sdcard-axi-slave` with `axku5-150m` merged in: the same SoC (branch predictor, DMA,
-native SD) closed at **150.000 MHz**. Everything below the 150 MHz section is the 100 MHz
-`sdcard-axi-slave` README, unchanged.
+This branch is `sdcard-axi-slave-150mhz` (`sdcard-axi-slave` with `axku5-150m` merged in: the same SoC,
+with branch predictor, DMA and native SD, closed at **150.000 MHz**) with **every design flag built into
+the RTL**.
+- No define is needed to simulate or synthesise the 150 MHz design. Synthesis passes only the 5 board
+  defines; simulation passes only its testbench switches and `C2_SAIL_COUNTER_COMPAT`.
+- The design is unchanged: each flag was embedded in its own commit and checked by preprocessor
+  equivalence. Record: [docs/FLAG_EMBED_2026-10-19.md](docs/FLAG_EMBED_2026-10-19.md).
+- Everything below the 150 MHz section is the 100 MHz `sdcard-axi-slave` README. Its build and
+  regression commands describe that branch: here the 100 MHz wraps and the SPI-SD or no-DMA variants no
+  longer build what their names say.
 
 ## 150 MHz
 
@@ -50,19 +57,21 @@ vivado -mode batch -source scripts/signoff150.tcl -tclargs \
     src/out_axku5_m150_d11e_po/po_routed.dcp src/out_axku5_m150_d11e_150m                     # -> bitstream at 150.000 MHz
 ```
 
-`wrap_axku5_m150_d8e.tcl` builds `ab853263` the same way, without the post-route pass (it met
-timing at 150.000 MHz straight after the clock change). Placement varies by about ±0.3 ns from run to
+`ab853263` (SPI SD) was built the same way from `wrap_axku5_m150_d8e.tcl` on `sdcard-axi-slave-150mhz`,
+without the post-route pass. On this branch that wrap would build the native-SD design, because SD
+and DMA can no longer be turned off. Placement varies by about ±0.3 ns from run to
 run, so a rebuild may need a post-route pass, or more than one.
 
 **Boot ROM.** The tracked `src/soc/core/rom_native.mem` is the 150 MHz image (558b4b6b, from
-`scripts/build_rom.sh -DDIV_ID=380 -DDIV_RUN=6`). Before building a 100 MHz native wrap from this
-branch, run `scripts/build_rom.sh` with no arguments. That rebuilds the 100 MHz image (40527ad9).
+`scripts/build_rom.sh -DDIV_ID=380 -DDIV_RUN=6`). To run this design at 100 MHz, run `scripts/build_rom.sh` with no
+arguments first. That rebuilds the 100 MHz image (40527ad9).
 
-**Regression.** The define set is in `src/m150_sdnative_defines.txt`. It is this branch's 100 MHz set
-plus the 150 MHz timing flags and `DIV_PIPE`. Each timing flag is off by default.
+**Regression.** The design needs no defines. `src/m150_sdnative_defines.txt` (and `regress.py`'s
+default) now holds only `C2_SAIL_COUNTER_COMPAT`, which makes the counters match Sail for ACT and
+riscv-dv.
 
 ```bash
-scripts/regress.py -j 8 $(cat src/m150_sdnative_defines.txt) --out /home/ali/yocto_ACT/regress_scratch/m150
+scripts/regress.py -j 8 --out /home/ali/yocto_ACT/regress_scratch/m150
 ```
 
 The result was act 310/312, rvtests 109 (+5 N/A), dv 13/13, dtest2 9 PASS, lsuq 18/18, trapsafe
