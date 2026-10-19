@@ -2660,7 +2660,6 @@ module data_path import cvw::*; #(
     // access (~sel_hptw) and to the completion cycle, so it fires exactly on the corrupt op.
     // VCS single-pass fwd-decl: net driven by the .inport_error_o port connection later.
     wire dcache_giveup_error_w;
-`ifdef GIVEUP_STICKY_ONLY
     // GIVEUP_STICKY_ONLY (2026-10-15, fmax): the live term put the D$ ack (C_ACTIVE & ~CacheStall, the
     // tag compare) on lsudq's mem_read_i / mem_write_i and so on lsu_stall and every pipeline enable
     // (m150_bppe what-if after DBG_QUIET_Q: D$ -> RST -0.79, ROB -0.64, SQ -0.63). With LSUDQ the D$
@@ -2668,9 +2667,6 @@ module data_path import cvw::*; #(
     // anyway. The sticky giveup_fault_q below still turns every give-up into a precise access fault on
     // the next valid MEM instruction (stval = give-up address). Only a bus give-up changes behaviour.
     wire l2_giveup_err_mem = 1'b0;
-`else
-    wire l2_giveup_err_mem = dcache_giveup_error_w & dcache_ack_o & ~sel_hptw;
-`endif
 `ifdef DFAULT_Q
     // DFAULT_Q (2026-10-08): D-MMU faults reach the MEM stage only through the precheck flops,
     // never live. The live D-TLB -> PA -> PMP -> fault cone headed every failing path of the
