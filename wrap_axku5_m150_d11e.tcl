@@ -183,7 +183,6 @@ set ::GIVEUP_DETECT 1
 set ::BOARD_AXKU5 1
 ## LSU_QL_TRAPSAFE: lsu_ql ghost-transaction fix (root cause of the ssh-keygen freeze,
 ## proven on silicon 2026-10-07). Board-independent; see run_synthesis_y2.tcl.
-set ::LSU_QL_TRAPSAFE 1
 ## AXKU5: the hold-clean gate loops ~2 h against the 0.30 ns HOLD_UNCERTAINTY guard and cannot
 ## close on UltraScale+ (worst core_clk hold -0.23..-0.25 vs guard = +0.05..+0.07 ns real).
 ## The board-tested bitstream d3abb18f was built with it off.

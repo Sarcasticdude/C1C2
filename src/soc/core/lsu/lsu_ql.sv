@@ -156,10 +156,8 @@ module lsu_ql #(
         logic [ROB_BITS-1:0]   rob_id;
         logic                  is_ld;
         logic                  is_st;
-`ifdef LSU_QL_TRAPSAFE
         logic [7:0]            wsel;    // last live store strobe before a kill
         logic [63:0]           wdata;   // last live store data   before a kill
-`endif
     } ctx_t;
 
     ctx_t ctx_q;
@@ -191,7 +189,6 @@ module lsu_ql #(
     // verif/tests/fetch/b2b_store_load.S.
     wire ld_done_here  = ld_done_q  & (mem_rob_id_mem_i == done_rob_id_q);
     wire amo_done_here;
-`ifdef LSU_QL_TRAPSAFE
     // LSU_QL_TRAPSAFE (2026-10-06, AXKU5 ssh-keygen freeze): exe_mem_reg is cleared by a trap
     // or flush in the SAME edge that would latch a start, so a start in a kill cycle leaves a
     // "ghost" transaction whose MEM-stage strobe/data are already gone -> no D$ request, no ack,
@@ -200,16 +197,6 @@ module lsu_ql #(
     wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_here
                      & (req_ld_raw | req_st_raw) & ~amo_active & ~kill_now;
     logic ctx_killed_q;   // this transaction's instruction was flushed while in flight
-`else
-    // perf/fetch-pipeline F14 (merged 2026-10-13): LSU_QL_TRAPSAFE above is the superset
-    // (trap OR flush, plus the kill-in-flight handling); without it, at least no start on a trap.
-    // No start in a trap cycle: a trap is taken at the ROB head, so the memory instruction in MEM is
-    // younger and is being flushed; a transaction started now is never answered (the request is
-    // squashed downstream) and txn_q stayed T_BUSY for ever (lsu_stall stuck, core hung). Exposed by
-    // the decoupled fetch timing (a store entering MEM in the trap cycle), riscv-dv illegal_instr_78.
-    wire start_plain = (txn_q == T_IDLE) & ~mem_hold_i & ~ld_done_here & ~trap_i
-                     & (req_ld_raw | req_st_raw) & ~amo_active;
-`endif
     wire txn_resolve = mem_ack_mem_i | mem_err_mem_i;
 
     always_ff @(posedge clk or negedge reset_n) begin
@@ -218,11 +205,8 @@ module lsu_ql #(
             ctx_q          <= '0;
             ld_done_q      <= 1'b0;
             done_rob_id_q  <= '0;
-`ifdef LSU_QL_TRAPSAFE
             ctx_killed_q   <= 1'b0;
-`endif
         end else begin
-`ifdef LSU_QL_TRAPSAFE
             // Kill tracking: a trap/flush while T_BUSY squashes this transaction's ROB entry.
             // The access still completes (its request can no longer vanish), but its ROB
             // completion is dropped so it cannot land on a recycled ROB id.
@@ -235,7 +219,6 @@ module lsu_ql #(
                 ctx_q.wsel  <= st_bsel;
                 ctx_q.wdata <= st_wdata_aligned;
             end
-`endif
             case (txn_q)
                 T_IDLE: if (start_plain) begin
                     txn_q        <= T_BUSY;
@@ -409,11 +392,7 @@ module lsu_ql #(
             mem_write_mem_o = 1'b1;
         end else if (txn_q == T_BUSY) begin
             mem_addr_mem_o  = ctx_q.addr;
-`ifdef LSU_QL_TRAPSAFE
             mem_wdata_mem_o = ctx_killed_q ? ctx_q.wdata : st_wdata_aligned;
-`else
-            mem_wdata_mem_o = st_wdata_aligned;
-`endif
             mem_fun3_mem_o  = ctx_q.fun3;
             mem_read_mem_o  = ctx_q.is_ld;
             mem_write_mem_o = ctx_q.is_st;
@@ -426,14 +405,10 @@ module lsu_ql #(
         end
     end
 
-`ifdef LSU_QL_TRAPSAFE
     // After a kill the MEM stage is empty (live st_bsel = 0, the request would vanish), so a
     // killed store presents its last live strobe; otherwise exactly the baseline live value.
     assign mem_wsel_mem_o = amo_store_issue ? amo_st_bsel
                           : ((txn_q == T_BUSY && ctx_killed_q && ctx_q.is_st) ? ctx_q.wsel : st_bsel);
-`else
-    assign mem_wsel_mem_o = amo_store_issue ? amo_st_bsel : st_bsel;
-`endif
 
     // =====================================================================
     // Observability aliases for the old `lsu` internal names.
@@ -489,11 +464,7 @@ module lsu_ql #(
             rob_id_q   <= '0;
             rob_data_q <= '0;
         end else begin
-`ifdef LSU_QL_TRAPSAFE
             rob_cmpl_q <= (plain_done & ~ctx_killed_q & ~kill_now) | amo_done;
-`else
-            rob_cmpl_q <= plain_done | amo_done;
-`endif
             rob_id_q   <= amo_done ? amo_ctx.rob_id : ctx_q.rob_id;
             rob_data_q <= amo_done ? amo_u_result
                                    : (ctx_q.is_ld ? ld_aligned : '0);

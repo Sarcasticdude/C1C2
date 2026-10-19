@@ -110,7 +110,6 @@ if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # LSU_QL_TRAPSAFE (2026-10-06): lsu_ql ghost-transaction fix (no start in a trap/flush cycle;
 # a killed in-flight store keeps its last live strobe/data; killed completions are dropped).
 # Root cause of the AXKU5 ssh-keygen freeze. Board-independent core fix.
-if {[info exists ::LSU_QL_TRAPSAFE] && $::LSU_QL_TRAPSAFE} { lappend DEFINES LSU_QL_TRAPSAFE=1 }
 # LSULQ (2026-10-07): select lsu/lsulq.sv = lsu_ql + load request queue (cacheable loads with
 # satp=Bare leave MEM at once; data_path drops the per-access hold for them). On in wrap_axku5.tcl.
 if {[info exists ::LSULQ] && $::LSULQ} { lappend DEFINES LSULQ=1 }

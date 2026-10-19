@@ -28,12 +28,12 @@ done
 # FATAL subset: the SD-proven build's critical defines, plus DDR4_AXKU5 (without it the
 # AXKU5 wrapper `error`s, but check explicitly).
 CRIT=""
-for d in GIVEUP_DETECT DDR4_AXKU5 LSU_QL_TRAPSAFE \
+for d in GIVEUP_DETECT DDR4_AXKU5 \
          $(grep -oE '^set ::(LSU(LQ|DQ)|AXI_BURST)[A-Z_0-9]*\s+1\b' $W | awk '{print $2}' | sed 's/:://'); do
   grep -aoE "verilog_define [A-Za-z_0-9=']*" $LOG | grep -q "^verilog_define $d=" || CRIT="$CRIT $d"
 done
 if [ -n "$CRIT" ]; then echo "[build_axku5] *** FATAL: critical defines absent from netlist:$CRIT ***" >> $ST
-else echo "[build_axku5] critical defines OK (incl. DDR4_AXKU5, LSU_QL_TRAPSAFE)" >> $ST; fi
+else echo "[build_axku5] critical defines OK (incl. DDR4_AXKU5)" >> $ST; fi
 echo "[build_axku5] resolved defines: $(grep -aoE "verilog_define [A-Za-z_0-9=']*" $LOG | sort -u | wc -l)" >> $ST
 grep -aE 'AXKU5 clock check|memory-side clock|core_clk = ui_clk' $LOG | head -3 >> $ST
 BIT=src/out_${TAG}/soc_top_synth_wrapper_y2.bit

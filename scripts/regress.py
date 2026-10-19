@@ -115,7 +115,7 @@ DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc"
 # --define without it to simulate the silicon counters.
 # IRQ_DEST_FIX (2026-10-15, user decision: new branches only): M-target interrupts are never sent to S;
 # dtest2 irq_dest fails without it.
-SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "C2_SAIL_COUNTER_COMPAT"]
+SHIPPED_DEFINES = [ "LSULQ=1", "LSULQ_SV39=1", "C2_SAIL_COUNTER_COMPAT"]
 BAD_STATUS = {"FAIL", "TIMEOUT", "ERROR"}
 
 _print_lock = threading.Lock()
@@ -700,7 +700,7 @@ def main():
                     help="+define for the build, replacing the defaults (default: %s, as shipped)"
                          % " ".join(SHIPPED_DEFINES))
     ap.add_argument("--baseline", action="store_true",
-                    help="build without the default defines (queueless LSU, no LSU_QL_TRAPSAFE)")
+                    help="build without the default defines")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 8) // 3))
     ap.add_argument("--build-jobs", type=int, default=12)
     ap.add_argument("--filter", help="regex on test names")
