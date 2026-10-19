@@ -17,7 +17,7 @@ done
 # never becomes a verilog_define, so the broad list above is noisy; these four must be present
 # or the netlist is NOT the verified design.
 CRIT=""
-for d in RVC_RESERVED_TRAP ROB_NO_RETIRE_EXC DFAULT_PRECISE2 IWALK_EXACT GIVEUP_DETECT C2_BUSERR_QUAL C2_BUSERR_ADDR C2_IAF_WITNESS C2_BUSERR_PCQUAL C2_BUSERR_DRAMONLY; do
+for d in RVC_RESERVED_TRAP ROB_NO_RETIRE_EXC DFAULT_PRECISE2 IWALK_EXACT C2_BUSERR_QUAL C2_BUSERR_ADDR C2_IAF_WITNESS C2_BUSERR_PCQUAL C2_BUSERR_DRAMONLY; do
   grep -aoE "verilog_define [A-Za-z_0-9=']*" $LOG | grep -q "^verilog_define $d=" || CRIT="$CRIT $d"
 done
 if [ -n "$CRIT" ]; then echo "[build_bootrom] *** FATAL: critical defines absent from netlist:$CRIT ***" >> $ST

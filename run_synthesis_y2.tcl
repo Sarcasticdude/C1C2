@@ -337,7 +337,6 @@ if {[info exists ::IADU_FIX] && $::IADU_FIX} { lappend DEFINES IADU_FIX=1 }
 # VERDICT-C). Macro-off byte-identical; riscv-dv 70/70 PASS with it ON (out_giveup*).
 # Decisive silicon experiment: fault-instead-of-corrupt/hang. Set via ::L2_GIVEUP_FAULT.
 # GIVEUP_DETECT (2026-08-01): observation-only sticky give-up detector -> RO CSR 0xFC0 (bit0=D,bit1=I). No control-flow. Macro-off byte-identical.
-if {[info exists ::GIVEUP_DETECT] && $::GIVEUP_DETECT} { lappend DEFINES GIVEUP_DETECT=1 }
 # AMO_RMW_STALE_FIX: 2026-06-23 prod15 Candidate #1 — the store/AMO-RMW-result side of
 # the Read-First L2 port-0 stale-doubleword family that the read-only fixes (LDRET_ACKLATCH,
 # HPTW_STALE_ACK_FIX, LDALIGN_LATCH) do not cover. Settles the AMO load-return doubleword

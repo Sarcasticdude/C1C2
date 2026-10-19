@@ -73,9 +73,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
   
     input  wire          irq_timer,
     input  wire  [63:0]  mtime_i,        // CLINT mtime — backs the time CSR (0xC01 / rdtime)
-`ifdef GIVEUP_DETECT
     input  logic [7:0]   giveup_ever_i,  // RO CSR 0xFC0: [7:4]=D max-retry,[2]=D wdog-fired,[1]=I giveup,[0]=D giveup
-`endif
     // RO CSR 0xFC1 = {charged_pc[31:0], erroring_line_addr[31:0]}
     // RO CSR 0xFC2 = {.., seen, term_hptw, term_buserr, term_pmapmp}  (first delivered IAF)
     input  logic [63:0]  iafw_addrs_i,
@@ -301,9 +299,7 @@ end
     localparam ADDR_RSDISC    = 12'h7c5;
     localparam ADDR_FAULTW    = 12'h7c6;
     localparam ADDR_MCONFIGPTR= 12'hf15;
-`ifdef GIVEUP_DETECT
     localparam ADDR_GIVEUP_STAT = 12'hFC0;  // custom M-mode READ-ONLY give-up detector (0xFC0 free)
-`endif
     localparam ADDR_IAFW_ADDRS  = 12'hFC1;  // custom M-mode READ-ONLY IAF witness: addresses
     localparam ADDR_IAFW_TERMS  = 12'hFC2;  // {blocked_cnt, delivered_cnt}
     localparam ADDR_IAFW_LTERM  = 12'hFC3;  // {low_err_cnt, dram_err_cnt}
@@ -1537,9 +1533,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             |(`CSR_CHK_ADDR == ADDR_CYCLE)
                             |(`CSR_CHK_ADDR == ADDR_TIME)
                             |(`CSR_CHK_ADDR == ADDR_INSTRET)
-`ifdef GIVEUP_DETECT
                             |(`CSR_CHK_ADDR == ADDR_GIVEUP_STAT)   // legal in-band read (no illegal-inst trap)
-`endif
                             |(`CSR_CHK_ADDR == ADDR_IAFW_ADDRS)
                             |(`CSR_CHK_ADDR == ADDR_IAFW_TERMS)
                             |(`CSR_CHK_ADDR == ADDR_IAFW_LTERM)
@@ -1686,9 +1680,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             12'h106:       csrdata = {45'd0, scounteren_r};
             12'hFCF:       csrdata = PMU_VERSION;
 `endif
-`ifdef GIVEUP_DETECT
             ADDR_GIVEUP_STAT: csrdata = {56'd0, giveup_ever_i};  // 0xFC0: [2]=D wdog-fired(#1 armed?), [7:4]=D max-retry, [1]=I giveup, [0]=D giveup
-`endif
             ADDR_IAFW_ADDRS:  csrdata = iafw_addrs_i;   // {charged_pc, erroring_line_addr}
             ADDR_IAFW_TERMS:  csrdata = iafw_terms_i;   // {blocked_cnt[31:0], delivered_cnt[31:0]}
             ADDR_IAFW_LTERM:  csrdata = iafw_lterm_i;   // {low_err_cnt[31:0], dram_err_cnt[31:0]}

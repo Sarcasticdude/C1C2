@@ -85,10 +85,8 @@ module l2_cache_outport
     ,output [  1:0]  outport_arburst_o
     ,output          outport_rready_o
 
-`ifdef GIVEUP_DETECT
     ,output          gd_wdog_retry_o      // read_retry_q: re-issue pending (each read-watchdog timeout)
     ,output [3:0]    gd_wdog_retry_cnt_o  // read_retry_cnt_q[3:0]: retries (candidate #1 arming observation)
-`endif
 );
 
 //-----------------------------------------------------------------
@@ -683,10 +681,8 @@ assign inport_read_data_o = read_data_q;
 
 
 
-`ifdef GIVEUP_DETECT
 assign gd_wdog_retry_o     = read_retry_q;
 assign gd_wdog_retry_cnt_o = read_retry_cnt_q[3:0];
-`endif
 
 `ifdef VERILATOR
 // Sim-only AXI burst checks (pulp's own xbar assertions are compiled out under Verilator).

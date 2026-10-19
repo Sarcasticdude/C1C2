@@ -2858,13 +2858,11 @@ module data_path import cvw::*; #(
     wire          cache_mem_out_ack;
     wire          cache_mem_out_error;
     wire [255:0]  cache_mem_out_read_data;
-`ifdef GIVEUP_DETECT
     // Watchdog-timeout taps from l2_cache_outport (GIVEUP_DETECT). read_retry pending =
     // the read watchdog TIMED OUT and RE-ISSUED (the #1 AXI4 same-ID-ownership precondition).
     // These decide whether the bridge-watchdog branch is even ARMED on real boots.
     wire          gd_retry;       // read_retry_q: a re-issue is pending (each timeout)
     wire [3:0]    gd_retry_cnt;   // read_retry_cnt_q (low 4b): retries attempted this txn
-`endif
 
     // Internal AXI signals from l2_cache_outport (cache line bursts)
     wire          cache_axi_awvalid, cache_axi_awready;
@@ -3098,10 +3096,8 @@ module data_path import cvw::*; #(
         .outport_rresp_i(cache_axi_rresp),
         .outport_rid_i(cache_axi_rid),
         .outport_rlast_i(cache_axi_rlast)
-`ifdef GIVEUP_DETECT
         ,.gd_wdog_retry_o(gd_retry)
         ,.gd_wdog_retry_cnt_o(gd_retry_cnt)
-`endif
     );
 
 
@@ -4145,7 +4141,6 @@ module data_path import cvw::*; #(
     wire        gaf_load_inj    = gaf_inject & ~gaf_is_store_op;
     wire        gaf_store_inj   = gaf_inject &  gaf_is_store_op;
 
-`ifdef GIVEUP_DETECT
     // Observation-only STICKY give-up detector. NO control-flow effect: records whether a
     // give-up/rresp EVER fired for D and I, read via read-only CSR 0xFC0. Taps RAW events:
     // D = the l2_cache_outport read give-up pulse, I = icache_fetch_err_i.
@@ -4167,7 +4162,6 @@ module data_path import cvw::*; #(
             if (icache_fetch_err_i)                      icache_giveup_ever_q <= 1'b1;
         end
     end
-`endif
 
     // When the HPTW-walk watchdog has tripped, release the HPTW stalls so the
     // pipeline can advance, mem_wb_reg_en asserts, and the access-fault is
@@ -4508,10 +4502,8 @@ module data_path import cvw::*; #(
         .commit_seq_next_pc_i(commit_seq_next_pc     ), // ... else its RVC-correct pc+2/pc+4
         .irq_timer       (timer_irq),
         .mtime_i         (mtime_i),
-`ifdef GIVEUP_DETECT
         // 0xFC0: [7:4]=D max-retry, [3]=0, [2]=D wdog-fired-ever(#1 armed?), [1]=I giveup, [0]=D giveup
         .giveup_ever_i   ({dcache_retry_max_q, 1'b0, dcache_wdog_ever_q, icache_giveup_ever_q, dcache_giveup_ever_q}),
-`endif
         .iafw_addrs_i    (iafw_addrs_w),
         .iafw_terms_i    (iafw_terms_w),
         .iafw_lterm_i    (iafw_lterm_w),

@@ -87,7 +87,6 @@ set ::EXTRA_PLACE_PHYSOPT 1
 ##   [7:4]=D max-retry  [2]=D wdog-fired  [1]=I give-up ever  [0]=D give-up
 ## Numbered-CSR access is proven on this board (csr768 == mstatus), and an ABSENT CSR errors
 ## rather than reading 0, so "not implemented" cannot be confused with "zero".
-set ::GIVEUP_DETECT 1
 
 
 ## ---- 2026-09-26 C2_BUSERR_QUAL: ROOT-CAUSE FIX for the last Linux instruction access fault ----
