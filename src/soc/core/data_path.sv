@@ -4802,13 +4802,11 @@ module data_path import cvw::*; #(
         .exe_mem_reg_clr (exe_mem_reg_clr),
         .dont_trap       (dont_trap     ),
         .csr_en          (core_halted ? dbg_csr_write   : (csr_en_mem & mem_wb_reg_en & ~exception_inflight)),
-`ifdef CSR_ILL_NOSTALL
         // CSR_ILL_NOSTALL (2026-10-08): the illegal-instruction check uses the decoded write
         // intent WITHOUT mem_wb_reg_en. Legality does not depend on whether MEM advances this
         // cycle; the stall enable only gates the WRITE. Takes lsu_stall / atomic_unit_stall ->
         // mem_wb_reg_en -> illegal_inst_mem -> exception_mem -> ROB off the critical path.
         .csr_chk_en      (core_halted ? dbg_csr_write   : (csr_en_mem & ~exception_inflight)),
-`endif
         .csr_cmd         (core_halted ? 2'b01           : csr_cmd_mem   ), // read and write csr through the debug
         .csr_addr        (core_halted ? dbg_ar_ad[11:0] : csr_addr_mem  ),
 `ifdef DBG_CSR_ILL_PIPE

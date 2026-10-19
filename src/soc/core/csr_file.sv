@@ -22,9 +22,7 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
     input  logic         reset_n,
 
     input  logic         csr_en,
-`ifdef CSR_ILL_NOSTALL
     input  logic         csr_chk_en,   // csr_en without the MEM->WB stall enable (illegal check only)
-`endif
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
 `ifdef DBG_CSR_ILL_PIPE
@@ -424,11 +422,7 @@ end
 
     logic [63:0] csrdata;
     
-`ifdef CSR_ILL_NOSTALL
     wire csr_ill_en = csr_chk_en;
-`else
-    wire csr_ill_en = csr_en;
-`endif
     logic illegal_decode, illegal_exec;
 
     
