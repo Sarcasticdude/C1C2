@@ -450,9 +450,7 @@ wire read_block_w = (write_addr_q == request_addr_w) &&
 `ifndef L2_OUTPORT_WDOG_TIMEOUT
 `define L2_OUTPORT_WDOG_TIMEOUT 4096
 `endif
-`ifndef L2_OUTPORT_WDOG_RETRIES
-`define L2_OUTPORT_WDOG_RETRIES 3
-`endif
+`define L2_OUTPORT_WDOG_RETRIES 63   // read-side retry budget (every build used 63; was a define)
 localparam RD_WDOG_CW = $clog2(`L2_OUTPORT_WDOG_TIMEOUT + 1);
 // RETRY_BUDGET_WIDEN (2026-07-18): size the retry counter to the CONFIGURED
 // budget so L2_OUTPORT_WDOG_RETRIES may exceed 15 (a wider transient lost-beat

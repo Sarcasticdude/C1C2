@@ -435,7 +435,6 @@ if {[info exists ::L2WR_GIVEUP_TIMEOUT]} { lappend DEFINES L2WR_GIVEUP_TIMEOUT=$
 # case returns good data), reserving the fault for a genuinely-lost beat. Read as a
 # `define in l2_cache_outport.sv (`ifndef ... default 3), so passing it as a define
 # wires cleanly (no localparam edit). Inert in behavioral sim (wdog never fires).
-if {[info exists ::L2_OUTPORT_WDOG_RETRIES]} { lappend DEFINES L2_OUTPORT_WDOG_RETRIES=$::L2_OUTPORT_WDOG_RETRIES }
 # L2_POISON_NOINSTALL: 2026-07-18 structural close of the silent-cached-poison hole.
 # On a read-refill GIVE-UP (errored refill) the STATE_REFILL tag write forces VALID=0
 # (invalidates instead of installing poison, covering BOTH direct-refill and dirty-evict

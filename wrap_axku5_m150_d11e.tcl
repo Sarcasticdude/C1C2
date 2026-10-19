@@ -27,7 +27,6 @@ set ::CORE_CLK_MMCM 1
 set ::CORE_CLK_MMCM_FBBUF_OFF 1
 set ::HOLD_CLEAN_GATE 1   ;# overridden below for AXKU5
 set ::HOLD_UNCERTAINTY 0.30
-set ::L2_OUTPORT_WDOG_RETRIES 63
 set ::OPT_DIRECTIVE       NoBramPowerOpt
 set ::PLACE_DIRECTIVE     Explore
 set ::PHYSOPT_DIRECTIVE   AggressiveExplore
