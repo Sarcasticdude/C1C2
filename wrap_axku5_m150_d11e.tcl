@@ -224,7 +224,6 @@ set ::BP_BTB 1
 ## round 8 and the /512 boot ROM. Placed and routed at CDIV 8.5 (152.94 MHz), then retargeted to
 ## exactly 150.000 MHz with scripts/retarget_clk.tcl <dcp> <out> 6.0 8.0 (docs/FMAX_RESULTS.md).
 set ::ROB_CLR_CTRL 1
-set ::PRECHK_1CLEAN 1
 set ::DTLB_VA_CORE 1
 set ::SELHPTW_Q 1
 set ::BARE_PMP_EXE 1

@@ -2792,7 +2792,6 @@ module data_path import cvw::*; #(
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            precheck_done_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_done_q <= 1'b0;
-`ifdef PRECHK_1CLEAN
 `ifndef PRECHK_HOLD_Q
   `error "PRECHK_1CLEAN requires PRECHK_HOLD_Q"
 `endif
@@ -2802,9 +2801,6 @@ module data_path import cvw::*; #(
         // second-cycle hazard, a Svadu A/D update, is excluded by ~DTLBMissOrUpdateDAM.
         // -1 cycle per paged S/U memop.
         else if (precheck_clean & ~DTLBMissOrUpdateDAM) precheck_done_q <= 1'b1;
-`else
-        else if (precheck_resolved)              precheck_done_q <= 1'b1;
-`endif
     wire  precheck_fault_now = dmmu_serve_mem & dfault_any_now;
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)                            begin precheck_fault_q <= 1'b0; precheck_lpf_q <= 1'b0; precheck_spf_q <= 1'b0; end
@@ -2842,9 +2838,6 @@ module data_path import cvw::*; #(
     // dmmu_serve_mem), so the register still holds the clean cycle's PA when it is used; earlier
     // serve cycles (miss, walk) load values nobody reads (lsulq_en_w needs precheck_done_q). Takes
     // the D-TLB -> PA -> PMP -> FirstMatch verdict off the 61-wide clock enable.
-`ifndef PRECHK_1CLEAN
-    `error "LSULQ_PA_SERVE assumes PRECHK_1CLEAN (done on the first clean cycle)"
-`endif
     wire lsulq_pa_latch = dmmu_serve_mem;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)               begin lsulq_pa_q <= '0;           lsulq_pa_cacheable_q <= 1'b0; end
