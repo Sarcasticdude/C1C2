@@ -2247,7 +2247,6 @@ module data_path import cvw::*; #(
     // bits as one tightly-placed net and stops the synthesizer re-absorbing it. Pure identity
     // pass-through: value-exact for every operand class, inert in zero-delay simulation.
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_src;
-`ifdef LSUDQ_WDATA_Q
 `ifndef LSUDQ
     `error "LSUDQ_WDATA_Q is proven for lsudq only"
 `endif
@@ -2274,21 +2273,6 @@ module data_path import cvw::*; #(
         end
     end
     assign mem_wdata_src = mem_first_q ? mem_wdata_frw_mem_tmp : mem_wdata_cap_q;
-`elsif WDATA_SRC_LIVE
-`ifdef LSUDQ
-    // Merge 2026-10-14: the lsudq store queue captures st_wdata_aligned when the store leaves MEM,
-    // which can be the mem_wb_reg_en RISE cycle the stall-capture (_ff) exists for, so the
-    // "consumers only sample while lsu_stall=1" argument below does not hold.
-    `error "WDATA_SRC_LIVE is only proven for lsu_ql; not available with LSUDQ"
-`endif
-    // WDATA_SRC_LIVE (2026-10-12): every consumer (lsu_ql T_BUSY store data / ctx_q, amo_rs2_q at
-    // amo_start) samples only while lsu_stall=1, i.e. mem_wb_reg_en=0, where the rise select is 0.
-    // Takes mem_wb_reg_en (the whole stall network) off the store-data path (family F1).
-    assign mem_wdata_src = mem_wdata_frw_mem_tmp;
-`else
-    assign mem_wdata_src = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff
-                                              : mem_wdata_frw_mem_tmp;
-`endif
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_stable_buf;
     assign mem_wdata_stable_buf = mem_wdata_src;       // identity; dont_touch holds it
     assign mem_wdata_frw_mem    = mem_wdata_stable_buf;
@@ -5658,11 +5642,9 @@ module data_path import cvw::*; #(
 
 
 `ifndef SYNTHESIS
-`ifdef LSUDQ_WDATA_Q
     wire [63:0] wdata_src_old = mem_wb_reg_en_rise ? mem_wdata_frw_mem_tmp_ff : mem_wdata_frw_mem_tmp;
     a_wdata_q_equiv: assert property (@(posedge clk) disable iff (!reset_n)
         lsu_inst.wdata_sample_st |-> (mem_wdata_src == wdata_src_old));
-`endif
 `ifdef WDATA_SRC_LIVE
     a_wdata_src_live: assert property (@(posedge clk) disable iff (!reset_n)
         (lsu_txn_busy | lsu_inst.amo_start) |-> !mem_wb_reg_en);

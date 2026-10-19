@@ -238,7 +238,6 @@ set ::ITLB_VA_NOPRIV 1
 ## round r1 (2026-10-15): DBG_QUIET_Q, WANDER_ILA_OFF + the axku5-200m round-1 cuts
 set ::LSUDQ_HEAD_Q 1
 set ::LSULQ_PA_SERVE 1
-set ::LSUDQ_WDATA_Q 1
 set ::BP_PREDECODE_Q 1
 ## round r4 (2026-10-15): + DC_SETTLED_FSM, ITLB_Q (costs cycles), TRAP_VEC_SPLIT, CLS_EV_Q, GIVEUP_STICKY_ONLY
 set ::ITLB_Q 1
