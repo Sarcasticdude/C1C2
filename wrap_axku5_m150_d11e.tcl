@@ -194,7 +194,6 @@ set ::LSULQ 1
 set ::LSULQ_SV39 1
 set ::LSUDQ_CQ 1
 ## AXI bursts: one INCR4 per 32-byte line (D$ refill / D$ writeback / I$ DRAM refill).
-set ::AXI_BURST_DWB 1
 ## ---- merged 2026-10-13 (branch lsudq-cq-m100-fetch): perf/fetch-pipeline 21397c3 (Qamar Moavia) ----
 ## ifu_v2b decoupled fetch with the pipelined I$ lookup (cvw_icache_wrap PIPE=1) and the PMU
 ## (c2_perf_events). These need no define. Three m100 fetch cuts are dropped because the code they

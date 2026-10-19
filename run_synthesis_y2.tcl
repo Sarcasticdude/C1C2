@@ -134,7 +134,6 @@ if {[info exists ::LSUDQ_CQ] && $::LSUDQ_CQ} { lappend DEFINES LSUDQ_CQ=1 }
 # hold-off) / I$ refill of DRAM lines. The single-beat workaround dates from the DDR2 MIG (bug#4,
 # never root-caused; the later CDC R-data fixes are the likelier cause). Off by default; set in
 # wrap_axku5_lsudq_cq_burst.tcl. Silicon validates them: the behavioral DDR model is lossless.
-if {[info exists ::AXI_BURST_DWB]   && $::AXI_BURST_DWB}   { lappend DEFINES AXI_BURST_DWB=1 }
 # fmax cuts (2026-10-07, plan: fix the fmax50 top-10 critical paths). Default off.
 # ICACHE_PADR_Q: I$ adapter drives PAdr from addr_q in C_IDLE -- breaks all 5 combinational loops.
 if {[info exists ::ICACHE_PADR_Q] && $::ICACHE_PADR_Q} { lappend DEFINES ICACHE_PADR_Q=1 }

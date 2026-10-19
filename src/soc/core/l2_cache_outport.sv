@@ -215,11 +215,7 @@ if (rst_i)
     write_active_q <= 1'b0;
 else if (wr_line_start_w)
     write_active_q <= 1'b1;
-`ifdef AXI_BURST_DWB
 else if (wr_beat_done_w || wr_giveup_w)          // burst: one B per line
-`else
-else if ((wr_beat_done_w && wr_beat_last_w) || wr_giveup_w)
-`endif
     write_active_q <= 1'b0;
 
 // Beat index 0..3 (which 64-bit doubleword of the line).
@@ -228,13 +224,8 @@ if (rst_i)
     write_beat_q <= 2'b0;
 else if (!write_active_q)
     write_beat_q <= 2'b0;
-`ifdef AXI_BURST_DWB
 else if (outport_wvalid_o && outport_wready_i && !wr_beat_last_w)
     write_beat_q <= write_beat_q + 2'b1;         // burst: next W beat of the same AW
-`else
-else if (wr_beat_done_w && !wr_beat_last_w)
-    write_beat_q <= write_beat_q + 2'b1;
-`endif
 
 // AW valid: assert for beat 0 at line start, then for each next beat the cycle
 // its predecessor's B lands; clear on its own awready.
@@ -247,10 +238,6 @@ else if (wr_giveup_w)
     awvalid_q <= 1'b0;
 else if (outport_awready_i && awvalid_q)
     awvalid_q <= 1'b0;
-`ifndef AXI_BURST_DWB                             // burst: ONE AW per line, no re-arm
-else if (wr_beat_done_w && !wr_beat_last_w)
-    awvalid_q <= 1'b1;
-`endif
 
 // Write pending: set when the current beat's single W is accepted, cleared when
 // its B returns (beat done) or at the start of a new line. Doubles as the
@@ -260,13 +247,8 @@ if (rst_i)
     write_pending_q <= 1'b0;
 else if (wr_line_start_w)
     write_pending_q <= 1'b0;
-`ifdef AXI_BURST_DWB
 else if (write_active_q && outport_wvalid_o && outport_wready_i && outport_wlast_o)
     write_pending_q <= 1'b1;                     // burst: all 4 W beats sent, wait for B
-`else
-else if (write_active_q && outport_wvalid_o && outport_wready_i)
-    write_pending_q <= 1'b1;
-`endif
 else if (wr_beat_done_w || wr_giveup_w)
     write_pending_q <= 1'b0;
 
@@ -278,11 +260,7 @@ always @ (posedge clk_i)
 if (rst_i)
     write_done_q <= 1'b0;
 else
-`ifdef AXI_BURST_DWB
     write_done_q <= wr_beat_done_w || wr_giveup_w;
-`else
-    write_done_q <= (wr_beat_done_w && wr_beat_last_w) || wr_giveup_w;
-`endif
 
 // Write data mux - select 64-bit chunk based on beat counter
 reg [63:0] write_data_mux_r;
@@ -296,17 +274,11 @@ always @ (*) begin
 end
 
 assign outport_awvalid_o = awvalid_q;
-`ifdef AXI_BURST_DWB
 // AXI_BURST_DWB: the whole 32-byte line is ONE INCR4 write burst (one AW, 4 W beats, one B).
 // awaddr is the line base and must not move while awvalid is high (W may complete first).
 assign outport_awaddr_o  = write_addr_q;
 assign outport_awlen_o   = 8'd3;       // 4 beats
 assign outport_wlast_o   = wr_beat_last_w;
-`else
-assign outport_awaddr_o  = write_addr_q + {27'd0, write_beat_q, 3'd0};
-assign outport_awlen_o   = 8'd0;       // SINGLE beat (per-doubleword write)
-assign outport_wlast_o   = 1'b1;       // single beat -> always last
-`endif
 assign outport_awid_o    = AXI_ID;
 assign outport_awburst_o = 2'b01;      // INCR
 assign outport_wvalid_o  = write_active_q && !write_pending_q;
@@ -739,7 +711,6 @@ end else begin
     sva_arv_q <= outport_arvalid_o && !outport_arready_i;
     sva_ara_q <= outport_araddr_o;
 end
-`ifdef AXI_BURST_DWB
 reg        sva_awv_q;
 reg [31:0] sva_awa_q;
 reg [2:0]  sva_wcnt_q;
@@ -761,7 +732,6 @@ end else begin
     sva_awv_q <= outport_awvalid_o && !outport_awready_i;
     sva_awa_q <= outport_awaddr_o;
 end
-`endif
 `endif
 
 `ifdef TRACE_RTL

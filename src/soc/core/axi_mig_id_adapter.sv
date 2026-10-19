@@ -175,11 +175,7 @@ module axi_mig_id_adapter (
         aw_state_d = aw_state_q;
         case (aw_state_q)
             AW_IDLE: begin
-`ifdef AXI_BURST_DWB
                 if (s_awvalid && s_awready)          // s_awready is also held off below
-`else
-                if (s_awvalid)
-`endif
                     aw_state_d = AW_PENDING;
             end
             AW_PENDING: begin
@@ -191,9 +187,6 @@ module axi_mig_id_adapter (
     end
 
     // Crossbar-side: accept AW only in IDLE state
-`ifndef AXI_BURST_DWB
-    assign s_awready = (aw_state_q == AW_IDLE);
-`endif
 
     // MIG-side: present registered AW only in PENDING state (6-bit ID, no truncation)
     assign m_awid    = aw_id_r;
@@ -226,13 +219,11 @@ module axi_mig_id_adapter (
     assign m_wlast  = s_wlast;
     assign m_wvalid = s_wvalid & aw_accepted_q;
     assign s_wready = m_wready & aw_accepted_q;
-`ifdef AXI_BURST_DWB
     // AXI_BURST_DWB: with 4-beat write bursts the previous burst's W beats can still be
     // flowing when a second writer's AW (debug SBA, trace master) reaches the MIG; its accept
     // would be lost when the first wlast clears the 1-bit gate, wedging its W forever. Accept
     // the next AW only once the previous burst's W is complete.
     assign s_awready = (aw_state_q == AW_IDLE) & ~aw_accepted_q;
-`endif
 
     // Write Response: pure pass-through (6-bit ID, no table lookup needed)
     assign s_bid    = m_bid;
