@@ -142,6 +142,33 @@ Each flag got its own commit: one commit for the 101 names that guarded nothing,
 
 The 101 names that guarded nothing: `AMO_RMW_STALE_FIX`, `AMO_TRAP_KILL`, `ATOMIC_ACCESS_TYPE`, `ATOMIC_MISALIGN_AF`, `AXI_WAIT_NO_FORCE`, `BRAMCOLFIX`, `C2_BUSERR_ADDR`, `C2_BUSERR_DRAMONLY`, `C2_BUSERR_PCQUAL`, `C2_BUSERR_QUAL`, `C2_IAF_WITNESS`, `CLINT_WB64`, `COUNTEREN_TM`, `CSR_NONEXIST_READ_TRAP`, `CVW_ICACHE`, `DCACHE_B2B_STALL`, `DCACHE_WB2B_STALL`, `DFAULT_ATTRIB_FIX`, `DFAULT_PRECISE`, `DFAULT_PRECISE2`, `DPRECHECK_AF_LATCH`, `EPC_INT_NEXT`, `FENCEI_DCACHE_DRAIN`, `FENCEI_ICACHE_INVAL`, `FENCEI_ICACHE_POSTDRAIN`, `GIVEUP_FAULT_ALLPATHS`, `HALTREQ_FORCE`, `HPTWFIX`, `HPTW_FSMEDGE_FIX`, `HPTW_NATIVE_ACK`, `HPTW_NATIVE_INTACK`, `HPTW_STALE_ACK_FIX`, `HPTW_STORE_ORDER_FIX`, `HPTW_UC_SETTLE`, `ICACHE_B2B_STALL`, `ICLDRET_ACKLATCH`, `ICWAIT_REDIRECT_FIX`, `IDX_FIX`, `IFAULT_DELIVER_FIX`, `IFAULT_HOLD_REDIRECT_CLR`, `IMMU_MMODE_LIVE_PC`, `IMMU_PMP_TLBMISS_Q`, `INST_AF_ENABLE`, `INT_BOUNDARY_GATE`, `IWALK_EXACT`, `L2ACK_WDOG`, `L2_GIVEUP_FAULT`, `L2_OUTPORT_WDOG`, `L2_POISON_NOINSTALL`, `L2_RDSEL_TXNALIGN`, `L2RD_SETTLE_ROWHOLD`, `L2RD_SETTLE_STALL`, `L2RD_SETTLE_STALL2`, `L2RD_SWAP_DEFER`, `L2WR_GIVEUP`, `LDALIGN_HIWORD_FIX`, `LDALIGN_LATCH`, `LDORPHAN_ROBID_SCOPE`, `LDRET_ACKLATCH`, `LSU_QUEUELESS`, `MEDELEG_18_19`, `MENVCFG_FIOM`, `MSTATUS_WARL`, `PMPADDR_WARL_54`, `PMP_BARE_DATA_CHECK`, `PMP_DATA_FAULT_ENFORCE`, `PMP_LOCK_RULES`, `PTW_AF_ACCESS_TYPE`, `RDBLK_WPEND_TO`, `ROB_NO_RETIRE_EXC`, `ROB_STALE_EXC_FIX`, `RVC_RESERVED_TRAP`, `SATP_WRITE_REFETCH`, `SBEAT_FILL`, `SBEAT_LINECLR`, `SBEAT_RDWDOG`, `SBEAT_WRITE`, `SENVCFG_CSR`, `SFENCE_DRAIN_FIX`, `SPANFIX`, `SRET_MPRV_CLR`, `SRET_PRIV_FETCH`, `STDATFWFIX`, `STFWD_HIWORD_FIX`, `STFWD_LD_SETTLE`, `STFWD_STALL`, `STORE_FAULT_CANCEL`, `SYS_TW_TVM_TRAP`, `TVM_SATP_READ_TRAP`, `UC_BSKID`, `UC_FLUSH_AXI_SAFE`, `UC_FLUSH_COMMITSTORE_FIX`, `UC_RSKID`, `UC_WADDR_8B_FIX`, `WFI_U_ILLEGAL`, `WFI_WAIT`, `XRET_INT_POSTSTATE`, `XRET_PRIV_ILLEGAL`, `XRET_STALL_HOLD`, `ZERO_INST_ILLEGAL`, `ZICNTR_M`.
 
+After the table: `EXE_ID_FWD` was cherry-picked from `exe-id-bypass` aa07141 as ffa70b6, with the RTL
+hunks byte-identical. It was then built in by e24ca51, checked against ffa70b6 preprocessed with
+`+define+EXE_ID_FWD=1`; without it, 3 files differ, so the check was live. This changes the design on
+purpose: CoreMark -6.6% and Dhrystone -7.1% cycles at 100 MHz in simulation.
+
 ## Regression
 
-PENDING
+The flag-free design without `EXE_ID_FWD` was run at commit 2ccfc62, output in
+`regress_scratch/flagless`. It used the same suites and split as the m150d11 run of 5cd59e2's design,
+output in `regress_scratch/m150bp/m150d11_*`.
+
+| Suite | m150d11 (60 defines) | Flag-free (no design defines) |
+|---|---|---|
+| act | 310 PASS, 2 XFAIL | 310 PASS, 2 XFAIL |
+| rvtests | 109 PASS, 5 XFAIL | 109 PASS, 5 XFAIL |
+| dv | 13 PASS | 13 PASS |
+| dtest2 | 9 PASS, 61 NOCHECK | 9 PASS, 61 NOCHECK |
+| lsuq | 18 PASS | 18 PASS |
+| dma | 1 PASS | 1 PASS |
+| sdcard | 3 PASS | 3 PASS |
+| bootrom + sdboot (9 native) + dhrystone | 11 PASS | 11 PASS |
+| trapsafe | 10 PASS | 10 PASS |
+
+The two runs agree test by test:
+- All 552 tests have the same status.
+- 550 tests have identical end-of-run counters: the `[GUARDCNT] cycles=` count, the branch-predictor
+  counters and the LSUDQ_CQ counts. The other 2 print no counter.
+- Assertion hits are the same per test: 4 tests, the baseline hits.
+
+The design is cycle-for-cycle the m150d11 design.
