@@ -60,7 +60,6 @@ module soc_top import cvw::*; #(
     output logic tdo_o
 `endif
 
-`ifdef USE_MIG_DDR2
 `ifdef DDR4_AXKU5
     // Alinx AXKU5: DDR4 IP (ddr4_v2_2, src/axku5/create_ddr4_ip.tcl) replaces the
     // 7-series MIG behind the SAME axi_mig_id_adapter / axi_cdc path.
@@ -120,7 +119,6 @@ module soc_top import cvw::*; #(
     output wire         ui_clk_o,
     output wire         ui_clk_sync_rst_o,
     output wire         mmcm_locked_o
-`endif
 );
 
 
@@ -517,7 +515,6 @@ module soc_top import cvw::*; #(
     //    AXI Memory Slave / MIG DDR2 Controller
     // ============================================
 
-`ifdef USE_MIG_DDR2
     // --- MIG DDR2 mode: ID adapter + MIG controller ---
 
     // Internal AXI wires between ID adapter and MIG (6-bit IDs)
@@ -1003,58 +1000,6 @@ module soc_top import cvw::*; #(
 `endif // DDR4_AXKU5
 `endif
 
-`else
-    // --- Behavioral memory mode (original axi_mem_slave) ---
-    // 256KB (1<<18) contiguous memory, addr masking gives:
-    //   IMEM 0x80000000 & 0x3FFFF = offset 0x00000
-    //   DMEM 0x80020000 & 0x3FFFF = offset 0x20000
-    // (riscv-dv link.ld puts .text @ 0x80000000, .data @ 0x80020000;
-    //  64KB aliased both to offset 0 → data writes corrupted instructions.)
-    axi_mem_slave #(
-        .MEM_BYTES(MEM_SLAVE_BYTES),    // 256KB default; diagnostic overrides smaller
-        .MEM_INIT_FILE(MEM_INIT_FILE)  // synth-time preload (single-clock BRAM-boot)
-    ) axi_mem_slave_inst (
-        .clk        (clk),
-        .rst        (~reset_n | dbg_ndmreset),
-
-        // Write Address Channel
-        .awvalid    (ram_awvalid),
-        .awready    (ram_awready),
-        .awaddr     (ram_awaddr),
-        .awid       (ram_awid),
-        .awlen      (ram_awlen),
-        .awburst    (ram_awburst),
-
-        // Write Data Channel
-        .wvalid     (ram_wvalid),
-        .wready     (ram_wready),
-        .wdata      (ram_wdata),
-        .wstrb      (ram_wstrb),
-        .wlast      (ram_wlast),
-
-        // Write Response Channel
-        .bvalid     (ram_bvalid),
-        .bready     (ram_bready),
-        .bresp      (ram_bresp),
-        .bid        (ram_bid),
-
-        // Read Address Channel
-        .arvalid    (ram_arvalid),
-        .arready    (ram_arready),
-        .araddr     (ram_araddr),
-        .arid       (ram_arid),
-        .arlen      (ram_arlen),
-        .arburst    (ram_arburst),
-
-        // Read Data Channel
-        .rvalid     (ram_rvalid),
-        .rready     (ram_rready),
-        .rdata      (ram_rdata),
-        .rid        (ram_rid),
-        .rlast      (ram_rlast),
-        .rresp      (ram_rresp)
-    );
-`endif
 
     // ============================================
     //       Wishbone Controller & Interconnect

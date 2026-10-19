@@ -31,7 +31,6 @@
 # instruction tracer: writes trace_core_00000001.log (disable for long boots; log ~1 GB / 10 min)
 +define+tracer
 +define+VIVADO_SIM
-+define+USE_MIG_DDR2
 +define+BEHAVIORAL_DDR
 +define+Y2_DUALCLK_TB
 +define+LDORPHAN_ASSERT=1

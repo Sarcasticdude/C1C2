@@ -97,7 +97,6 @@ set LIVENESS_STATUS 0
 # are good). Single-beat refills are slower but correct.
 
 set DEFINES [list \
-    USE_MIG_DDR2=1 \
     Y2_DUAL_CLOCK=1 \
 ]
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.

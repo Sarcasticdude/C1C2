@@ -14,7 +14,6 @@
 +define+tracer
 # SIM_DEBUG disabled: tb_mig_top SIM_DEBUG block has bitwise ops on unpacked
 # rob_entries[] arrays that Verilator codegens as VlUnpacked &/~.
-+define+USE_MIG_DDR2
 +define+BEHAVIORAL_DDR
 
 # Packages and libs (must be compiled first)
