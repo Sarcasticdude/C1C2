@@ -252,7 +252,6 @@ set ::TRAP_PC_PRE 1
 set ::DMA_EN 1
 ## round d8 (2026-10-15): + DC_IDLE_CAPTURE LSUDQ_BUSY_Q DPORT_STALL_NOACK
 set ::LSUDQ_BUSY_Q 1
-set ::DPORT_STALL_NOACK 1
 ## round d10 (2026-10-16, user request): + native 4-bit SD controller (LiteSDCard, xbar slave 8; boot ROM rom_native.mem built for 150 MHz)
 set ::SDCARD_EN 1
 set ::SDCARD_NATIVE 1

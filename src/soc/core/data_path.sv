@@ -4305,7 +4305,6 @@ module data_path import cvw::*; #(
 `endif
             end
             WAIT_ACCEPT: hptw_pipeline_stall = 1'b1;
-`ifdef DPORT_STALL_NOACK
             // DPORT_STALL_NOACK (2026-10-15): ~dummy_ack is the D$ ack (C_ACTIVE & ~CacheStall, the tag
             // compare), and it released the pipeline enables combinationally (m150_r4 signoff: D$ tag ->
             // ack -> atomic_unit_stall -> exe_mem_reg_en -> ROB -1.02, RST -1.00, id_exe -0.89). A
@@ -4313,9 +4312,6 @@ module data_path import cvw::*; #(
             // the ack cycle too, so holding the stall through WAIT_ACK leaves the enables unchanged
             // (a_dport_noack). Only atomic_unit_stall_q (interrupt boundary) sees one more busy cycle.
             WAIT_ACK:    hptw_pipeline_stall = 1'b1;
-`else
-            WAIT_ACK:    hptw_pipeline_stall = ~dummy_ack; 
-`endif
             REQ_DONE:    hptw_pipeline_stall = 1'b0; // Explicitly UNSTALL
             default:     hptw_pipeline_stall = 1'b0;
         endcase
@@ -5621,12 +5617,10 @@ module data_path import cvw::*; #(
         |-> hptw_stall
     );
 `endif
-`ifdef DPORT_STALL_NOACK
 `ifdef LSULQ
     // DPORT_STALL_NOACK: the dropped ack release must be covered by lsu_stall / the pre-check hold
     a_dport_noack: assert property (@(posedge clk) disable iff (!reset_n)
         ((state_q == WAIT_ACK) & ~lsulq_bg_req) |-> (lsu_stall | dprecheck_hold));
-`endif
 `endif
 `ifdef ITLB_Q
     // ITLB_Q: an I-walk the walker accepts had its miss pending the cycle before, and the cycle an
