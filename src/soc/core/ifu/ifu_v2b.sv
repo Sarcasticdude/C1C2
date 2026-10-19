@@ -190,7 +190,6 @@ module ifu_v2b import riscv_types::*; #(
     logic        q_half [DEPTH];
     logic [PW-1:0] q_rd, q_wr;
     logic [PW:0]   q_occ;
-`ifdef BP_JAL
 `ifndef BP_PLUMB
     `error "BP_JAL needs BP_PLUMB (the prediction must travel to MEM to be checked)"
 `endif
@@ -203,10 +202,6 @@ module ifu_v2b import riscv_types::*; #(
     logic          ps_strad;     // push-side parse: the last pushed word's upper half began a 32-bit instruction
     logic          pr_v;         // registered prediction: redirect fva in the next cycle
     logic [63:0]   pr_tgt;
-`endif
-`ifndef BP_JAL
-    `error "BP_BHT needs BP_JAL (the push-side predecode and the predicted redirect)"
-`endif
     // BHT (phase 3): 2-bit saturating counters, BHT_ROWS rows x 2 halfword slots, indexed by the VA
     // (row = va[8:2], slot = va[1]); {valid, counter}. Read with fva at the A->C commit (registered in
     // c_bht with the access), used at the push; updated from MEM. Reset: invalid, weakly taken.
@@ -253,7 +248,6 @@ module ifu_v2b import riscv_types::*; #(
     // A -> C commit (spec 4.2): the cache accepted the NextSet read (no CacheStall), A is wanted and
     // translatable now (TLB hit, walker idle, privilege settled), and there is credit. No term depends on
     // the fetched data; only CacheStall (inherent CVW Hit -> stall path, spec 4.5) enables the edge.
-`ifdef BP_JAL
     // Internal fetch redirects (no IF/ID clear, the FIFO up to the predicted word stays):
     //   pred_redir: the registered jal/c.j prediction steers fva to its target, one cycle after the push;
     //   resync:     the aligner found the push-side parse inconsistent with a prediction (never expected,
@@ -261,9 +255,6 @@ module ifu_v2b import riscv_types::*; #(
     logic        resync;
     wire  pred_redir = pr_v & ~redirect_any & ~resync;
     wire  fetch_redir = redirect_any | pred_redir | resync;   // kills C / walk, blocks a commit
-`else
-    wire  fetch_redir = redirect_any;
-`endif
     wire xlat_ok  = ~sel_hptw & ~sel_hptw_q & ~ifault_settle & ~ITLBMissF_o;
     logic p_v;                                         // P stage holds a word (see the P stage below)
     wire credit   = (int'(q_occ) + int'(c_v) + int'(p_v)) < DEPTH;   // room for P's, C's and A's words
@@ -294,9 +285,6 @@ module ifu_v2b import riscv_types::*; #(
                    & (hptw_instr_page_fault | hptw_instr_access_fault)
                    & (iptw_vaddr_stable[63:2] == fva[63:2]);
 
-`ifndef BP_JAL
-    `error "BP_PREDECODE_Q is a predictor timing option (needs BP_JAL)"
-`endif
     // BP_PREDECODE_Q (200 MHz plan, T-I$ family, 2026-10-15): one register stage P between the I$
     // and the FIFO push. The push-side predecode, the predicted target adder, the RAS op and the
     // FIFO write read P's flops instead of the I$ data (tag BRAM -> HitWay -> way/word select ->
@@ -339,7 +327,6 @@ module ifu_v2b import riscv_types::*; #(
     wire        push_af   = s_push ? s_af : hptw_instr_access_fault;
     wire [63:0] push_va   = s_push ? s_va : fva;
     wire        push_half = s_push ? s_half : fva_half;
-`ifdef BP_JAL
     // ---- push-side predecode of the arriving word (CVA6 instr_scan style) ----
     // Which halfwords begin an instruction follows from where the word is entered (c_half after a
     // redirect into its upper half) and whether the previous word's upper half began a 32-bit one.
@@ -426,7 +413,6 @@ module ifu_v2b import riscv_types::*; #(
 `else
     wire [63:0] pd_tgt   = pd_lo ? (s_va + imm_lo) : (s_va + 64'd2 + imm_hi);
 `endif
-`endif
 
     // fence.i: a request killed by the fence that completes after the barrier released may have
     // installed a line after the final invalidate; invalidate once more, in the next cycle (registered:
@@ -488,7 +474,6 @@ module ifu_v2b import riscv_types::*; #(
         end
     end
     wire        tok_valid = (tk != T_NONE) & (tk != T_WAIT);
-`ifdef BP_JAL
     // the token at the predicted position of the head word carries the prediction and ends the word
     wire        h_pv   = hv & q_pv[q_rd];
     wire        t_pred = h_pv & (q_ph[q_rd] ? (tk == T_C_HI) : ((tk == T_W_LO) | (tk == T_C_LO)));
@@ -497,15 +482,6 @@ module ifu_v2b import riscv_types::*; #(
     assign resync  = h_pv & ~h_flt & ( (~q_ph[q_rd] & eo)
                                      | ( q_ph[q_rd] & ((tk == T_W_LO) | (tk == T_STRADDLE) | (tk == T_WAIT))) );
     wire        out_valid = tok_valid & ~fault_done & ~resync;
-`else
-    wire        t_pred = 1'b0;
-
-    // The visible output is not gated by the redirect (that would close a combinational loop through
-    // the trap logic, which reads inst_valid_if2): every redirect kind also clears IF2/ID in the
-    // controller (if_id_reg_clr: branch, trap, xRET, dbg_ret, fence.i, sfence.vma incl. satp writes).
-    // Consumption is gated by both, so nothing is consumed in a redirect cycle.
-    wire        out_valid = tok_valid & ~fault_done;
-`endif
     wire        transfer  = out_valid & if_id_reg_en & ~if_id_reg_clr & ~redirect_any;
     // next PC from parallel adders on the head address (no carry chain behind the decoded length)
     wire [63:0] t_pc_next = eo ? (t_comp ? h_va4 : h_va6) : (t_comp ? h_va2 : h_va4);
@@ -563,25 +539,19 @@ module ifu_v2b import riscv_types::*; #(
                 cursor <= redir_target;
                 fault_stop <= 1'b0; fault_done <= 1'b0;
                 q_rd <= '0; q_wr <= '0; q_occ <= '0; off <= 1'b0;
-`ifdef BP_JAL
             end else if (resync) begin
                 // refetch from the head token; nothing transfers this cycle (out_valid = 0)
                 fva <= {t_pc[63:2], 2'b00}; fva_half <= t_pc[1];
                 fault_stop <= 1'b0; fault_done <= 1'b0;
                 q_rd <= '0; q_wr <= '0; q_occ <= '0; off <= 1'b0;
-`endif
             end else begin
-`ifdef BP_JAL
                 if (pred_redir) begin fva <= {pr_tgt[63:2], 2'b00}; fva_half <= pr_tgt[1]; end
                 else
-`endif
                 if (commit) begin fva <= fva + 64'd4; fva_half <= 1'b0; end
                 if (push & (push_pf | push_af)) fault_stop <= 1'b1;
                 if (transfer & ((tk == T_FAULT_H) | (tk == T_FAULT_N))) fault_done <= 1'b1;
                 if (transfer) cursor <= t_pc_next;
-`ifdef BP_JAL
                 if (transfer & t_pred) cursor <= q_pt[q_rd];
-`endif
                 // aligner offset
                 if (transfer & t_pred) off <= 1'b0;   // the predicted token ends its word (BP_JAL)
                 else if (transfer) begin
@@ -604,9 +574,7 @@ module ifu_v2b import riscv_types::*; #(
         if (push & ~redirect_any) begin
             q_va[q_wr] <= push_va; q_data[q_wr] <= push_data; q_pf[q_wr] <= push_pf; q_af[q_wr] <= push_af;
             q_half[q_wr] <= push_half;
-`ifdef BP_JAL
             q_pv[q_wr] <= pd_hit; q_ph[q_wr] <= ~pd_lo; q_pt[q_wr] <= pd_tgt;
-`endif
 `ifdef BP_RAS
             q_rp0[q_wr] <= ras_tos; q_rp1[q_wr] <= r_op ? r_tos2 : ras_tos;
             q_rop[q_wr] <= r_op;    q_roh[q_wr] <= ~r_lo;
@@ -647,7 +615,6 @@ module ifu_v2b import riscv_types::*; #(
             ras_tos <= r_tos2;
         end
 `endif
-`ifdef BP_JAL
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             pr_v <= 1'b0; pr_tgt <= '0; ps_strad <= 1'b0;
@@ -659,7 +626,6 @@ module ifu_v2b import riscv_types::*; #(
             if (redirect_any | resync | pred_redir)  ps_strad <= 1'b0;
             else if (push)                           ps_strad <= (push_pf | push_af | pd_hit) ? 1'b0 : ps_strad_n;
         end
-`endif
 
     // ------------------------------------------------------------------------------------------
     // Outputs
@@ -678,13 +644,9 @@ module ifu_v2b import riscv_types::*; #(
     assign if2_id_bus_i          = '{current_pc: t_pc, pc_plus_4: t_pc_next, inst: t_inst,
                                      inst_valid: out_valid, final_instr_pf: t_pf, final_instr_af: t_af,
                                      final_instr_fhi: (tk == T_FAULT_N)
-`ifdef BP_JAL
                                      , pred_taken: t_pred, pred_target: q_pt[q_rd]
 `ifdef BP_RAS
                                      , ras_ptr: t_rptr
-`endif
-`elsif BP_PLUMB
-                                     , pred_taken: 1'b0, pred_target: 64'd0
 `endif
                                      };
     assign prv_fetch_busy        = (tk == T_WAIT);
@@ -751,7 +713,6 @@ module ifu_v2b import riscv_types::*; #(
         end
     always_ff @(posedge clk) if (reset_n & transfer & exp_v)
         assert (t_pc == exp_pc) else $error("ifu_v2b: PC sequence broken %h != %h", t_pc, exp_pc);
-`ifdef BP_JAL
     // push-side and aligner parses must agree (resync is a safety net, not an expected path)
     always_ff @(posedge clk) if (reset_n & resync)
         assert (0) else $error("ifu_v2b: BP resync at %h (push/aligner parse mismatch)", t_pc);
@@ -765,7 +726,6 @@ module ifu_v2b import riscv_types::*; #(
         if (resync)            bp_resync_cnt <= bp_resync_cnt + 1;
     end
     final $display("[BP] ifu_v2b: %0d predicted-taken jumps/branches delivered, %0d resyncs", bp_pred_cnt, bp_resync_cnt);
-`endif
 `endif
 
 endmodule
