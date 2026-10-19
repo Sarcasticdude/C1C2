@@ -194,7 +194,6 @@ set ::TRAP_DMMU_CUT 1
 set ::DMMU_VA_REG 1
 set ::DFAULT_Q 1
 set ::DSTALL_NO_DTLB 1
-set ::HPTW_OWN_Q 1
 ## ---- merged 2026-10-12 (branch lsudq-cq-m100): LSU queues + committed store queue on the m100_c7 set ----
 set ::LSULQ 1
 set ::LSULQ_SV39 1

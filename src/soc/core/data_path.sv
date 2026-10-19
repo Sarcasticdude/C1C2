@@ -1602,12 +1602,7 @@ module data_path import cvw::*; #(
     // isolates the walker-originated half and leaves the existing LSU path untouched.
     wire  hptw_load_page_fault_mux, hptw_store_page_fault_mux;
     wire  hptw_load_access_fault_mux, hptw_store_access_fault_mux;
-`ifdef HPTW_OWN_Q
     wire  hptw_lpf_own, hptw_spf_own;   // driven by hptw (TakeHPTWFault & the walker's *Delay flops)
-`else
-    wire  hptw_lpf_own = hptw_load_page_fault_mux   & sel_hptw;
-    wire  hptw_spf_own = hptw_store_page_fault_mux  & sel_hptw;
-`endif
     logic precheck_done_q, precheck_clean_q, precheck_lpf_q, precheck_spf_q, precheck_fault_q;
     logic precheck_laf_q, precheck_saf_q;
     logic atomic_malign_mem;   // forward decl (driven below)
@@ -1884,9 +1879,7 @@ module data_path import cvw::*; #(
 `ifdef DSTALL_NO_DTLB
       .HPTWStallNoD(hptw_stall_pipe),
 `endif
-`ifdef HPTW_OWN_Q
       .HPTWLoadPageFaultOwn(hptw_lpf_own), .HPTWStoreAmoPageFaultOwn(hptw_spf_own),
-`endif
       .HPTWFlushW(hptw_flush), .LSULoadAccessFaultM(LSULoadAccessFaultM), .LSUStoreAmoAccessFaultM(LSUStoreAmoAccessFaultM),
       // these four were left DANGLING, so every HPTW-originated
       // DATA-side fault was silently discarded -- only the instruction-side pair was wired.
