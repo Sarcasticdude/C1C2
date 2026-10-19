@@ -5001,13 +5001,9 @@ module data_path import cvw::*; #(
     // load (dbg_w_fetch_va / dbg_w_fetch_pa with the itlb_miss / sel_hptw context), and
     // ROB/commit PC corruption (dbg_w_commit_pc vs dbg_w_pc_mem). Addresses are captured
     // as {high tag, low 32b}; the *_hi nibble gives the sign-extension context.
-`ifdef WANDER_ILA_OFF
     // WANDER_ILA_OFF (2026-10-15): no ILA reads these; without mark_debug synthesis prunes them.
     // They were failing endpoints on next_pc_if1 / the load-fault cone (m150_bppe -1.33).
 `define WANDER_MD
-`else
-`define WANDER_MD (* mark_debug = "true" *)
-`endif
     `WANDER_MD reg [31:0] dbg_w_fetch_va_lo;   // corrected_pc_if1[31:0] (IF fetch VA)
     `WANDER_MD reg [3:0]  dbg_w_fetch_va_hi;   // corrected_pc_if1[35:32]
     `WANDER_MD reg [31:0] dbg_w_fetch_pa_lo;   // current_pc_if[31:0] (ITLB-translated fetch PA)
