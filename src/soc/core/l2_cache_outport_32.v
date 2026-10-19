@@ -271,7 +271,6 @@ always @ (posedge clk_i)              // give-up: 1-cycle pulse, retries exhaust
 if (rst_i) ic_read_giveup_q <= 1'b0;
 else       ic_read_giveup_q <= ic_rd_wdog_to_w && !ic_rd_retry_ok_w;
 
-`ifdef AXI_BURST_IFILL
 // AXI_BURST_IFILL: a DRAM line is ONE INCR4 burst (0x8000_0000..0x87FF_FFFF, the xbar's DRAM
 // window). Boot-ROM and wrong-path MMIO fills stay 4 single beats: some device slaves re-read
 // one register per beat, which would multiply read side effects.
@@ -282,13 +281,6 @@ if (rst_i)                            read_active_q <= 1'b0;
 else if (outport_arvalid_o && outport_arready_i) read_active_q <= 1'b1;
 else if (read_active_q && ic_rd_wdog_to_w)        read_active_q <= 1'b0;  // wdog: re-issue this beat's AR (or clean give-up)
 else if (read_active_q && rd_end_w)               read_active_q <= 1'b0;
-`else
-always @ (posedge clk_i)              // AR outstanding: set on accept, clear on its single beat
-if (rst_i)                            read_active_q <= 1'b0;
-else if (outport_arvalid_o && outport_arready_i) read_active_q <= 1'b1;
-else if (read_active_q && ic_rd_wdog_to_w)        read_active_q <= 1'b0;  // wdog: re-issue this beat's AR (or clean give-up)
-else if (read_active_q && outport_rvalid_i)       read_active_q <= 1'b0;
-`endif
 
 always @ (posedge clk_i)              // beat index 0-3, persists across the 4 ARs
 if (rst_i)                                              read_beat_q <= 2'b0;
@@ -309,12 +301,8 @@ end
 always @ (posedge clk_i)              // done: pulse when the 4th beat lands
 if (rst_i) read_done_q <= 1'b0;
 else if (ic_read_giveup_q) read_done_q <= 1'b1;   // give-up: force completion so core unwedges
-`ifdef AXI_BURST_IFILL
 else       read_done_q <= (read_active_q && outport_rvalid_i
                            && (rd_burst_w ? outport_rlast_i : (read_beat_q == 2'd3)));
-`else
-else       read_done_q <= (read_active_q && outport_rvalid_i && (read_beat_q == 2'd3));
-`endif
 
 always @ (posedge clk_i)
 if (rst_i) read_error_q <= 1'b0;
@@ -324,13 +312,8 @@ else if (!req_valid_w || !request_rd_w) read_error_q <= 1'b0;
 else if (read_active_q && outport_rvalid_i && (|outport_rresp_i)) read_error_q <= 1'b1;
 
 assign outport_arvalid_o = req_valid_w & request_rd_w & ~read_active_q & ~read_done_q & ~read_block_w;
-`ifdef AXI_BURST_IFILL
 assign outport_araddr_o  = rd_burst_w ? request_addr_w : request_addr_w + {27'd0, read_beat_q, 3'd0};
 assign outport_arlen_o   = rd_burst_w ? 8'd3 : 8'd0;   // DRAM: 4-beat burst; ROM/MMIO: single beat
-`else
-assign outport_araddr_o  = request_addr_w + {27'd0, read_beat_q, 3'd0};
-assign outport_arlen_o   = 8'd0;       // SINGLE beat
-`endif
 assign outport_arid_o    = AXI_ID;
 assign outport_arburst_o = 2'b01;      // INCR (len 0 -> single transfer)
 
@@ -365,7 +348,6 @@ assign inport_read_data_o = read_data_q;
 // synthesis translate_on
 
 `ifdef VERILATOR
-`ifdef AXI_BURST_IFILL
 // Sim-only AXI checks for the I$ refill path (DRAM bursts / single beats elsewhere).
 reg        sva_arv_q;
 reg [31:0] sva_ara_q;
@@ -384,7 +366,6 @@ end else begin
     sva_arv_q <= outport_arvalid_o && !outport_arready_i;
     sva_ara_q <= outport_araddr_o;
 end
-`endif
 `endif
 
 endmodule
