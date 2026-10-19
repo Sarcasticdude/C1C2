@@ -113,7 +113,6 @@ module div_unit #(parameter XLEN = 32,
   assign a_abs = is_word_q ? a_abs_tmp[31:0] : a_abs_tmp[XLEN-1:0];
   assign b_abs = is_word_q ? b_abs_tmp[31:0] : b_abs_tmp[XLEN-1:0];
 
-`ifdef DIV_PIPE
   // DIV_PIPE (2026-10-16, +1 cycle per DIV/REM): -rs1_q (64-bit carry chain) -> leading-zero count ->
   // shift / done compare drove the divider's quo/rem_/val/acc enables in one cycle (m150_d10 signoff:
   // div_unit rs1_q -> u_divu -0.56, ~270 endpoints). |a| and |b| are registered in the cycle the
@@ -130,9 +129,6 @@ module div_unit #(parameter XLEN = 32,
     end
   end
   assign div_start = stg_v_q & ~flush_i;
-`else
-  assign div_start = (!div_busy & start_ff);
-`endif
 
   divu_int #(.WIDTH(XLEN)) u_divu (
     .clk    (clk),
@@ -143,13 +139,8 @@ module div_unit #(parameter XLEN = 32,
     .busy   (div_busy),
     .done   (div_done),
     .dbz    (div_dbz),
-`ifdef DIV_PIPE
     .a      (a_abs_q),
     .b      (b_abs_q),
-`else
-    .a      (a_abs),
-    .b      (b_abs),
-`endif
     .val    (div_quotient),
     .rem_    (div_remainder)
   );
@@ -167,11 +158,7 @@ module div_unit #(parameter XLEN = 32,
                      (is_rem ? remainder : quotient);
 
   assign ready_o   = div_done;
-`ifdef DIV_PIPE
   assign busy_o    = div_busy | div_stage | stg_v_q;
-`else
-  assign busy_o    = div_busy | div_start;
-`endif
 
 endmodule
 
@@ -199,7 +186,6 @@ module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
     logic [$clog2(WIDTH)-1:0] i;      // iteration counter
 
     logic [$clog2(WIDTH):0] lzc_a;    // leading zero count
-`ifdef DIV_PIPE
     // DIV_PIPE: the done compare uses the count latched at start (a is a register, constant while busy)
     logic [$clog2(WIDTH):0] lzc_q;
     always_ff @(posedge clk, posedge rst)
@@ -209,9 +195,6 @@ module divu_int #(parameter WIDTH=32) ( // width of numbers in bits
     a_div_lzc_q: assert property (@(posedge clk) disable iff (rst) busy |-> (lzc_q == lzc_a));
 `endif
     `define DIV_LZC lzc_q
-`else
-    `define DIV_LZC lzc_a
-`endif
 
     always_comb begin
         lzc_a = 0;

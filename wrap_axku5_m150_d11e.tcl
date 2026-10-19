@@ -241,7 +241,6 @@ set ::LSUDQ_BUSY_Q 1
 set ::SDCARD_EN 1
 set ::SDCARD_NATIVE 1
 ## round d11 (2026-10-16): + DIV_PIPE (+1 cycle per DIV/REM)
-set ::DIV_PIPE 1
 set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_axku5_m150_d11e]]
 file mkdir $::OUT_DIR
 
