@@ -92,20 +92,14 @@ module bscan_tap
    // reads DTMCS.dmistat to gate retries; with constant 0 it never throttles.
    // The actual busy signal is computed inside the BSCAN_UPDATE_FIX block
    // (see line ~199); forward it here so the DTMCS scan-out advertises it.
-`ifdef BSCAN_UPDATE_FIX
    // Forward declaration so dmi_busy (driven below inside the same `ifdef) is
    // visible here. SystemVerilog allows forward use of a wire declared later
    // in the same module/scope.
    wire dmi_busy_dtmcs;
-`endif
    always @(posedge dmi_tck) begin
       if (dmi_sel)
 	if (dmi_capture)
-`ifdef BSCAN_UPDATE_FIX
 	  dmi <= {17'd0, idle, dmi_busy_dtmcs ? 2'b11 : 2'b00, AWIDTH[5:0], version};
-`else
-	  dmi <= {17'd0, idle, dmi_stat, AWIDTH[5:0], version};
-`endif
 	else if (dmi_shift)
 	  dmi <= {dmi_tdi,dmi[31:1]};
       dmi_hard_reset <= 1'b0;
@@ -140,7 +134,6 @@ module bscan_tap
 
    wire wr_en, rd_en;
 
-`ifdef BSCAN_UPDATE_FIX
    // ======================================================================
    // FIXED USER3 (DMI) front-end.
    // The original latched the request on `posedge dtmcs_tck` gated by UPDATE
@@ -239,36 +232,6 @@ module bscan_tap
    // so this alias does not cross clock domains.
    assign dmi_busy_dtmcs = dmi_busy;
 
-`else
-   // ---- ORIGINAL (buggy on real BSCANE2) — kept for the xsim A/B repro ----
-   always @(posedge dtmcs_tck) begin
-      if (dtmcs_sel)
-	if (dtmcs_capture)
-	  dtmcs <= {7'd0, dmi_reg_rdata, rd_status};
-	else if (dtmcs_shift)
-	  dtmcs <= {dtmcs_tdi,dtmcs[40:1]};
-      dtmcs_r[1:0] <= 2'b00;
-      if (dtmcs_update & dtmcs_sel)
-	dtmcs_r <= dtmcs;
-   end
-
-assign {dmi_reg_addr, dmi_reg_wdata, wr_en, rd_en} = dtmcs_r;
-
-  reg [2:0] rden, wren;
-   wire     c_rd_en = rden[1] & ~rden[2];
-   wire     c_wr_en = wren[1] & ~wren[2];
-   always @ ( posedge clk or posedge rst) begin
-      if(rst) begin
-	 rden <= '0;
-	 wren <= '0;
-      end else begin
-	 rden <= {rden[1:0], rd_en};
-	 wren <= {wren[1:0], wr_en};
-      end
-   end
-  assign dmi_reg_en    = c_wr_en | c_rd_en;
-  assign dmi_reg_wr_en = c_wr_en;
-`endif
 
 // ----------------------------------------------------------------------------
 // Sticky-LED probe (throwaway debug; BSCAN_LED_DEBUG implies BSCAN_UPDATE_FIX).

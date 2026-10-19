@@ -198,10 +198,7 @@ foreach _f {WDATA_SRC_LIVE ROB_XRET_UNBLK DMMU_TP_SPLIT IAFW_Q LSU_BUSY_Q LSU_AD
 # contract depends on (AUDIT_CACHE_VS_UPSTREAM.md #2/#3):
 if {$ONBOARD_JTAG} {
     lappend DEFINES USE_FPGA_JTAG=1
-    # BSCAN_UPDATE_FIX: latch the USER3 DMI request on the canonical negedge-TCK
-    # update edge + toggle CDC (see bscan_tap.sv). Without it the DMI path is
-    # dead on real BSCANE2 silicon (posedge-TCK update never fires).
-    lappend DEFINES BSCAN_UPDATE_FIX=1
+    # (BSCAN_UPDATE_FIX, the negedge-TCK DMI update latch in bscan_tap.sv, is built into the RTL.)
     if {$LED_DEBUG} { lappend DEFINES BSCAN_LED_DEBUG=1 }
 }
 if {$LIVENESS_STATUS} { lappend DEFINES LIVENESS_STATUS=1 }
