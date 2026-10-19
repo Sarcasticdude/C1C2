@@ -119,7 +119,6 @@ if {[info exists ::LSULQ] && $::LSULQ} { lappend DEFINES LSULQ=1 }
 if {[info exists ::LSULQ_SV39] && $::LSULQ_SV39} { lappend DEFINES LSULQ_SV39=1 }
 # LSUDQ (2026-10-08): select lsu/lsudq.sv = lsulq + stores in the same queue (address, strobe,
 # data); a store retires from the ROB head only after its D$ ack. Needs LSULQ. On in wrap_axku5.tcl.
-if {[info exists ::LSUDQ] && $::LSUDQ} { lappend DEFINES LSUDQ=1 }
 # LSUDQ_FWD (2026-10-08): lsudq store->load and store->AMO-read forwarding. Needs LSUDQ. Off by
 # default; set in wrap_axku5_lsudq_fwd.tcl and wrap_axku5_lsudq_amoq.tcl.
 if {[info exists ::LSUDQ_FWD] && $::LSUDQ_FWD} { lappend DEFINES LSUDQ_FWD=1 }

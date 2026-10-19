@@ -589,15 +589,10 @@ module data_path import cvw::*; #(
         //csr_file signals
         bit [63 : 0] SATP_REGW;
         logic csr_int_pending;   // csr_file: an interrupt would be taken at the next boundary
-`ifdef LSUDQ
 `ifndef LSULQ
         `error "LSUDQ (lsudq.sv) builds on the LSULQ hooks: define LSULQ too."
 `endif
-`endif
 `ifdef LSUDQ_CQ
-`ifndef LSUDQ
-        `error "LSUDQ_CQ (committed store queue) is part of lsudq.sv: define LSUDQ too."
-`endif
 `endif
 `ifdef LSULQ
         // lsulq (load request queue) <-> data_path: queued load on the D$ port / queue
@@ -1572,9 +1567,6 @@ module data_path import cvw::*; #(
     wire  lsu_txn_busy_qa, lsu_txn_busy_qb;
 `endif
 `ifdef LSUDQ_HEAD_Q
-`ifndef LSUDQ
-    `error "LSUDQ_HEAD_Q is an lsudq port"
-`endif
     wire [63:0] lsu_req_addr;      // lsudq: registered address of the access on the port
 `endif
 `ifndef LSUDQ_HEAD_Q
@@ -2188,9 +2180,6 @@ module data_path import cvw::*; #(
     // bits as one tightly-placed net and stops the synthesizer re-absorbing it. Pure identity
     // pass-through: value-exact for every operand class, inert in zero-delay simulation.
     (* keep = "true", dont_touch = "true" *) logic [63:0] mem_wdata_src;
-`ifndef LSUDQ
-    `error "LSUDQ_WDATA_Q is proven for lsudq only"
-`endif
 `ifdef WDATA_SRC_LIVE
     `error "LSUDQ_WDATA_Q and WDATA_SRC_LIVE are alternatives"
 `endif
@@ -2279,13 +2268,9 @@ module data_path import cvw::*; #(
 `ifdef LSULQ
     // LSULQ: lsu_ql + a load request queue (lsu/lsulq.sv): cacheable loads with satp=Bare
     // leave MEM after one cycle and complete into the ROB later. Same connections + lq_*.
-`ifdef LSUDQ
     // LSUDQ: lsulq + STORES in the same in-order queue (lsu/lsudq.sv); a store retires from
     // the ROB head only after its D$ ack. Same ports as lsulq.
     lsudq lsu_inst (
-`else
-    lsulq lsu_inst (
-`endif
 `ifdef LSULQ_SV39
         .lq_en_i         (lsulq_en_w),             // Bare, or Sv39 S/U with the pre-check passed
         .lq_pa_i         (lsulq_pa_w),
