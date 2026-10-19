@@ -408,9 +408,7 @@ module rv64imac_top import cvw::*; #(
                           icache_axi_rvalid_i & icache_axi_rready_o & icache_axi_rlast_i};
     logic branch_hazard;
     assign branch_hazard = pc_sel_mem;
-`ifdef BP_PLUMB
     logic bp_redirect_mem;   // data_path: MEM-stage mispredict (redirect + flush younger)
-`endif
 
     // GATING LOGIC:
     // icache_req comes from your FSM. We gate it here.

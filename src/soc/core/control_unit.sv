@@ -35,9 +35,7 @@ module control_unit(
 
     // branch controller output 
     output wire pc_sel_mem,
-`ifdef BP_PLUMB
     input  wire bp_redirect_mem,   // mispredict in MEM: the only branch flush with a predictor
-`endif
 
     // forwarding unit stuff
     input wire [4:0] rs1_id,

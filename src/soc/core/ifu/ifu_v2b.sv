@@ -188,9 +188,6 @@ module ifu_v2b import riscv_types::*; #(
     logic        q_half [DEPTH];
     logic [PW-1:0] q_rd, q_wr;
     logic [PW:0]   q_occ;
-`ifndef BP_PLUMB
-    `error "BP_JAL needs BP_PLUMB (the prediction must travel to MEM to be checked)"
-`endif
     // Branch prediction at the I$ push (docs/BRANCH_PREDICTOR_PLAN.md, phase 2: jal / c.j).
     // Each FIFO word carries the prediction made when it was pushed: q_pv = a taken prediction
     // starts in this word, q_ph = at its upper halfword, q_pt = the predicted target.

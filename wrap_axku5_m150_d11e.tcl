@@ -198,7 +198,6 @@ set ::LSUDQ_CQ 1
 ## and SPAN_VA_CMP (old IF1/IF2 path; SPAN_VA_CMP's fetch_va_o port is gone from rv64imac_top).
 ## Every other define equals wrap_axku5_m100_cq_burst.tcl, a superset of their wrap_c2fix12.tcl.
 ## ---- branch prediction (docs/BRANCH_PREDICTOR_PLAN.md): phases 1-5, predicted at the I$ push ----
-set ::BP_PLUMB 1
 ## ---- 150 MHz (2026-10-14, branch axku5-150m): round 6 (minus WDATA_SRC_LIVE: not proven with LSUDQ),
 ## round 8 and the /512 boot ROM. Placed and routed at CDIV 8.5 (152.94 MHz), then retargeted to
 ## exactly 150.000 MHz with scripts/retarget_clk.tcl <dcp> <out> 6.0 8.0 (docs/FMAX_RESULTS.md).

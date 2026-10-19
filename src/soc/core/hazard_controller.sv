@@ -1,8 +1,6 @@
 module hazard_controller (
     input wire pc_sel_mem,
-`ifdef BP_PLUMB
     input wire bp_redirect_mem,
-`endif
     input wire exe_use_rs1_id, //
     input wire exe_use_rs2_id, // why are they used here?
     input wire [4:0] rs1_id,
@@ -38,12 +36,8 @@ module hazard_controller (
     output wire load_hazard
 );
 
-`ifdef BP_PLUMB
     // with branch prediction only a MISPREDICT flushes; a correctly predicted taken branch does not
     assign branch_hazard        = bp_redirect_mem;
-`else
-    assign branch_hazard        = pc_sel_mem;
-`endif
     assign load_hazard          =   (mem_read_exe  &  (rd_exe !=0)) 
                                 &   (((rd_exe == rs1_id) & exe_use_rs1_id) | ((rd_exe == rs2_id) & exe_use_rs2_id));
     
