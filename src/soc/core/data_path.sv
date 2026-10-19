@@ -1687,7 +1687,6 @@ module data_path import cvw::*; #(
     // (moved: declares hptw_imiss_in used by the always_ff below; VCS needs decl before use.)
     wire inj_abort = 1'b0;
     assign hptw_flushw = mem_wb_reg_clr | inj_abort;
-`ifdef ITLB_Q
     // ITLB_Q (2026-10-15, costs cycles): the live I-TLB miss reached every pipeline enable through
     // the walker's walk-start stall (HPTWStallNoD: IDLE & I-miss -> atomic_unit_stall -> mem_wb_reg_en,
     // fo 106; m150_bppe what-if: fva -> RST -1.01, ctx_q -0.96, ROB / SQ -0.86, hpm_cnt -0.71).
@@ -1702,9 +1701,6 @@ module data_path import cvw::*; #(
         if (!reset_n) imiss_q <= 1'b0;
         else          imiss_q <= ITLBMissOrUpdateAF;
     wire hptw_imiss_in = ITLBMissOrUpdateAF & imiss_q;
-`else
-    wire hptw_imiss_in = ITLBMissOrUpdateAF;
-`endif
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n)
@@ -1841,9 +1837,7 @@ module data_path import cvw::*; #(
     wire [1:0]  hptw_memrw_sel = lsu_txn_busy ? hptw_memrw_in : {mem_to_reg_req_mem, dmmu_wr_req_mem};
     wire [63:0] hptw_ieuadr    = hptw_vaddr_stable;
     hptw #(P) hptw(.clk, .reset(~reset_n), .MemRWM(hptw_memrw_sel), .AtomicM(AtomicM), .ITLBMissOrUpdateAF(hptw_imiss_in), .ITLBWriteF(ITLBWriteF),
-`ifdef ITLB_Q
       .ITLBMissStallF(imiss_q),
-`endif
       .DTLBMissOrUpdateDAM(DTLBMissOrUpdateDAM), .DTLBWriteM(DTLBWriteM),
       .FlushW(hptw_flushw), .DCacheBusStallM(hptw_bus_stall_input), .SATP_REGW(SATP_REGW), .PCSpillF({2'b00, hptw_walk_pcspill}),
       .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_ADUE(ENVCFG_ADUE), .PrivilegeModeW(current_priv_mode),
@@ -5504,14 +5498,12 @@ module data_path import cvw::*; #(
     a_dport_noack: assert property (@(posedge clk) disable iff (!reset_n)
         ((state_q == WAIT_ACK) & ~lsulq_bg_req) |-> (lsu_stall | dprecheck_hold));
 `endif
-`ifdef ITLB_Q
     // ITLB_Q: an I-walk the walker accepts had its miss pending the cycle before, and the cycle an
     // I-walk starts the pipeline is stalled (the flop-only HPTWStallNoD term covers the live start).
     a_itlbq_start: assert property (@(posedge clk) disable iff (!reset_n)
         hptw_iwalk_accept |-> $past(ITLBMissOrUpdateAF));
     a_itlbq_cover: assert property (@(posedge clk) disable iff (!reset_n)
         (~sel_hptw & hptw_imiss_in) |-> hptw_stall_pipe);
-`endif
 `ifdef DSTALL_NO_DTLB
     // DSTALL_NO_DTLB equivalence: every dropped stall term must be covered by lsu_stall or the
     // pre-check hold in the same cycle.

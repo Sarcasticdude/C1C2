@@ -47,9 +47,7 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   input  logic [2:0]        Funct3M,
   input  logic [6:0]        Funct7M,
   input  logic              ITLBMissOrUpdateAF,
-`ifdef ITLB_Q
   input  logic              ITLBMissStallF,  // ITLB_Q: registered I-miss, the only I term of HPTWStallNoD
-`endif
   input  logic              DTLBMissOrUpdateDAM,
   input  logic              FlushW,
   input  logic [3:0]        CMOpM,
@@ -363,13 +361,9 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
 `endif
   assign HPTWStall = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & TLBMissOrUpdateDA);
 `ifdef DSTALL_NO_DTLB
-`ifdef ITLB_Q
   // ITLB_Q: data_path starts an I-walk only when the miss was also pending last cycle
   // (ITLBMissOrUpdateAF = live & ITLBMissStallF), so this flop-only term covers every I-walk start.
   assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissStallF);
-`else
-  assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissOrUpdateAF);
-`endif
 `endif
 
   // HTPW address/data/control muxing
