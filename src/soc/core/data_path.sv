@@ -77,6 +77,8 @@ module data_path import cvw::*; #(
     output  wire mem_to_reg_exe,
     output  wire mem_to_reg_pipl_mem,  // pipelined mem_to_reg from exe_mem register (stable for forwarding)
     output  wire [4:0] rd_exe,
+    output  wire reg_write_exe_fwd,    // EXE-stage reg_write for the forwarding unit (EXE_ID_FWD)
+    output  wire exe_nofwd,            // EXE result not known in EXE: no EXE->ID forward (EXE_ID_FWD)
     output  wire [4:0] mul_rd_stage2, mul_rd_stage3, mul_rd_stage4, mul_rd,
     output  wire       load_hazard,
 
@@ -1083,10 +1085,17 @@ module data_path import cvw::*; #(
        // Forwarding mux for rd1 (decode stage) - 5-way mux using always_comb
        // Selects from: register file, EXE result, MEM result, WB result, ROB data
        // Priority: EXE > MEM > WB > ROB (if !rst_valid) > RegFile
+`ifdef EXE_ID_FWD
+        // EXE->ID forward value: the result MEM will select for this instruction (lui -> imm,
+        // jal/jalr -> link address), not the raw ALU output.
+        wire [63:0] fwd_result_exe = lui_exe ? imm_exe : (jump_exe ? pc_plus_4_exe : result_exe);
+`else
+        wire [63:0] fwd_result_exe = result_exe;
+`endif
         always_comb begin
             case (forward_rd1_id)
                 3'b000: reg_rdata1_id = reg_rdata1;           // No forwarding - use register file
-                3'b001: reg_rdata1_id = result_exe;           // Forward from EXE stage (just computed)
+                3'b001: reg_rdata1_id = fwd_result_exe;       // Forward from EXE stage (just computed)
                 3'b010: reg_rdata1_id = result_mem;  // Forward from MEM stage
                 3'b011: reg_rdata1_id = reg_wdata_wb;         // Forward from WB stage
                 3'b100: reg_rdata1_id = rob_rs1_data;         // Forward from ROB
@@ -1100,7 +1109,7 @@ module data_path import cvw::*; #(
         always_comb begin
             case (forward_rd2_id)
                 3'b000: reg_rdata2_id = reg_rdata2;           // No forwarding - use register file
-                3'b001: reg_rdata2_id = result_exe;           // Forward from EXE stage (just computed)
+                3'b001: reg_rdata2_id = fwd_result_exe;       // Forward from EXE stage (just computed)
                 3'b010: reg_rdata2_id = result_mem;  // Forward from MEM stage
                 3'b011: reg_rdata2_id = reg_wdata_wb;         // Forward from WB stage
                 3'b100: reg_rdata2_id = rob_rs2_data;         // Forward from ROB
@@ -1261,6 +1270,15 @@ module data_path import cvw::*; #(
 
     // control signals
     assign reg_write_exe     = id_exe_bus_o.reg_write;
+    assign reg_write_exe_fwd = reg_write_exe;
+`ifdef EXE_ID_FWD
+    // The register result is chosen in MEM (mem_stage_result_sel_mux): CSR read data, the AMO's
+    // memory value, MUL/DIV results (written via the ROB) do not exist in EXE. A dependent of
+    // such a producer takes the ROB path and waits (like a load), never the raw ALU output.
+    assign exe_nofwd = csr_inst_exe | is_atomic_exe | is_mul_exe | is_div_exe;
+`else
+    assign exe_nofwd = 1'b0;
+`endif
     assign mem_write_exe     = id_exe_bus_o.mem_write;
 
     assign mem_to_reg_exe    = id_exe_bus_o.mem_to_reg;

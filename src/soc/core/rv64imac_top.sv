@@ -226,6 +226,15 @@ module rv64imac_top import cvw::*; #(
     wire       is_montgomery_exe;
     wire       is_word_id;
     wire        reg_write_exe;
+    wire        reg_write_exe_fwd;
+    wire        exe_nofwd;
+`ifdef EXE_ID_FWD
+    // The forwarding unit's EXE term needs to know whether the EXE instruction writes rd. This
+    // wire used to have no driver (data_path kept reg_write_exe local), so it read 0 and the
+    // EXE->ID forward (forward_rd*_id = 3'b001) never fired: a dependent instruction waited a
+    // cycle and took the value from MEM or the ROB. Without EXE_ID_FWD it stays undriven, as before.
+    assign reg_write_exe = reg_write_exe_fwd;
+`endif
     wire        rst_rs1_valid;
     wire        rst_rs2_valid;
     wire [`ROB_ID_W-1:0]  rs1_rob_id;

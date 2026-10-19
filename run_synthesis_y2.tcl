@@ -1667,6 +1667,9 @@ read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
 foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg.sv deps/opentitan/top_pkg.sv deps/opentitan/prim_mubi_pkg.sv deps/opentitan/prim_secded_pkg.sv deps/opentitan/tlul_pkg.sv deps/opentitan/prim_subreg_pkg.sv rtl/dma_pkg.sv rtl/dma_reg_pkg.sv deps/opentitan/top_racl_pkg.sv deps/opentitan/prim_alert_pkg.sv rtl/dma.sv rtl/dma_axi_datapath.sv rtl/dma_axi_lite_csr_adapter.sv rtl/dma_reg_top.sv deps/opentitan/prim_alert_sender.sv deps/opentitan/prim_buf.sv deps/opentitan/prim_diff_decode.sv deps/opentitan/prim_flop.sv deps/opentitan/prim_flop_2sync.sv deps/opentitan/prim_flop_en.sv deps/opentitan/prim_intr_hw.sv deps/opentitan/prim_onehot_check.sv deps/opentitan/prim_reg_we_check.sv deps/opentitan/prim_sec_anchor_buf.sv deps/opentitan/prim_sec_anchor_flop.sv deps/opentitan/prim_sparse_fsm_flop.sv deps/opentitan/prim_subreg.sv deps/opentitan/prim_subreg_arb.sv deps/opentitan/prim_subreg_ext.sv deps/opentitan/prim_xnor2.sv dma_lite_bridge.sv dma_wrap.sv} {
     read_verilog -sv $SOC_DIR/dma/$_f
 }
+## ---------- EXE->ID forward (EXE_ID_FWD): connect reg_write_exe to the forwarding unit, forward the
+## MEM-selected result (lui imm / jump link), MUL-qualified mul_hazard. Only with ::EXE_ID_FWD ----------
+if {[info exists ::EXE_ID_FWD] && $::EXE_ID_FWD} { lappend DEFINES EXE_ID_FWD=1 }
 ## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8 (built in) ----------
 # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
 read_verilog     $SOC_DIR/sdcard/litesdcard_core.v

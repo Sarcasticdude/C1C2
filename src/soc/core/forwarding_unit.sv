@@ -15,6 +15,7 @@ module forwarding_unit #(
     input wire reg_write_mem,
     input wire reg_write_wb,
     input wire mem_to_reg_exe,      // NEW: blocks EXE forwarding for loads (address not data)
+    input wire exe_nofwd,           // EXE_ID_FWD: EXE producer's result is not known in EXE
     input wire mem_to_reg_pipl_mem, // Pipelined mem_to_reg from exe_mem register (blocks MEM forwarding for loads)
     input wire mem_to_reg_wb, // Added input
     input wire is_atomic_wb, // Added input
@@ -52,7 +53,7 @@ module forwarding_unit #(
         if (!exe_use_rs1_id) begin
             forward_rd1_id = 3'b000;  // Instruction doesn't use rs1 (LUI, AUIPC)
         end else if (reg_write_exe & (rs1_id == rd_exe) & (rd_exe != 0)) begin
-            if (~mem_to_reg_exe)
+            if (~mem_to_reg_exe & ~exe_nofwd)
                 forward_rd1_id = 3'b001;  // Forward from EXE stage (non-load: ALU result ready)
             else
                 forward_rd1_id = 3'b100;  // Load in EXE: force ROB path (data not available, only address)
@@ -79,7 +80,7 @@ module forwarding_unit #(
         if (!exe_use_rs2_id) begin
             forward_rd2_id = 3'b000;  // Instruction doesn't use rs2
         end else if (reg_write_exe & (rs2_id == rd_exe) & (rd_exe != 0)) begin
-            if (~mem_to_reg_exe)
+            if (~mem_to_reg_exe & ~exe_nofwd)
                 forward_rd2_id = 3'b001;  // Forward from EXE stage (non-load: ALU result ready)
             else
                 forward_rd2_id = 3'b100;  // Load in EXE: force ROB path (data not available, only address)

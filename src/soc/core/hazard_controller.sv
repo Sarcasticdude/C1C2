@@ -44,8 +44,17 @@ module hazard_controller (
     assign atomic_unit_hazard   =   (is_atomic_mem  &  ~atomic_unit_stall & (rd_mem !=0)) 
                                 &   ((rd_mem == rs2_exe) | (rd_mem == rs1_exe));
     
-    assign mul_hazard           =   ((rd_exe !=0) 
+`ifdef EXE_ID_FWD
+    // EXE_ID_FWD: the EXE term only stalls for a MULTIPLY in EXE (its result is not ready).
+    // Unqualified, it stalls every instruction in ID that reads the EXE instruction's rd,
+    // which makes the EXE->ID ALU forward (forward_rd*_id = 3'b001) unreachable: the
+    // dependent waits a cycle and takes the value from MEM instead.
+    assign mul_hazard           =   ((rd_exe !=0) & is_mul_exe
                                 &   ((rd_exe == rs2_id) | (rd_exe == rs1_id)))
+`else
+    assign mul_hazard           =   ((rd_exe !=0)
+                                &   ((rd_exe == rs2_id) | (rd_exe == rs1_id)))
+`endif
                                 |   ((mul_rd_stage2 !=0) 
                                 &   ((mul_rd_stage2 == rs2_id) | (mul_rd_stage2 == rs1_id)))
                                 |   ((mul_rd_stage3 !=0) 

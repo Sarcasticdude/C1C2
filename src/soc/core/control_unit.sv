@@ -72,6 +72,7 @@ module control_unit(
 
     // hazard handler data required from the data path
     input wire mem_to_reg_exe,
+    input wire exe_nofwd,            // EXE_ID_FWD (data_path)
 
     // signals to control the flow of the pipeline
     output logic if_id_reg_clr, 
