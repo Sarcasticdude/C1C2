@@ -127,9 +127,7 @@ module lsulq #(
 
     // ---- load request queue ----
     , input  logic                lq_en_i          // queueing allowed (stage 1: satp.MODE == Bare)
-`ifdef LSULQ_SV39
     , input  logic [ADDR_WIDTH-1:0] lq_pa_i        // PHYSICAL address of the MEM load (Sv39 pre-check)
-`endif
     , input  logic                mem_cacheable_i  // MEM access is to cacheable memory (PMA)
     , output logic                lq_bg_req_o      // memory-port request is a queued load
     , output logic                lq_busy_o        // queue non-empty (incl. a killed in-flight entry)
@@ -328,15 +326,10 @@ module lsulq #(
             end
         end else begin
             if (lq_push) begin
-`ifdef LSULQ_SV39
                 // Queue the PHYSICAL address: data_path issues background requests with
                 // D-MMU translation disabled, so the entry must not need translating again.
                 lq_mem[lq_tail_q] <= '{addr: lq_pa_i, fun3: mem_fun3_mem_i,
                                        rob_id: mem_rob_id_mem_i};
-`else
-                lq_mem[lq_tail_q] <= '{addr: mem_addr_mem_i, fun3: mem_fun3_mem_i,
-                                       rob_id: mem_rob_id_mem_i};
-`endif
                 lq_tail_q <= lq_tail_q + 1'b1;
             end
             if (lq_ack) begin
@@ -592,15 +585,11 @@ module lsulq #(
                        | amo_active
                        | (req_amo_raw & ~amo_done_here);
 
-`ifdef LSULQ_SV39
     // data_path lends the D-MMU to the Sv39 pre-check only while ~lsu_txn_busy. Queued but
     // not yet issued entries do not use the D-MMU or the port (lq_start waits on mem_hold_i,
     // which includes dmmu_serve_mem), so only an access ON the port counts as busy -- or a
     // queued Sv39 load would block the next load's pre-check until the queue drained.
     assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active | lq_issue_q;
-`else
-    assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active | ~lq_empty;
-`endif
 
     assign lq_bg_req_o = lq_issue_q;
     assign lq_busy_o   = ~lq_empty;

@@ -123,9 +123,7 @@ module lsudq #(
 
     // ---- load request queue ----
     , input  logic                lq_en_i          // queueing allowed (stage 1: satp.MODE == Bare)
-`ifdef LSULQ_SV39
     , input  logic [ADDR_WIDTH-1:0] lq_pa_i        // PHYSICAL address of the MEM load (Sv39 pre-check)
-`endif
     , input  logic                mem_cacheable_i  // MEM access is to cacheable memory (PMA)
     , output logic                lq_bg_req_o      // memory-port request is a queued load
     , output logic                lq_busy_o        // queue non-empty (incl. a killed in-flight entry)
@@ -167,11 +165,7 @@ module lsudq #(
     wire ld_elig = req_ld_raw & q_ok;               // goes to LQ
     wire st_elig = req_st_raw & q_ok;               // goes to SQ
 
-`ifdef LSULQ_SV39
     wire [ADDR_WIDTH-1:0] push_pa = lq_pa_i;        // Sv39: PA from the MEM pre-check
-`else
-    wire [ADDR_WIDTH-1:0] push_pa = mem_addr_mem_i; // Bare: PA == VA
-`endif
 
     // =====================================================================
     // Alignment / byte-select from MEM
@@ -931,9 +925,6 @@ module lsudq #(
 `ifdef LSUDQ_AMOQ
     `error "LSUDQ_BUSY_Q is proven only without LSUDQ_AMOQ"
 `endif
-`ifndef LSULQ_SV39
-    `error "LSUDQ_BUSY_Q mirrors the LSULQ_SV39 form of lsu_txn_busy_o"
-`endif
     // LSUDQ_BUSY_Q (200 MHz plan, 2026-10-15): lsu_txn_busy as a FLOP, computed from the next state
     // of its three terms, for the D-MMU VA select in data_path. The live decode
     // (FSM_onehot amo_q / txn_q / iss_q, fo 111) headed the 150 MHz r1 front:
@@ -1140,12 +1131,8 @@ module lsudq #(
                        | (req_amo_raw & ~amo_done_here);
 `endif
 
-`ifdef LSULQ_SV39
     // Only an access ON the port counts (the Sv39 pre-check may borrow the D-MMU otherwise).
     assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active | iss_q;
-`else
-    assign lsu_txn_busy_o = (txn_q != T_IDLE) | amo_active | ~q_empty;
-`endif
 
     assign lq_bg_req_o = iss_q;
 `ifdef LSUDQ_CQ

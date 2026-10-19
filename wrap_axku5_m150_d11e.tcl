@@ -189,7 +189,6 @@ set ::BOARD_AXKU5 1
 set ::HOLD_CLEAN_GATE 0
 set ::AXKU5_CORE_CDIV 8.5
 ## ---- merged 2026-10-12 (branch lsudq-cq-m100): LSU queues + committed store queue on the m100_c7 set ----
-set ::LSULQ_SV39 1
 set ::LSUDQ_CQ 1
 ## AXI bursts: one INCR4 per 32-byte line (D$ refill / D$ writeback / I$ DRAM refill).
 ## ---- merged 2026-10-13 (branch lsudq-cq-m100-fetch): perf/fetch-pipeline 21397c3 (Qamar Moavia) ----

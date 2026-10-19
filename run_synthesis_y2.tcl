@@ -114,7 +114,6 @@ if {[info exists ::AXKU5_ILA] && $::AXKU5_ILA} { lappend DEFINES AXKU5_ILA=1 }
 # satp=Bare leave MEM at once; data_path drops the per-access hold for them). On in wrap_axku5.tcl.
 # LSULQ_SV39 (2026-10-07): stage 2 of lsulq -- also queue loads under Sv39 (PA latched by the MEM
 # pre-check, background requests bypass the D-MMU). Needs LSULQ. On in wrap_axku5.tcl.
-if {[info exists ::LSULQ_SV39] && $::LSULQ_SV39} { lappend DEFINES LSULQ_SV39=1 }
 # LSUDQ (2026-10-08): select lsu/lsudq.sv = lsulq + stores in the same queue (address, strobe,
 # data); a store retires from the ROB head only after its D$ ack. Needs LSULQ. On in wrap_axku5.tcl.
 # LSUDQ_FWD (2026-10-08): lsudq store->load and store->AMO-read forwarding. Needs LSUDQ. Off by

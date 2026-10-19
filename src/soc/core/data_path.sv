@@ -604,10 +604,8 @@ module data_path import cvw::*; #(
             if (!reset_n) int_pend_q <= 1'b0;
             else          int_pend_q <= csr_int_pending;
         wire  int_drain_stall = int_pend_q & lsulq_busy;
-`ifdef LSULQ_SV39
         logic        lsulq_en_w;   // MEM load may be queued (Bare, or Sv39 pre-check passed)
         logic [63:0] lsulq_pa_w;   // its PHYSICAL address
-`endif
         bit STATUS_MXR;
         bit STATUS_SUM;
         bit STATUS_TW;   // mstatus.TW
@@ -1843,16 +1841,12 @@ module data_path import cvw::*; #(
 
     mmu #(.P(P), .TLB_ENTRIES(P.DTLB_ENTRIES), .IMMU(0))
     dmmu(.clk, .reset(~reset_n), .SATP_REGW(SATP_REGW), .STATUS_MXR(STATUS_MXR), .STATUS_SUM(STATUS_SUM), .STATUS_MPRV(STATUS_MPRV), .STATUS_MPP(STATUS_MPP), .ENVCFG_PBMTE(ENVCFG_PBMTE), .ENVCFG_ADUE(ENVCFG_ADUE),
-`ifdef LSULQ_SV39
       // LSULQ_SV39: a queued (background) load already carries its PHYSICAL address
       // (translated by the MEM-stage pre-check), so it must not be translated again: no
       // second lookup, no TLB miss, no walk on its behalf. The pre-check and background
       // issue are mutually exclusive (lsu_txn_busy / mem_hold_i); ~dmmu_serve_mem is belt
       // and braces so a pre-check can never be passed untranslated.
       .PrivilegeModeW(dmmu_priv_eff), .DisableTranslation(sel_hptw | (lsulq_bg_req & ~dmmu_serve_mem)),
-`else
-      .PrivilegeModeW(dmmu_priv_eff), .DisableTranslation(sel_hptw),
-`endif
       .VAdr(dmmu_vaddr),
 `ifdef DTLB_VA_CORE
       .VAdrTLB({2'b00, dmmu_core_va}),    // no walker address in front of the D-TLB CAM
@@ -2210,12 +2204,8 @@ module data_path import cvw::*; #(
     // LSUDQ: lsulq + STORES in the same in-order queue (lsu/lsudq.sv); a store retires from
     // the ROB head only after its D$ ack. Same ports as lsulq.
     lsudq lsu_inst (
-`ifdef LSULQ_SV39
         .lq_en_i         (lsulq_en_w),             // Bare, or Sv39 S/U with the pre-check passed
         .lq_pa_i         (lsulq_pa_w),
-`else
-        .lq_en_i         (~(|SATP_REGW[63:60])),   // satp.MODE == Bare: PA == VA, no walk
-`endif
         .mem_cacheable_i (lsulq_cacheable),
         .lq_bg_req_o     (lsulq_bg_req),
         .lq_busy_o       (lsulq_busy),
@@ -2650,7 +2640,6 @@ module data_path import cvw::*; #(
             if (dmmu_serve_mem & `DMMU_SAF) precheck_saf_q <= 1'b1;
         end
     end
-`ifdef LSULQ_SV39
     // LSULQ_SV39: the D-MMU output is the MEM load's own translation only while the pre-check
     // serves it, and precheck_resolved is the last such cycle. Latch the PA and its PMA
     // cacheability there; the load is pushed on the next (precheck_done_q) cycle. Valid for
@@ -2684,7 +2673,6 @@ module data_path import cvw::*; #(
     assign lsulq_en_w      = ~mmu_active_w | (memop_in_mem & precheck_done_q & ~precheck_fault_q);
     assign lsulq_pa_w      = mmu_active_w ? lsulq_pa_q : mem_addr;
     assign lsulq_cacheable = mmu_active_w ? lsulq_pa_cacheable_q : mem_stage_cacheable;
-`endif
     // PRECHK_HOLD_Q (2026-10-09): release on "this MEM op was clean LAST cycle" (precheck_clean_q)
     // instead of the live precheck_resolved = clean & clean_q, taking the D-TLB -> PA -> PMP
     // verdict off hptw_pipeline_stall -> atomic_unit_stall -> every pipeline enable (the 81 MHz
@@ -4265,11 +4253,7 @@ module data_path import cvw::*; #(
     // bypass the D-MMU (DisableTranslation), so the argument carries over -- checked by a
     // sim-only assertion below. The ~lsulq_bg_req mask, the explicit dprecheck_hold and
     // lsulq_exc_hold are kept exactly as without the cut.
-`ifdef LSULQ_SV39
     assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req) | dprecheck_hold) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
-`else
-    assign atomic_unit_stall = ((hptw_stall_pipe | (hptw_pipeline_stall & ~lsulq_bg_req)) & ~hptw_wdog_release & ~l2ack_wdog_release) | uncached_stall | sfence_drain_stall | fencei_drain_stall | wfi_wait_stall | lsulq_exc_hold;
-`endif
 
 
 
