@@ -86,9 +86,7 @@ module cvw_core_adapter #(
 `ifdef ICACHE_PADR_Q
  `define CVW_ADAPTER_IDLE_PADR
 `endif
-`ifdef DCACHE_PADR_Q
  `define CVW_ADAPTER_IDLE_PADR
-`endif
 `ifdef CVW_ADAPTER_IDLE_PADR
   assign SelHPTW        = IDLE_PADR_Q ? 1'b0 : SelHPTW_i;
 `else
@@ -193,14 +191,9 @@ module cvw_core_adapter #(
       // need a C_ACTIVE operation (FETCH/WRITEBACK/WRITE_LINE hold CacheStall, so the adapter is
       // still C_ACTIVE there). The live D$ byte mask carries dcache_wr_gated (DTLBMissM,
       // is_dcacheable, dmmu_serve_mem) to the BRAM write enables; registered copies cut that.
-`ifdef DCACHE_PADR_Q
       ByteMask  = IDLE_WR_Q ? (wr_q ? bmask_q : {(WORDLEN/8){1'b1}})
                             : (wrreq ? inport_wr_i : {(WORDLEN/8){1'b1}});
       WriteData = IDLE_WR_Q ? wdata_q : inport_data_wr_i;
-`else
-      ByteMask  = wrreq ? inport_wr_i : {(WORDLEN/8){1'b1}};
-      WriteData = inport_data_wr_i;
-`endif
     end
   end
 
