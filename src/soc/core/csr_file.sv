@@ -853,7 +853,6 @@ end
         end
     end
 
-`ifdef CLS_EV_Q
     // CLS_EV_Q (2026-10-15, fmax): the classifier bank counts the PREVIOUS cycle's category, like
     // PMU_EV_Q's HPM counters. pmu_cat_i (commit-slot category) is behind the LSU issue / stall cone
     // and fed 1,536 cls_cnt clock enables (m150_bppe what-if: lsu iss_q -> cls_cnt -0.85 ns). mcycle
@@ -866,9 +865,6 @@ end
         if (!reset_n) cnt_cy_q <= 1'b0;
         else          cnt_cy_q <= cnt_cy;
     `define CLS_HIT(k) (cnt_cy_q && pmu_cat_q == 5'(k))
-`else
-    `define CLS_HIT(k) (cnt_cy && pmu_cat_i == 5'(k))
-`endif
     // WARL selector legalisation: an unsupported event set makes the whole selector 0 (no event).
     function automatic logic [31:0] hpm_sel_legal(input logic [63:0] w);
         hpm_sel_legal = (w[7:0] >= 8'd1 && w[7:0] <= 8'd4) ? w[31:0] : 32'd0;
