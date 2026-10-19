@@ -18,9 +18,7 @@ module rst #(
 
     input logic [4:0] rd_exe,
     input logic valid_exe,
-`ifdef RST_BYP_EXE
     input logic valid_exe_byp,   // RST_BYP_EXE: valid_exe without the exe_mem_reg_en term
-`endif
     input logic [$clog2(ROB_DEPTH)-1:0] rob_id_exe,
     input logic reg_write_exe,
 
@@ -63,11 +61,7 @@ module rst #(
     // atomic_unit_stall off rs*_rob_id -> forwarding -> rob_stall_id -> enables. The table
     // WRITE keeps insert_exe.
     logic byp_exe;
-`ifdef RST_BYP_EXE
     assign byp_exe = reg_write_exe && valid_exe_byp && rd_exe;
-`else
-    assign byp_exe = insert_exe;
-`endif
 
     // Age of the flushing instruction, measured from the ROB head. Explicit width so the
     // subtraction keeps its modular wrap-around instead of being promoted.

@@ -194,7 +194,6 @@ set ::AXKU5_CORE_CDIV 8.5
 set ::TRAP_DMMU_CUT 1
 set ::DCACHE_PADR_Q 1
 set ::DMMU_VA_REG 1
-set ::RST_BYP_EXE 1
 set ::DFAULT_Q 1
 set ::DSTALL_NO_DTLB 1
 set ::HPTW_OWN_Q 1
