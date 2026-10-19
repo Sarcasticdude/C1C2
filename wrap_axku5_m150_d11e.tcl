@@ -204,7 +204,6 @@ set ::ROM_SD_DIV512 1
 ## round r4 (2026-10-15): + DC_SETTLED_FSM, ITLB_Q (costs cycles), TRAP_VEC_SPLIT, CLS_EV_Q, GIVEUP_STICKY_ONLY
 ## round r6 (2026-10-15): + DC_WORDSEL_SPLIT DC_RD_HITWAY BARE_ADDR_ADD PMP_PA32 IRQ_DEST_FIX TRAP_PC_PRE
 ## DMA build (2026-10-15, user request): xbar master 3 + register slave 7 at 0x20002000
-set ::DMA_EN 1
 ## round d8 (2026-10-15): + DC_IDLE_CAPTURE LSUDQ_BUSY_Q DPORT_STALL_NOACK
 ## round d10 (2026-10-16, user request): + native 4-bit SD controller (LiteSDCard, xbar slave 8; boot ROM rom_native.mem built for 150 MHz)
 set ::SDCARD_EN 1

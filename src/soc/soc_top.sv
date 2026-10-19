@@ -1760,7 +1760,6 @@ module soc_top import cvw::*; #(
    // the classic handshake is satisfied structurally rather than reconstructed.
    // Base address and register offsets are UNCHANGED -- no software change.
    // =====================================================================
-`ifdef DMA_EN
    // =====================================================================
    // DMA (docs/DMA_INTEGRATION_PLAN.md): registers on xbar slave 7 (0x20002000-0x20002FFF),
    // data on xbar master 3. Programmed with uncached 32-bit lw/sw. Interrupts are not wired
@@ -1841,7 +1840,6 @@ module soc_top import cvw::*; #(
    );
    // the slave port's unused AxSIZE/AxBURST/AxLOCK/... and the master-side user signals are
    // ignored by the bridge; dmar_ar*/aw* fields not listed above stay unconnected.
-`endif
 
 `ifdef SDCARD_EN
    // =====================================================================

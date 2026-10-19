@@ -366,9 +366,7 @@ def suite_sdcard(cfg, out, sims):
 
 
 def suite_dma(cfg, out, sims):
-    # DMA directed tests (docs/DMA_INTEGRATION_PLAN.md): need a simulator built with DMA_EN.
-    if "DMA_EN=1" not in cfg.get("defines", []):
-        return None, "simulator built without DMA_EN"
+    # DMA directed tests (docs/DMA_INTEGRATION_PLAN.md); the DMA is built into the RTL.
     return magic_suite("dma", ROOT / "tests/directed/dma", sims)
 
 
@@ -493,10 +491,9 @@ def suite_sdboot(cfg, out, sims):
     if "SDCARD_NATIVE=1" in cfg.get("defines", []):
         return native_sdboot_tests(st, sims), ""
     tests = [Test("sdboot", "sd_boot_stage0_stage1", fn)]
-    if "DMA_EN=1" in cfg.get("defines", []):
-        # the same boot with the payload block data moved by the DMA (stage1 DMA_SD=1)
-        tests.append(Test("sdboot", "sd_boot_stage1_dma",
-                          lambda work, logf: fn(work, logf, extra=("DMA_SD=1",))))
+    # the same boot with the payload block data moved by the DMA (stage1 DMA_SD=1)
+    tests.append(Test("sdboot", "sd_boot_stage1_dma",
+                      lambda work, logf: fn(work, logf, extra=("DMA_SD=1",))))
     return tests, ""
 
 

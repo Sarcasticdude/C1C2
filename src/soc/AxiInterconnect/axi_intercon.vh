@@ -136,7 +136,6 @@ wire        io_rlast;
 wire        io_rvalid;
 wire        io_rready;
 
-`ifdef DMA_EN
 // DMA (docs/DMA_INTEGRATION_PLAN.md): xbar master 3 = dma_* (driven by dma_wrap in soc_top),
 // xbar slave 7 = dmar_* (the DMA register window, served by dma_wrap).
 wire  [3:0] dma_awid;
@@ -217,7 +216,6 @@ wire  [1:0] dmar_rresp;
 wire        dmar_rlast;
 wire        dmar_rvalid;
 wire        dmar_rready;
-`endif
 `ifdef SDCARD_EN
 // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): xbar slave 8 = sdr_* (its register window).
 wire  [5:0] sdr_awid;
@@ -950,7 +948,6 @@ axi_intercon axi_intercon
     .i_ram_rlast    (ram_rlast),
     .i_ram_rvalid   (ram_rvalid),
     .o_ram_rready   (ram_rready)
-`ifdef DMA_EN
     ,
     .i_dma_awid (dma_awid),
     .i_dma_awaddr (dma_awaddr),
@@ -1030,7 +1027,6 @@ axi_intercon axi_intercon
     .i_dmar_rlast (dmar_rlast),
     .i_dmar_rvalid (dmar_rvalid),
     .o_dmar_rready (dmar_rready)
-`endif
 `ifdef SDCARD_EN
     ,
     .o_sdr_awid (sdr_awid),

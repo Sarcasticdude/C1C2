@@ -394,7 +394,6 @@ module axi_intercon
     input  wire        i_ram_rlast,
     input  wire        i_ram_rvalid,
     output wire        o_ram_rready
-`ifdef DMA_EN
     ,
     // DMA (docs/DMA_INTEGRATION_PLAN.md): master 3 = its AXI4 data port,
     // slave 7 = its register window 0x20002000-0x20002FFF.
@@ -520,7 +519,6 @@ module axi_intercon
     input  wire        i_sdr_rvalid,
     output wire        o_sdr_rready
 `endif
-`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
@@ -543,10 +541,8 @@ module axi_intercon
     );
 
 
-`ifdef DMA_EN
 `ifdef CT_TRACE_WRITER_XBAR
   `error "DMA_EN and CT_TRACE_WRITER_XBAR both use crossbar master slot 3"
-`endif
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
   // DEBUG-ONLY: 4th master = commit_trace_writer (ctw), write-only, routed to
@@ -554,12 +550,10 @@ module axi_intercon
   // AxiIdWidthSlaves is UNCHANGED (no MIG ID-width churn). Gated so the default
   // build is byte-identical. See TEMPORARY_FPGA_CHANGES.md.
   localparam int unsigned NoMasters   = 32'd4;    // How many Axi Masters there are
-`elsif DMA_EN
+`else
   // DMA_EN: master 3 = the DMA's AXI4 data port. $clog2(4)==$clog2(3)==2, so the
   // slave-side ID width stays 6 (no MIG / adapter / DDR4 ID changes).
   localparam int unsigned NoMasters   = 32'd4;
-`else
-  localparam int unsigned NoMasters   = 32'd3;    // How many Axi Masters there are
 `endif
   // 2026-09-29: 2 -> 3. Slave 2 is the boot ROM at 0xFFFFF000 (see AddrMap below).
   // 2026-10-01: 3 -> 4. Slave 3 is SPI2, moved off the Wishbone side because the
@@ -570,19 +564,13 @@ module axi_intercon
   // because its write path delivers ZERO DATA on silicon (measured from both
   // the core and the debug module), which hangs Linux at local_irq_enable().
 `ifdef SDCARD_EN
-`ifndef DMA_EN
-  `error "SDCARD_EN is built on DMA_EN (slave 8 follows the DMA's slave 7)"
-`endif
   // SDCARD_EN: slave 7 = DMA registers, slave 8 = LiteSDCard registers.
   localparam int unsigned NoSlaves    = 32'd9;
   localparam int unsigned NoRules     = 32'd10;
-`elsif DMA_EN
+`else
   // DMA_EN: slave 7 = the DMA register window (dma_wrap / dma_lite_bridge).
   localparam int unsigned NoSlaves    = 32'd8;
   localparam int unsigned NoRules     = 32'd9;
-`else
-  localparam int unsigned NoSlaves    = 32'd7;    // How many Axi Slaves  there are
-  localparam int unsigned NoRules     = 32'd8;
 `endif
 
   // axi configuration
@@ -678,11 +666,9 @@ module axi_intercon
   localparam rule_t [9:0] AddrMap = '{
     '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
-`elsif DMA_EN
+`else
   localparam rule_t [8:0] AddrMap = '{
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
-`else
-  localparam rule_t [7:0] AddrMap = '{
 `endif
     '{idx: 32'd0, start_addr: 32'h20000300, end_addr: 32'h20001000},  // io: I2C, PTC, rest
     '{idx: 32'd0, start_addr: 32'h20000080, end_addr: 32'h20000280},  // io: UART2, GPIO, SPI-flash
@@ -1225,7 +1211,6 @@ module axi_intercon
                                  && (slaves_resp[1].r.data[31] == 1'b1);
 `endif
 
-`ifdef DMA_EN
    //Master dma (DMA AXI4 data port)
    assign masters_req[3].aw.id = i_dma_awid;
    assign masters_req[3].aw.addr = i_dma_awaddr;
@@ -1307,7 +1292,6 @@ module axi_intercon
    assign slaves_resp[7].r.last = i_dmar_rlast;
    assign slaves_resp[7].r_valid = i_dmar_rvalid;
    assign o_dmar_rready = slaves_req[7].r_ready;
-`endif
 `ifdef SDCARD_EN
    //Slave sdr (LiteSDCard registers)
    assign o_sdr_awid = slaves_req[8].aw.id;
@@ -1387,10 +1371,8 @@ axi_xbar
     // its default-port bit is a don't-care but is set for width consistency.
 `ifdef CT_TRACE_WRITER_XBAR
     .en_default_mst_port_i (4'b0000),   // was 4'b1111 -- see AddrMap note
-`elsif DMA_EN
-    .en_default_mst_port_i (4'b0000),   // DMA master: no default port either
 `else
-    .en_default_mst_port_i (3'b000),    // was 3'b111 -- see AddrMap note
+    .en_default_mst_port_i (4'b0000),   // DMA master: no default port either
 `endif
     .default_mst_port_i    ('0));
 

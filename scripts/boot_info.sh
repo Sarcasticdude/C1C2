@@ -28,7 +28,7 @@ done
 NATIVE=""; DMA=""; HZ=""
 if [ -n "$LOG" ] && [ -f "$LOG" ]; then
     grep -aq "verilog_define SDCARD_NATIVE=1" "$LOG" && NATIVE=1 || NATIVE=0
-    grep -aq "verilog_define DMA_EN=1" "$LOG" && DMA=1 || DMA=0
+    grep -aqE "verilog_define DMA_EN=1|C2_BUILTIN:.*DMA_EN=1" "$LOG" && DMA=1 || DMA=0
     MHZ=$(grep -aoE "core_clk = [^(]*\(([0-9.]+) MHz\)" "$LOG" | head -1 | grep -oE "[0-9.]+ MHz" | cut -d' ' -f1)
     [ -n "$MHZ" ] && HZ=$(python3 -c "print(round($MHZ * 1e6))")
 elif [ -f "${BIT%.bit}.info" ] && grep -q "^BIT_MD5=${MD5:0:8}" "${BIT%.bit}.info"; then

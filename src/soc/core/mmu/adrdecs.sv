@@ -124,13 +124,9 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) bootromdec(PhysicalAddress, P.BOOTROM_BASE[P.PA_BITS-1:0], P.BOOTROM_RANGE[P.PA_BITS-1:0], P.BOOTROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[12]);
 
 
-`ifdef DMA_EN
   // DMA (+ LiteSDCard under SDCARD_EN) registers: uncached (not in CacheableRegion), no atomics,
   // 32-bit lw/sw by software rule.
   adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, SelRegions[13]);
-`else
-  assign SelRegions[13] = 1'b0;
-`endif
 
   assign SelRegions[0] = ~|(SelRegions[13:1]); // none of the regions are selected
 endmodule
