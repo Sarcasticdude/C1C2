@@ -116,6 +116,9 @@ module cvw_cache_wrap #(
   // cache <-> ahbcacheinterface
   logic                 w_CacheBusAck;
   logic                 w_SelBusBeat;
+`ifdef DC_WORDSEL_SPLIT
+  logic [WORDLEN-1:0]   w_ReadDataWordCore;
+`endif
   logic [LOGBWPL-1:0]   w_BeatCount;
   logic [LINELEN-1:0]   w_FetchBuffer;
   logic [1:0]           w_CacheBusRW;
@@ -148,6 +151,12 @@ module cvw_cache_wrap #(
     .IDLE_PADR_Q(1'b1),
     .IDLE_WR_Q  (1'b1),
 `endif
+`ifdef DC_IDLE_CAPTURE
+`ifndef DCACHE_PADR_Q
+    `error "DC_IDLE_CAPTURE needs DCACHE_PADR_Q (the C_IDLE register legs are don't-care only there)"
+`endif
+    .IDLE_CAPTURE(1'b1),
+`endif
     .SETIDX (12)
   ) u_core_adapter (
     .clk              (clk_i),
@@ -171,7 +180,11 @@ module cvw_cache_wrap #(
     .SelHPTW          (w_SelHPTW),
     .FlushStage       (w_FlushStage),
     .Stall            (w_Stall),
+`ifdef DC_WORDSEL_SPLIT
+    .ReadDataWord     (w_ReadDataWordCore),   // CPU word: PAdr-only select (cache.sv)
+`else
     .ReadDataWord     (w_ReadDataWord),
+`endif
     .CacheStall       (w_CacheStall),
     .CacheCommitted   (w_CacheCommitted)
   );
@@ -223,6 +236,9 @@ module cvw_cache_wrap #(
     .CacheCommitted (w_CacheCommitted),
     .CacheStall     (w_CacheStall),
     .ReadDataWord   (w_ReadDataWord),
+`ifdef DC_WORDSEL_SPLIT
+    .ReadDataWordCore(w_ReadDataWordCore),
+`endif
     .CacheMiss      (w_perf_miss),
     .CacheAccess    (w_perf_access),
     .SelHPTW        (w_SelHPTW),
@@ -333,6 +349,13 @@ module cvw_cache_wrap #(
     else if (w_inport_ack) rd_hold_q <= w_inport_rdata;
   end
   assign inport_ack_o     = w_inport_ack;
+`ifdef DC_WORDSEL_SPLIT
+`ifndef SYNTHESIS
+  // The CPU takes read data only on an ack; there the PAdr-only word must equal the shared one.
+  a_dc_wordsel_split: assert property (@(posedge clk_i) disable iff (rst_i)
+      w_inport_ack |-> (w_ReadDataWordCore == w_ReadDataWord));
+`endif
+`endif
   assign inport_data_rd_o = w_inport_ack ? w_inport_rdata : rd_hold_q;
 
   // -------------------------------------------------------------------------
@@ -356,7 +379,19 @@ module cvw_cache_wrap #(
 
   // "Settled" = cache has no in-flight miss/refill/writeback (not stalling). Feeds
   // the sfence.vma / fence.i drain gate in data_path.sv.
+`ifdef DC_SETTLED_FSM
+  // DC_SETTLED_FSM (2026-10-15): ~CacheStall carries the tag compare (AnyMiss) into the sfence.vma /
+  // fence.i drain stall, so into atomic_unit_stall and every pipeline enable (m150_bppe). Use flops
+  // only: the adapter is idle (CacheRW = 00, so AnyMiss = 0), the FSM is in STATE_ACCESS
+  // (CacheCommitted = 0) and no flush is requested. Together these imply ~CacheStall (a_settled_fsm).
+  // It is 0 on a hit's lookup cycle, so a drain can wait one cycle longer, never less.
+  assign store_settled_o = inport_accept_o & ~w_CacheCommitted & ~fencei_l1_req_q;
+`ifndef SYNTHESIS
+  a_settled_fsm: assert property (@(posedge clk_i) disable iff (rst_i) store_settled_o |-> ~w_CacheStall);
+`endif
+`else
   assign store_settled_o = ~w_CacheStall;
+`endif
   // CVW asserts CacheAccess on the lookup AND on the post-refill ADDRESS_SETUP replay (where it
   // also asserts CacheMiss), and CacheMiss on a fence.i flush exit with no request. Count one
   // access per request and misses only for a demand request.

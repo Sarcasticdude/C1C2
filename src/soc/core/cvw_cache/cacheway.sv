@@ -51,6 +51,9 @@ module cacheway #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 512,
   input  logic [LINELEN/8-1:0]        LineByteMask,   // Final byte enables to cache (D$ only)
 
   output logic [LINELEN-1:0]          ReadDataLineWay,// This way's read data if valid
+`ifdef DC_RD_HITWAY
+  output logic [LINELEN-1:0]          ReadDataLineHitWay, // DC_RD_HITWAY: this way's data if it hits (CPU read path)
+`endif
   output logic                        HitWay,         // This way hits
   output logic                        ValidWay,       // This way is valid
   output logic                        HitDirtyWay,    // The hit way is dirty
@@ -142,6 +145,9 @@ module cacheway #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 512,
 
   // AND portion of distributed read multiplexers
   assign ReadDataLineWay = SelectedWay ? ReadDataLine : '0;  // AND part of AO mux.
+`ifdef DC_RD_HITWAY
+  assign ReadDataLineHitWay = HitWay ? ReadDataLine : '0;
+`endif
 
   /////////////////////////////////////////////////////////////////////////////////////////////
   // Valid Bits

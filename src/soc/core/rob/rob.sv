@@ -519,10 +519,23 @@ end       // close always_ff
   // entry is not retired. commit_reg is suppressed on exception -- no valid result.
   always_comb begin
       // Commit logic
+`ifdef ROB_XRET_UNBLK
+      // ROB_XRET_UNBLK (2026-10-12): head_blocked (the MEM store awaiting its pre-check) gates only
+      // the RETIRE outputs (commit_reg/store/is_atomic, rob_head_commit_o). The trap-side fire
+      // fields (trap_mret/sret, pc_select, exception) and the data fields are driven from the head
+      // whenever it is ready: a blocked head is that store, which is never an xRET, never a
+      // redirect and never excepting (pb_exc_q / dfault_delivered_q release the block on the edge
+      // the stamp lands) -- a_headblk_plain below. Data fields reach the CSRs only through
+      // trap / rob_head_commit_o, both 0 while blocked. Cuts precheck -> precise_block ->
+      // head_blocked out of commit -> xRET -> irq -> trap (152.9 MHz family D).
+      if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) ))) begin
+        commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception & ~head_blocked;
+`else
       if (num_entries > 0 && rob_entries[head].valid && (rob_entries[head].complete | rob_entries[head].exception | (rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) )) && !head_blocked) begin
 
         // Commit to register file (suppress reg write on exception — no valid result)
         commit_reg            = rob_entries[head].reg_write & ~rob_entries[head].exception;
+`endif
         commit_rd             = rob_entries[head].rd;
         commit_rob_id         = head;
         commit_data           = rob_entries[head].rd_data;
@@ -544,9 +557,15 @@ end       // close always_ff
         commit_exception_code = rob_entries[head].exception_code;
         commit_exception_pc   = rob_entries[head].pc;
         commit_mtval          = rob_entries[head].mtval_value;
+`ifdef ROB_XRET_UNBLK
+        commit_store          = rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid) && ~head_blocked;
+        commit_is_atomic      = rob_entries[head].is_atomic & ~head_blocked;
+        rob_head_commit_o     = ~head_blocked; // interrupt may be taken on this edge
+`else
         commit_store          = rob_entries[head].is_store && (`ROB_ST_READY | lsu_st_direct_valid);
         commit_is_atomic      = rob_entries[head].is_atomic;
         rob_head_commit_o     = 1'b1; // interrupt may be taken on this edge
+`endif
 
       end else begin
         commit_reg            = 'b0;
@@ -672,6 +691,15 @@ end       // close always_ff
       @(posedge clk) disable iff (!reset_n)
       fml_trap_flush_q |-> !(valid_id && !rob_full) && !commit
   );
+
+`ifdef ROB_XRET_UNBLK
+`ifndef SYNTHESIS
+  // The fields ROB_XRET_UNBLK no longer gates with head_blocked must be 0 on a blocked head.
+  a_headblk_plain: assert property (@(posedge clk) disable iff (!reset_n)
+      (head_blocked && num_entries > 0) |-> !(rob_entries[head].trap_mret | rob_entries[head].trap_sret
+                                             | rob_entries[head].pc_select | rob_entries[head].exception));
+`endif
+`endif
 
   // ================= FORMAL PROPERTIES (VC Formal FPV) =================
   // THE property this whole hunt needs. My own RED gate proved that ONE discarded load

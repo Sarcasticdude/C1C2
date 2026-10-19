@@ -105,14 +105,18 @@ WAIVERS = {
     },
 }
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
-                    "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault"}
+                    "mret_misalign4", "mmio_store_hold", "sret_to_user", "sret_user_fault",
+                    "irq_dest"}
 # The shipped core: lsu_ql trap-safe fix + separate load/store queues (LSUDQ); wrap_axku5.tcl sets
 # the same LSU flags for the bitstream. Optional extensions: --define LSUDQ_FWD=1 (forwarding) and
 # LSUDQ_AMOQ=1 (queued AMOs, needs LSUDQ_FWD), given together with the defines below.
 # C2_SAIL_COUNTER_COMPAT (perf/fetch-pipeline PMU, merged 2026-10-13): mcycle/minstret count like
 # Sail so ACT and riscv-dv traces still match. Sim only; the bitstream has the real PMU. Pass
 # --define without it to simulate the silicon counters.
-SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "LSUDQ=1", "C2_SAIL_COUNTER_COMPAT"]
+# IRQ_DEST_FIX (2026-10-15, user decision: new branches only): M-target interrupts are never sent to S;
+# dtest2 irq_dest fails without it.
+SHIPPED_DEFINES = ["LSU_QL_TRAPSAFE=1", "LSULQ=1", "LSULQ_SV39=1", "LSUDQ=1", "C2_SAIL_COUNTER_COMPAT",
+                   "IRQ_DEST_FIX=1"]
 BAD_STATUS = {"FAIL", "TIMEOUT", "ERROR"}
 
 _print_lock = threading.Lock()
@@ -447,7 +451,8 @@ def suite_bootrom(cfg, out, sims):
         d = b.read_bytes()
         img = "".join("%08x\n" % int.from_bytes(d[i:i + 4], "little") for i in range(0, len(d), 4))
         (work / "rom.mem").write_text(img)
-        (work / "rom_native.mem").write_text(img)   # an SDCARD_NATIVE build's boot ROM reads this file
+        (work / "rom_512.mem").write_text(img)    # ROM_SD_DIV512 builds read this name instead
+        (work / "rom_native.mem").write_text(img) # ...and SDCARD_NATIVE builds this one
         # the SD model $fatal()s without a GPT signature ("EFI PART" at byte 512)
         (work / "sim_disk.hex").write_text("@200\n" + "\n".join("%02x" % c for c in b"EFI PART") + "\n")
         rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=20000"], work, logf, 600)
@@ -469,6 +474,7 @@ def suite_sdboot(cfg, out, sims):
 
     def fn(work, logf, extra=()):
         (work / "rom.mem").symlink_to(SRC / "soc/core/rom.mem")   # stage 0; resolved from CWD
+        (work / "rom_512.mem").symlink_to(SRC / "soc/core/rom_512.mem")  # ROM_SD_DIV512 build
         s1 = work / "stage1"                      # scratch copy: never touch the real stage1.bin
         shutil.copytree(st, s1)
         for cmd in (["make", "-s", "clean"], ["make", "-s", "SIM=1"] + list(extra) + ["stage1.bin"],
@@ -477,7 +483,7 @@ def suite_sdboot(cfg, out, sims):
             if rc != 0:
                 return "ERROR", "stage1 sim-disk build failed: %s" % " ".join(cmd)
         shutil.copy(s1 / "sim_disk.hex", work / "sim_disk.hex")
-        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=90000000"], work, logf, 10800)
+        rc, _ = run_cmd([sims["bootrom"], "+sim_timeout=130000000"], work, logf, 14400)   # 900 ms was 99% used by the 150 MHz flag set
         x29 = reg(logf, 29)
         if extra and (has(logf, "CRC16 mismatch") or has(logf, "DMA error")):
             # a DMA data error would otherwise be repaired silently by the CPU-path retry

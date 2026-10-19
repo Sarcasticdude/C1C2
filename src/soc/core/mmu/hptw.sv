@@ -47,6 +47,9 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   input  logic [2:0]        Funct3M,
   input  logic [6:0]        Funct7M,
   input  logic              ITLBMissOrUpdateAF,
+`ifdef ITLB_Q
+  input  logic              ITLBMissStallF,  // ITLB_Q: registered I-miss, the only I term of HPTWStallNoD
+`endif
   input  logic              DTLBMissOrUpdateDAM,
   input  logic              FlushW,
   input  logic [3:0]        CMOpM,
@@ -62,6 +65,12 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   output logic [3:0]        LSUCMOpM,
   output logic              HPTWFlushW,
   output logic              SelHPTW,
+`ifdef SELHPTW_Q
+  // SELHPTW_Q (2026-10-13): two registered copies of SelHPTW (= WalkerState != IDLE), loaded
+  // exactly like WalkerStateReg, one per consumer (I-MMU VA select, D-MMU VA select). Each
+  // starts its select at a flop instead of the state decode + its fan-out-59/94 net.
+  output logic              SelHPTWQi, SelHPTWQd,
+`endif
   output logic              HPTWStall,
 `ifdef DSTALL_NO_DTLB
   output logic              HPTWStallNoD,   // HPTWStall minus the IDLE & DTLBMissOrUpdateDAM term
@@ -346,9 +355,25 @@ module hptw import cvw::*;  #(parameter cvw_t P) (
   assign HPTWFlushW = (WalkerState == IDLE & TLBMissOrUpdateDA) | (WalkerState != IDLE & HPTWFaultM);
 
   assign SelHPTW = WalkerState != IDLE;
+`ifdef SELHPTW_Q
+  (* keep = "true" *) logic SelHPTWQi_r, SelHPTWQd_r;
+  flopenl #(1) SelHPTWQiReg(clk, reset | FlushW, 1'b1, NextWalkerState != IDLE, 1'b0, SelHPTWQi_r);
+  flopenl #(1) SelHPTWQdReg(clk, reset | FlushW, 1'b1, NextWalkerState != IDLE, 1'b0, SelHPTWQd_r);
+  assign SelHPTWQi = SelHPTWQi_r;
+  assign SelHPTWQd = SelHPTWQd_r;
+`ifndef SYNTHESIS
+  a_selhptw_q: assert property (@(posedge clk) disable iff (reset) (SelHPTWQi == SelHPTW) && (SelHPTWQd == SelHPTW));
+`endif
+`endif
   assign HPTWStall = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & TLBMissOrUpdateDA);
 `ifdef DSTALL_NO_DTLB
+`ifdef ITLB_Q
+  // ITLB_Q: data_path starts an I-walk only when the miss was also pending last cycle
+  // (ITLBMissOrUpdateAF = live & ITLBMissStallF), so this flop-only term covers every I-walk start.
+  assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissStallF);
+`else
   assign HPTWStallNoD = (WalkerState != IDLE & WalkerState != FAULT) | (WalkerState == IDLE & ITLBMissOrUpdateAF);
+`endif
 `endif
 
   // HTPW address/data/control muxing

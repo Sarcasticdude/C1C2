@@ -115,6 +115,9 @@ module control_unit(
     input logic icache_stall_pc,
     input logic trap_ret_delay,  // 1-cycle delayed trap_ret: stalls IF during MRET/SRET privilege update
     input logic sfencevmaM,      // SFENCE.VMA in MEM stage
+`ifdef BARE_PMP_EXE
+    input logic csr_bar_mem,     // mstatus/PMP write in MEM: flush younger like sfence (data_path)
+`endif
     input logic fenceiM,         // FENCE.I in MEM stage
     // PMU diagnostics (docs/PERF_COUNTERS.md event set 4):
     // {div_conflict, div_hazard, mul_rd_exe_only, mul_hazard, load_hazard (LSU), load_hazard_id}
@@ -184,6 +187,9 @@ module control_unit(
     );
 
     pipeline_controller pipeline_controller_inst(
+`ifdef BARE_PMP_EXE
+        .sfencevmaM(sfencevmaM | csr_bar_mem),
+`endif
         .*
     );
 

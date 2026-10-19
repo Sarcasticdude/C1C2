@@ -46,8 +46,13 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
     set MMCM_MUL 8
     ## core = ui * 6.5/CDIV = ui * 13/(2*CDIV); CDIV defaults to 128 (::AXKU5_CORE_CDIV).
     if {$AXKU5} {
-        set MMCM_MUL 13
-        set MMCM_CDIV [expr {int(round(2 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)))}]   ;# int: 0.5-step CDIV (8.5 -> 17) needs an integer -divide_by
+        ## 0.125-step CDIV (MMCME4 CLKOUT0_DIVIDE_F): core = ui * 6.5/CDIV = ui * 52/(8*CDIV), so
+        ## -divide_by is always an integer (8.625 -> 52/69 = 150.72 MHz). Same ratio as the old
+        ## 13/(2*CDIV) for every 0.5-step CDIV (8.5 -> 52/68 = 13/17).
+        ## (2026-10-13: a first version used 104 -> core_clk constrained at 2x the real clock; the
+        ## round-9 builds m150_r9* ran at 3.269 ns. The check below is now independent of MMCM_MUL.)
+        set MMCM_MUL 52
+        set MMCM_CDIV [expr {int(round(8 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)))}]
     }
     create_generated_clock -name core_clk \
         -source [get_pins $MMCM_INST/CLKIN1] \
@@ -282,7 +287,8 @@ puts "INFO: CFGBVS = VCCO, CONFIG_VOLTAGE = 3.3 V (Nexys A7-100T bank 0)."
 ## Hard check that the two clocks every software constant depends on are right.
 set _cp [get_property PERIOD [get_clocks core_clk]]
 set _mp [get_property PERIOD [get_clocks $MEMCLK_NAME]]
-set _cp_exp [expr {5.0 * $MMCM_CDIV / 13.0}]
+## Independent of MMCM_MUL/MMCM_CDIV on purpose: VCO 1300 MHz / CDIV -> period = CDIV / 1.3 ns.
+set _cp_exp [expr {([info exists ::AXKU5_CORE_CDIV] ? double($::AXKU5_CORE_CDIV) : 128.0) / 1.3}]
 puts "INFO: AXKU5 clock check: core_clk=$_cp ns (expect [format %.3f $_cp_exp]), $MEMCLK_NAME=$_mp ns (expect 5.000)"
 if {abs($_cp - $_cp_exp) > 0.01 || abs($_mp - 5.0) > 0.001} {
     error "AXKU5 clock check FAILED: core_clk=$_cp $MEMCLK_NAME=$_mp"
@@ -427,6 +433,20 @@ if {[info exists ::ILA_BUILD] && $::ILA_BUILD && ![info exists ::_ILA_PREOPT_DON
     write_checkpoint -force $OUT_DIR/${TOP}_opt_ila_y2.dcp
 }
 
+# PLACE_OVERCONSTRAIN <ns> (2026-10-12, default off = unchanged): extra core_clk SETUP uncertainty
+# for place + post-place phys_opt only, removed again before route_design so routing, post-route
+# phys_opt and signoff see the real constraint. Measured motivation: cut8 achieved 7.160 ns when
+# placed against 6.538 ns but only 7.609 ns when placed against 6.923 ns.
+proc _core_clk_obj {} {
+    set c [get_clocks -quiet core_clk]
+    if {[llength $c] == 0} { set c [get_clocks -quiet *core_clk*] }
+    return $c
+}
+if {[info exists ::PLACE_OVERCONSTRAIN] && $::PLACE_OVERCONSTRAIN > 0} {
+    set_clock_uncertainty -setup $::PLACE_OVERCONSTRAIN [_core_clk_obj]
+    puts "INFO: PLACE_OVERCONSTRAIN: set_clock_uncertainty -setup $::PLACE_OVERCONSTRAIN on [_core_clk_obj] (place/phys_opt only)"
+}
+
 puts "INFO: Running place_design..."
 set t0 [clock seconds]
 place_design -directive $::PLACE_DIRECTIVE
@@ -449,6 +469,11 @@ phys_opt_design -directive $::PHYSOPT_DIRECTIVE
 puts "INFO: phys_opt_design done in [expr {[clock seconds]-$t0}]s"
 write_checkpoint -force $OUT_DIR/${TOP}_physopt_y2.dcp
 report_timing_summary  -file $OUT_DIR/timing_summary_physopt_y2.rpt
+
+if {[info exists ::PLACE_OVERCONSTRAIN] && $::PLACE_OVERCONSTRAIN > 0} {
+    set_clock_uncertainty -setup 0 [_core_clk_obj]
+    puts "INFO: PLACE_OVERCONSTRAIN removed before route_design (setup uncertainty back to 0 user-added)"
+}
 
 puts "INFO: Running route_design..."
 set t0 [clock seconds]

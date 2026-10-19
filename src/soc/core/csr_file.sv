@@ -27,6 +27,14 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 `endif
     input  logic [1:0]   csr_cmd,
     input  logic [11:0]  csr_addr,
+`ifdef DBG_CSR_ILL_PIPE
+    // DBG_CSR_ILL_PIPE (2026-10-13): the pipeline's own CSR address (csr_addr_mem). The legality
+    // checks below (non_existent / illegal_decode / illegal_exec) only matter for a pipeline CSR
+    // instruction (illegal_access is gated by csr_inst); reading the debug-muxed csr_addr put
+    // dm command_reg -> dbg_ar_ad into exception_mem -> ROB (2,766 endpoints, -0.533 @152.9 MHz).
+    // Identical to csr_addr whenever core_halted=0.
+    input  logic [11:0]  csr_addr_pipe,
+`endif
     input  logic [63:0]  csr_wdata,
     output logic [63:0]  csr_rdata,
     input  logic         csr_inst,
@@ -84,6 +92,12 @@ module csr_file ( // TODO (addionals csr to be added for linux support)
 
     output logic         trap,
     output logic [63:0]  tvec,
+`ifdef TRAP_VEC_SPLIT
+    output logic [55:0]  tvec_hi_inc,   // TRAP_VEC_SPLIT: selected vector's [63:8] + 1, adders on CSR flops
+`endif
+`ifdef TRAP_PC_PRE
+    output logic [63:0]  trap_pc_pre,   // TRAP_PC_PRE: the trap target, a priority select of precomputed PCs
+`endif
     output logic [63:0]  epc,
     output logic [5:0]   trap_cause,
     // True "this trap is an
@@ -771,15 +785,42 @@ end
         endcase
     endfunction
 
+`ifdef PMU_EV_Q
+    // PMU_EV_Q (2026-10-15, fmax): the HPM counters count the PREVIOUS cycle's events. The event
+    // inputs are deep (e.g. pmu_ev4 = stall diagnostics, behind the I-TLB -> walker -> atomic_unit_stall
+    // cone) and fed ~2,000 hpm_cnt clock enables at -1.64 ns @152.9 MHz on the combined core.
+    // Diagnostics only: mcycle, minstret and the classifier bank stay live and exact.
+    logic        pmu_cnt_en_q;
+    logic [4:0]  pmu_cat_q;
+    logic [23:0] pmu_ev2_q, pmu_ev3_q, pmu_ev4_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            pmu_cnt_en_q <= 1'b0; pmu_cat_q <= '0; pmu_ev2_q <= '0; pmu_ev3_q <= '0; pmu_ev4_q <= '0;
+        end else begin
+            pmu_cnt_en_q <= pmu_count_en_i; pmu_cat_q <= pmu_cat_i;
+            pmu_ev2_q <= pmu_ev2_i; pmu_ev3_q <= pmu_ev3_i; pmu_ev4_q <= pmu_ev4_i;
+        end
+    `define HPM_EN  pmu_cnt_en_q
+    `define HPM_CAT pmu_cat_q
+    `define HPM_EV2 pmu_ev2_q
+    `define HPM_EV3 pmu_ev3_q
+    `define HPM_EV4 pmu_ev4_q
+`else
+    `define HPM_EN  pmu_count_en_i
+    `define HPM_CAT pmu_cat_i
+    `define HPM_EV2 pmu_ev2_i
+    `define HPM_EV3 pmu_ev3_i
+    `define HPM_EV4 pmu_ev4_i
+`endif
     // Does selector `sel` fire this cycle?
     function automatic logic hpm_hit(input logic [31:0] sel);
         logic [23:0] cat_1h;
-        cat_1h = 24'd1 << pmu_cat_i;
+        cat_1h = 24'd1 << `HPM_CAT;
         case (sel[7:0])
             8'd1:    hpm_hit = |(sel[31:8] & cat_1h);
-            8'd2:    hpm_hit = |(sel[31:8] & pmu_ev2_i);
-            8'd3:    hpm_hit = |(sel[31:8] & pmu_ev3_i);
-            8'd4:    hpm_hit = |(sel[31:8] & pmu_ev4_i);
+            8'd2:    hpm_hit = |(sel[31:8] & `HPM_EV2);
+            8'd3:    hpm_hit = |(sel[31:8] & `HPM_EV3);
+            8'd4:    hpm_hit = |(sel[31:8] & `HPM_EV4);
             default: hpm_hit = 1'b0;
         endcase
     endfunction
@@ -812,6 +853,22 @@ end
         end
     end
 
+`ifdef CLS_EV_Q
+    // CLS_EV_Q (2026-10-15, fmax): the classifier bank counts the PREVIOUS cycle's category, like
+    // PMU_EV_Q's HPM counters. pmu_cat_i (commit-slot category) is behind the LSU issue / stall cone
+    // and fed 1,536 cls_cnt clock enables (m150_bppe what-if: lsu iss_q -> cls_cnt -0.85 ns). mcycle
+    // stays live, so the bank's sum trails mcycle by at most one cycle when read.
+`ifndef PMU_EV_Q
+    `error "CLS_EV_Q reuses PMU_EV_Q's pmu_cat_q"
+`endif
+    logic cnt_cy_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) cnt_cy_q <= 1'b0;
+        else          cnt_cy_q <= cnt_cy;
+    `define CLS_HIT(k) (cnt_cy_q && pmu_cat_q == 5'(k))
+`else
+    `define CLS_HIT(k) (cnt_cy && pmu_cat_i == 5'(k))
+`endif
     // WARL selector legalisation: an unsupported event set makes the whole selector 0 (no event).
     function automatic logic [31:0] hpm_sel_legal(input logic [63:0] w);
         hpm_sel_legal = (w[7:0] >= 8'd1 && w[7:0] <= 8'd4) ? w[31:0] : 32'd0;
@@ -824,13 +881,13 @@ end
         end else begin
             for (int n = HPM_LO; n <= HPM_HI; n++) begin
                 if (csr_wr_m && csr_addr == 12'hB00 + 12'(n))  hpm_cnt[n] <= cntr_rmw(hpm_cnt[n]);   // write wins
-                else if (pmu_count_en_i && !mcountinhibit_reg[n] && hpm_hit(hpm_sel[n]))
+                else if (`HPM_EN && !mcountinhibit_reg[n] && hpm_hit(hpm_sel[n]))
                                                                hpm_cnt[n] <= hpm_cnt[n] + 64'd1;
                 if (csr_wr_m && csr_addr == 12'h320 + 12'(n))  hpm_sel[n] <= hpm_sel_legal(cntr_rmw({32'd0, hpm_sel[n]}));
             end
             // Classifier bank: counts on exactly the cycles mcycle counts.
             for (int k = 0; k < NCLS; k++)
-                if (cnt_cy && pmu_cat_i == 5'(k)) cls_cnt[k] <= cls_cnt[k] + 64'd1;
+                if (`CLS_HIT(k)) cls_cnt[k] <= cls_cnt[k] + 64'd1;
         end
     end
 `endif
@@ -1384,8 +1441,16 @@ assign g_s_timer_S = valid_s_timer_S & take_interrupt;
 logic any_m_target_int;
 assign any_m_target_int = g_m_ext_M | g_m_soft_M | g_m_timer_M |
                           g_s_ext_M | g_s_soft_M | g_s_timer_M;
+`ifdef IRQ_DEST_FIX
+// IRQ_DEST_FIX (2026-10-15): an M-target interrupt outranks every S-target one (trap_cause below
+// already says so), but the S-target terms were ORed in unmasked: with an M-target and an S-target
+// interrupt valid together (S-mode, SIE=1: e.g. MTIP + a delegated SEIP/STIP/SSIP), the trap went to
+// S via stvec with the M interrupt's cause (scause = 7 for MTIP). tests/directed/dtest2/irq_dest.S.
+assign trap_to_s_mode = ~any_m_target_int & (g_s_soft_S | g_s_timer_S | g_s_ext_S | delegated_exception);
+`else
 assign trap_to_s_mode = g_s_soft_S | g_s_timer_S | g_s_ext_S |
                         (delegated_exception & ~any_m_target_int);
+`endif
 
 
 
@@ -1411,72 +1476,109 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
     // REG READ LOGIC
     assign epc = trap_mret_mem ? mepc_reg : sepc_reg; // use MEM-stage signal for EPC selection (PC redirect at MEM stage)
     assign tvec = trap_to_s_mode ? stvec_reg : mtvec_reg;
+`ifdef TRAP_PC_PRE
+    // TRAP_PC_PRE (2026-10-15): the trap target without the late cause encoder, tvec mux and
+    // vector adder. Every candidate (each interrupt cause at its destination mode, or the exception
+    // base) is computed from the CSR flops; the g_* interrupt grants pick one in trap_cause's
+    // priority order. The order only agrees with trap_to_s_mode once an M-target interrupt masks the
+    // S-target ones, hence IRQ_DEST_FIX. data_path's a_trap_pc_pre compares with the old target.
+`ifndef IRQ_DEST_FIX
+    `error "TRAP_PC_PRE selects the destination by priority, which needs IRQ_DEST_FIX"
+`endif
+    function automatic logic [63:0] tvec_tgt(input logic [63:0] tv, input logic [5:0] c);
+        logic [63:0] base;
+        base = {tv[63:2], 2'b00};
+        tvec_tgt = (tv[1:0] == 2'b01) ? base + {56'd0, c, 2'b00} : base;
+    endfunction
+    assign trap_pc_pre = g_m_ext_M   ? tvec_tgt(mtvec_reg, 6'd11) :
+                         g_m_soft_M  ? tvec_tgt(mtvec_reg, 6'd3)  :
+                         g_m_timer_M ? tvec_tgt(mtvec_reg, 6'd7)  :
+                         g_s_ext_M   ? tvec_tgt(mtvec_reg, 6'd9)  :
+                         g_s_soft_M  ? tvec_tgt(mtvec_reg, 6'd1)  :
+                         g_s_timer_M ? tvec_tgt(mtvec_reg, 6'd5)  :
+                         g_s_ext_S   ? tvec_tgt(stvec_reg, 6'd9)  :
+                         g_s_soft_S  ? tvec_tgt(stvec_reg, 6'd1)  :
+                         g_s_timer_S ? tvec_tgt(stvec_reg, 6'd5)  :
+                         delegated_exception ? {stvec_reg[63:2], 2'b00} : {mtvec_reg[63:2], 2'b00};
+`endif
+`ifdef TRAP_VEC_SPLIT
+    // the +1 of a vectored trap PC's upper bits, computed from the CSR flops for both modes; only
+    // trap_to_s_mode's select is late (data_path adds cause << 2 to the low 8 bits)
+    wire [55:0] mtvec_hi_inc = mtvec_reg[63:8] + 56'd1;
+    wire [55:0] stvec_hi_inc = stvec_reg[63:8] + 56'd1;
+    assign tvec_hi_inc = trap_to_s_mode ? stvec_hi_inc : mtvec_hi_inc;
+`endif
 
+`ifdef DBG_CSR_ILL_PIPE
+    `define CSR_CHK_ADDR csr_addr_pipe
+`else
+    `define CSR_CHK_ADDR csr_addr
+`endif
     logic non_existent;
-    assign non_existent = ~((csr_addr == ADDR_MSTATUS)
-                            |(csr_addr == ADDR_MIE)
-                            |(csr_addr == ADDR_MTVEC)
+    assign non_existent = ~((`CSR_CHK_ADDR == ADDR_MSTATUS)
+                            |(`CSR_CHK_ADDR == ADDR_MIE)
+                            |(`CSR_CHK_ADDR == ADDR_MTVEC)
          // inside DCWCNT. Removing DCWCNT deleted the whole 0xde0-0xdf8 read path
          // and every one of those CSRs trapped illegal on silicon (mcause=2 at
          // csrr a0,0xde0). Keep these three blocks SIBLINGS, never nested.
-                            |(csr_addr == ADDR_MSCRATCH)
-                            |(csr_addr == ADDR_MEPC)
-                            |(csr_addr == ADDR_MCAUSE)
-                            |(csr_addr == ADDR_MTVAL)
-                            |(csr_addr == ADDR_MIP)
-                            |(csr_addr == ADDR_MISA)
-                            |(csr_addr == ADDR_MEDELEG)
-                            |(csr_addr == ADDR_MIDELEG)
-                            |(csr_addr == ADDR_MENVCFG)
-                            |(csr_addr == ADDR_SENVCFG)
+                            |(`CSR_CHK_ADDR == ADDR_MSCRATCH)
+                            |(`CSR_CHK_ADDR == ADDR_MEPC)
+                            |(`CSR_CHK_ADDR == ADDR_MCAUSE)
+                            |(`CSR_CHK_ADDR == ADDR_MTVAL)
+                            |(`CSR_CHK_ADDR == ADDR_MIP)
+                            |(`CSR_CHK_ADDR == ADDR_MISA)
+                            |(`CSR_CHK_ADDR == ADDR_MEDELEG)
+                            |(`CSR_CHK_ADDR == ADDR_MIDELEG)
+                            |(`CSR_CHK_ADDR == ADDR_MENVCFG)
+                            |(`CSR_CHK_ADDR == ADDR_SENVCFG)
 
-                            |(csr_addr == ADDR_SSTATUS)
-                            |(csr_addr == ADDR_SIE)
-                            |(csr_addr == ADDR_STVEC)
-                            |(csr_addr == ADDR_SSCRATCH)
-                            |(csr_addr == ADDR_SEPC)
-                            |(csr_addr == ADDR_SCAUSE)
-                            |(csr_addr == ADDR_STVAL)
-                            |(csr_addr == ADDR_SIP)
-                            |(csr_addr == ADDR_SATP)
+                            |(`CSR_CHK_ADDR == ADDR_SSTATUS)
+                            |(`CSR_CHK_ADDR == ADDR_SIE)
+                            |(`CSR_CHK_ADDR == ADDR_STVEC)
+                            |(`CSR_CHK_ADDR == ADDR_SSCRATCH)
+                            |(`CSR_CHK_ADDR == ADDR_SEPC)
+                            |(`CSR_CHK_ADDR == ADDR_SCAUSE)
+                            |(`CSR_CHK_ADDR == ADDR_STVAL)
+                            |(`CSR_CHK_ADDR == ADDR_SIP)
+                            |(`CSR_CHK_ADDR == ADDR_SATP)
 
                             // read-only zeros
-                            |(csr_addr == ADDR_MVENDORID)
-                            |(csr_addr == ADDR_MARCHID)
-                            |(csr_addr == ADDR_MIMPID)
-                            |(csr_addr == ADDR_MHARTID)
-                            |(csr_addr == ADDR_MCONFIGPTR)
+                            |(`CSR_CHK_ADDR == ADDR_MVENDORID)
+                            |(`CSR_CHK_ADDR == ADDR_MARCHID)
+                            |(`CSR_CHK_ADDR == ADDR_MIMPID)
+                            |(`CSR_CHK_ADDR == ADDR_MHARTID)
+                            |(`CSR_CHK_ADDR == ADDR_MCONFIGPTR)
 
-                            |(csr_addr == ADDR_PMPCFG0)
-                            |(csr_addr == ADDR_PMPCFG2)
-                            |(csr_addr == ADDR_PMPCFG4)
-                            |(csr_addr == ADDR_PMPCFG6)
-                            |(csr_addr == ADDR_PMPCFG8)
-                            |(csr_addr == ADDR_PMPCFG10)
-                            |(csr_addr == ADDR_PMPCFG12)
-                            |(csr_addr == ADDR_PMPCFG14)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG0)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG2)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG4)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG6)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG8)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG10)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG12)
+                            |(`CSR_CHK_ADDR == ADDR_PMPCFG14)
 
-                            |(csr_addr >= ADDR_PMPADDR_BASE && csr_addr < (ADDR_PMPADDR_BASE + 64)) // pmpaddr_regs
+                            |(`CSR_CHK_ADDR >= ADDR_PMPADDR_BASE && `CSR_CHK_ADDR < (ADDR_PMPADDR_BASE + 64)) // pmpaddr_regs
 
                             // Spec-compliance for unimplemented but-required CSRs.
                             // Reads return 0, writes no-op (handled below).
-                            |(csr_addr == 12'h106)  // scounteren (Issue 12)
-                            |(csr_addr == 12'h306)  // mcounteren (Issue 8 — WARL hardwired-0)
-                            |(csr_addr == 12'h320)  // mcountinhibit
-                            |(csr_addr == 12'h30C)  // mstateen0 (Issue 13)
-                            |(csr_addr == 12'h31C)  // mstateen0h (RV32 only — present as zero in RV64)
-                            |(csr_addr == 12'hB00)  // mcycle
-                            |(csr_addr == 12'hB02)  // minstret
+                            |(`CSR_CHK_ADDR == 12'h106)  // scounteren (Issue 12)
+                            |(`CSR_CHK_ADDR == 12'h306)  // mcounteren (Issue 8 — WARL hardwired-0)
+                            |(`CSR_CHK_ADDR == 12'h320)  // mcountinhibit
+                            |(`CSR_CHK_ADDR == 12'h30C)  // mstateen0 (Issue 13)
+                            |(`CSR_CHK_ADDR == 12'h31C)  // mstateen0h (RV32 only — present as zero in RV64)
+                            |(`CSR_CHK_ADDR == 12'hB00)  // mcycle
+                            |(`CSR_CHK_ADDR == 12'hB02)  // minstret
 `ifdef C2_SAIL_COUNTER_COMPAT
                             // mhpmcounter3..31 / mhpmevent3..31: not implemented (no Zihpm) -> illegal, as Sail
 `else
                             // Zihpm: mhpmcounter3..31, mhpmevent3..31, hpmcounter3..31 exist
                             // (3..18 implemented, 19..31 read 0); PMU version + classifier bank.
-                            |(csr_addr >= 12'hB03 && csr_addr <= 12'hB1F)
-                            |(csr_addr >= 12'h323 && csr_addr <= 12'h33F)
-                            |(csr_addr >= 12'hC03 && csr_addr <= 12'hC1F)
-                            |(csr_addr == 12'hFCF)
-                            |(csr_addr >= 12'hFD0 && csr_addr <= 12'hFE7)
+                            |(`CSR_CHK_ADDR >= 12'hB03 && `CSR_CHK_ADDR <= 12'hB1F)
+                            |(`CSR_CHK_ADDR >= 12'h323 && `CSR_CHK_ADDR <= 12'h33F)
+                            |(`CSR_CHK_ADDR >= 12'hC03 && `CSR_CHK_ADDR <= 12'hC1F)
+                            |(`CSR_CHK_ADDR == 12'hFCF)
+                            |(`CSR_CHK_ADDR >= 12'hFD0 && `CSR_CHK_ADDR <= 12'hFE7)
 `endif
 
                             // Zicntr user counters (read-only). `time` backs
@@ -1489,53 +1591,53 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
                             // hardwired-0 per the existing Issue 8/12 intent;
                             // the TM bit is implemented and gates
                             // S/U access in illegal_decode.
-                            |(csr_addr == ADDR_CYCLE)
-                            |(csr_addr == ADDR_TIME)
-                            |(csr_addr == ADDR_INSTRET)
+                            |(`CSR_CHK_ADDR == ADDR_CYCLE)
+                            |(`CSR_CHK_ADDR == ADDR_TIME)
+                            |(`CSR_CHK_ADDR == ADDR_INSTRET)
 `ifdef GIVEUP_DETECT
-                            |(csr_addr == ADDR_GIVEUP_STAT)   // legal in-band read (no illegal-inst trap)
+                            |(`CSR_CHK_ADDR == ADDR_GIVEUP_STAT)   // legal in-band read (no illegal-inst trap)
 `endif
-                            |(csr_addr == ADDR_IAFW_ADDRS)
-                            |(csr_addr == ADDR_IAFW_TERMS)
-                            |(csr_addr == ADDR_IAFW_LTERM)
-                            |(csr_addr == ADDR_IAFW_XTERM)
+                            |(`CSR_CHK_ADDR == ADDR_IAFW_ADDRS)
+                            |(`CSR_CHK_ADDR == ADDR_IAFW_TERMS)
+                            |(`CSR_CHK_ADDR == ADDR_IAFW_LTERM)
+                            |(`CSR_CHK_ADDR == ADDR_IAFW_XTERM)
     );
 
     always_comb begin
         illegal_decode = 1'b0;
         if (csr_inst) begin
-            case (csr_addr[9:8])
+            case (`CSR_CHK_ADDR[9:8])
                 2'b11: if (priv_lvl < PRIV_M) illegal_decode = 1'b1;
                 2'b01: if (priv_lvl < PRIV_S) illegal_decode = 1'b1;
                 2'b00: if (priv_lvl < PRIV_U) illegal_decode = 1'b1;
                 2'b10: illegal_decode = 1'b1;
             endcase
             // Priv 1.12 §2.1 — writes to RO CSRs trap as
-            // illegal-instruction. csr_addr[11:10]==2'b11 marks RO CSRs.
+            // illegal-instruction. `CSR_CHK_ADDR[11:10]==2'b11 marks RO CSRs.
             // csr_en is asserted only when the instruction actually writes
             // (CSRRW, or CSRRS/CSRRC with rs1!=x0 / CSRRSI/CSRRCI with imm!=0),
             // so this naturally excludes the spec-allowed "read with no write".
             // Debug-side abstract CSR access does not set csr_inst, so this
             // gate does not block OpenOCD reads of RO CSRs.
-            if (csr_ill_en && csr_addr[11:10] == 2'b11)
+            if (csr_ill_en && `CSR_CHK_ADDR[11:10] == 2'b11)
                 illegal_decode = 1'b1;
             // Priv 1.12 §3.1.11/§4.1.5: below M-mode, cycle/time/instret are accessible only
             // when the matching counter-enable bit is set — mcounteren for S-mode, and both
             // mcounteren and scounteren for U-mode. CY/IR are hardwired 0, so S/U reads of
             // cycle and instret always trap. A read with no write still traps.
 `ifdef C2_SAIL_COUNTER_COMPAT
-            if ((csr_addr == ADDR_CYCLE || csr_addr == ADDR_TIME || csr_addr == ADDR_INSTRET)
+            if ((`CSR_CHK_ADDR == ADDR_CYCLE || `CSR_CHK_ADDR == ADDR_TIME || `CSR_CHK_ADDR == ADDR_INSTRET)
                 && priv_lvl < PRIV_M) begin
-                if (csr_addr != ADDR_TIME || !mcounteren_tm ||
+                if (`CSR_CHK_ADDR != ADDR_TIME || !mcounteren_tm ||
                     (priv_lvl == PRIV_U && !scounteren_tm))
                     illegal_decode = 1'b1;
             end
 `else
             // cycle/time/instret/hpmcounterN (0xC00..0xC1F) below M: mcounteren[N] for S,
             // mcounteren[N] & scounteren[N] for U. Unimplemented N (19..31) read-only-zero bits.
-            if (csr_addr[11:5] == 7'b1100_000 && priv_lvl < PRIV_M) begin
-                if (!mcounteren_32[csr_addr[4:0]] ||
-                    (priv_lvl == PRIV_U && !scounteren_32[csr_addr[4:0]]))
+            if (`CSR_CHK_ADDR[11:5] == 7'b1100_000 && priv_lvl < PRIV_M) begin
+                if (!mcounteren_32[`CSR_CHK_ADDR[4:0]] ||
+                    (priv_lvl == PRIV_U && !scounteren_32[`CSR_CHK_ADDR[4:0]]))
                     illegal_decode = 1'b1;
             end
 `endif
@@ -1543,7 +1645,7 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
             // S-mode raise illegal-instruction. illegal_exec checks this only when csr_en (a
             // write) is set, so `csrr satp` / `csrc satp,zero` in S-mode ran (ACT
             // sv_mstatus_tvm_test: traps expected at 0x800000f8/0x800000fc, none taken).
-            if (csr_addr == ADDR_SATP && priv_lvl == PRIV_S && mstatus_reg[20])
+            if (`CSR_CHK_ADDR == ADDR_SATP && priv_lvl == PRIV_S && mstatus_reg[20])
                 illegal_decode = 1'b1;
             // Priv 1.12 §2.1: ANY access to a non-existent CSR raises illegal-instruction,
             // including the read-only forms (CSRRS/CSRRC with rs1=x0, CSRRSI/CSRRCI with
@@ -1559,25 +1661,25 @@ assign trap_cause = g_m_ext_M       ? 6'd11  :   // M external
         // (csr_ill_en replaces csr_en for the legality check below; see CSR_ILL_NOSTALL)
         // Extract required privilege from address
         if(csr_ill_en) begin
-            if((csr_addr == ADDR_MSCRATCH && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SSCRATCH && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_SATP && (priv_lvl == PRIV_U || (priv_lvl == PRIV_S && mstatus_reg[20])))
-                | (csr_addr == ADDR_MEDELEG && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_MIDELEG && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_MIP && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SIP && priv_lvl <  PRIV_S)
-                | (csr_addr == ADDR_MTVEC && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_STVEC && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_MEPC && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SEPC && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_MTVAL && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_STVAL && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_MCAUSE && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SCAUSE && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_MSTATUS && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SSTATUS && priv_lvl < PRIV_S)
-                | (csr_addr == ADDR_MIE && priv_lvl < PRIV_M)
-                | (csr_addr == ADDR_SIE && priv_lvl < PRIV_S)
+            if((`CSR_CHK_ADDR == ADDR_MSCRATCH && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SSCRATCH && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_SATP && (priv_lvl == PRIV_U || (priv_lvl == PRIV_S && mstatus_reg[20])))
+                | (`CSR_CHK_ADDR == ADDR_MEDELEG && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_MIDELEG && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_MIP && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SIP && priv_lvl <  PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MTVEC && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_STVEC && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MEPC && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SEPC && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MTVAL && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_STVAL && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MCAUSE && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SCAUSE && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MSTATUS && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SSTATUS && priv_lvl < PRIV_S)
+                | (`CSR_CHK_ADDR == ADDR_MIE && priv_lvl < PRIV_M)
+                | (`CSR_CHK_ADDR == ADDR_SIE && priv_lvl < PRIV_S)
                 | (trap_mret && priv_lvl < PRIV_M)
                 | (trap_sret && priv_lvl < PRIV_S)
                 | (trap_sret && (priv_lvl == PRIV_S && mstatus_reg[22]))

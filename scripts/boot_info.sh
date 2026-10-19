@@ -31,6 +31,11 @@ if [ -n "$LOG" ] && [ -f "$LOG" ]; then
     grep -aq "verilog_define DMA_EN=1" "$LOG" && DMA=1 || DMA=0
     MHZ=$(grep -aoE "core_clk = [^(]*\(([0-9.]+) MHz\)" "$LOG" | head -1 | grep -oE "[0-9.]+ MHz" | cut -d' ' -f1)
     [ -n "$MHZ" ] && HZ=$(python3 -c "print(round($MHZ * 1e6))")
+elif [ -f "${BIT%.bit}.info" ] && grep -q "^BIT_MD5=${MD5:0:8}" "${BIT%.bit}.info"; then
+    # no build log (e.g. a routed DCP retargeted to another clock): use the sidecar next to the .bit
+    LOG=${BIT%.bit}.info
+    NATIVE=$(sed -n 's/^SDCARD_NATIVE=//p' "$LOG"); DMA=$(sed -n 's/^DMA_EN=//p' "$LOG")
+    HZ=$(sed -n 's/^CORE_HZ=//p' "$LOG")
 fi
 
 FLAGS=""

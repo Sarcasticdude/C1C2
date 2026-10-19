@@ -80,10 +80,19 @@ _start:
     # SD init must stay <= 400 kHz: /256 covers cores up to 102 MHz (72.2 MHz -> 282 kHz,
     # 46.43 MHz -> 181 kHz, 10.16 MHz -> 40 kHz). /128 (the 46 MHz c28rom build) is only
     # in spec up to 51.2 MHz.
+    # ROM_SD_DIV512 (assembled into rom_512.mem, selected by `ifdef ROM_SD_DIV512` in soc_top):
+    # cores above 102.4 MHz need espr 1000 -> clkcnt 0xff -> /512 (152.9 MHz -> 299 kHz).
+.ifdef ROM_SD_DIV512
+    li    t0, 0x02
+    sw    t0, 12(s2)               # SPER = 2
+    li    t0, 0x40
+    sw    t0, 0(s2)                # SPCR = SPE | mode0 | SPR=00  -> espr 1000 = /512
+.else
     li    t0, 0x01
     sw    t0, 12(s2)               # SPER = 1
     li    t0, 0x43
     sw    t0, 0(s2)                # SPCR = SPE | mode0 | SPR=11
+.endif
     ori   s7, s7, 0x0001
     sw    s7, 0(s3)                # progress 0x0001
 
@@ -167,6 +176,10 @@ ocrtail:
     # SPER stays 1: espr 0101 -> clkcnt 7 -> /16 = 4.51 MHz at 72.2 MHz, 2.90 MHz at 46.43 MHz
     # (0.63 MHz at 10.16 MHz). Stage 0 only loads stage 1's 32 KB, so speed does not matter here.
     # Stage 1 (CORE_46M build) rewrites SPER itself, so this value does not leak into it.
+.ifdef ROM_SD_DIV512
+    li    t0, 0x01
+    sw    t0, 12(s2)               # SPER = 1 (was 2 for the /512 init)
+.endif
     li    t0, 0x41
     sw    t0, 0(s2)                # SPCR = SPE | mode0 | SPR=01
 

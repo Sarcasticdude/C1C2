@@ -1,0 +1,5 @@
+# settings for scripts/boot_info.sh (this bitstream has no build log: routed DCP retargeted to 150 MHz)
+BIT_MD5=ab853263
+SDCARD_NATIVE=0
+DMA_EN=1
+CORE_HZ=150000000

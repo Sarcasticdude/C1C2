@@ -49,6 +49,14 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   output logic                   FlushDone,         // fence.i drain: whole-cache flush finished (pulse)
 `endif
   output logic [WORDLEN-1:0]     ReadDataWord,      // Word read from cache (goes to CPU and bus)
+`ifdef DC_WORDSEL_SPLIT
+  // DC_WORDSEL_SPLIT (2026-10-13): the CPU's copy of the read word, selected by PAdr only. The
+  // shared word mux selects BeatCount whenever SelBusBeat=1, and SelBusBeat includes
+  // ADR_PHASE & BusWrite = the dirty-victim writeback decision (LRU -> LineDirty -> CacheBusRW),
+  // which put the whole victim/LRU cone in front of every load's data (-0.332 @152.9 MHz). The
+  // CPU never consumes the word while SelBusBeat=1; cvw_cache_wrap checks that at every ack.
+  output logic [WORDLEN-1:0]     ReadDataWordCore,
+`endif
   // to performance counters to cpu
   output logic                   CacheMiss,         // Cache miss
   output logic                   CacheAccess,       // Cache access
@@ -80,6 +88,9 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   logic [LINELEN-1:0]            LineWriteData;
   logic                          ClearDirty, SetDirty, SetValid, ClearValid;
   logic [LINELEN-1:0]            ReadDataLineWay [NUMWAYS-1:0];
+`ifdef DC_RD_HITWAY
+  logic [LINELEN-1:0]            ReadDataLineHitWay [NUMWAYS-1:0];
+`endif
   logic [NUMWAYS-1:0]            HitWay, ValidWay;
   logic                          Hit;
   logic [NUMWAYS-1:0]            VictimWay, DirtyWay, HitDirtyWay;
@@ -126,7 +137,11 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
              .READ_ONLY_CACHE(READ_ONLY_CACHE)) CacheWays[NUMWAYS-1:0](
     .clk, .reset, .CacheEn, .CacheSetData, .CacheSetTag, .PAdr, .LineWriteData, .LineByteMask, .SelVictim,
     .SetValid, .ClearValid, .SetDirty, .ClearDirty, .VictimWay,
-    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache);
+    .FlushWay, .FlushCache, .ReadDataLineWay, .HitWay, .ValidWay, .DirtyWay, .HitDirtyWay, .TagWay, .FlushStage, .InvalidateCache
+`ifdef DC_RD_HITWAY
+    , .ReadDataLineHitWay
+`endif
+    );
 
   // Select victim way for associative caches
   if(NUMWAYS > 1) begin:vict
@@ -178,6 +193,27 @@ module cache #(parameter USE_SRAM = 0, CACHE_SRAMLEN = 128,
   // Select word from cache line (writeback uses the frozen settled line; loads use live ReadDataLine)
   subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelineread(
     .PAdr(WordOffsetAddr), .ReadDataLine(WbReadDataLine), .ReadDataWord);
+`ifdef DC_WORDSEL_SPLIT
+`ifdef DC_RD_HITWAY
+  // DC_RD_HITWAY (2026-10-15): the CPU word's ways are selected by HitWay alone. The shared AO mux
+  // selects SelectedWay = SelVictim ? VictimWay : HitWay, and SelVictim carries LRU -> LineDirty ->
+  // SelWriteback (m150_bppe what-if: CurrLRUReg -> lsu rob_data_q -0.95). The CPU takes the word
+  // only on an ack, where SelVictim = FlushCache = 0, so SelectedWay = HitWay there
+  // (a_dc_wordsel_split in cvw_cache_wrap compares the two words at every ack).
+  logic [LINELEN-1:0] ReadDataLineCacheHit, ReadDataLineCore;
+  or_rows #(NUMWAYS, LINELEN) ReadDataHitAOMux(.a(ReadDataLineHitWay), .y(ReadDataLineCacheHit));
+  assign ReadDataLineCore = SelFetchBuffer ? FetchBuffer : ReadDataLineCacheHit;
+  subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelinereadcore(
+    .PAdr(PAdr[$clog2(LINELEN/8) - 1 : $clog2(MUXINTERVAL/8)]), .ReadDataLine(ReadDataLineCore),
+    .ReadDataWord(ReadDataWordCore));
+`else
+  subcachelineread #(LINELEN, WORDLEN, MUXINTERVAL) subcachelinereadcore(
+    .PAdr(PAdr[$clog2(LINELEN/8) - 1 : $clog2(MUXINTERVAL/8)]), .ReadDataLine(ReadDataLine),
+    .ReadDataWord(ReadDataWordCore));
+`endif
+`elsif DC_RD_HITWAY
+  `error "DC_RD_HITWAY needs DC_WORDSEL_SPLIT (the CPU's own read word)"
+`endif
 
   // Bus address for fetch, writeback, or flush writeback
   mux3 #(PA_BITS) CacheBusAdrMux(.d0({PAdr[PA_BITS-1:OFFSETLEN], {OFFSETLEN{1'b0}}}),

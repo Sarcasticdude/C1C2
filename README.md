@@ -1,4 +1,4 @@
-# Concordia-2 — branch `sdcard-axi-slave`
+# Concordia-2 — branch `sdcard-axi-slave-150mhz`
 
 `dma-integration` plus an **SD card controller in native 4-bit mode**. The controller is LiteSDCard, an
 AXI slave at `0x2000_3000`. The boot loaders use it to read the card at up to 50 MHz, and the DMA
@@ -6,6 +6,81 @@ copies the data into DRAM. The SD copy at boot drops from **33 s to about 2 s**.
 
 - Block diagram: [docs/SD_CARD.md](docs/SD_CARD.md)
 - Tests and status: [verif/sdcard/VERIFICATION_PLAN.md](verif/sdcard/VERIFICATION_PLAN.md)
+
+This branch is `sdcard-axi-slave` with `axku5-150m` merged in: the same SoC (branch predictor, DMA,
+native SD) closed at **150.000 MHz**. Everything below the 150 MHz section is the 100 MHz
+`sdcard-axi-slave` README, unchanged.
+
+## 150 MHz
+
+| Bitstream | SD | Timing at 150.000 MHz | Write the card (card in the PC) |
+|---|---|---|---|
+| **`bitstream/concordia2_axku5_m150_sdnative_e97e02a8.bit`** | native 4-bit | WNS +0.036 ns, true hold +0.011 ns | `sudo bash scripts/card_150m_sdnative.sh` |
+| `bitstream/concordia2_axku5_m150_dma_ab853263.bit` | SPI | WNS +0.126 ns, true hold +0.010 ns | `sudo bash scripts/card_150m_dma.sh` |
+
+- **Neither has been booted on silicon yet.**
+- At 150 MHz the native SD card clock is 37.5 MHz in high speed (150/4), not 50 MHz, so the SD copy
+  will take longer than the 2.0 s measured at 100 MHz.
+- True hold is the reported hold plus the 0.30 ns guard the flow adds. The worst path is inside the
+  DDR4 IP.
+- Provenance, timing and verification for each bitstream: [bitstream/README.md](bitstream/README.md).
+  Every timing round: [docs/FMAX150_COMBINED_PLAN.md](docs/FMAX150_COMBINED_PLAN.md).
+
+**Boot with `make`.** The Makefile takes the newest `.bit` by file time, so name the bitstream. Both
+150 MHz bitstreams have a settings file next to them (`bitstream/*.info`) because they have no build
+log.
+
+```bash
+B=bitstream/concordia2_axku5_m150_sdnative_e97e02a8.bit
+make info      BIT=$B          # native 4-bit, DMA 1, 150000000 Hz
+make stage1    BIT=$B          # -> stage1/stage1-for-e97e02a8.bin, identical to stage1/stage1-150m-sdnative.bin (69bfb1d5)
+make card-cmds BIT=$B          # card in the PC: prints the write commands (or run scripts/card_150m_sdnative.sh)
+make boot      BIT=$B          # card in the board
+```
+
+**Build.** The design is placed and routed at 152.94 MHz (CDIV 8.5) and post-route optimised. Then the
+core MMCM on the routed checkpoint is set to 6.0/8.0, which gives 150.000 MHz. This needs WNS of
+−0.129 ns or better at 152.94 MHz.
+
+```bash
+WRAP=wrap_axku5_m150_d11e.tcl scripts/build_axku5.sh   # -> src/out_axku5_m150_d11e/ (WNS -0.147 at 152.94 MHz)
+vivado -mode batch -source scripts/postroute_opt.tcl -tclargs \
+    src/out_axku5_m150_d11e/soc_top_synth_wrapper_routed_y2.dcp src/out_axku5_m150_d11e_po    # -> po_routed.dcp (-0.091)
+vivado -mode batch -source scripts/signoff150.tcl -tclargs \
+    src/out_axku5_m150_d11e_po/po_routed.dcp src/out_axku5_m150_d11e_150m                     # -> bitstream at 150.000 MHz
+```
+
+`wrap_axku5_m150_d8e.tcl` builds `ab853263` the same way, without the post-route pass (it met
+timing at 150.000 MHz straight after the clock change). Placement varies by about ±0.3 ns from run to
+run, so a rebuild may need a post-route pass, or more than one.
+
+**Boot ROM.** The tracked `src/soc/core/rom_native.mem` is the 150 MHz image (558b4b6b, from
+`scripts/build_rom.sh -DDIV_ID=380 -DDIV_RUN=6`). Before building a 100 MHz native wrap from this
+branch, run `scripts/build_rom.sh` with no arguments. That rebuilds the 100 MHz image (40527ad9).
+
+**Regression.** The define set is in `src/m150_sdnative_defines.txt`. It is this branch's 100 MHz set
+plus the 150 MHz timing flags and `DIV_PIPE`. Each timing flag is off by default.
+
+```bash
+scripts/regress.py -j 8 $(cat src/m150_sdnative_defines.txt) --out /home/ali/yocto_ACT/regress_scratch/m150
+```
+
+The result was act 310/312, rvtests 109 (+5 N/A), dv 13/13, dtest2 9 PASS, lsuq 18/18, trapsafe
+10/10, dma 1/1, sdcard 3/3, sdboot 9/9, bootrom and dhrystone. The only assertion hits were the
+baseline ones.
+
+Cycle cost compared with the 100 MHz core:
+
+| Flag | Cost |
+|---|---|
+| `BP_PREDECODE_Q` | +1.76% |
+| `DIV_PIPE` | +1 cycle per DIV/REM: +0.017% overall, +2.9% on the worst divide test |
+| `ITLB_Q` | +0.009% |
+| `DC_SETTLED_FSM` | fences only |
+| Every other timing flag | none |
+
+`IRQ_DEST_FIX` is a bug fix. Without it, an M-mode interrupt could be taken in S-mode when an S-mode
+interrupt was pending at the same time. Test: `tests/directed/dtest2/irq_dest.S`.
 
 ## Boot time
 

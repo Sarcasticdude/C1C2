@@ -133,6 +133,12 @@ module lsudq #(
     , output logic                spec_drained_o   // LQ + speculative stores empty (interrupt boundary)
     , output logic                cq_busy_o        // committed stores not yet written (CSR ordering)
 `endif
+`ifdef LSUDQ_HEAD_Q
+    , output logic [ADDR_WIDTH-1:0] lsu_req_addr_o // address of the access on the port, registered
+`endif
+`ifdef LSUDQ_BUSY_Q
+    , output logic                lsu_txn_busy_q_o // registered copy of lsu_txn_busy_o (from next state)
+`endif
 );
 
 `ifdef LSUDQ_AMOQ
@@ -922,6 +928,78 @@ module lsudq #(
                           : (iss_q &&  iss_st_q) ? sq_head.wsel
                           : iss_q                ? 8'h00
                           : ((txn_q == T_BUSY && ctx_killed_q && ctx_q.is_st) ? ctx_q.wsel : st_bsel);
+
+`ifdef LSUDQ_BUSY_Q
+`ifndef LSUDQ_CQ
+    `error "LSUDQ_BUSY_Q: next-state derived for the LSUDQ_CQ trap arm only"
+`endif
+`ifdef LSUDQ_AMOQ
+    `error "LSUDQ_BUSY_Q is proven only without LSUDQ_AMOQ"
+`endif
+`ifndef LSULQ_SV39
+    `error "LSUDQ_BUSY_Q mirrors the LSULQ_SV39 form of lsu_txn_busy_o"
+`endif
+    // LSUDQ_BUSY_Q (200 MHz plan, 2026-10-15): lsu_txn_busy as a FLOP, computed from the next state
+    // of its three terms, for the D-MMU VA select in data_path. The live decode
+    // (FSM_onehot amo_q / txn_q / iss_q, fo 111) headed the 150 MHz r1 front:
+    // -> dmmu VA -> D-TLB -> PMA/PMP -> D$ adapter / precheck. Next states (same arms as the
+    // always_ff blocks above): txn T_IDLE->T_BUSY on start_plain, T_BUSY->T_IDLE on txn_resolve;
+    // amo leaves A_IDLE on amo_start and returns from A_DONE; iss_q (CQ): a trap keeps only an
+    // unresolved access on the port, otherwise q_ack clears and start_st/start_ld set.
+    // a_busy_q checks busy_q == lsu_txn_busy_o every cycle.
+    wire txn_busy_n = ((txn_q == T_IDLE) & start_plain) | ((txn_q == T_BUSY) & ~txn_resolve);
+    wire amo_busy_n = ((amo_q == A_IDLE) & amo_start)
+                    | (amo_q == A_LOAD) | (amo_q == A_COMPUTE) | (amo_q == A_STORE)
+`ifdef LSUDQ_FWD
+                    | (amo_q == A_WAITST)
+`endif
+                    ;
+    wire iss_busy_n = trap_i ? (iss_q & ~txn_resolve) : (~q_ack & (iss_q | start_st | start_ld));
+    (* max_fanout = 24 *) logic busy_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) busy_q <= 1'b0;
+        else          busy_q <= txn_busy_n | amo_busy_n | iss_busy_n;
+    assign lsu_txn_busy_q_o = busy_q;
+`ifndef SYNTHESIS
+    a_busy_q: assert property (@(posedge clk) disable iff (!reset_n) busy_q == lsu_txn_busy_o);
+`endif
+`endif
+`ifndef SYNTHESIS
+    // sim-only: cycles in which store data (mem_wdata_frw_mem / st_wdata_aligned) is sampled --
+    // a store push, an AMO start (rs2), a blocking store on the port. data_path's
+    // a_wdata_q_equiv (LSUDQ_WDATA_Q) checks the new store-data select against the old there.
+    wire wdata_sample_st = sq_push | amo_start | ((txn_q == T_BUSY) & ~ctx_killed_q & ctx_q.is_st);
+`endif
+`ifdef LSUDQ_HEAD_Q
+`ifdef LSUDQ_FWD
+    `error "LSUDQ_HEAD_Q is proven only without LSUDQ_FWD (A_WAITST lets queued stores issue mid-AMO)"
+`endif
+`ifdef LSUDQ_AMOQ
+    `error "LSUDQ_HEAD_Q is proven only without LSUDQ_AMOQ"
+`endif
+    // LSUDQ_HEAD_Q (200 MHz plan, cut Q, 2026-10-14): the address of the access on the port as ONE
+    // register, so the D-MMU VA select in data_path reads a flop instead of
+    // lq_head_q/sq_head_q (fo 52-78) -> lq_mem/sq_mem read -> request mux. Loaded on every start;
+    // the starts are exclusive (start_plain needs both queues empty, amo_start needs q_empty and
+    // no AMO is active while a queue access starts), and the source each start loads is the
+    // value the request mux shows for the whole access:
+    //   start_plain -> ctx_q.addr = mem_addr_mem_i;  amo_start -> amo_ctx.addr = mem_addr_mem_i;
+    //   start_st -> sq_head.addr and start_ld -> lq_head.addr (the head does not move and its
+    //   entry is not rewritten until the access acks; a trap keeps the issued entry).
+    // In AMO A_COMPUTE/A_DONE the old mux showed 0 with no access; the D-MMU outputs are
+    // access-gated there. a_req_addr_q checks every presented access.
+    logic [ADDR_WIDTH-1:0] req_addr_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                     req_addr_q <= '0;
+        else if (start_plain | amo_start) req_addr_q <= mem_addr_mem_i;
+        else if (start_st)                req_addr_q <= sq_head.addr;
+        else if (start_ld)                req_addr_q <= lq_head.addr;
+    assign lsu_req_addr_o = req_addr_q;
+`ifndef SYNTHESIS
+    a_req_addr_q: assert property (@(posedge clk) disable iff (!reset_n)
+        (mem_read_mem_o | mem_write_mem_o) |-> (req_addr_q == mem_addr_mem_o));
+`endif
+`endif
 
     // Observability aliases (tb_mig_top GUARDCNT probes these names).
     wire load_in_progress  = ((txn_q == T_BUSY) & ctx_q.is_ld) | (iss_q & ~iss_st_q);
