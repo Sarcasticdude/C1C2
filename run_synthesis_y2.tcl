@@ -98,7 +98,7 @@ set LIVENESS_STATUS 0
 
 set DEFINES [list]   ;# board / build-flow defines only: the design flags are built into the RTL
 # Built-in features, logged so scripts/boot_info.sh can read them from a build log.
-set C2_BUILTIN {DMA_EN=1}
+set C2_BUILTIN {DMA_EN=1 SDCARD_EN=1}
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
 if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
@@ -1671,14 +1671,11 @@ read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
 foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg.sv deps/opentitan/top_pkg.sv deps/opentitan/prim_mubi_pkg.sv deps/opentitan/prim_secded_pkg.sv deps/opentitan/tlul_pkg.sv deps/opentitan/prim_subreg_pkg.sv rtl/dma_pkg.sv rtl/dma_reg_pkg.sv deps/opentitan/top_racl_pkg.sv deps/opentitan/prim_alert_pkg.sv rtl/dma.sv rtl/dma_axi_datapath.sv rtl/dma_axi_lite_csr_adapter.sv rtl/dma_reg_top.sv deps/opentitan/prim_alert_sender.sv deps/opentitan/prim_buf.sv deps/opentitan/prim_diff_decode.sv deps/opentitan/prim_flop.sv deps/opentitan/prim_flop_2sync.sv deps/opentitan/prim_flop_en.sv deps/opentitan/prim_intr_hw.sv deps/opentitan/prim_onehot_check.sv deps/opentitan/prim_reg_we_check.sv deps/opentitan/prim_sec_anchor_buf.sv deps/opentitan/prim_sec_anchor_flop.sv deps/opentitan/prim_sparse_fsm_flop.sv deps/opentitan/prim_subreg.sv deps/opentitan/prim_subreg_arb.sv deps/opentitan/prim_subreg_ext.sv deps/opentitan/prim_xnor2.sv dma_lite_bridge.sv dma_wrap.sv} {
     read_verilog -sv $SOC_DIR/dma/$_f
 }
-## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8, only with ::SDCARD_EN ----------
-if {[info exists ::SDCARD_EN] && $::SDCARD_EN} {
-    lappend DEFINES SDCARD_EN=1
-    # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
-    if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} { lappend DEFINES SDCARD_NATIVE=1 }
-    read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
-    read_verilog -sv $SOC_DIR/sdcard/sdcard_wrap.sv
-}
+## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8 (built in) ----------
+# SD pins on this controller (native 4-bit), boot ROM rom_native.mem
+if {[info exists ::SDCARD_NATIVE] && $::SDCARD_NATIVE} { lappend DEFINES SDCARD_NATIVE=1 }
+read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
+read_verilog -sv $SOC_DIR/sdcard/sdcard_wrap.sv
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv

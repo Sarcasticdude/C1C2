@@ -359,9 +359,7 @@ def suite_lsuq(cfg, out, sims):
 
 
 def suite_sdcard(cfg, out, sims):
-    # LiteSDCard register-slave tests (src/soc/sdcard): need a simulator built with SDCARD_EN.
-    if "SDCARD_EN=1" not in cfg.get("defines", []):
-        return None, "simulator built without SDCARD_EN"
+    # LiteSDCard register-slave tests (src/soc/sdcard); the controller is built into the RTL.
     return magic_suite("sdcard", ROOT / "verif/sdcard/soc", sims)
 
 

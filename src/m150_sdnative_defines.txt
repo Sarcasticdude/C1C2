@@ -1,1 +1,1 @@
- --define C2_SAIL_COUNTER_COMPAT --define SDCARD_EN=1 --define SDCARD_NATIVE=1
+ --define C2_SAIL_COUNTER_COMPAT --define SDCARD_NATIVE=1

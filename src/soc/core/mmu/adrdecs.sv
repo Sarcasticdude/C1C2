@@ -68,13 +68,9 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [64 : 0] PLIC_MASK  = 'h00FFFFFF;
   // DMA register window (xbar slave 7, docs/DMA_INTEGRATION_PLAN.md): 4 KB at 0x20002000.
   localparam logic [63 : 0] DMA_BASE   = 64'h20002000;
-`ifdef SDCARD_EN
   // + LiteSDCard registers (xbar slave 8, 0x20003000): one 8 KB uncached I/O region
   // 0x20002000-0x20003FFF (8 KB-aligned base, so the netmask is exact).
   localparam logic [64 : 0] DMA_MASK   = 'h00001FFF;
-`else
-  localparam logic [64 : 0] DMA_MASK   = 'h00000FFF;
-`endif
 
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);

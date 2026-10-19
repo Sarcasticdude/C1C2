@@ -216,7 +216,6 @@ wire  [1:0] dmar_rresp;
 wire        dmar_rlast;
 wire        dmar_rvalid;
 wire        dmar_rready;
-`ifdef SDCARD_EN
 // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): xbar slave 8 = sdr_* (its register window).
 wire  [5:0] sdr_awid;
 wire [31:0] sdr_awaddr;
@@ -257,7 +256,6 @@ wire  [1:0] sdr_rresp;
 wire        sdr_rlast;
 wire        sdr_rvalid;
 wire        sdr_rready;
-`endif
 
 // SPI2 slave (xbar mst port 3)
 wire  [5:0] spiax_awid;
@@ -1027,7 +1025,6 @@ axi_intercon axi_intercon
     .i_dmar_rlast (dmar_rlast),
     .i_dmar_rvalid (dmar_rvalid),
     .o_dmar_rready (dmar_rready)
-`ifdef SDCARD_EN
     ,
     .o_sdr_awid (sdr_awid),
     .o_sdr_awaddr (sdr_awaddr),
@@ -1068,7 +1065,6 @@ axi_intercon axi_intercon
     .i_sdr_rlast (sdr_rlast),
     .i_sdr_rvalid (sdr_rvalid),
     .o_sdr_rready (sdr_rready)
-`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer 4th master (ctw_* declared in soc_top.sv

@@ -475,7 +475,6 @@ module axi_intercon
     input  wire        i_dmar_rlast,
     input  wire        i_dmar_rvalid,
     output wire        o_dmar_rready
-`ifdef SDCARD_EN
     ,
     // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): slave 8 = its register window
     // 0x20003000-0x20003FFF. Its DMA master is not on the crossbar yet.
@@ -518,7 +517,6 @@ module axi_intercon
     input  wire        i_sdr_rlast,
     input  wire        i_sdr_rvalid,
     output wire        o_sdr_rready
-`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
@@ -563,15 +561,9 @@ module axi_intercon
   // 2026-10-01: 5 -> 7. Slaves 5/6 are CLINT and PLIC, taken off Wishbone
   // because its write path delivers ZERO DATA on silicon (measured from both
   // the core and the debug module), which hangs Linux at local_irq_enable().
-`ifdef SDCARD_EN
   // SDCARD_EN: slave 7 = DMA registers, slave 8 = LiteSDCard registers.
   localparam int unsigned NoSlaves    = 32'd9;
   localparam int unsigned NoRules     = 32'd10;
-`else
-  // DMA_EN: slave 7 = the DMA register window (dma_wrap / dma_lite_bridge).
-  localparam int unsigned NoSlaves    = 32'd8;
-  localparam int unsigned NoRules     = 32'd9;
-`endif
 
   // axi configuration
   localparam int unsigned AxiIdWidthMasters =  32'd4;
@@ -662,14 +654,9 @@ module axi_intercon
   //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
   //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
   // Ranges per wb_intercon.sv:212-218.
-`ifdef SDCARD_EN
   localparam rule_t [9:0] AddrMap = '{
     '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
-`else
-  localparam rule_t [8:0] AddrMap = '{
-    '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
-`endif
     '{idx: 32'd0, start_addr: 32'h20000300, end_addr: 32'h20001000},  // io: I2C, PTC, rest
     '{idx: 32'd0, start_addr: 32'h20000080, end_addr: 32'h20000280},  // io: UART2, GPIO, SPI-flash
     '{idx: 32'd6, start_addr: 32'h21000000, end_addr: 32'h22000000},  // 16 MB PLIC
@@ -1292,7 +1279,6 @@ module axi_intercon
    assign slaves_resp[7].r.last = i_dmar_rlast;
    assign slaves_resp[7].r_valid = i_dmar_rvalid;
    assign o_dmar_rready = slaves_req[7].r_ready;
-`ifdef SDCARD_EN
    //Slave sdr (LiteSDCard registers)
    assign o_sdr_awid = slaves_req[8].aw.id;
    assign o_sdr_awaddr = slaves_req[8].aw.addr;
@@ -1333,7 +1319,6 @@ module axi_intercon
    assign slaves_resp[8].r.last = i_sdr_rlast;
    assign slaves_resp[8].r_valid = i_sdr_rvalid;
    assign o_sdr_rready = slaves_req[8].r_ready;
-`endif
 
 axi_xbar
   #(.Cfg           (xbar_cfg),

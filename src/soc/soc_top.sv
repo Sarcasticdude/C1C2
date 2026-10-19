@@ -1841,7 +1841,6 @@ module soc_top import cvw::*; #(
    // the slave port's unused AxSIZE/AxBURST/AxLOCK/... and the master-side user signals are
    // ignored by the bridge; dmar_ar*/aw* fields not listed above stay unconnected.
 
-`ifdef SDCARD_EN
    // =====================================================================
    // LiteSDCard SD native 4-bit host (src/soc/sdcard/sdcard_wrap.sv): registers on xbar
    // slave 8 (0x20003000-0x20003FFF), uncached 32-bit lw/sw, map in litesdcard_csr.csv.
@@ -1851,9 +1850,6 @@ module soc_top import cvw::*; #(
    // read by the SoC DMA (master 3) from RX_DATA; the irq is not wired to the PLIC.
    // =====================================================================
 `ifdef SDCARD_NATIVE
-`ifndef SDCARD_EN
-   `error "SDCARD_NATIVE needs SDCARD_EN"
-`endif
    // SD pins on this controller (native 4-bit). SPI2 no longer reaches the card.
    logic       sdc_clk_unused, sdc_cmd_o_unused, sdc_cmd_oe_unused, sdc_dat_oe_unused, sdc_irq;
    logic [3:0] sdc_dat_o_unused;
@@ -1932,7 +1928,6 @@ module soc_top import cvw::*; #(
        .sd_cd     (1'b1),          // pulled-up CD pin (status only; the core does not act on it)
        .irq       (sdc_irq)
    );
-`endif
 
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
