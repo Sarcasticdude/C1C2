@@ -1669,7 +1669,6 @@ foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg
 }
 ## ---------- EXE->ID forward (EXE_ID_FWD): connect reg_write_exe to the forwarding unit, forward the
 ## MEM-selected result (lui imm / jump link), MUL-qualified mul_hazard. Only with ::EXE_ID_FWD ----------
-if {[info exists ::EXE_ID_FWD] && $::EXE_ID_FWD} { lappend DEFINES EXE_ID_FWD=1 }
 ## ---------- LiteSDCard (src/soc/sdcard): xbar slave 8 (built in) ----------
 # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
 read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
