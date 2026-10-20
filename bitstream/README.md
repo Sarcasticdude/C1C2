@@ -1,5 +1,17 @@
 # bitstream/ — FPGA images that boot Linux
 
+## `concordia2_axku5_m150_m2c_58132b50.bit` — AXKU5, 150.000 MHz: 2-cycle D-MMU + PMP_PREDECODE + EXE->ID forward + load-hit fixes
+
+| | |
+|---|---|
+| md5 | `58132b50` (full hash in `MANIFEST.md5`) |
+| Built from | `wrap_axku5_m2cint_a.tcl` on branch `m2c-int-flagged` at 1abe0e7: yocto-act-d3's `mmu-2cycle` 7bf184c + PMP_PREDECODE + LD_ROB_BYP/LQ_PUSH_ISSUE + the LQ_PUSH_ISSUE fix. That tree with its 66 defines preprocesses identically (sim, boot-ROM sim and synthesis read list) to this branch, `flagless-m2c` 4cd6c56, with none, so this is this branch's bitstream. Placed and routed at 152.94 MHz (CDIV 8.5): routed WNS +0.002. Core MMCM then retargeted to 6.0/8.0 = 150.000 MHz (`scripts/signoff150.tcl`); no post-route pass was needed. |
+| Features | Everything in `adc21594` (flag-free RTL + EXE->ID forward), plus `DMMU_2CYCLE` (CVA6-style two-cycle D-MMU, +1 cycle per paged load/store), `DMA_REMAIN_Q`, `PMP_PREDECODE`, `LD_ROB_BYP` and `LQ_PUSH_ISSUE` (D$ load-hit latency 7 -> 5 cycles). |
+| Timing | WNS **+0.129 ns** setup at 150.000 MHz; true hold **+0.011 ns** (inside the DDR4 IP); 0 combinational loops; 138,499/138,499 nets routed; same DRC warnings as `e97e02a8`. The worst path is I$ tag RAM -> `ifu_inst/fva_reg` CE (11 levels). |
+| Verification | Full regression `regress_scratch/flagless_m2c`: 552 tests, the same results as m150d11 (act 310/312, rvtests 109, dv 13/13, dtest2 9 PASS, lsuq 18/18, dma, sdcard 3/3, 11 boot tests, trapsafe 10/10), with only the baseline assertion types. −1.30% cycles over the suite against the flag-free m150d11 design. |
+| Boot | The same 150 MHz images as `e97e02a8`: `sudo bash scripts/card_150m_sdnative.sh`. **Not yet booted on silicon.** |
+| Fallback | `m2c-int-flagged` `src/out_axku5_m2cint_b_150m` (`14f24c1b`) is the same design without LD_ROB_BYP, at +0.128. It is not needed. |
+
 ## `concordia2_axku5_m145_flagless_adc21594.bit` — AXKU5, 145.000 MHz, flag-free RTL + EXE->ID forward
 
 | | |

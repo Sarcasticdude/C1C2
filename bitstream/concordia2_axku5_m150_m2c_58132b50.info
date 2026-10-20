@@ -1,0 +1,5 @@
+# settings for scripts/boot_info.sh (this bitstream has no build log here: built from m2c-int-flagged, routed DCP retargeted to 150 MHz)
+BIT_MD5=58132b50
+SDCARD_NATIVE=1
+DMA_EN=1
+CORE_HZ=150000000
