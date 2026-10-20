@@ -182,3 +182,50 @@ The design is cycle-for-cycle the m150d11 design.
 - **Assertions:** the same three fire as in the baseline: `a_exc_entry_unsafe` 1, `unnamedblk7` 24 and
   `fml_completion_never_dropped`. The last one moves with interrupt timing: 6 hits before, 5 now.
   `t1b_timer` went from 4 to 5 hits and `l6_irqlive` from 2 to 0.
+
+## flagless-m2c: the 2-cycle D-MMU, PMP_PREDECODE and the load-hit fixes (2026-10-20)
+
+Branch `flagless-m2c`, on top of this one.
+
+**What was added.** Six flags, all built in:
+- from `mmu-2cycle`: `DMMU_2CYCLE` (e4183cc) and `DMA_REMAIN_Q` (50601df);
+- from `nexysvideo-d11` 053b072 + fa8a26a: `PMP_PREDECODE`. `PMP_SPLIT` is left out: its main block exists
+  only on the Nexys branch and collides with `DMMU_2CYCLE` in mmu.sv;
+- from `load-hit-fast` 6c1c512: `LD_ROB_BYP` and `LQ_PUSH_ISSUE`;
+- `EXE_ID_FWD`, already built in above.
+
+**How it was checked.** The flagged integration `m2c-int-flagged` (d3's 7bf184c + the picks) is the
+reference. At every step, this branch's `verilator -E` text equals that reference preprocessed with its
+full define set (66 + `GIVEUP_DETECT`, `BSCAN_UPDATE_FIX`), for the main sim, the boot-ROM sim and
+synthesis (`wrap_axku5_m2cint_a.tcl`).
+
+**Bug found.** `LQ_PUSH_ISSUE` was written on the 100 MHz base. Combined with the 150 MHz cuts
+`LSUDQ_BUSY_Q` / `LSUDQ_HEAD_Q`:
+- `a_busy_q` and `a_req_addr_q` fired about 360k times;
+- 39 rvtests, 11 dv tests, every trapsafe test and some lsuq tests failed.
+
+The cause: `push_iss` sets `iss_q`, but neither registered prediction included it.
+
+**Fix** (m2c-int-flagged 1abe0e7, ported here as 4cd6c56):
+- `iss_busy_n` now includes `push_iss`;
+- `req_addr_q` loads `push_pa` on a push-issue.
+
+**Regression** (`regress_scratch/flagless_m2c`): 552 tests, the same results as `flagless_fwd`.
+
+| Suite | Result |
+|---|---|
+| act | 310/312 |
+| rvtests | 109 |
+| dv | 13/13 |
+| dtest2 | 9 PASS |
+| lsuq | 18/18 |
+| dma | 1/1 |
+| sdcard | 3/3 |
+| boot | 11 |
+| trapsafe | 10/10 |
+
+- **Assertions:** only the baseline types fire: `fml_completion_never_dropped` 8 and `unnamedblk7` 24.
+- **Cycles,** summed over the 550 tests that print a count, compared with the flag-free design:
+  - −1.30% with all six flags (−0.88% with `EXE_ID_FWD` alone);
+  - `c2_mmu_stress` +2.6% (the 2-cycle D-MMU);
+  - `l13_cq_burst` −5.7% (the load-hit fixes).
