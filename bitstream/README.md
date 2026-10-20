@@ -1,5 +1,16 @@
 # bitstream/ — FPGA images that boot Linux
 
+## `concordia2_axku5_m145_flagless_adc21594.bit` — AXKU5, 145.000 MHz, flag-free RTL + EXE->ID forward
+
+| | |
+|---|---|
+| md5 | `adc21594` (full hash in `MANIFEST.md5`) |
+| Built from | Branch `sdcard-150mhz-flagless` at 37ca7b0, using `wrap_axku5_m150_flagless.tcl`. That wrap sets board options only: every design flag and `EXE_ID_FWD` is built into the RTL, and synthesis passes 5 board defines. Flow: placed and routed at 152.94 MHz (routed −0.588, in-flow phys_opt −0.354); `scripts/postroute_opt.tcl` (−0.325); then the core MMCM retargeted with `scripts/signoff_retarget.tcl ... 7.25 10.0 29 40`, VCO 1450 MHz, core 145.000 MHz. Output in `src/out_axku5_m150_flagless_145m`. |
+| Features | Everything in `e97e02a8` (LSUDQ+CQ, AXI bursts, ifu_v2b, branch predictor, DMA, native SD, DIV_PIPE, the 150 MHz cuts and fixes), plus the EXE->ID ALU forward (aa07141). In simulation at 100 MHz the forward cut cycles by 6.6% on CoreMark and 7.1% on Dhrystone. |
+| Timing | WNS **+0.035 ns** setup at 145.000 MHz; true hold **+0.010 ns** (inside the DDR4 IP); 0 combinational loops; 137,550/137,550 nets routed; same DRC warnings as `e97e02a8`. At 150.000 MHz the same routing gives −0.198, so it does not close there. The worst path is `lsu busy_q` → `uc_wdata_q` CE (placement), not the forward. |
+| Verification | Regression `regress_scratch/flagless_fwd`: 552 tests, the same results as m150d11 (act 310/312, rvtests 109, dv 13/13, dtest2 9 PASS, lsuq 18/18, dma, sdcard 3/3, 11 boot tests, trapsafe 10/10), with only the baseline assertion types. Without the forward, the flag-free RTL is cycle-identical to m150d11 (docs/FLAG_EMBED_2026-10-19.md). |
+| Boot | `sudo bash scripts/card_145m_flagless.sh`. Images: `stage1/stage1-145m-flagless.bin` (UART 57,722 baud, SD ID 398 kHz, 25 MHz, high speed 36.25 MHz), `linux/fw_jump-145m.bin` and `linux/my-soc-145m.dtb` (timebase 48,333,333 Hz, clock-frequency 145 MHz), kernel `Image-console-fast.bin`. The boot ROM is the tracked 150 MHz `rom_native.mem` (SD ID divider 380, run divider 6), which gives 382 kHz and 24.2 MHz at 145 MHz. **Not yet booted on silicon.** |
+
 ## `concordia2_axku5_m150_sdnative_e97e02a8.bit` — AXKU5, 150.000 MHz, full features + DMA + native SD controller
 
 | | |

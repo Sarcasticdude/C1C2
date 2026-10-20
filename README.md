@@ -22,6 +22,7 @@ the RTL**.
 
 | Bitstream | SD | Timing at 150.000 MHz | Write the card (card in the PC) |
 |---|---|---|---|
+| **`bitstream/concordia2_axku5_m145_flagless_adc21594.bit`** (this branch: flag-free RTL + EXE->ID forward, **145.000 MHz**) | native 4-bit | at 145.000 MHz: WNS +0.035 ns, true hold +0.010 ns | `sudo bash scripts/card_145m_flagless.sh` |
 | **`bitstream/concordia2_axku5_m150_sdnative_e97e02a8.bit`** | native 4-bit | WNS +0.036 ns, true hold +0.011 ns | `sudo bash scripts/card_150m_sdnative.sh` |
 | `bitstream/concordia2_axku5_m150_dma_ab853263.bit` | SPI | WNS +0.126 ns, true hold +0.010 ns | `sudo bash scripts/card_150m_dma.sh` |
 
