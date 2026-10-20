@@ -75,7 +75,6 @@ module pmpadrdec import cvw::*;  #(parameter cvw_t P) (
   // This assumes we're using at least an NA4 region, but works for any size NAPOT region.
   assign NABase = {(PMPAdr & ~NAMask[P.PA_BITS-1:2]), 2'b00}; // base physical address of the pmp region
   wire  na_hi_ok = &(~NABase[P.PA_BITS-1:32] | NAMask[P.PA_BITS-1:32]);   // CSR-only (PA upper bits are 0)
-`ifdef PMP_PREDECODE
   // PMP_PREDECODE (Nexys Video fmax round 2, 2026-10-16): everything here that depends only on the
   // PMP CSRs (the NAPOT mask = (pmpaddr + 1) ^ pmpaddr carry chain, the base, the upper-bit terms)
   // is registered, so an access's PA meets a register instead of pmpcfg/pmpaddr -> adder -> compare
@@ -100,23 +99,15 @@ module pmpadrdec import cvw::*;  #(parameter cvw_t P) (
     a_pmp_predecode: assert ((NAMask_q == NAMask[31:0]) && (NABase_q == NABase[31:0])
                              && (na_hi_ok_q == na_hi_ok));
 `endif
-`else
-  assign NAMatch = na_hi_ok & (&((NABase[31:0] ~^ PhysicalAddress[31:0]) | NAMask[31:0]));
-`endif
 `ifndef SYNTHESIS
   // Exactness for every PA the PMP verdict can matter for (PA < 2^32).
   wire  full_lt = {1'b0, PhysicalAddress} < {1'b0, PMPAdr, 2'b00};
   wire  full_na = &((NABase ~^ PhysicalAddress) | NAMask);
-`ifdef PMP_PREDECODE
   // NAMatch is the registered form here (a_pmp_predecode checks it); PA32 exactness is a property of
   // the live decode.
   wire  na_live = na_hi_ok & (&((NABase[31:0] ~^ PhysicalAddress[31:0]) | NAMask[31:0]));
   always_comb if (PhysicalAddress[P.PA_BITS-1:32] == '0)
     a_pmp_pa32: assert ((PAltPMPAdr == full_lt) && (na_live == full_na));
-`else
-  always_comb if (PhysicalAddress[P.PA_BITS-1:32] == '0)
-    a_pmp_pa32: assert ((PAltPMPAdr == full_lt) && (NAMatch == full_na));
-`endif
 `endif
 
   // finally pick the appropriate match for the access type
