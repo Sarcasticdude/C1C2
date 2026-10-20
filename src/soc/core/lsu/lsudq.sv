@@ -402,6 +402,21 @@ module lsudq #(
     wire lq_fwd_go;
 `endif
 
+`ifdef LQ_PUSH_ISSUE
+    // LQ_PUSH_ISSUE: a load pushed into an EMPTY queue, with the port free, no committed store
+    // waiting and no older-store dependency, starts on its push edge instead of the edge after
+    // (when it would become the LQ head). The issue stays registered -- the request still goes
+    // out the cycle after the start -- so the dummy_ack FSM rule above holds. The entry is
+    // written at lq_tail_q == lq_head_q on the same edge, so the port reads it as the head.
+    wire push_iss = lq_push & lq_empty & port_free & ~sq_ready & (ld_dep_new == '0)
+`ifdef LSUDQ_FWD
+                  & ~ld_fwd_new
+`endif
+                  ;
+`else
+    wire push_iss = 1'b0;
+`endif
+
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             txn_q          <= T_IDLE;
@@ -532,7 +547,7 @@ module lsudq #(
                 iss_q <= 1'b0; iss_killed_q <= 1'b0;
                 if (iss_st_q) begin if (!qa_rd_ack) sq_head_q <= sq_head_q + 1'b1; end
                 else          lq_head_q <= lq_head_q + 1'b1;
-            end else if (start_st | start_ld | qa_wr_start) begin
+            end else if (start_st | start_ld | qa_wr_start | push_iss) begin
                 iss_q    <= 1'b1;
                 iss_st_q <= start_st | qa_wr_start;
             end
@@ -542,7 +557,7 @@ module lsudq #(
                 iss_q <= 1'b0; iss_killed_q <= 1'b0;
                 if (iss_st_q) sq_head_q <= sq_head_q + 1'b1;
                 else          lq_head_q <= lq_head_q + 1'b1;
-            end else if (start_st | start_ld) begin
+            end else if (start_st | start_ld | push_iss) begin
                 iss_q    <= 1'b1;
                 iss_st_q <= start_st;
             end
