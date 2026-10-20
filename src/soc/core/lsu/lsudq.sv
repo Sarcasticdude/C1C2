@@ -402,7 +402,6 @@ module lsudq #(
     wire lq_fwd_go;
 `endif
 
-`ifdef LQ_PUSH_ISSUE
     // LQ_PUSH_ISSUE: a load pushed into an EMPTY queue, with the port free, no committed store
     // waiting and no older-store dependency, starts on its push edge instead of the edge after
     // (when it would become the LQ head). The issue stays registered -- the request still goes
@@ -413,9 +412,6 @@ module lsudq #(
                   & ~ld_fwd_new
 `endif
                   ;
-`else
-    wire push_iss = 1'b0;
-`endif
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
