@@ -456,7 +456,6 @@ end       // close always_ff
 
   // Operand read for decode: forward rd_data out of the ROB entry, with a ready bit so
   // ID stalls until the producer completes.
-`ifdef LD_ROB_BYP
   // LD_ROB_BYP: an LSU completion is visible to ID in the cycle it is written, not the cycle
   // after. Same guard as the ROB write above, so a late completion into a flushed/recycled
   // slot is never forwarded. lsu_complete/lsu_rob_id/lsu_rd_data are LSU flops.
@@ -470,14 +469,6 @@ end       // close always_ff
     rob_rs1_ready = rob_entries[rs1_rob_id].complete | lsu_byp1;
     rob_rs2_ready = rob_entries[rs2_rob_id].complete | lsu_byp2;
   end
-`else
-  always_comb begin
-    rob_rs1_data  = rob_entries[rs1_rob_id].rd_data;
-    rob_rs2_data  = rob_entries[rs2_rob_id].rd_data;
-    rob_rs1_ready = rob_entries[rs1_rob_id].complete;
-    rob_rs2_ready = rob_entries[rs2_rob_id].complete;
-  end
-`endif
 
   // Commit outputs for the rest of the core. The condition differs from `commit` above:
   // it ALSO fires on .exception so the trap is reported (commit_exception) even though the
