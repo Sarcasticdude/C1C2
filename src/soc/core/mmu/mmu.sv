@@ -53,6 +53,7 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   input  logic                 TLBFlush,           // Invalidate all TLB entries
   output logic [P.PA_BITS-1:0] PhysicalAddress,    // PAdr when no translation, or translated VAdr (TLBPAdr) when there is translation
   output logic                 TLBMiss,            // Miss TLB
+  output logic                 TLBNotReady,        // DMMU_2CYCLE: translated access, lookup registered next cycle
   output logic                 Cacheable,          // PMA indicates memory address is cacheable
   output logic                 Idempotent,         // PMA indicates memory address is idempotent
   output logic                 SelTIM,             // Select a tightly integrated memory
@@ -107,11 +108,12 @@ module mmu import cvw::*;  #(parameter cvw_t P,
           .EffectivePrivilegeModeW, .ReadAccess, .WriteAccess, .CMOpM,
           .DisableTranslation, .PTE, .PageTypeWriteVal,
           .TLBWrite, .TLBFlush, .TLBPAdr, .TLBMiss,
-          .Translate, .TLBPageFault, .UpdateDA, .PBMemoryType
+          .Translate, .TLBPageFault, .UpdateDA, .PBMemoryType, .TLBNotReady
           );
   end else begin:tlb // just pass address through as physical
     assign Translate    = 1'b0;
     assign TLBMiss      = 1'b0;
+    assign TLBNotReady  = 1'b0;
     assign TLBPageFault = 1'b0;
     assign PBMemoryType = 2'b00;
     assign UpdateDA     = 1'b0;
@@ -233,8 +235,8 @@ module mmu import cvw::*;  #(parameter cvw_t P,
       2'b11:  DataMisalignedM = |VAdr[2:0];        // ld, sd, fld, fsd
     endcase
   // When ZiCCLSM_SUPPORTED, misalgined cacheable loads and stores are handled in hardware so they do not throw a misaligned fault
-  assign LoadMisalignedFaultM     = DataMisalignedM & ReadNoAmoAccessM & ~(P.ZICCLSM_SUPPORTED & Cacheable) & ~TLBMiss;
-  assign StoreAmoMisalignedFaultM = DataMisalignedM & WriteAccessM & ~(P.ZICCLSM_SUPPORTED & Cacheable) & ~TLBMiss; // Store and AMO both assert WriteAccess
+  assign LoadMisalignedFaultM     = DataMisalignedM & ReadNoAmoAccessM & ~(P.ZICCLSM_SUPPORTED & Cacheable) & ~TLBMiss & ~TLBNotReady;
+  assign StoreAmoMisalignedFaultM = DataMisalignedM & WriteAccessM & ~(P.ZICCLSM_SUPPORTED & Cacheable) & ~TLBMiss & ~TLBNotReady; // Store and AMO both assert WriteAccess
 
   // a misaligned Atomic causes an access fault rather than a misaligned fault if a misaligned load/store is handled in hardware
   // this is subtle - see privileged spec 3.6.3.3
@@ -272,8 +274,9 @@ module mmu import cvw::*;  #(parameter cvw_t P,
     $display("MMU_DBG[%s]: StoreAccessFault VA=%h PA=%h PMA=%b PMP=%b TLBMiss=%b",
              IMMU ? "I" : "D", VAdr, PhysicalAddress, PMAStoreAmoAccessFaultM, PMPStoreAmoAccessFaultM, TLBMiss);
   end
-  assign LoadAccessFaultM     = (PMALoadAccessFaultM     | PMPLoadAccessFaultM     | AtomicMisalignedCausesAccessFaultM & ReadNoAmoAccessM)     & ~TLBMiss & ~TLBPageFault;
-  assign StoreAmoAccessFaultM = (PMAStoreAmoAccessFaultM | PMPStoreAmoAccessFaultM | AtomicMisalignedCausesAccessFaultM & WriteAccessM) & ~TLBMiss & ~TLBPageFault;
+  // DMMU_2CYCLE: no access fault from the not-yet-registered translation (TLBNotReady is 0 otherwise)
+  assign LoadAccessFaultM     = (PMALoadAccessFaultM     | PMPLoadAccessFaultM     | AtomicMisalignedCausesAccessFaultM & ReadNoAmoAccessM)     & ~TLBMiss & ~TLBPageFault & ~TLBNotReady;
+  assign StoreAmoAccessFaultM = (PMAStoreAmoAccessFaultM | PMPStoreAmoAccessFaultM | AtomicMisalignedCausesAccessFaultM & WriteAccessM) & ~TLBMiss & ~TLBPageFault & ~TLBNotReady;
 
   // diag (2026-06-15): show page-fault path so the access-fault-vs-page-fault
   // priority can be confirmed in sim (hptw_invalid_pte_fault.S).

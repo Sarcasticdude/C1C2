@@ -75,7 +75,8 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   output logic                     Translate,
   output logic                     TLBPageFault,
   output logic                     UpdateDA,
-  output logic [1:0]               PBMemoryType     // PBMT field of PTE during TLB hit, or 00 otherwise
+  output logic [1:0]               PBMemoryType,    // PBMT field of PTE during TLB hit, or 00 otherwise
+  output logic                     TLBNotReady      // DMMU_2CYCLE: a translated access whose lookup is not registered yet
 );
 
   logic [TLB_ENTRIES-1:0]         Matches, WriteEnables, PTE_Gs, PTE_NAPOTs; // used as the one-hot encoding of WriteIndex
@@ -109,17 +110,92 @@ module tlb import cvw::*;  #(parameter cvw_t P,
   assign VPN = VAdr[P.VPN_BITS+11:12];
   assign NAPOT4 = (PPN[3:0] == 4'b1000); // 64 KiB contiguous region with pte.napot_bits = 4
 
+  // Lookup (CAM + PTE RAM select) results of THIS cycle's VPN
+  logic [P.PPN_BITS-1:0] PPN_c;
+  logic [11:0]           PTEAccessBits_c;
+  logic [1:0]            HitPageType_c;
+  logic                  CAMHit_c;
+  logic                  TLBMiss_w, TLBPageFault_w, UpdateDA_w, Ready;
+  wire                   TLBAccessAny = ReadAccess | WriteAccess | (|CMOpM);
+
   tlbcontrol #(P, ITLB) tlbcontrol(.SATP_MODE, .VAdr, .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE, .ENVCFG_ADUE,
     .EffectivePrivilegeModeW, .ReadAccess, .WriteAccess, .CMOpM, .DisableTranslation,
     .PTEAccessBits, .CAMHit, .Misaligned, .NAPOT4,
-    .TLBMiss, .TLBHit, .TLBPageFault,
-    .UpdateDA, .SV39Mode, .Translate, .PTE_N, .PBMemoryType);
+    .TLBMiss(TLBMiss_w), .TLBHit, .TLBPageFault(TLBPageFault_w),
+    .UpdateDA(UpdateDA_w), .SV39Mode, .Translate, .PTE_N, .PBMemoryType);
 
-  tlblru #(TLB_ENTRIES) lru(.clk, .reset, .TLBWrite, .Matches, .TLBHit, .WriteEnables);
+  // the LRU sees this cycle's lookup (replacement only; exact either way)
+  tlblru #(TLB_ENTRIES) lru(.clk, .reset, .TLBWrite, .Matches, .TLBHit(CAMHit_c & (ReadAccess | WriteAccess | (|CMOpM))), .WriteEnables);
   tlbcam #(P, TLB_ENTRIES, P.VPN_BITS + P.ASID_BITS, P.VPN_SEGMENT_BITS)
     tlbcam(.clk, .reset, .VPN, .PageTypeWriteVal, .SV39Mode, .TLBFlush, .WriteEnables, .PTE_Gs, .PTE_NAPOTs,
-           .SATP_ASID, .Matches, .HitPageType, .CAMHit);
-  tlbram #(P, TLB_ENTRIES) tlbram(.clk, .reset, .PTE, .Matches, .WriteEnables, .PPN, .PTEAccessBits, .PTE_Gs, .PTE_NAPOTs);
+           .SATP_ASID, .Matches, .HitPageType(HitPageType_c), .CAMHit(CAMHit_c));
+  tlbram #(P, TLB_ENTRIES) tlbram(.clk, .reset, .PTE, .Matches, .WriteEnables, .PPN(PPN_c), .PTEAccessBits(PTEAccessBits_c), .PTE_Gs, .PTE_NAPOTs);
+
+`ifdef DMMU_2CYCLE
+  if (ITLB == 0) begin : xlat2
+    // DMMU_2CYCLE (2026-10-19, CVA6-style D-MMU): cycle 1 is the CAM lookup + PTE select, REGISTERED here;
+    // cycle 2 derives the PA (mixer), the permission / page-fault check (tlbcontrol) and, in mmu.sv, the
+    // PMA/PMP checks from those registers. The registered lookup is used only when it is this cycle's
+    // lookup too: the VPN did not change and the TLB was not written or flushed in between (Ready).
+    // Otherwise the access is NOT READY: no miss, no fault, no A/D update this cycle (the next cycle
+    // has the registered lookup). Exact: Ready implies CAM inputs and contents unchanged, so the
+    // registered values equal this cycle's live lookup (a_xlat2_* compare with a live reference).
+    logic [P.PPN_BITS-1:0] PPN_q;
+    logic [11:0]           PTEAccessBits_q;
+    logic [1:0]            HitPageType_q;
+    logic                  CAMHit_q, lk_v_q;
+    logic [P.VPN_BITS-1:0] VPN_q;
+    always_ff @(posedge clk)
+      if (reset) begin
+        lk_v_q <= 1'b0; CAMHit_q <= 1'b0; PPN_q <= '0; PTEAccessBits_q <= '0; HitPageType_q <= '0; VPN_q <= '0;
+      end else begin
+        lk_v_q <= ~TLBWrite & ~TLBFlush;
+        CAMHit_q <= CAMHit_c; PPN_q <= PPN_c; PTEAccessBits_q <= PTEAccessBits_c; HitPageType_q <= HitPageType_c;
+        VPN_q <= VPN;
+      end
+    assign Ready         = lk_v_q & (VPN_q == VPN);
+`ifndef SYNTHESIS
+    // live (1-cycle) reference translation of this cycle's lookup: must equal the 2-cycle one when Ready
+    logic r_miss, r_hit, r_pf, r_upd, r_sv39, r_tr, r_n; logic [1:0] r_pbmt; logic [P.PA_BITS-1:0] r_padr;
+    logic r_mis, r_napot4;
+    if (P.XLEN == 32) begin : rmis32
+      assign r_mis = (HitPageType_c == 2'b01) & (|PPN_c[9:0]);
+    end else begin : rmis64
+      assign r_mis = ((HitPageType_c == 2'b11) & (|PPN_c[26:0])) | ((HitPageType_c == 2'b10) & (|PPN_c[17:0]))
+                   | ((HitPageType_c == 2'b01) & (|PPN_c[8:0]));
+    end
+    assign r_napot4 = (PPN_c[3:0] == 4'b1000);
+    tlbcontrol #(P, ITLB) ref_ctl(.SATP_MODE, .VAdr, .STATUS_MXR, .STATUS_SUM, .STATUS_MPRV, .STATUS_MPP, .ENVCFG_PBMTE,
+      .ENVCFG_ADUE, .EffectivePrivilegeModeW, .ReadAccess, .WriteAccess, .CMOpM, .DisableTranslation,
+      .PTEAccessBits(PTEAccessBits_c), .CAMHit(CAMHit_c), .Misaligned(r_mis), .NAPOT4(r_napot4),
+      .TLBMiss(r_miss), .TLBHit(r_hit), .TLBPageFault(r_pf), .UpdateDA(r_upd), .SV39Mode(r_sv39), .Translate(r_tr),
+      .PTE_N(r_n), .PBMemoryType(r_pbmt));
+    tlbmixer #(P) ref_mix(.VPN, .PPN(PPN_c), .HitPageType(HitPageType_c), .Offset(VAdr[11:0]), .TLBHit(r_hit),
+      .PTE_N(r_n), .TLBPAdr(r_padr));
+    a_xlat2_equiv: assert property (@(posedge clk) disable iff (reset)
+      (Ready & Translate & TLBAccessAny) |-> (TLBMiss_w == r_miss) && (TLBPageFault_w == r_pf)
+                                          && (UpdateDA_w == r_upd) && (r_miss || (TLBPAdr == r_padr)));
+    // liveness: a translated access is never held not-ready for two cycles in a row unless the VPN or
+    // the TLB changes every cycle
+    a_xlat2_notready_1: assert property (@(posedge clk) disable iff (reset)
+      ($past(TLBNotReady) & TLBNotReady) |-> ($past(VPN) != VPN) || $past(TLBWrite | TLBFlush));
+`endif
+    assign CAMHit        = CAMHit_q;
+    assign PPN           = PPN_q;
+    assign PTEAccessBits = PTEAccessBits_q;
+    assign HitPageType   = HitPageType_q;
+  end else begin : xlat1
+    assign Ready = 1'b1;
+    assign CAMHit = CAMHit_c; assign PPN = PPN_c; assign PTEAccessBits = PTEAccessBits_c; assign HitPageType = HitPageType_c;
+  end
+`else
+  assign Ready = 1'b1;
+  assign CAMHit = CAMHit_c; assign PPN = PPN_c; assign PTEAccessBits = PTEAccessBits_c; assign HitPageType = HitPageType_c;
+`endif
+  assign TLBMiss      = TLBMiss_w      & Ready;
+  assign TLBPageFault = TLBPageFault_w & Ready;
+  assign UpdateDA     = UpdateDA_w     & Ready;
+  assign TLBNotReady  = Translate & TLBAccessAny & ~Ready;
 
   // Replace segments of the virtual page number with segments of the physical
   // page number. For 4 KB pages, the entire virtual page number is replaced.
