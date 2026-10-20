@@ -107,8 +107,16 @@ module pmpadrdec import cvw::*;  #(parameter cvw_t P) (
   // Exactness for every PA the PMP verdict can matter for (PA < 2^32).
   wire  full_lt = {1'b0, PhysicalAddress} < {1'b0, PMPAdr, 2'b00};
   wire  full_na = &((NABase ~^ PhysicalAddress) | NAMask);
+`ifdef PMP_PREDECODE
+  // NAMatch is the registered form here (a_pmp_predecode checks it); PA32 exactness is a property of
+  // the live decode.
+  wire  na_live = na_hi_ok & (&((NABase[31:0] ~^ PhysicalAddress[31:0]) | NAMask[31:0]));
+  always_comb if (PhysicalAddress[P.PA_BITS-1:32] == '0)
+    a_pmp_pa32: assert ((PAltPMPAdr == full_lt) && (na_live == full_na));
+`else
   always_comb if (PhysicalAddress[P.PA_BITS-1:32] == '0)
     a_pmp_pa32: assert ((PAltPMPAdr == full_lt) && (NAMatch == full_na));
+`endif
 `endif
 
   // finally pick the appropriate match for the access type
