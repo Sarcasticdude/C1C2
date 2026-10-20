@@ -857,8 +857,35 @@ module dma
   // correct write strobes for the final word of the transfer.
   assign transfer_remaining_bytes = reg2hw.total_data_size.q - transfer_byte_q;
   assign chunk_remaining_bytes = reg2hw.chunk_data_size.q - chunk_byte_q;
+`ifdef DMA_REMAIN_Q
+  // DMA_REMAIN_Q (Concordia-2 Nexys Video fmax round 2, 2026-10-16): remaining_bytes is a register,
+  // computed from the byte counters' NEXT values, so it equals the combinational form below on every
+  // cycle in which the size registers did not change on the previous cycle. Cuts the chain
+  // chunk_data_size - chunk_byte_q -> min -> narrow_bytes -> chunk_byte_q + n -> >= chunk_data_size
+  // -> FSM -> src/dst address register enables (34 levels, -6.28 ns @100 MHz) in half. Sizes are
+  // written by firmware with the DMA idle, several MMIO cycles before `go`; a_dma_remain_q checks.
+  logic [TRANSFER_BYTES_WIDTH-1:0] remaining_bytes_q, remaining_bytes_live;
+  wire  [TRANSFER_BYTES_WIDTH-1:0] transfer_byte_nx = capture_transfer_byte ? transfer_byte_d : transfer_byte_q;
+  wire  [TRANSFER_BYTES_WIDTH-1:0] chunk_byte_nx    = capture_chunk_byte    ? chunk_byte_d    : chunk_byte_q;
+  wire  [TRANSFER_BYTES_WIDTH-1:0] transfer_rem_nx  = reg2hw.total_data_size.q - transfer_byte_nx;
+  wire  [TRANSFER_BYTES_WIDTH-1:0] chunk_rem_nx     = reg2hw.chunk_data_size.q - chunk_byte_nx;
+  always_ff @(posedge clk_i or negedge rst_ni)
+    if (!rst_ni) remaining_bytes_q <= '0;
+    else         remaining_bytes_q <= (transfer_rem_nx < chunk_rem_nx) ? transfer_rem_nx : chunk_rem_nx;
+  assign remaining_bytes_live = (transfer_remaining_bytes < chunk_remaining_bytes) ?
+                                 transfer_remaining_bytes : chunk_remaining_bytes;
+  assign remaining_bytes = remaining_bytes_q;
+`ifndef SYNTHESIS
+  logic [TRANSFER_BYTES_WIDTH-1:0] tds_q, cds_q;
+  always_ff @(posedge clk_i) begin tds_q <= reg2hw.total_data_size.q; cds_q <= reg2hw.chunk_data_size.q; end
+  a_dma_remain_q: assert property (@(posedge clk_i) disable iff (!rst_ni)
+    (ctrl_state_q != DmaIdle) && (tds_q == reg2hw.total_data_size.q) && (cds_q == reg2hw.chunk_data_size.q)
+    |-> (remaining_bytes_q == remaining_bytes_live));
+`endif
+`else
   assign remaining_bytes = (transfer_remaining_bytes < chunk_remaining_bytes) ?
                             transfer_remaining_bytes : chunk_remaining_bytes;
+`endif
 
   // Narrow transfers may legitimately finish with fewer bytes than the
   // programmed 1/2/4-byte transaction width (for example a 3-byte tail in
