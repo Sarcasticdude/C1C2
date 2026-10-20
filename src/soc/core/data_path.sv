@@ -2524,14 +2524,10 @@ module data_path import cvw::*; #(
                           & ~uncached_stall & ~dsettle & ~lsu_txn_busy;
     wire  dfault_any_now = LSULoadPageFaultM | LSUStoreAmoPageFaultM
                          | LSULoadAccessFaultM | LSUStoreAmoAccessFaultM;
-`ifdef DMMU_2CYCLE
     // DMMU_2CYCLE: the first serve cycle of a paged op is the D-TLB lookup (registered in the TLB); the
     // pre-check resolves on the next one (+1 cycle per paged S/U memop). Not-ready cycles carry no miss
     // and no fault (mmu.sv / tlb.sv), so only clean needs the extra term.
     wire  precheck_clean = dmmu_serve_mem & ~DTLBMissM & ~DTLBNotReadyM & ~sel_hptw & ~dfault_any_now;
-`else
-    wire  precheck_clean = dmmu_serve_mem & ~DTLBMissM & ~sel_hptw & ~dfault_any_now;
-`endif
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n)                            precheck_clean_q <= 1'b0;
         else if (mem_wb_reg_en | mem_wb_reg_clr) precheck_clean_q <= 1'b0;
@@ -2579,12 +2575,8 @@ module data_path import cvw::*; #(
     `define TP_MISS  tp_core_miss
     `define TP_CACHE tp_core_cacheable
 `else
-`ifdef DMMU_2CYCLE
     // a translated MEM-owned request also waits while its lookup is not registered (PA/PMA not valid yet)
     `define TP_MISS  (DTLBMissM | DTLBNotReadyM)
-`else
-    `define TP_MISS  DTLBMissM
-`endif
     `define TP_CACHE is_dcacheable
 `endif
     wire  precheck_resolved = precheck_clean & precheck_clean_q;

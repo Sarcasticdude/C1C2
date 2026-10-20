@@ -131,7 +131,6 @@ module tlb import cvw::*;  #(parameter cvw_t P,
            .SATP_ASID, .Matches, .HitPageType(HitPageType_c), .CAMHit(CAMHit_c));
   tlbram #(P, TLB_ENTRIES) tlbram(.clk, .reset, .PTE, .Matches, .WriteEnables, .PPN(PPN_c), .PTEAccessBits(PTEAccessBits_c), .PTE_Gs, .PTE_NAPOTs);
 
-`ifdef DMMU_2CYCLE
   if (ITLB == 0) begin : xlat2
     // DMMU_2CYCLE (2026-10-19, CVA6-style D-MMU): cycle 1 is the CAM lookup + PTE select, REGISTERED here;
     // cycle 2 derives the PA (mixer), the permission / page-fault check (tlbcontrol) and, in mmu.sv, the
@@ -188,10 +187,6 @@ module tlb import cvw::*;  #(parameter cvw_t P,
     assign Ready = 1'b1;
     assign CAMHit = CAMHit_c; assign PPN = PPN_c; assign PTEAccessBits = PTEAccessBits_c; assign HitPageType = HitPageType_c;
   end
-`else
-  assign Ready = 1'b1;
-  assign CAMHit = CAMHit_c; assign PPN = PPN_c; assign PTEAccessBits = PTEAccessBits_c; assign HitPageType = HitPageType_c;
-`endif
   assign TLBMiss      = TLBMiss_w      & Ready;
   assign TLBPageFault = TLBPageFault_w & Ready;
   assign UpdateDA     = UpdateDA_w     & Ready;
