@@ -40,6 +40,7 @@ module pmpchecker import cvw::*;  #(parameter cvw_t P) (
   // this will be understood as a var. However, if we don't supply the `var`
   // keyword, the compiler warns us that it's interpreting the signal as a var,
   // which we might not intend.
+  input  logic                     clk,   // PMP_PREDECODE registers in pmpadrdec (unused otherwise)
   input  var logic [7:0]           PMPCFG_ARRAY_REGW[P.PMP_ENTRIES-1:0],
   input  var logic [P.PA_BITS-3:0] PMPADDR_ARRAY_REGW[P.PMP_ENTRIES-1:0],
   input  logic                     ExecuteAccessF, WriteAccessM, ReadAccessM,
@@ -63,6 +64,7 @@ module pmpchecker import cvw::*;  #(parameter cvw_t P) (
 
   if (P.PMP_ENTRIES > 0) begin: pmp // prevent complaints about array of no elements when PMP_ENTRIES = 0
     pmpadrdec #(P) pmpadrdecs[P.PMP_ENTRIES-1:0](
+      .clk,
       .PhysicalAddress,
       .Size,
       .PMPCfg(PMPCFG_ARRAY_REGW),

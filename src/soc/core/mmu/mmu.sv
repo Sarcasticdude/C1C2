@@ -187,7 +187,7 @@ module mmu import cvw::*;  #(parameter cvw_t P,
   if ((IMMU == 0)
      ) begin : pmp_comb
     if (P.PMP_ENTRIES > 0) begin : pmp
-      pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress), .EffectivePrivilegeModeW(EffectivePrivilegeModeW),
+      pmpchecker #(P) pmpchecker(.clk(clk), .PhysicalAddress(PhysicalAddress), .EffectivePrivilegeModeW(EffectivePrivilegeModeW),
         .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
         .ExecuteAccessF(ExecuteAccessF), .WriteAccessM(WriteAccessM), .ReadAccessM(ReadAccessM), .Size(Size), .CMOpM(CMOpM),
         .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);
@@ -213,7 +213,7 @@ module mmu import cvw::*;  #(parameter cvw_t P,
           Size_q, CMOpM_q, EffectivePrivilegeModeW_q}));
 
     if (P.PMP_ENTRIES > 0) begin : pmp
-      pmpchecker #(P) pmpchecker(.PhysicalAddress(PhysicalAddress_q), .EffectivePrivilegeModeW(EffectivePrivilegeModeW_q),
+      pmpchecker #(P) pmpchecker(.clk(clk), .PhysicalAddress(PhysicalAddress_q), .EffectivePrivilegeModeW(EffectivePrivilegeModeW_q),
         .PMPCFG_ARRAY_REGW, .PMPADDR_ARRAY_REGW,
         .ExecuteAccessF(ExecuteAccessF_q), .WriteAccessM(WriteAccessM_q), .ReadAccessM(ReadAccessM_q), .Size(Size_q), .CMOpM(CMOpM_q),
         .PMPInstrAccessFaultF, .PMPLoadAccessFaultM, .PMPStoreAmoAccessFaultM);

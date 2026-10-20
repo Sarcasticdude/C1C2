@@ -2336,7 +2336,7 @@ module data_path import cvw::*; #(
     logic pma_load_fault_pma, pma_store_amo_fault_pma;
     logic pmp_bare_load_fault, pmp_bare_store_fault;
     wire [1:0] pmp_bare_priv = (current_priv_mode == 2'b11 && STATUS_MPRV) ? STATUS_MPP : current_priv_mode;
-    pmpchecker #(P) mem_stage_pmp (
+    pmpchecker #(P) mem_stage_pmp (.clk(clk), 
         .PhysicalAddress(mem_addr[P.PA_BITS-1:0]),
         .EffectivePrivilegeModeW(pmp_bare_priv),
         .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW),
@@ -2377,7 +2377,7 @@ module data_path import cvw::*; #(
         .WriteAccessM(bare_wr_exe), .ReadAccessM(bare_rd_exe), .PBMemoryType(2'b00),
         .Cacheable(), .Idempotent(), .SelTIM(), .PMAInstrAccessFaultF(),
         .PMALoadAccessFaultM(bx_pma_ld), .PMAStoreAmoAccessFaultM(bx_pma_st));
-    pmpchecker #(P) exe_stage_pmp(
+    pmpchecker #(P) exe_stage_pmp(.clk(clk), 
         .PhysicalAddress(bare_addr_exe[P.PA_BITS-1:0]), .EffectivePrivilegeModeW(pmp_bare_priv),
         .PMPCFG_ARRAY_REGW(PMPCFG_ARRAY_REGW), .PMPADDR_ARRAY_REGW(PMPADDR_ARRAY_REGW),
         .ExecuteAccessF(1'b0), .WriteAccessM(bare_wr_exe), .ReadAccessM(bare_rd_exe),
