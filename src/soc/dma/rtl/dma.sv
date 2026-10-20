@@ -857,7 +857,6 @@ module dma
   // correct write strobes for the final word of the transfer.
   assign transfer_remaining_bytes = reg2hw.total_data_size.q - transfer_byte_q;
   assign chunk_remaining_bytes = reg2hw.chunk_data_size.q - chunk_byte_q;
-`ifdef DMA_REMAIN_Q
   // DMA_REMAIN_Q (Concordia-2 Nexys Video fmax round 2, 2026-10-16): remaining_bytes is a register,
   // computed from the byte counters' NEXT values, so it equals the combinational form below on every
   // cycle in which the size registers did not change on the previous cycle. Cuts the chain
@@ -881,10 +880,6 @@ module dma
   a_dma_remain_q: assert property (@(posedge clk_i) disable iff (!rst_ni)
     (ctrl_state_q != DmaIdle) && (tds_q == reg2hw.total_data_size.q) && (cds_q == reg2hw.chunk_data_size.q)
     |-> (remaining_bytes_q == remaining_bytes_live));
-`endif
-`else
-  assign remaining_bytes = (transfer_remaining_bytes < chunk_remaining_bytes) ?
-                            transfer_remaining_bytes : chunk_remaining_bytes;
 `endif
 
   // Narrow transfers may legitimately finish with fewer bytes than the
