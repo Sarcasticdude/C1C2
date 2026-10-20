@@ -897,7 +897,9 @@ module lsudq #(
                     | (amo_q == A_WAITST)
 `endif
                     ;
-    wire iss_busy_n = trap_i ? (iss_q & ~txn_resolve) : (~q_ack & (iss_q | start_st | start_ld));
+    // push_iss (LQ_PUSH_ISSUE; constant 0 without it) sets iss_q like start_ld: it is exclusive with
+    // start_ld (empty vs non-empty LQ) and start_st (~sq_ready) and never fires in the trap arm.
+    wire iss_busy_n = trap_i ? (iss_q & ~txn_resolve) : (~q_ack & (iss_q | start_st | start_ld | push_iss));
     (* max_fanout = 24 *) logic busy_q;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) busy_q <= 1'b0;
@@ -935,6 +937,7 @@ module lsudq #(
         else if (start_plain | amo_start) req_addr_q <= mem_addr_mem_i;
         else if (start_st)                req_addr_q <= sq_head.addr;
         else if (start_ld)                req_addr_q <= lq_head.addr;
+        else if (push_iss)                req_addr_q <= push_pa;   // LQ_PUSH_ISSUE: the entry written this edge
     assign lsu_req_addr_o = req_addr_q;
 `ifndef SYNTHESIS
     a_req_addr_q: assert property (@(posedge clk) disable iff (!reset_n)
