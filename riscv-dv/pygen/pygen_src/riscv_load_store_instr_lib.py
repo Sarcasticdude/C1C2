@@ -109,6 +109,16 @@ class riscv_load_store_base_instr_stream(riscv_mem_access_stream):
             self.sp_rnd_order_c.constraint_mode(False)
 
     def post_randomize(self):
+        # verif patch: the SV rs1_c (commented out here: "pyvsc error") - the base register must not be
+        # ZERO, a reserved register (sp/tp/scratch: the trap handler's stack) or one of this stream's
+        # reserved_rd; SP only when use_sp_as_rs1 picked it on purpose. Re-pick if the solver ignored it.
+        bad = [int(riscv_reg_t.ZERO)] + [int(r) for r in cfg.reserved_regs] + [int(r) for r in self.reserved_rd]
+        if not (self.use_sp_as_rs1 and self.rs1_reg == riscv_reg_t.SP) and int(self.rs1_reg) in bad:
+            choices = [r for r in riscv_reg_t if int(r) < 32 and int(r) not in bad and r != riscv_reg_t.SP]
+            if not choices:
+                logging.critical("No legal base register for load/store stream")
+                sys.exit(1)
+            self.rs1_reg = random.choice(choices)
         self.randomize_offset()
         # rs1 cannot be modified by other instructions
         if not(self.rs1_reg in self.reserved_rd):
@@ -131,8 +141,9 @@ class riscv_load_store_base_instr_stream(riscv_mem_access_stream):
             # Assign the allowed load/store instructions based on address alignment
             # This is done separately rather than a constraint to improve the randomization
             # performance
-            allowed_instr.extend(
-                [riscv_instr_name_t.LB, riscv_instr_name_t.LBU, riscv_instr_name_t.SB])
+            # verif patch: per instruction, as the SV original (it accumulated across all of them, so a
+            # compressed form allowed for one offset was used with another, illegal one)
+            allowed_instr = [riscv_instr_name_t.LB, riscv_instr_name_t.LBU, riscv_instr_name_t.SB]
             if not cfg.enable_unaligned_load_store:
                 if (self.addr[i] & 1) == 0:
                     allowed_instr.extend(
@@ -308,3 +319,79 @@ class riscv_load_store_hazard_instr_stream(riscv_load_store_base_instr_stream):
                     sys.exit(1)
                 self.offset[i] = offset_
                 self.addr[i] = addr_
+
+
+# ---------------------------------------------------------------------------------------------
+# verif patch: streams of the SV library missing from the Python port (riscv_load_store_instr_lib.sv)
+# ---------------------------------------------------------------------------------------------
+
+# Use a small set of GPRs (6) to create WAW/RAW/WAR hazards between loads/stores and other instructions
+@vsc.randobj
+class riscv_hazard_instr_stream(riscv_load_store_base_instr_stream):
+    def __init__(self):
+        super().__init__()
+
+    @vsc.constraint
+    def avail_reg_c(self):
+        self.avail_regs.size == 6
+
+    @vsc.constraint
+    def legal_c(self):
+        self.num_load_store.inside(vsc.rangelist(vsc.rng(10, 30)))
+        self.num_mixed_instr.inside(vsc.rangelist(vsc.rng(10, 30)))
+
+
+# Back-to-back load/store sequences to several data pages, mixed together (frequent page/TLB switch).
+# Each page access uses its own base register, which no other sequence may overwrite.
+@vsc.randobj
+class riscv_multi_page_load_store_instr_stream(riscv_mem_access_stream):
+    def __init__(self):
+        super().__init__()
+        self.num_of_instr_stream = vsc.rand_uint32_t()
+        self.same_page = 0          # riscv_mem_region_stress_test: every sequence on one page
+
+    @vsc.constraint
+    def reasonable_c(self):
+        self.num_of_instr_stream.inside(vsc.rangelist(vsc.rng(2, 8)))
+
+    def post_randomize(self):
+        maxp = int(self.max_data_page_id)
+        n = int(self.num_of_instr_stream)
+        if self.same_page:
+            n = min(n, 5)
+            pages = [random.randrange(maxp)] * n
+        else:
+            n = min(n, maxp)                       # SV: unique data_page_id < max_data_page_id
+            pages = random.sample(range(maxp), n)
+        bad = {0, int(riscv_reg_t.SP)} | {int(r) for r in cfg.reserved_regs} | \
+              {int(r) for r in self.reserved_rd}
+        regs = random.sample([r for r in range(1, 32) if r not in bad], n)   # SV: unique rs1_reg
+        self.instr_list = []
+        for i in range(n):
+            st = riscv_load_store_stress_instr_stream()
+            st.hart = self.hart
+            st.kernel_mode = self.kernel_mode
+            st.label = self.label
+            # no sequence may overwrite another sequence's base register
+            st.reserved_rd = list(self.reserved_rd) + [riscv_reg_t(regs[j]) for j in range(n) if j != i]
+            with st.randomize_with() as it:
+                it.use_sp_as_rs1 == 0
+                it.rs1_reg == riscv_reg_t(regs[i])
+                it.data_page_id == pages[i]
+                it.num_load_store.inside(vsc.rangelist(vsc.rng(5, 10)))
+            if i == 0:
+                self.instr_list = st.instr_list
+            else:
+                self.mix_instr_stream(st.instr_list)
+
+
+# Access different locations of the same memory region
+@vsc.randobj
+class riscv_mem_region_stress_test(riscv_multi_page_load_store_instr_stream):
+    def __init__(self):
+        super().__init__()
+        self.same_page = 1
+
+    @vsc.constraint
+    def reasonable_c(self):
+        self.num_of_instr_stream.inside(vsc.rangelist(vsc.rng(2, 5)))

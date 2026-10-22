@@ -147,17 +147,23 @@ class riscv_loop_instr(riscv_rand_instr_stream):
         self.loop_branch_instr = [0] * self.num_of_nested_loop
         self.loop_branch_target_instr = [0] * self.num_of_nested_loop
         for i in range(self.num_of_nested_loop):
+            # values already solved for this loop, as plain constants (referencing another object's rand
+            # fields inside randomize_with raises a pyvsc KeyError)
+            cnt_reg = self.loop_cnt_reg[i]; limit_reg = self.loop_limit_reg[i]
+            init_val = int(self.loop_init_val[i]); limit_val = int(self.loop_limit_val[i])
+            step_val = int(self.loop_step_val[i])
             # Instruction to init the loop counter
             try:
-                self.loop_init_instr.insert(2 * i, riscv_instr.get_rand_instr())
+                self.loop_init_instr[2 * i] = riscv_instr.get_rand_instr(
+                    include_instr = [riscv_instr_name_t.ADDI])
                 # TODO
                 '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
                 include_instr = [riscv_instr_name_t.ADDI])'''
                 # Removed include_instr ADDI for now to avoid unrecognized colon
                 with self.loop_init_instr[2 * i].randomize_with():
-                    self.loop_init_instr[2 * i].rd == self.loop_cnt_reg[i]
+                    self.loop_init_instr[2 * i].rd == cnt_reg
                     self.loop_init_instr[2 * i].rs1 == riscv_reg_t.ZERO
-                    self.loop_init_instr[2 * i].imm == self.loop_init_val[i]
+                    self.loop_init_instr[2 * i].imm == init_val
                     self.loop_init_instr[2 * i].comment = \
                         pkg_ins.format_string("init loop {} counter".format(i))
             except Exception:
@@ -165,15 +171,16 @@ class riscv_loop_instr(riscv_rand_instr_stream):
                 sys.exit(1)
             # Instruction to init loop limit
             try:
-                self.loop_init_instr[2 * i + 1] = riscv_instr.get_rand_instr()
+                self.loop_init_instr[2 * i + 1] = riscv_instr.get_rand_instr(
+                    include_instr = [riscv_instr_name_t.ADDI])
                 # TODO
                 '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
                 include_instr = [riscv_instr_name_t.ADDI])'''
                 # Removed include_instr ADDI for now to avoid unrecognized colon
                 with self.loop_init_instr[2 * i + 1].randomize_with():
-                    self.loop_init_instr[2 * i + 1].rd == self.loop_limit_reg[i]
+                    self.loop_init_instr[2 * i + 1].rd == limit_reg
                     self.loop_init_instr[2 * i + 1].rs1 == riscv_reg_t.ZERO
-                    self.loop_init_instr[2 * i + 1].imm == self.loop_limit_val[i]
+                    self.loop_init_instr[2 * i + 1].imm == limit_val
                     self.loop_init_instr[2 * i + 1].comment = \
                         pkg_ins.format_string("init loop {} limit".format(i))
             except Exception:
@@ -204,30 +211,28 @@ class riscv_loop_instr(riscv_rand_instr_stream):
             self.loop_branch_target_instr[i].label = pkg_ins.format_string(
                 "{}_{}_t".format(self.label, i))
             # Instruction to update loop counter
-            self.loop_update_instr[i] = riscv_instr.get_rand_instr()
-            # TODO
-            '''self.loop_update_instr[i] = riscv_instr.get_rand_instr(
-                include_instr = [riscv_instr_name_t.ADDI])'''
-            # Removing include_instr ADDI for now to avoid unrecognized colon
-            # Commenting for now due to key error
-            '''with self.loop_update_instr[i].randomize_with():
-                self.loop_update_instr[i].rd == self.loop_cnt_reg[i]
-                self.loop_update_instr[i].rs1 == self.loop_cnt_reg[i]
-                self.loop_update_instr[i].imm == self.loop_step_val[i]'''
+            self.loop_update_instr[i] = riscv_instr.get_rand_instr(
+                include_instr = [riscv_instr_name_t.ADDI])
+            try:
+                with self.loop_update_instr[i].randomize_with():
+                    self.loop_update_instr[i].rd == cnt_reg
+                    self.loop_update_instr[i].rs1 == cnt_reg
+                    self.loop_update_instr[i].imm == step_val
+            except Exception as e:
+                logging.critical("Cannot randomize loop update instruction: %r cnt=%s step=%s", e, self.loop_cnt_reg[i], self.loop_step_val[i])
+                sys.exit(1)
             self.loop_update_instr[i].comment = pkg_ins.format_string(
                 "update loop {} counter".format(i))
             # Backward branch instruction
             self.loop_branch_instr[i] = riscv_instr.get_rand_instr(
                 include_instr = [self.branch_type[i]])
             self.loop_branch_instr[i].randomize()
-            with self.loop_branch_instr[i].randomize_with():
-                self.loop_branch_instr[i].rs1 == self.loop_cnt_reg[i]
-                # Getting PyVSC related error
-                # TODO
-                '''with vsc.if_then((self.branch_type[i] != riscv_instr_name_t.C_BEQZ) or
-                                 (self.branch_type[i] != riscv_instr_name_t.C_BNEZ)):
-                    self.loop_branch_instr[i].rs2 == self.loop_limit_reg[i]
-                '''
+            # the SV original constrains rs1 == counter and (not C_BEQZ/C_BNEZ) rs2 == limit; the branch has
+            # no other dependent field (its target is a label), so set them after the plain randomize
+            # (a randomize_with on them hits a pyvsc solve failure inside the generator)
+            self.loop_branch_instr[i].rs1 = cnt_reg
+            if self.branch_type[i] not in [riscv_instr_name_t.C_BEQZ, riscv_instr_name_t.C_BNEZ]:
+                self.loop_branch_instr[i].rs2 = limit_reg
             self.loop_branch_instr[i].comment = pkg_ins.format_string(
                 "branch for loop {}".format(i))
             self.loop_branch_instr[i].imm_str = self.loop_branch_target_instr[i].label
@@ -246,10 +251,8 @@ class riscv_loop_instr(riscv_rand_instr_stream):
     def build_loop_instr_stream(self):
         self.loop_instr = []
         for i in range(self.num_of_nested_loop):
-            self.loop_instr.append(self.loop_init_instr[2 * i])
-            self.loop_instr.append(self.loop_init_instr[2 * i + 1])
-            self.loop_instr.append(self.loop_branch_target_instr[i])
-            self.loop_instr.append(self.loop_update_instr[i])
-            self.loop_instr.append(self.loop_instr[i])
-            self.loop_instr.append(self.loop_branch_instr[i])
+            # as the SV original: loop i wraps the stream built so far (the inner loops)
+            self.loop_instr = ([self.loop_init_instr[2 * i], self.loop_init_instr[2 * i + 1],
+                                self.loop_branch_target_instr[i], self.loop_update_instr[i]]
+                               + self.loop_instr + [self.loop_branch_instr[i]])
         logging.info("Totally {} instructions have been added".format(len(self.loop_instr)))

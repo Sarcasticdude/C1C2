@@ -157,7 +157,9 @@ class riscv_rand_instr_stream(riscv_instr_stream):
 
     @vsc.constraint
     def avail_reg_c(self):
-        self.avail_regs.size == 10
+        # verif patch: as the SV original, no register restriction by default (empty avail_regs);
+        # streams that want a small register set (hazard) override this constraint
+        self.avail_regs.size == 0
 
     def create_instr_instance(self):
         for i in range(self.instr_cnt):
@@ -176,20 +178,24 @@ class riscv_rand_instr_stream(riscv_instr_stream):
         self.setup_instruction_dist(no_branch, no_load_store)
 
     def randomize_avail_regs(self):
-        pass
-        # TODO
-        '''if self.avail_regs.size > 0:
-            try:
-                with vsc.randomize_with(self.avail_regs):
-                    vsc.unique(self.avail_regs)
-                    self.avail_regs[0].inside(vsc.rangelist(vsc.rng(riscv_reg_t.S0,
-                                                                    riscv_reg_t.A5)))
-                    with vsc.foreach(self.avail_regs, idx = True) as i:
-                        self.avail_regs[i].not_inside(vsc.rangelist(cfg.reserved_regs,
-                                                                    self.reserved_rd))
-            except Exception:
-                logging.critical("Cannot randomize avail_regs")
-                sys.exit(1)'''
+        # verif patch (SV riscv_instr_stream::randomize_avail_regs): unique registers, the first one in
+        # S0..A5 (usable by compressed instructions), none reserved (cfg or this stream)
+        n = len(self.avail_regs)
+        if n == 0:
+            return
+        bad = {0} | {int(r) for r in cfg.reserved_regs} | {int(r) for r in self.reserved_rd}
+        first = [r for r in range(int(riscv_reg_t.S0), int(riscv_reg_t.A5) + 1) if r not in bad]
+        if not first:
+            logging.critical("Cannot randomize avail_regs")
+            sys.exit(1)
+        pick = [random.choice(first)]
+        rest = [r for r in range(1, 32) if r not in bad and r not in pick]
+        if len(rest) < n - 1:
+            logging.critical("Cannot randomize avail_regs")
+            sys.exit(1)
+        pick += random.sample(rest, n - 1)
+        for k in range(n):
+            self.avail_regs[k] = riscv_reg_t(pick[k])
 
     def setup_instruction_dist(self, no_branch = 0, no_load_store = 1):
         if cfg.dist_control_mode:
@@ -239,15 +245,13 @@ class riscv_rand_instr_stream(riscv_instr_stream):
         return instr
 
     def randomize_gpr(self, instr):
-        # pyvsc 0.9.4's solver gives up on `rd not_inside reserved_regs` even
-        # when a valid solution exists. Try with the constraint first; if the
-        # solver fails, fall back to no rd constraint. The fallback may pick
-        # an rd that's in the reserved set — usually fine, the main loss is
-        # that test scaffolding regs (sp/tp/scratch) might get clobbered in
-        # rare cases. CB_FORMAT (C.BEQZ/C.BNEZ) only reads rs1 — no
-        # rs1-constraint needed; that combo over-constrained the solver too.
-        forbidden_rd = list(self.reserved_rd) + list(cfg.reserved_regs)
-        try:
+        # verif patch (SV riscv_instr_stream::randomize_gpr): the destination must never be a reserved
+        # register (sp/tp/scratch: the test's own trap handler and stack) - rd, and for CB format
+        # (c.srli/c.srai/c.andi write rs1') also rs1. pyvsc 0.9.x often fails to solve the not_inside
+        # form, so solve the register-availability part and keep only a compliant solution (rejection
+        # sampling); fail loudly instead of clobbering a reserved register.
+        forbidden = [int(r) for r in list(self.reserved_rd) + list(cfg.reserved_regs)]
+        for _attempt in range(200):
             with instr.randomize_with() as it:
                 with vsc.if_then(self.avail_regs.size > 0):
                     with vsc.if_then(instr.has_rs1):
@@ -256,20 +260,12 @@ class riscv_rand_instr_stream(riscv_instr_stream):
                         instr.rs2.inside(vsc.rangelist(self.avail_regs))
                     with vsc.if_then(instr.has_rd):
                         instr.rd.inside(vsc.rangelist(self.avail_regs))
-                if forbidden_rd:
-                    with vsc.if_then(instr.has_rd):
-                        instr.rd.not_inside(vsc.rangelist(forbidden_rd))
-        except Exception:
-            with instr.randomize_with() as it:
-                with vsc.if_then(self.avail_regs.size > 0):
-                    with vsc.if_then(instr.has_rs1):
-                        instr.rs1.inside(vsc.rangelist(self.avail_regs))
-                    with vsc.if_then(instr.has_rs2):
-                        instr.rs2.inside(vsc.rangelist(self.avail_regs))
-                    with vsc.if_then(instr.has_rd):
-                        instr.rd.inside(vsc.rangelist(self.avail_regs))
-        # TODO: Add constraint for CSR, floating point register
-        return instr
+            bad = (instr.has_rd and int(instr.rd) in forbidden) or \
+                  (instr.format == riscv_instr_format_t.CB_FORMAT and int(instr.rs1) in forbidden)
+            if not bad:
+                return instr
+        raise RuntimeError("randomize_gpr: no destination outside the reserved registers for {}".format(
+            type(instr).__name__))
 
     def get_init_gpr_instr(self, gpr, val):
         # TODO

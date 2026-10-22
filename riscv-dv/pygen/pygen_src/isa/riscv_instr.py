@@ -243,34 +243,25 @@ class riscv_instr:
 
         disallowed_instr.extend(exclude_instr)
 
-        # TODO Randomization logic needs to be frame with PyVSC library
-        if len(disallowed_instr) == 0:
-            try:
-                if len(include_instr) > 0:
-                    if len(include_instr) == 1:
-                        idx = 0
-                    else:
-                        idx = random.randrange(0, len(include_instr) - 1)
-                    name = include_instr[idx]
-                elif len(allowed_instr) > 0:
-                    idx = random.randrange(0, len(allowed_instr) - 1)
-                    name = allowed_instr[idx]
-                else:
-                    idx = random.randrange(0, len(cls.instr_names) - 1)
-                    name = cls.instr_names[idx]
-            except Exception:
-                logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
-                sys.exit(1)
+        # verif patch (SV riscv_instr::get_rand_instr): candidates = include_instr if given, else the
+        # included categories/groups, else every instruction; minus everything excluded (by
+        # instruction, category or group). The original Python ignored the exclusions whenever any
+        # were given and could never pick the last list element (randrange(0, len - 1)).
+        def key(x):
+            return x.name if hasattr(x, "name") else str(x)
+        if len(include_instr) > 0:
+            pool = list(include_instr)
+        elif len(allowed_instr) > 0:
+            pool = list(allowed_instr)
         else:
-            try:
-                name = random.choice(cls.instr_names)
-                if len(include_instr) > 0:
-                    name = random.choice(include_instr)
-                if len(allowed_instr) > 0:
-                    name = random.choice(allowed_instr)
-            except Exception:
-                logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
-                sys.exit(1)
+            pool = list(cls.instr_names)
+        bad = {key(x) for x in disallowed_instr}
+        by_key = {key(n): n for n in cls.instr_names}
+        cand = [by_key[key(x)] for x in pool if key(x) not in bad and key(x) in by_key]
+        if not cand:
+            logging.critical("[%s] Cannot generate random instruction", riscv_instr.__name__)
+            sys.exit(1)
+        name = random.choice(cand)
         # rs1 rs2 values are overwriting and the last generated values are
         # getting assigned for a particular instruction hence creating different
         # object address and id to ratain the randomly generated values.
@@ -283,7 +274,7 @@ class riscv_instr:
         if len(load_store_instr) == 0:
             load_store_instr = cls.instr_category["LOAD"] + \
                 cls.instr_category["STORE"]
-        cls.idx = random.randrange(0, len(load_store_instr) - 1)
+        cls.idx = random.randrange(0, len(load_store_instr))   # verif patch: last element too
         name = load_store_instr[cls.idx]
         instr_h = copy.copy(cls.instr_template[name])
         return instr_h

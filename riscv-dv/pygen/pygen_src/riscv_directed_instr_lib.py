@@ -182,6 +182,11 @@ class riscv_int_numeric_corner_stream(riscv_directed_instr_stream):
         self.num_of_instr in vsc.rangelist(vsc.rng(15, 30))
 
     @vsc.constraint
+    def avail_reg_c(self):
+        # verif patch: overrides the base default (size 0); this stream works on 10 registers (SV)
+        self.avail_regs.size == 10
+
+    @vsc.constraint
     def avail_regs_c(self):
         # TODO
         self.avail_regs.size == 10  # self.num_of_avail_regs
