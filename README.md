@@ -109,5 +109,7 @@ CPI is clock cycles per instruction, so lower is better. This build needs 16% fe
   verification.
 - [docs/FLAG_EMBED_2026-10-19.md](docs/FLAG_EMBED_2026-10-19.md): the design has no compile-time
   flags; how they were built in and checked.
+- [docs/REGRESSION.md](docs/REGRESSION.md): running the regression (`scripts/regress_full.sh`), what
+  it uses and the expected result.
 - [docs/README_DETAILED.md](docs/README_DETAILED.md): the full previous README (SD controller, builds,
   regression, `make` targets).
