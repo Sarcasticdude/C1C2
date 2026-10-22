@@ -40,11 +40,14 @@ These files make up the configuration:
 
 ## Tools it needs (not in the repository)
 
+The Sail reference simulator for the dv suite **is** in the repository: `tools/sail/sail_riscv_sim`
+(0.13.1, needs only glibc; see `tools/sail/README.txt`). `$SAIL` overrides it.
+
+
 | Tool | Version used | Where it is looked for |
 |---|---|---|
 | Verilator | 5.028 | `PATH` |
 | RISC-V GCC (`riscv64-unknown-linux-gnu-`) | as in `/opt/riscv/bin` | `/opt/riscv/bin`, or set `CROSS` |
-| Sail RISC-V simulator (`sail_riscv_sim`), dv suite only | as in `/opt/riscv/bin` | `SAIL`, then `PATH`, then `/opt/riscv/bin` |
 | Python 3 | — | `PATH` |
 
 ## Expected result

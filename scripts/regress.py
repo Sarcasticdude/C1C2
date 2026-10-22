@@ -64,7 +64,9 @@ DEFAULTS = {
     "dv_dir": str(TESTS / "dv"),
     "dtest2": str(TESTS / "directed/dtest2"),
     "xv6": str(TESTS / "xv6/xv6_uartpoll.bin"),
-    "sail": os.environ.get("SAIL") or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
+    "sail": os.environ.get("SAIL")
+            or (str(ROOT / "tools/sail/sail_riscv_sim") if os.access(ROOT / "tools/sail/sail_riscv_sim", os.X_OK) else None)
+            or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": str(TESTS / "dv/sail.json"),
 }
 ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "sdcard", "dhrystone", "bootrom", "sdboot",
