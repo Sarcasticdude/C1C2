@@ -17,6 +17,17 @@ set TOP       soc_top_synth_wrapper
 
 ## Alinx AXKU5 board variant (::BOARD_AXKU5): every difference below is behind $AXKU5.
 set AXKU5 [expr {[info exists ::BOARD_AXKU5] && $::BOARD_AXKU5}]
+## Digilent Nexys Video variant (::BOARD_NV): every difference below is behind $NV.
+## ui_clk = 100 MHz; core_clk = 100 * NV_CORE_MULT / NV_CORE_CDIV (defaults 6.5 / 64,
+## the same defaults as soc_top_synth_wrapper_nv.sv).
+set NV [expr {[info exists ::BOARD_NV] && $::BOARD_NV}]
+set NV_MULT [expr {[info exists ::NV_CORE_MULT] ? double($::NV_CORE_MULT) : 6.5}]
+set NV_CDIV [expr {[info exists ::NV_CORE_CDIV] ? double($::NV_CORE_CDIV) : 64.0}]
+if {$NV} {
+    set _vco [expr {100.0 * $NV_MULT}]
+    if {$_vco < 600.0 || $_vco > 1200.0} { error "BOARD_NV: core MMCM VCO $_vco MHz outside 600..1200 (-1 grade)" }
+    if {!([info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM)} { error "BOARD_NV needs ::CORE_CLK_MMCM 1" }
+}
 
 ## sys_clk_i IOSTANDARD fix (Nexys only; the AXKU5 top has no sys_clk_i)
 if {!$AXKU5} {
@@ -54,11 +65,17 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
         set MMCM_MUL 52
         set MMCM_CDIV [expr {int(round(8 * ([info exists ::AXKU5_CORE_CDIV] ? $::AXKU5_CORE_CDIV : 128)))}]
     }
+    ## NV: both MMCME2 settings are 0.125-step reals, so x8 gives exact integers
+    ## (6.5 / 64 -> 52 / 512 -> 100 MHz * 52/512 = 10.15625 MHz).
+    if {$NV} {
+        set MMCM_MUL  [expr {int(round(8 * $NV_MULT))}]
+        set MMCM_CDIV [expr {int(round(8 * $NV_CDIV))}]
+    }
     create_generated_clock -name core_clk \
         -source [get_pins $MMCM_INST/CLKIN1] \
         -multiply_by $MMCM_MUL -divide_by $MMCM_CDIV \
         [get_pins $MMCM_INST/CLKOUT0]
-    set _ui_mhz [expr {$AXKU5 ? 200.0 : 81.25}]
+    set _ui_mhz [expr {$AXKU5 ? 200.0 : ($NV ? 100.0 : 81.25)}]
     puts "INFO: core_clk = ui_clk * $MMCM_MUL/$MMCM_CDIV via dedicated MMCM $MMCM_INST ([expr {$_ui_mhz*$MMCM_MUL/$MMCM_CDIV}] MHz)."
 } else {
     ## core_clk generated-clock from the soft /8 BUFG (fabric divider)
@@ -90,7 +107,8 @@ if {[info exists ::CORE_CLK_MMCM] && $::CORE_CLK_MMCM} {
 ## at gen_sync[*].i_sync/reg_q_reg[0], data at i_src/gen_word[*].data_q_reg;
 ## data dst = the mig clock clk_pll_i (data is captured outside i_dst).
 ## AXKU5: the DDR4 ui_clk is 200 MHz, so the pointer/data bound is its 5.0 ns period.
-set min_period_ns [expr {$AXKU5 ? 5.0 : 12.3}]
+## NV: the DDR3 ui_clk is 100 MHz, so the bound is its 10.0 ns period.
+set min_period_ns [expr {$AXKU5 ? 5.0 : ($NV ? 10.0 : 12.3)}]
 ## Memory-side clock: MIG clk_pll_i (Nexys) or the DDR4 IP's ui_clk (AXKU5, mmcm_clkout0
 ## in the board-proven example). Resolved ONCE; every site below uses $MEMCLK_NAME.
 if {$AXKU5} {
@@ -217,7 +235,8 @@ if {[llength $data_src_br] > 0 && [llength $data_dst_core] > 0} {
 ## (opt checkpoint, 2026-10-06: 7 endpoints, all y2_core_rst_sync_reg[*]). Constrain them as
 ## what they are: D of stage 0 = datapath-only bound, CLR = async reset (assert async; at
 ## deassert the chain input init_calib_settled is held 0 by the same reset).
-if {$AXKU5} {
+## NV: the same holds -- 100 MHz ui_clk vs 10.15625 MHz core_clk is 128:13, not integer.
+if {$AXKU5 || $NV} {
     ## Select by cell type + pin name (no bracket patterns in -filter).
     set _rs_ff  [get_cells -quiet -hier -filter {NAME =~ *y2_core_rst_sync_reg* && IS_SEQUENTIAL}]
     set _rs_d   [get_pins -quiet -of_objects $_rs_ff -filter {REF_PIN_NAME == D}]
@@ -282,6 +301,16 @@ if {!$AXKU5} {
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 puts "INFO: CFGBVS = VCCO, CONFIG_VOLTAGE = 3.3 V (Nexys A7-100T bank 0)."
+if {$NV} {
+    ## Hard check that the two clocks every software constant depends on are right.
+    set _cp [get_property PERIOD [get_clocks core_clk]]
+    set _mp [get_property PERIOD [get_clocks $MEMCLK_NAME]]
+    set _cp_exp [expr {10.0 * $NV_CDIV / $NV_MULT}]
+    puts "INFO: NV clock check: core_clk=$_cp ns (expect [format %.3f $_cp_exp] = [format %.5f [expr {1000.0/$_cp_exp}]] MHz), $MEMCLK_NAME=$_mp ns (expect 10.000)"
+    if {abs($_cp - $_cp_exp) > 0.01 || abs($_mp - 10.0) > 0.001} {
+        error "NV clock check FAILED: core_clk=$_cp $MEMCLK_NAME=$_mp"
+    }
+}
 } else {
 ## AXKU5: the xcku5p-ffvb676 package has no CFGBVS pin; JTAG configuration only.
 ## Hard check that the two clocks every software constant depends on are right.

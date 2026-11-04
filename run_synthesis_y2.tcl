@@ -28,6 +28,17 @@ set PART xc7a100tcsg324-1
 ## difference in this script is behind $AXKU5; with it 0 the Nexys flow is unchanged.
 set AXKU5 [expr {[info exists ::BOARD_AXKU5] && $::BOARD_AXKU5}]
 if {$AXKU5} { set PART xcku5p-ffvb676-2-i }
+## ---- Digilent Nexys Video variant (::BOARD_NV, set by wrap_nexys200t.tcl) ----
+## XC7A200T-1SBG484 + 512 MB DDR3 (7-series MIG regenerated from mig_nv.prj into
+## src/soc/mig_nv). Every NV difference in this script is behind $NV; with it 0 the
+## A7 and AXKU5 flows are unchanged.
+set NV [expr {[info exists ::BOARD_NV] && $::BOARD_NV}]
+if {$NV && $AXKU5} { error "BOARD_NV and BOARD_AXKU5 are mutually exclusive" }
+if {$NV} {
+    set PART    xc7a200tsbg484-1
+    set MIG_DIR $SOC_DIR/mig_nv/mig_7series_0/mig_7series_0/user_design
+    if {![file isdirectory $MIG_DIR]} { error "BOARD_NV: MIG not found at $MIG_DIR -- run regen_mig_nv.tcl" }
+}
 
 ## ---- Top module ----
 set TOP soc_top_synth_wrapper
@@ -101,6 +112,14 @@ set DEFINES [list]   ;# board / build-flow defines only: the design flags are bu
 set C2_BUILTIN {DMA_EN=1 SDCARD_EN=1 SDCARD_NATIVE=1}
 # DDR4_AXKU5: soc_top swaps the MIG for the DDR4 IP; the AXKU5 wrapper requires it.
 if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
+# DDR3_NV: soc_top's Nexys Video DDR3 port/MIG branch; the _nv wrapper requires it.
+# NV_CORE_MULT / NV_CORE_CDIV: core MMCM, core = 100 MHz * MULT / CDIV (RTL default
+# 6.5 / 64 = 10.15625 MHz). run_synth_then_impl_y2.tcl reads the same two variables.
+if {$NV} {
+    lappend DEFINES DDR3_NV=1
+    if {[info exists ::NV_CORE_MULT]} { lappend DEFINES NV_CORE_MULT=$::NV_CORE_MULT }
+    if {[info exists ::NV_CORE_CDIV]} { lappend DEFINES NV_CORE_CDIV=$::NV_CORE_CDIV }
+}
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
 if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
 # AXKU5_ILA: data_path freeze-capture taps for insert_ila_axku5core.tcl (debug builds only).
@@ -1787,7 +1806,23 @@ read_verilog -sv $SOC_DIR/soc_top.sv
 ## (AXKU5: skipped; the DDR4 IP is read below instead.)
 ## =============================================================================
 
-if {!$AXKU5} {
+if {$NV} {
+## Nexys Video DDR3 MIG (v4_2 file names): read the whole generated rtl/ tree
+## instead of a hard-coded list, minus the simulation-only top that redefines
+## mig_7series_0_mig. Same file set as nv_ddr3_test (silicon-proven).
+proc _nv_rglob {dir pat} {
+    set r [glob -nocomplain -types f -directory $dir $pat]
+    foreach d [glob -nocomplain -types d -directory $dir *] { lappend r {*}[_nv_rglob $d $pat] }
+    return $r
+}
+set _nv_mig {}
+foreach _f [_nv_rglob $MIG_DIR/rtl *.v] {
+    if {![string match *_mig_sim.v $_f]} { lappend _nv_mig $_f }
+}
+if {[llength $_nv_mig] < 50} { error "BOARD_NV: only [llength $_nv_mig] MIG RTL files under $MIG_DIR/rtl" }
+puts "INFO: BOARD_NV: reading [llength $_nv_mig] DDR3 MIG RTL files from $MIG_DIR/rtl"
+read_verilog $_nv_mig
+} elseif {!$AXKU5} {
 # -- clocking --
 read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_clk_ibuf.v
 read_verilog $MIG_DIR/rtl/clocking/mig_7series_v4_1_infrastructure.v
@@ -1918,6 +1953,8 @@ synth_ip [get_ips ddr4_0]
 ## ---------- Synthesis Wrapper (top-level) ----------
 if {$AXKU5} {
     read_verilog -sv $SRC_DIR/axku5/soc_top_synth_wrapper_axku5.sv
+} elseif {$NV} {
+    read_verilog -sv $SRC_DIR/soc_top_synth_wrapper_nv.sv
 } else {
 read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
 }
@@ -1937,7 +1974,10 @@ read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 # SoC-level pin constraints (UART, JTAG, GPIO, reset).
 # Onboard-JTAG build drops the Pmod JTAG pin block (those ports no longer exist
 # under USE_FPGA_JTAG); BSCANE2 needs no pin constraints.
-if {$ONBOARD_JTAG} {
+if {$NV} {
+    if {!$ONBOARD_JTAG} { error "BOARD_NV supports only the onboard-JTAG (BSCAN) build" }
+    read_xdc $SOC_DIR/pin-assignment-nv-bscan.xdc
+} elseif {$ONBOARD_JTAG} {
     read_xdc $SOC_DIR/pin-assignment-bscan.xdc
 } else {
     read_xdc $SOC_DIR/pin-assignment.xdc

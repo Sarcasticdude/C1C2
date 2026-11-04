@@ -82,6 +82,31 @@ module soc_top import cvw::*; #(
     input  wire         c0_sys_clk_n,
     // ACTIVE-HIGH. The MIG's sys_rst below is active-LOW; the DDR4 IP's is not.
     input  wire         ddr4_sys_rst,
+`elsif DDR3_NV
+    // Digilent Nexys Video: DDR3 MT41K256M16HA-125 (512 MB, x16) via the 7-series MIG
+    // regenerated from mig_nv.prj (src/soc/mig_nv). Same AXI contract as the DDR2 MIG
+    // (64-bit data, 6-bit IDs, ROUND_ROBIN, STRICT); 29-bit AXI address. No CS pin.
+    // ui_clk = 100 MHz (400 MHz memory clock, 4:1). Clocking as on the A7:
+    // SystemClock / ReferenceClock = No Buffer, wrapper owns IBUF + 200 MHz PLLE2.
+    ,
+    inout  wire [15:0]  ddr3_dq,
+    inout  wire [1:0]   ddr3_dqs_p,
+    inout  wire [1:0]   ddr3_dqs_n,
+    output wire [14:0]  ddr3_addr,
+    output wire [2:0]   ddr3_ba,
+    output wire         ddr3_ras_n,
+    output wire         ddr3_cas_n,
+    output wire         ddr3_we_n,
+    output wire         ddr3_reset_n,
+    output wire [0:0]   ddr3_ck_p,
+    output wire [0:0]   ddr3_ck_n,
+    output wire [0:0]   ddr3_cke,
+    output wire [1:0]   ddr3_dm,
+    output wire [0:0]   ddr3_odt,
+
+    input  wire         sys_clk_i,
+    input  wire         clk_ref_i,
+    input  wire         sys_rst,
 `else
     // DDR2 physical interface (directly to DDR2 model in testbench)
     ,
@@ -727,6 +752,21 @@ module soc_top import cvw::*; #(
     end
     assign init_calib_complete = behavioral_calib_done;
 
+`ifdef DDR3_NV
+    // Tie off DDR3 physical pins (unused in sim).
+    assign ddr3_addr    = '0;
+    assign ddr3_ba      = '0;
+    assign ddr3_cas_n   = 1'b1;
+    assign ddr3_ck_n    = '0;
+    assign ddr3_ck_p    = '0;
+    assign ddr3_cke     = '0;
+    assign ddr3_ras_n   = 1'b1;
+    assign ddr3_we_n    = 1'b1;
+    assign ddr3_reset_n = 1'b0;
+    assign ddr3_dm      = '0;
+    assign ddr3_odt     = '0;
+    // ddr3_dq, ddr3_dqs_p, ddr3_dqs_n are inout — leave undriven.
+`else
     // Tie off DDR2 physical pins (unused in sim).
     assign ddr2_addr  = '0;
     assign ddr2_ba    = '0;
@@ -740,6 +780,7 @@ module soc_top import cvw::*; #(
     assign ddr2_dm    = '0;
     assign ddr2_odt   = '0;
     // ddr2_dq, ddr2_dqs_p, ddr2_dqs_n are inout — leave undriven.
+`endif // DDR3_NV
 
     // Behavioral AXI memory wired to the same mig_* nets the real MIG would have used.
     // Note: axi_behavioral_mem ignores awsize/awcache/awprot/awqos/awlock and the
@@ -910,6 +951,91 @@ module soc_top import cvw::*; #(
         .c0_ddr4_s_axi_rlast       (mig_rlast),
         .c0_ddr4_s_axi_rvalid      (mig_rvalid),
         .c0_ddr4_s_axi_rready      (mig_rready)
+    );
+`elsif DDR3_NV
+    // MIG 7-Series DDR3 Controller (Nexys Video, src/soc/mig_nv). Module name is the
+    // same as the DDR2 MIG on purpose; the build reads exactly one of the two.
+    // AXI address is 29 bits (512 MB): the low bits of the 32-bit adapter address,
+    // exactly as the DDR4 path slices [30:0]. axi_mig_id_adapter still masks to its
+    // DRAM window, so software sees the same map as on the A7 until that is widened.
+    mig_7series_0 u_mig (
+        // DDR3 Physical Interface
+        .ddr3_addr              (ddr3_addr),
+        .ddr3_ba                (ddr3_ba),
+        .ddr3_cas_n             (ddr3_cas_n),
+        .ddr3_ck_n              (ddr3_ck_n),
+        .ddr3_ck_p              (ddr3_ck_p),
+        .ddr3_cke               (ddr3_cke),
+        .ddr3_ras_n             (ddr3_ras_n),
+        .ddr3_reset_n           (ddr3_reset_n),
+        .ddr3_we_n              (ddr3_we_n),
+        .ddr3_dq                (ddr3_dq),
+        .ddr3_dqs_n             (ddr3_dqs_n),
+        .ddr3_dqs_p             (ddr3_dqs_p),
+        .ddr3_dm                (ddr3_dm),
+        .ddr3_odt               (ddr3_odt),
+        .init_calib_complete    (init_calib_complete),
+        .device_temp            (),
+
+        // Application Interface
+        .ui_clk                 (ui_clk),
+        .ui_clk_sync_rst        (ui_clk_sync_rst),
+        .mmcm_locked            (mmcm_locked),
+        .aresetn                (aresetn),
+        .app_sr_req             (1'b0),
+        .app_ref_req            (1'b0),
+        .app_zq_req             (1'b0),
+        .app_sr_active          (app_sr_active),
+        .app_ref_ack            (app_ref_ack),
+        .app_zq_ack             (app_zq_ack),
+
+        // AXI Slave Interface
+        .s_axi_awid             (mig_awid),
+        .s_axi_awaddr           (mig_awaddr[28:0]),
+        .s_axi_awlen            (mig_awlen),
+        .s_axi_awsize           (mig_awsize),
+        .s_axi_awburst          (mig_awburst),
+        .s_axi_awlock           (mig_awlock),
+        .s_axi_awcache          (mig_awcache),
+        .s_axi_awprot           (mig_awprot),
+        .s_axi_awqos            (mig_awqos),
+        .s_axi_awvalid          (mig_awvalid),
+        .s_axi_awready          (mig_awready),
+
+        .s_axi_wdata            (mig_wdata),
+        .s_axi_wstrb            (mig_wstrb),
+        .s_axi_wlast            (mig_wlast),
+        .s_axi_wvalid           (mig_wvalid),
+        .s_axi_wready           (mig_wready),
+
+        .s_axi_bid              (mig_bid),
+        .s_axi_bresp            (mig_bresp),
+        .s_axi_bvalid           (mig_bvalid),
+        .s_axi_bready           (mig_bready),
+
+        .s_axi_arid             (mig_arid),
+        .s_axi_araddr           (mig_araddr[28:0]),
+        .s_axi_arlen            (mig_arlen),
+        .s_axi_arsize           (mig_arsize),
+        .s_axi_arburst          (mig_arburst),
+        .s_axi_arlock           (mig_arlock),
+        .s_axi_arcache          (mig_arcache),
+        .s_axi_arprot           (mig_arprot),
+        .s_axi_arqos            (mig_arqos),
+        .s_axi_arvalid          (mig_arvalid),
+        .s_axi_arready          (mig_arready),
+
+        .s_axi_rid              (mig_rid),
+        .s_axi_rdata            (mig_rdata),
+        .s_axi_rresp            (mig_rresp),
+        .s_axi_rlast            (mig_rlast),
+        .s_axi_rvalid           (mig_rvalid),
+        .s_axi_rready           (mig_rready),
+
+        // System Clock & Reset (No Buffer on both, as on the A7)
+        .sys_clk_i              (sys_clk_i),
+        .clk_ref_i              (clk_ref_i),
+        .sys_rst                (sys_rst)
     );
 `else
     // MIG 7-Series DDR2 Controller

@@ -285,6 +285,15 @@ set ::C2_BUSERR_DRAMONLY 1
 ## commit 8f25d1f) plus BOARD_AXKU5. Paths are relative to THIS script so a worktree
 ## build can never read or overwrite the main tree's sources or src/out_bootrom.
 set ::BOARD_AXKU5 0
+## ---- Digilent Nexys Video (XC7A200T, DDR3) -- 2026-11-04 nv-port ----
+## Selects src/soc/mig_nv, soc_top_synth_wrapper_nv.sv, pin-assignment-nv-bscan.xdc and
+## DDR3_NV in soc_top. Core clock = 100 MHz ui_clk * NV_CORE_MULT / NV_CORE_CDIV.
+## First bring-up at 10.15625 MHz (6.5 / 64): every A7 software constant was built for it
+## and timing is certain to close. Raise it only after the board boots (Step 8), and
+## rebuild the boot ROM / DTB for the new clock when you do.
+set ::BOARD_NV     1
+set ::NV_CORE_MULT 6.5
+set ::NV_CORE_CDIV 64.0
 ## LSU_QL_TRAPSAFE: lsu_ql ghost-transaction fix (root cause of the ssh-keygen freeze,
 ## proven on silicon 2026-10-07). Board-independent; see run_synthesis_y2.tcl.
 set ::LSU_QL_TRAPSAFE 1
