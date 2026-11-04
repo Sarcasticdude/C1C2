@@ -12,7 +12,7 @@ set -eu
 T=$(cd "$(dirname "$0")/.." && pwd)
 K=$T/linux/Image-console-fast.bin   # clock-independent kernel (same as the 150 MHz card)
 want() { [ "$(md5sum "$1" | cut -c1-8)" = "$2" ] || { echo "REFUSING: $1 md5 is not $2"; exit 1; }; }
-want "$T/stage1/stage1-10m-sdnative.bin" 44efcff7   # make SD_NATIVE=1 DMA_SD=1 CORE_HZ=10156250
+want "$T/stage1/stage1-10m-sdnative.bin" 305e8478   # make SD_NATIVE=1 DMA_SD=1 CORE_HZ=10156250
 want "$T/linux/fw_jump-10m.bin"      0a46d64d  # fw_jump-100m.bin, embedded FDT retargeted (nv_patch_fdt_clock.py)
 want "$T/linux/my-soc-10m.dtb"       f7867e5b      # my-soc-100m.dtb retargeted: timebase 3385416, clock-frequency 10156250
 want "$K"                            ff9beb04     # Image-console-fast (unchanged)

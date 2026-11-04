@@ -1045,7 +1045,9 @@ static int sd_init(void)
 {
     SD_DIVR     = SD_DIV_ID;
     SD_SETTINGS = 0;
-    SD_CMDTO    = SD_HZ / 500u;            // 2 ms
+    // Nexys Video 10 MHz: never less than the boot ROM's 0x40000 cycles (26 ms here,
+    // 1.7 ms at 150 MHz); 2 ms alone made every ACMD41 time out on this board.
+    SD_CMDTO    = (SD_HZ / 500u) < 0x40000u ? 0x40000u : SD_HZ / 500u;
     SD_RX_FLUSH = 1;
     trace_log(T_SPCR, SD_DIV_ID);
 
@@ -1066,8 +1068,9 @@ static int sd_init(void)
 
     uint32_t ocr = 0;
     for (n = 1; n <= 10000; n++) {         // CMD55 + ACMD41(HCS, 2.7-3.6 V) until powered up
-        (void)sd_cmdn(55, 0, R_SHORT | R_CRC);
-        (void)sd_cmdn(41, 0x40FF8000u, R_SHORT);
+        uint32_t e55 = sd_cmdn(55, 0, R_SHORT | R_CRC);
+        uint32_t e41 = sd_cmdn(41, 0x40FF8000u, R_SHORT);
+        if (n <= 3) trace_log(0x00A1u, (e55 << 16) | e41);   // first attempts: CMDEVT error bits
         ocr = SD_RESP_LO;
         if (ocr & 0x80000000u)
             break;
