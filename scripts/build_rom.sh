@@ -7,8 +7,8 @@
 # Fails if an image exceeds the 1 KB ROM (256 words).
 set -e
 cd "$(dirname "$0")/../src/soc/core"
-CC=/opt/riscv/bin/riscv64-unknown-linux-gnu-gcc
-OC=/opt/riscv/bin/riscv64-unknown-linux-gnu-objcopy
+CC=${CC:-/opt/riscv/bin/riscv64-unknown-linux-gnu-gcc}
+OC=${OC:-/opt/riscv/bin/riscv64-unknown-linux-gnu-objcopy}
 T=$(mktemp -d)
 build() {   # src out [cflags]
   local src=$1 out=$2; shift 2
