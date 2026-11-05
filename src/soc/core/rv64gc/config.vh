@@ -214,11 +214,19 @@ localparam logic [63:0] BOOTROM_RANGE    = 64'h000003FF;
 localparam logic BOOTROM_PRELOAD = 1'b0;
 localparam logic UNCORE_RAM_SUPPORTED = 1;
 localparam logic [63:0] UNCORE_RAM_BASE  = 64'h80000000;
+`ifdef DDR3_NV
+localparam logic [63:0] UNCORE_RAM_RANGE = 64'h1FFFFFFF;
+`else
 localparam logic [63:0] UNCORE_RAM_RANGE = 64'h07FFFFFF;
+`endif
 localparam logic UNCORE_RAM_PRELOAD = 1'b0;
 localparam logic EXT_MEM_SUPPORTED = 0;
 localparam logic [63:0] EXT_MEM_BASE     = 64'h80000000;
+`ifdef DDR3_NV
+localparam logic [63:0] EXT_MEM_RANGE    = 64'h1FFFFFFF;
+`else
 localparam logic [63:0] EXT_MEM_RANGE    = 64'h07FFFFFF;
+`endif
 // localparam logic CLINT_SUPPORTED = 1;
 localparam logic [63:0] CLINT_BASE       = 64'h02000000;
 localparam logic [63:0] CLINT_RANGE      = 64'h0000FFFF;

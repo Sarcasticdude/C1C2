@@ -1,3 +1,12 @@
+`ifndef C2_DRAM_MASK
+`ifdef DDR3_NV
+  `define C2_DRAM_MASK 32'h1FFFFFFF   // Nexys Video: 512 MB DDR3 (nv-port)
+  `define C2_DRAM_END  32'hA0000000
+`else
+  `define C2_DRAM_MASK 32'h07FFFFFF   // 128 MB (A7 DDR2 / AXKU5 / sim)
+  `define C2_DRAM_END  32'h88000000
+`endif
+`endif
 // =============================================================================
 // AXI MIG Adapter: Address Masking + AR Duplicate Filtering
 // =============================================================================
@@ -159,7 +168,7 @@ module axi_mig_id_adapter (
     always_ff @(posedge clk) begin
         if (s_awvalid && s_awready) begin
             aw_id_r    <= s_awid;
-            aw_addr_r  <= s_awaddr & 32'h07FFFFFF;
+            aw_addr_r  <= s_awaddr & `C2_DRAM_MASK;
             aw_len_r   <= s_awlen;
             aw_size_r  <= s_awsize;
             aw_burst_r <= s_awburst;
@@ -275,7 +284,7 @@ module axi_mig_id_adapter (
     // --- AR input: always ready when FIFO has space ---
     // Mask address on input, also capture X-detection flag as MSB of addr field
     wire ar_input_is_x = (^s_araddr === 1'bx);
-    wire [31:0] ar_masked_addr = ar_input_is_x ? 32'hDEAD_DEAD : (s_araddr & 32'h07FFFFFF);
+    wire [31:0] ar_masked_addr = ar_input_is_x ? 32'hDEAD_DEAD : (s_araddr & `C2_DRAM_MASK);
 
     assign ar_fifo_din = {s_arid, ar_masked_addr, s_arlen, s_arsize, s_arburst,
                           s_arlock, s_arcache, s_arprot, s_arqos};

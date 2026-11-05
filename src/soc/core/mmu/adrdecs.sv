@@ -44,8 +44,14 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // it, so AtomicAllowed (=SelRegions[2]=dmem) was 0 there -> Store/AMO access
   // fault. Widen to 128MB (0x07FFFFFF) to match EXT_MEM_RANGE + the AXI RAM rule
   // (0x80000000-0x88000000, Issue #20). riscv-dv addrs stay in range (no regress).
+`ifdef DDR3_NV
+  // nv-port: 512 MB DDR3 on the Nexys Video
+  localparam logic [63 : 0] DMEM_MASK  = 'h1fffffff;
+  localparam logic [63 : 0] IMEM_MASK  = 'h1fffffff;
+`else
   localparam logic [63 : 0] DMEM_MASK  = 'h07ffffff;
   localparam logic [63 : 0] IMEM_MASK  = 'h07ffffff;
+`endif
   localparam logic [63 : 0] UART1_MASK = 'h0000007F;
   localparam logic [63 : 0] UART2_MASK = 'h0000007F;
   localparam logic [64 : 0] GPIO_MASK  = 'h000000FF;
