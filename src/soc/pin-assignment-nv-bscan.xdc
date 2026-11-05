@@ -83,3 +83,6 @@ set_property CFGBVS VCCO        [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
 set_property BITSTREAM.CONFIG.CONFIGRATE 33  [current_design]
+## Match LiteX's digilent_nexys_video "sdcard": fast edges on every SD pin. Without it,
+## data reads at a 25 MHz card clock failed CRC (50 MHz core build, 2026-11-05).
+set_property SLEW FAST [get_ports {sd_clk sd_cmd sd_dat[*]}]
