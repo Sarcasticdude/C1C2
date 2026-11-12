@@ -200,3 +200,6 @@ verif/sdcard/tb/obj/
 verif/sdcard/tb/*.log
 verif/sdcard/tb/obj_cm/
 verif/sdcard/tb/run.out
+linux/Image-*-nic.bin
+sw/nictest/nictest
+sw/nictest/stub/
