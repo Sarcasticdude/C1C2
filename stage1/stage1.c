@@ -123,7 +123,10 @@
 // Non-production core clock (`make CORE_HZ=<Hz>`; CORE46=1 means 46428571). Same rounding as
 // OpenSBI's uart8250 on the FDT clock-frequency: (clk + 8*baud) / (16*baud). 46.43 MHz -> 50,
 // 72.22 MHz -> 78 (57870 baud, +0.47%).
-#define UART_DIV    ((CORE_HZ + 460800u) / 921600u)
+#ifndef UART_BAUD
+#define UART_BAUD   57600u              // console baud; must match the DTB current-speed
+#endif
+#define UART_DIV    ((CORE_HZ + 8u * UART_BAUD) / (16u * UART_BAUD))
 #else
 #define UART_DIV    11u
 #endif

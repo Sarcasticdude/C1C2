@@ -54,6 +54,10 @@ endif
 ifneq ($(CORE_HZ),)
 CFLAGS += -DCORE_HZ=$(CORE_HZ)u
 endif
+# UART_BAUD=<baud>: console baud (default 57600). Must match the DTB/OpenSBI current-speed.
+ifneq ($(UART_BAUD),)
+CFLAGS += -DUART_BAUD=$(UART_BAUD)u
+endif
 
 
 all: stage1.bin
