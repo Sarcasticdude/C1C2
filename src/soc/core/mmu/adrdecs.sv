@@ -77,6 +77,18 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // + LiteSDCard registers (xbar slave 8, 0x20003000): one 8 KB uncached I/O region
   // 0x20002000-0x20003FFF (8 KB-aligned base, so the netmask is exact).
   localparam logic [64 : 0] DMA_MASK   = 'h00001FFF;
+`ifdef ETH_NV
+  // ETH_NV: c2_eth_nic registers (xbar slave 9), 4 KB at 0x20004000: uncached I/O like DMA/SD.
+  localparam logic [63 : 0] NIC_BASE    = 64'h20004000;
+  localparam logic [64 : 0] NIC_MASK    = 'h00000FFF;
+  // ETH_NV: NIC packet buffers, 32 MB at 0x84000000. Taken OUT of the cacheable DRAM regions
+  // (imem/dmem) and decoded as uncached I/O instead: C2 has no cache-maintenance instructions
+  // (no Zicbom/Svpbmt), so CPU and NIC DMA agree on buffer contents only if the CPU never
+  // caches them. Not executable (AccessRW), no atomics. The DTB reserves this range (no-map).
+  localparam logic [63 : 0] NICBUF_BASE = 64'h84000000;
+  localparam logic [64 : 0] NICBUF_MASK = 'h01FFFFFF;
+  logic imem_raw, dmem_raw, dmareg_sel, nicreg_sel, nicbuf_sel;
+`endif
 
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
@@ -101,8 +113,15 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // sw -> phys 0x20000000) -> die "Fatal exception in interrupt" -> panic ->
   // silent boot (the silicon "banner then nothing"). DRAM decoders already use
   // SUPPORTED_SIZE=4'b1111. (2026-06-14)
+`ifdef ETH_NV
+  adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, imem_raw);
+  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, dmem_raw);
+  assign SelRegions[1] = imem_raw & ~nicbuf_sel;
+  assign SelRegions[2] = dmem_raw & ~nicbuf_sel;
+`else
   adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[1]);
   adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
+`endif
   adrdec #(P.PA_BITS) uart1dec(PhysicalAddress, P.UART1_BASE_ADDRESS[P.PA_BITS-1:0], UART1_MASK, P.UART1_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[3]);
   adrdec #(P.PA_BITS) uart2dec(PhysicalAddress, P.UART2_BASE_ADDRESS[P.PA_BITS-1:0], UART2_MASK, P.UART2_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[4]);
   adrdec #(P.PA_BITS) spi1dec(PhysicalAddress, P.SPI1_BASE_ADDRESS[P.PA_BITS-1:0], SPI1_MASK, P.SPI1_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[5]);
@@ -128,7 +147,14 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
 
   // DMA (+ LiteSDCard under SDCARD_EN) registers: uncached (not in CacheableRegion), no atomics,
   // 32-bit lw/sw by software rule.
+`ifdef ETH_NV
+  adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, dmareg_sel);
+  adrdec #(P.PA_BITS) nicdec(PhysicalAddress, NIC_BASE[P.PA_BITS-1:0], NIC_MASK, 1'b1, AccessRW, Size, 4'b1111, nicreg_sel);
+  adrdec #(P.PA_BITS) nicbufdec(PhysicalAddress, NICBUF_BASE[P.PA_BITS-1:0], NICBUF_MASK, 1'b1, AccessRW, Size, SUPPORTED_SIZE, nicbuf_sel);
+  assign SelRegions[13] = dmareg_sel | nicreg_sel | nicbuf_sel;   // all uncached I/O
+`else
   adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, SelRegions[13]);
+`endif
 
   assign SelRegions[0] = ~|(SelRegions[13:1]); // none of the regions are selected
 endmodule

@@ -11,6 +11,8 @@
 # Proof: `strings fw_jump.bin | grep rdinit` returns `rdinit=/sbin/init`. So a
 # bootargs change must go into the OPENSBI slot, not the dtb slot.
 #
+# Transfers are 1 MB O_DIRECT requests at byte offsets (bs=512 meant one USB round-trip per
+# sector: ~35 KB/s through the VM's reader). Same LBAs, same O_DIRECT, same verification.
 # Verification is O_DIRECT on both sides, because a cached readback once
 # "VERIFIED" a write and the board then booted the old content: the buffer cache
 # returns your own written pages whether or not the device accepted them.
@@ -61,11 +63,11 @@ echo "device : $DEV   partition 1 start $P1"
 echo "slot   : $SLOT  LBA $LBA (+$OFF), $CNT sectors"
 echo "file   : $FILE  $N bytes ($NSEC sectors)  md5 $(md5sum "$FILE" | cut -c1-32)"
 
-BEFORE=$(dd if="$DEV" bs=512 skip="$LBA" count="$NSEC" iflag=direct status=none | head -c "$N" | md5sum | cut -d' ' -f1)
-dd if="$FILE" of="$DEV" bs=512 seek="$LBA" oflag=direct conv=fsync status=none
+BEFORE=$(dd if="$DEV" bs=1M skip=$((LBA * 512)) count=$((NSEC * 512)) iflag=direct,skip_bytes,count_bytes status=none | head -c "$N" | md5sum | cut -d' ' -f1)
+dd if="$FILE" of="$DEV" bs=1M seek=$((LBA * 512)) oflag=direct,seek_bytes conv=fsync status=none
 sync; blockdev --flushbufs "$DEV" 2>/dev/null || true
 WANT=$(md5sum "$FILE" | cut -d' ' -f1)
-GOT=$(dd if="$DEV" bs=512 skip="$LBA" count="$NSEC" iflag=direct status=none | head -c "$N" | md5sum | cut -d' ' -f1)
+GOT=$(dd if="$DEV" bs=1M skip=$((LBA * 512)) count=$((NSEC * 512)) iflag=direct,skip_bytes,count_bytes status=none | head -c "$N" | md5sum | cut -d' ' -f1)
 echo "before : $BEFORE"
 echo "after  : $GOT"
 echo "wanted : $WANT"

@@ -120,6 +120,10 @@ if {$NV} {
     if {[info exists ::NV_CORE_MULT]} { lappend DEFINES NV_CORE_MULT=$::NV_CORE_MULT }
     if {[info exists ::NV_CORE_CDIV]} { lappend DEFINES NV_CORE_CDIV=$::NV_CORE_CDIV }
 }
+# ETH_NV: c2_eth_nic (src/soc/eth) on the Nexys Video RGMII PHY. Needs BOARD_NV.
+set ETH [expr {[info exists ::ETH_NV] && $::ETH_NV}]
+if {$ETH && !$NV} { error "ETH_NV needs BOARD_NV" }
+if {$ETH} { lappend DEFINES ETH_NV=1; lappend C2_BUILTIN ETH_NV=1 }
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
 if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
 # AXKU5_ILA: data_path freeze-capture taps for insert_ila_axku5core.tcl (debug builds only).
@@ -1692,6 +1696,11 @@ foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg
 # SD pins on this controller (native 4-bit), boot ROM rom_native.mem
 read_verilog     $SOC_DIR/sdcard/litesdcard_core.v
 read_verilog -sv $SOC_DIR/sdcard/sdcard_wrap.sv
+## ---------- ETH_NV: c2_eth_nic + Forencich MAC / DMA (src/soc/eth) ----------
+if {$ETH} {
+    foreach _f [lsort [glob $SOC_DIR/eth/forencich/*.v]] { read_verilog $_f }
+    read_verilog -sv $SOC_DIR/eth/c2_eth_nic.sv
+}
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
@@ -1977,6 +1986,13 @@ read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
 if {$NV} {
     if {!$ONBOARD_JTAG} { error "BOARD_NV supports only the onboard-JTAG (BSCAN) build" }
     read_xdc $SOC_DIR/pin-assignment-nv-bscan.xdc
+    if {$ETH} {
+        read_xdc $SOC_DIR/eth/eth_nv.xdc
+        # Forencich's per-instance CDC constraints (Tcl, applied to the synthesized netlist)
+        foreach _t {rgmii_phy_if eth_mac_1g_rgmii eth_mac_fifo axis_async_fifo sync_reset} {
+            read_xdc -unmanaged $SOC_DIR/eth/forencich/$_t.tcl
+        }
+    }
 } elseif {$ONBOARD_JTAG} {
     read_xdc $SOC_DIR/pin-assignment-bscan.xdc
 } else {

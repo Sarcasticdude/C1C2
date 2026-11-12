@@ -256,6 +256,69 @@ wire  [1:0] sdr_rresp;
 wire        sdr_rlast;
 wire        sdr_rvalid;
 wire        sdr_rready;
+`ifdef ETH_NV
+// ETH_NV: c2_eth_nic DMA master (nic_*, 3-bit IDs) and register slave 9 (nicr_*).
+wire  [2:0] nic_awid;
+wire [31:0] nic_awaddr;
+wire  [7:0] nic_awlen;
+wire  [2:0] nic_awsize;
+wire  [1:0] nic_awburst;
+wire        nic_awlock;
+wire  [3:0] nic_awcache;
+wire  [2:0] nic_awprot;
+wire        nic_awvalid;
+wire        nic_awready;
+wire  [2:0] nic_arid;
+wire [31:0] nic_araddr;
+wire  [7:0] nic_arlen;
+wire  [2:0] nic_arsize;
+wire  [1:0] nic_arburst;
+wire        nic_arlock;
+wire  [3:0] nic_arcache;
+wire  [2:0] nic_arprot;
+wire        nic_arvalid;
+wire        nic_arready;
+wire [63:0] nic_wdata;
+wire  [7:0] nic_wstrb;
+wire        nic_wlast;
+wire        nic_wvalid;
+wire        nic_wready;
+wire  [2:0] nic_bid;
+wire  [1:0] nic_bresp;
+wire        nic_bvalid;
+wire        nic_bready;
+wire  [2:0] nic_rid;
+wire [63:0] nic_rdata;
+wire  [1:0] nic_rresp;
+wire        nic_rlast;
+wire        nic_rvalid;
+wire        nic_rready;
+wire  [5:0] nicr_awid;
+wire [31:0] nicr_awaddr;
+wire  [7:0] nicr_awlen;
+wire        nicr_awvalid;
+wire        nicr_awready;
+wire [63:0] nicr_wdata;
+wire  [7:0] nicr_wstrb;
+wire        nicr_wlast;
+wire        nicr_wvalid;
+wire        nicr_wready;
+wire  [5:0] nicr_bid;
+wire  [1:0] nicr_bresp;
+wire        nicr_bvalid;
+wire        nicr_bready;
+wire  [5:0] nicr_arid;
+wire [31:0] nicr_araddr;
+wire  [7:0] nicr_arlen;
+wire        nicr_arvalid;
+wire        nicr_arready;
+wire  [5:0] nicr_rid;
+wire [63:0] nicr_rdata;
+wire  [1:0] nicr_rresp;
+wire        nicr_rlast;
+wire        nicr_rvalid;
+wire        nicr_rready;
+`endif
 
 // SPI2 slave (xbar mst port 3)
 wire  [5:0] spiax_awid;
@@ -1065,6 +1128,69 @@ axi_intercon axi_intercon
     .i_sdr_rlast (sdr_rlast),
     .i_sdr_rvalid (sdr_rvalid),
     .o_sdr_rready (sdr_rready)
+`ifdef ETH_NV
+    ,
+    .i_nic_awid (nic_awid),
+    .i_nic_awaddr (nic_awaddr),
+    .i_nic_awlen (nic_awlen),
+    .i_nic_awsize (nic_awsize),
+    .i_nic_awburst (nic_awburst),
+    .i_nic_awlock (nic_awlock),
+    .i_nic_awcache (nic_awcache),
+    .i_nic_awprot (nic_awprot),
+    .i_nic_awvalid (nic_awvalid),
+    .o_nic_awready (nic_awready),
+    .i_nic_wdata (nic_wdata),
+    .i_nic_wstrb (nic_wstrb),
+    .i_nic_wlast (nic_wlast),
+    .i_nic_wvalid (nic_wvalid),
+    .o_nic_wready (nic_wready),
+    .o_nic_bid (nic_bid),
+    .o_nic_bresp (nic_bresp),
+    .o_nic_bvalid (nic_bvalid),
+    .i_nic_bready (nic_bready),
+    .i_nic_arid (nic_arid),
+    .i_nic_araddr (nic_araddr),
+    .i_nic_arlen (nic_arlen),
+    .i_nic_arsize (nic_arsize),
+    .i_nic_arburst (nic_arburst),
+    .i_nic_arlock (nic_arlock),
+    .i_nic_arcache (nic_arcache),
+    .i_nic_arprot (nic_arprot),
+    .i_nic_arvalid (nic_arvalid),
+    .o_nic_arready (nic_arready),
+    .o_nic_rid (nic_rid),
+    .o_nic_rdata (nic_rdata),
+    .o_nic_rresp (nic_rresp),
+    .o_nic_rlast (nic_rlast),
+    .o_nic_rvalid (nic_rvalid),
+    .i_nic_rready (nic_rready),
+    .o_nicr_awid (nicr_awid),
+    .o_nicr_awaddr (nicr_awaddr),
+    .o_nicr_awlen (nicr_awlen),
+    .o_nicr_awvalid (nicr_awvalid),
+    .i_nicr_awready (nicr_awready),
+    .o_nicr_wdata (nicr_wdata),
+    .o_nicr_wstrb (nicr_wstrb),
+    .o_nicr_wlast (nicr_wlast),
+    .o_nicr_wvalid (nicr_wvalid),
+    .i_nicr_wready (nicr_wready),
+    .i_nicr_bid (nicr_bid),
+    .i_nicr_bresp (nicr_bresp),
+    .i_nicr_bvalid (nicr_bvalid),
+    .o_nicr_bready (nicr_bready),
+    .o_nicr_arid (nicr_arid),
+    .o_nicr_araddr (nicr_araddr),
+    .o_nicr_arlen (nicr_arlen),
+    .o_nicr_arvalid (nicr_arvalid),
+    .i_nicr_arready (nicr_arready),
+    .i_nicr_rid (nicr_rid),
+    .i_nicr_rdata (nicr_rdata),
+    .i_nicr_rresp (nicr_rresp),
+    .i_nicr_rlast (nicr_rlast),
+    .i_nicr_rvalid (nicr_rvalid),
+    .o_nicr_rready (nicr_rready)
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer 4th master (ctw_* declared in soc_top.sv

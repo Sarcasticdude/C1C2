@@ -83,6 +83,19 @@ module soc_top_synth_wrapper
 
     // 100 MHz board clock on R4 (bank 34). MIG SystemClock = No Buffer.
     input  wire         sys_clk_i
+`ifdef ETH_NV
+    ,
+    // Gigabit Ethernet, RTL8211E-VL, RGMII (bank 13, 2.5 V); pins in src/soc/eth/eth_nv.xdc
+    input  wire         eth_rx_clk,
+    input  wire [3:0]   eth_rxd,
+    input  wire         eth_rx_ctl,
+    output wire         eth_tx_clk,
+    output wire [3:0]   eth_txd,
+    output wire         eth_tx_ctl,
+    output wire         eth_mdc,
+    inout  wire         eth_mdio,
+    output wire         eth_rst_n
+`endif
 );
 
     `include "BranchPredictorType.vh"
@@ -219,6 +232,71 @@ module soc_top_synth_wrapper
     // has no software reason to cut card power.
     assign sd_reset = 1'b0;
 
+`ifdef ETH_NV
+    // -------------------------------------------------------------------
+    // Ethernet clocks: MMCM off the 100 MHz board clock (as in Forencich's NexysVideo
+    // example): VCO 1000 MHz, 125 MHz and 125 MHz @ 90 deg for the RGMII TX path.
+    // -------------------------------------------------------------------
+    wire eth_mmcm_fb, eth_mmcm_locked, eth_clk125_pre, eth_clk90_pre, eth_gtx_clk, eth_gtx_clk90;
+    MMCME2_BASE #(
+        .BANDWIDTH         ("OPTIMIZED"),
+        .CLKIN1_PERIOD     (10.000),
+        .DIVCLK_DIVIDE     (1),
+        .CLKFBOUT_MULT_F   (10.000),
+        .CLKOUT0_DIVIDE_F  (8.000),
+        .CLKOUT0_PHASE     (0.000),
+        .CLKOUT1_DIVIDE    (8),
+        .CLKOUT1_PHASE     (90.000),
+        .REF_JITTER1       (0.010),
+        .STARTUP_WAIT      ("FALSE")
+    ) u_eth_mmcm (
+        .CLKIN1   (sys_clk_ibuf),
+        .CLKFBIN  (eth_mmcm_fb),
+        .CLKFBOUT (eth_mmcm_fb),
+        .CLKFBOUTB(),
+        .CLKOUT0  (eth_clk125_pre), .CLKOUT0B (),
+        .CLKOUT1  (eth_clk90_pre),  .CLKOUT1B (),
+        .CLKOUT2  (), .CLKOUT2B (), .CLKOUT3 (), .CLKOUT3B (), .CLKOUT4 (), .CLKOUT5 (), .CLKOUT6 (),
+        .LOCKED   (eth_mmcm_locked),
+        .PWRDWN   (1'b0),
+        .RST      (~CPU_RESETN)
+    );
+    BUFG u_eth_clk125_bufg (.I(eth_clk125_pre), .O(eth_gtx_clk));
+    BUFG u_eth_clk90_bufg  (.I(eth_clk90_pre),  .O(eth_gtx_clk90));
+
+    // gtx_rst: active high, synchronous to gtx_clk, released 4 cycles after MMCM lock
+    (* ASYNC_REG = "TRUE" *) reg [3:0] eth_gtx_rst_sync = 4'hF;
+    always @(posedge eth_gtx_clk or negedge eth_mmcm_locked) begin
+        if (!eth_mmcm_locked) eth_gtx_rst_sync <= 4'hF;
+        else                  eth_gtx_rst_sync <= {eth_gtx_rst_sync[2:0], 1'b0};
+    end
+    wire eth_gtx_rst = eth_gtx_rst_sync[3];
+
+    // RX IDELAYs: FIXED, tap 0 (the RTL8211E adds the RX clock skew itself), as in
+    // Forencich's NexysVideo example. Own IDELAYCTRL on the 200 MHz refclk (bank 13).
+    IDELAYCTRL u_eth_idelayctrl (.REFCLK(clk_ref_200), .RST(~refclk_pll_locked), .RDY());
+    wire [4:0] eth_rx_in  = {eth_rx_ctl, eth_rxd};
+    wire [4:0] eth_rx_dly;
+    generate for (gi = 0; gi < 5; gi++) begin : g_eth_idelay
+        IDELAYE2 #(
+            .IDELAY_TYPE           ("FIXED"),
+            .IDELAY_VALUE          (0),
+            .DELAY_SRC             ("IDATAIN"),
+            .REFCLK_FREQUENCY      (200.0),
+            .HIGH_PERFORMANCE_MODE ("TRUE"),
+            .SIGNAL_PATTERN        ("DATA")
+        ) u_idelay (
+            .IDATAIN (eth_rx_in[gi]), .DATAOUT (eth_rx_dly[gi]),
+            .DATAIN (1'b0), .C (1'b0), .CE (1'b0), .INC (1'b0), .CINVCTRL (1'b0),
+            .CNTVALUEIN (5'd0), .CNTVALUEOUT (), .LD (1'b0), .LDPIPEEN (1'b0), .REGRST (1'b0)
+        );
+    end endgenerate
+
+    // MDIO: bit-banged by the NIC's MDIO register; pin = oe ? o : Z (pull-up in the XDC)
+    wire eth_mdio_o, eth_mdio_oe, eth_mdio_i;
+    IOBUF u_eth_mdio_iobuf (.IO(eth_mdio), .I(eth_mdio_o), .T(~eth_mdio_oe), .O(eth_mdio_i));
+`endif
+
     soc_top #(
         .P               (P),
         .DMEM_DEPTH      (8*256),
@@ -243,6 +321,22 @@ module soc_top_synth_wrapper
         .sd_dat_o               (sd_dat_o),
         .sd_dat_oe              (sd_dat_oe),
         .sd_dat_i               (sd_dat_i),
+`ifdef ETH_NV
+        .eth_gtx_clk            (eth_gtx_clk),
+        .eth_gtx_clk90          (eth_gtx_clk90),
+        .eth_gtx_rst            (eth_gtx_rst),
+        .eth_rgmii_rx_clk       (eth_rx_clk),
+        .eth_rgmii_rxd          (eth_rx_dly[3:0]),
+        .eth_rgmii_rx_ctl       (eth_rx_dly[4]),
+        .eth_rgmii_tx_clk       (eth_tx_clk),
+        .eth_rgmii_txd          (eth_txd),
+        .eth_rgmii_tx_ctl       (eth_tx_ctl),
+        .eth_mdc                (eth_mdc),
+        .eth_mdio_o             (eth_mdio_o),
+        .eth_mdio_oe            (eth_mdio_oe),
+        .eth_mdio_i             (eth_mdio_i),
+        .eth_phy_rst_n          (eth_rst_n),
+`endif
 
         .ddr3_dq                (ddr3_dq),
         .ddr3_dqs_p             (ddr3_dqs_p),

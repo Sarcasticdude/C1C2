@@ -49,6 +49,25 @@ module soc_top import cvw::*; #(
     output logic [3:0]  sd_dat_o,
     output logic        sd_dat_oe,
     input  logic [3:0]  sd_dat_i
+`ifdef ETH_NV
+    ,
+    // ETH_NV: RTL8211E RGMII PHY. The wrapper owns the 125 MHz MMCM, the RX IDELAYs and the
+    // MDIO IOBUF; gtx_rst is synchronous to gtx_clk.
+    input  logic        eth_gtx_clk,
+    input  logic        eth_gtx_clk90,
+    input  logic        eth_gtx_rst,
+    input  logic        eth_rgmii_rx_clk,
+    input  logic [3:0]  eth_rgmii_rxd,
+    input  logic        eth_rgmii_rx_ctl,
+    output logic        eth_rgmii_tx_clk,
+    output logic [3:0]  eth_rgmii_txd,
+    output logic        eth_rgmii_tx_ctl,
+    output logic        eth_mdc,
+    output logic        eth_mdio_o,
+    output logic        eth_mdio_oe,
+    input  logic        eth_mdio_i,
+    output logic        eth_phy_rst_n
+`endif
     
 `ifndef USE_FPGA_JTAG
     , 
@@ -2024,6 +2043,68 @@ module soc_top import cvw::*; #(
        .irq       (sdc_irq)
    );
 
+`ifdef ETH_NV
+   // =====================================================================
+   // ETH_NV: c2_eth_nic (src/soc/eth). DMA = axi_intercon nic_* (shares master port 2 with
+   // sb); registers = slave 9 at 0x20004000 through dma_lite_bridge (uncached 32-bit lw/sw);
+   // irq = PLIC source 8. Spec: "C2 Ethernet NIC: Block Spec".
+   // =====================================================================
+   logic        eth_rst, eth_irq;
+   assign eth_rst = ~reset_n | dbg_ndmreset;
+   logic [31:0] eth_l_awaddr, eth_l_wdata, eth_l_araddr, eth_l_rdata;
+   logic [3:0]  eth_l_wstrb;
+   logic [1:0]  eth_l_bresp, eth_l_rresp;
+   logic        eth_l_awvalid, eth_l_awready, eth_l_wvalid, eth_l_wready, eth_l_bvalid, eth_l_bready;
+   logic        eth_l_arvalid, eth_l_arready, eth_l_rvalid, eth_l_rready;
+
+   dma_lite_bridge #(.ID_WIDTH(6)) u_eth_lite_bridge (
+       .clk (clk), .rst (eth_rst),
+       .awvalid (nicr_awvalid), .awready (nicr_awready), .awaddr (nicr_awaddr),
+       .awid    (nicr_awid),    .awlen   (nicr_awlen),
+       .wvalid  (nicr_wvalid),  .wready  (nicr_wready),  .wdata  (nicr_wdata),
+       .wstrb   (nicr_wstrb),   .wlast   (nicr_wlast),
+       .bvalid  (nicr_bvalid),  .bready  (nicr_bready),  .bresp  (nicr_bresp), .bid (nicr_bid),
+       .arvalid (nicr_arvalid), .arready (nicr_arready), .araddr (nicr_araddr),
+       .arid    (nicr_arid),    .arlen   (nicr_arlen),
+       .rvalid  (nicr_rvalid),  .rready  (nicr_rready),  .rdata  (nicr_rdata),
+       .rid     (nicr_rid),     .rlast   (nicr_rlast),   .rresp  (nicr_rresp),
+       .l_awaddr (eth_l_awaddr), .l_awvalid (eth_l_awvalid), .l_awready (eth_l_awready),
+       .l_wdata  (eth_l_wdata),  .l_wstrb   (eth_l_wstrb),   .l_wvalid  (eth_l_wvalid),
+       .l_wready (eth_l_wready), .l_bresp   (eth_l_bresp),   .l_bvalid  (eth_l_bvalid),
+       .l_bready (eth_l_bready), .l_araddr  (eth_l_araddr),  .l_arvalid (eth_l_arvalid),
+       .l_arready(eth_l_arready),.l_rdata   (eth_l_rdata),   .l_rresp   (eth_l_rresp),
+       .l_rvalid (eth_l_rvalid), .l_rready  (eth_l_rready)
+   );
+
+   c2_eth_nic #(.AXI_ID_WIDTH(3), .AXI_ADDR_W(32), .MAC_TARGET("XILINX")) u_eth_nic (
+       .clk (clk), .rst (eth_rst),
+       .gtx_clk (eth_gtx_clk), .gtx_clk90 (eth_gtx_clk90), .gtx_rst (eth_gtx_rst),
+       .rgmii_rx_clk (eth_rgmii_rx_clk), .rgmii_rxd (eth_rgmii_rxd), .rgmii_rx_ctl (eth_rgmii_rx_ctl),
+       .rgmii_tx_clk (eth_rgmii_tx_clk), .rgmii_txd (eth_rgmii_txd), .rgmii_tx_ctl (eth_rgmii_tx_ctl),
+       .mdc (eth_mdc), .mdio_o (eth_mdio_o), .mdio_oe (eth_mdio_oe), .mdio_i (eth_mdio_i),
+       .phy_rst_n (eth_phy_rst_n),
+       .irq (eth_irq),
+       .s_axil_awaddr (eth_l_awaddr[11:0]), .s_axil_awvalid (eth_l_awvalid), .s_axil_awready (eth_l_awready),
+       .s_axil_wdata  (eth_l_wdata),  .s_axil_wstrb (eth_l_wstrb), .s_axil_wvalid (eth_l_wvalid),
+       .s_axil_wready (eth_l_wready), .s_axil_bresp (eth_l_bresp), .s_axil_bvalid (eth_l_bvalid),
+       .s_axil_bready (eth_l_bready),
+       .s_axil_araddr (eth_l_araddr[11:0]), .s_axil_arvalid (eth_l_arvalid), .s_axil_arready (eth_l_arready),
+       .s_axil_rdata  (eth_l_rdata),  .s_axil_rresp (eth_l_rresp), .s_axil_rvalid (eth_l_rvalid),
+       .s_axil_rready (eth_l_rready),
+       .m_axi_awid (nic_awid), .m_axi_awaddr (nic_awaddr), .m_axi_awlen (nic_awlen), .m_axi_awsize (nic_awsize),
+       .m_axi_awburst (nic_awburst), .m_axi_awlock (nic_awlock), .m_axi_awcache (nic_awcache),
+       .m_axi_awprot (nic_awprot), .m_axi_awvalid (nic_awvalid), .m_axi_awready (nic_awready),
+       .m_axi_wdata (nic_wdata), .m_axi_wstrb (nic_wstrb), .m_axi_wlast (nic_wlast),
+       .m_axi_wvalid (nic_wvalid), .m_axi_wready (nic_wready),
+       .m_axi_bid (nic_bid), .m_axi_bresp (nic_bresp), .m_axi_bvalid (nic_bvalid), .m_axi_bready (nic_bready),
+       .m_axi_arid (nic_arid), .m_axi_araddr (nic_araddr), .m_axi_arlen (nic_arlen), .m_axi_arsize (nic_arsize),
+       .m_axi_arburst (nic_arburst), .m_axi_arlock (nic_arlock), .m_axi_arcache (nic_arcache),
+       .m_axi_arprot (nic_arprot), .m_axi_arvalid (nic_arvalid), .m_axi_arready (nic_arready),
+       .m_axi_rid (nic_rid), .m_axi_rdata (nic_rdata), .m_axi_rresp (nic_rresp), .m_axi_rlast (nic_rlast),
+       .m_axi_rvalid (nic_rvalid), .m_axi_rready (nic_rready)
+   );
+`endif
+
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) spi2_axi_inst (
@@ -2639,7 +2720,11 @@ assign wb_s2m_imem_ack = 1'b0;
     assign wb_s2m_plic_ack = 1'b0;
 
     plic_top #(
+`ifdef ETH_NV
+        .NUM_SOURCES_P (8),                 // + source 8 = c2_eth_nic
+`else
         .NUM_SOURCES_P (7),
+`endif
         .NUM_CONTEXTS_P(PLIC_NUM_CONTEXTS)
     ) plic_inst (
         .wb_clk_i    (clk             ),
@@ -2652,7 +2737,12 @@ assign wb_s2m_imem_ack = 1'b0;
         .wb_dat_i    (plic_wb_dat_o),
         .wb_dat_o    (plic_wb_dat_i),
         .wb_ack_o    (plic_wb_ack),
-        .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}), // lsb has the small id number so high priority incase of priority clash
+`ifdef ETH_NV
+        .int_sources({eth_irq, uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
+`else
+        .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
+`endif
+        // lsb has the small id number so high priority incase of priority clash
         .irq_pending_vec(irq_mode_vec)
     );
     

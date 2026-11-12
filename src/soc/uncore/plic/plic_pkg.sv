@@ -7,7 +7,12 @@ package plic_pkg;
   // instantiates plic_top with NUM_SOURCES_P=7 (live source 7 = uart2, ndev=7), but
   // the package said 6. clog2(7+1)=clog2(6+1)=3 so widths survived only by the clog2
   // boundary; an 8th source would have silently broken claim/complete IDs. Fix to 7.
-  parameter int NUM_SOURCES     = 7;               // 7 sources (ptc,i2c,gpio,spi2,spi_flash,uart1,uart2)
+`ifdef ETH_NV
+  parameter int NUM_SOURCES     = 8;               // + c2_eth_nic (source 8): SOURCE_ID_WIDTH 3 -> 4
+`else
+  parameter int NUM_SOURCES     = 7;
+`endif
+                // 7 sources (ptc,i2c,gpio,spi2,spi_flash,uart1,uart2)
   // Number of hart contexts: M-mode (0) and S-mode (1)
   parameter int NUM_CONTEXTS    = 2;
   // Widths

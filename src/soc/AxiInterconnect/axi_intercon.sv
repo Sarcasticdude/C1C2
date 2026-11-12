@@ -526,6 +526,71 @@ module axi_intercon
     input  wire        i_sdr_rlast,
     input  wire        i_sdr_rvalid,
     output wire        o_sdr_rready
+`ifdef ETH_NV
+    ,
+    // ETH_NV: c2_eth_nic. Its DMA (3-bit IDs) shares crossbar master port 2 with sb
+    // through an axi_mux; its registers are slave 9 (0x20004000-0x20004FFF).
+    input  wire  [2:0] i_nic_awid,
+    input  wire [31:0] i_nic_awaddr,
+    input  wire  [7:0] i_nic_awlen,
+    input  wire  [2:0] i_nic_awsize,
+    input  wire  [1:0] i_nic_awburst,
+    input  wire        i_nic_awlock,
+    input  wire  [3:0] i_nic_awcache,
+    input  wire  [2:0] i_nic_awprot,
+    input  wire        i_nic_awvalid,
+    output wire        o_nic_awready,
+    input  wire [63:0] i_nic_wdata,
+    input  wire  [7:0] i_nic_wstrb,
+    input  wire        i_nic_wlast,
+    input  wire        i_nic_wvalid,
+    output wire        o_nic_wready,
+    output wire  [2:0] o_nic_bid,
+    output wire  [1:0] o_nic_bresp,
+    output wire        o_nic_bvalid,
+    input  wire        i_nic_bready,
+    input  wire  [2:0] i_nic_arid,
+    input  wire [31:0] i_nic_araddr,
+    input  wire  [7:0] i_nic_arlen,
+    input  wire  [2:0] i_nic_arsize,
+    input  wire  [1:0] i_nic_arburst,
+    input  wire        i_nic_arlock,
+    input  wire  [3:0] i_nic_arcache,
+    input  wire  [2:0] i_nic_arprot,
+    input  wire        i_nic_arvalid,
+    output wire        o_nic_arready,
+    output wire  [2:0] o_nic_rid,
+    output wire [63:0] o_nic_rdata,
+    output wire  [1:0] o_nic_rresp,
+    output wire        o_nic_rlast,
+    output wire        o_nic_rvalid,
+    input  wire        i_nic_rready,
+    output wire  [5:0] o_nicr_awid,
+    output wire [31:0] o_nicr_awaddr,
+    output wire  [7:0] o_nicr_awlen,
+    output wire        o_nicr_awvalid,
+    input  wire        i_nicr_awready,
+    output wire [63:0] o_nicr_wdata,
+    output wire  [7:0] o_nicr_wstrb,
+    output wire        o_nicr_wlast,
+    output wire        o_nicr_wvalid,
+    input  wire        i_nicr_wready,
+    input  wire  [5:0] i_nicr_bid,
+    input  wire  [1:0] i_nicr_bresp,
+    input  wire        i_nicr_bvalid,
+    output wire        o_nicr_bready,
+    output wire  [5:0] o_nicr_arid,
+    output wire [31:0] o_nicr_araddr,
+    output wire  [7:0] o_nicr_arlen,
+    output wire        o_nicr_arvalid,
+    input  wire        i_nicr_arready,
+    input  wire  [5:0] i_nicr_rid,
+    input  wire [63:0] i_nicr_rdata,
+    input  wire  [1:0] i_nicr_rresp,
+    input  wire        i_nicr_rlast,
+    input  wire        i_nicr_rvalid,
+    output wire        o_nicr_rready
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
@@ -571,8 +636,15 @@ module axi_intercon
   // because its write path delivers ZERO DATA on silicon (measured from both
   // the core and the debug module), which hangs Linux at local_irq_enable().
   // SDCARD_EN: slave 7 = DMA registers, slave 8 = LiteSDCard registers.
+`ifdef ETH_NV
+  // ETH_NV: slave 9 = c2_eth_nic registers. NoMasters stays 4 (the NIC shares port 2),
+  // so AxiIdWidthSlaves stays 6: no MIG / adapter / slave ID changes.
+  localparam int unsigned NoSlaves    = 32'd10;
+  localparam int unsigned NoRules     = 32'd11;
+`else
   localparam int unsigned NoSlaves    = 32'd9;
   localparam int unsigned NoRules     = 32'd10;
+`endif
 
   // axi configuration
   localparam int unsigned AxiIdWidthMasters =  32'd4;
@@ -663,7 +735,12 @@ module axi_intercon
   //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
   //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
   // Ranges per wb_intercon.sv:212-218.
+`ifdef ETH_NV
+  localparam rule_t [10:0] AddrMap = '{
+    '{idx: 32'd9, start_addr: 32'h20004000, end_addr: 32'h20005000},  // 4 KB c2_eth_nic registers
+`else
   localparam rule_t [9:0] AddrMap = '{
+`endif
     '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
     '{idx: 32'd0, start_addr: 32'h20000300, end_addr: 32'h20001000},  // io: I2C, PTC, rest
@@ -758,47 +835,144 @@ module axi_intercon
    assign o_lsu_rvalid = masters_resp[1].r_valid;
    assign masters_req[1].r_ready = i_lsu_rready;
 
+`ifdef ETH_NV
+   // ETH_NV: crossbar master port 2 = axi_mux(sb, nic), 3-bit IDs in, 4-bit out. Port 0 (sb)
+   // gets prefix 0, so sb's crossbar ID is the same {0, 0, 0, id} as without the mux; the
+   // NIC gets {1, id[2:0]}. The mux adds one spill register on AW and AR for sb (MMIO).
+   typedef logic [2:0] id_m2in_t;
+   `AXI_TYPEDEF_AW_CHAN_T(aw_chan_m2in_t, addr_t, id_m2in_t, user_t)
+   `AXI_TYPEDEF_B_CHAN_T(b_chan_m2in_t, id_m2in_t, user_t)
+   `AXI_TYPEDEF_AR_CHAN_T(ar_chan_m2in_t, addr_t, id_m2in_t, user_t)
+   `AXI_TYPEDEF_R_CHAN_T(r_chan_m2in_t, data_t, id_m2in_t, user_t)
+   `AXI_TYPEDEF_REQ_T(m2in_req_t, aw_chan_m2in_t, w_chan_t, ar_chan_m2in_t)
+   `AXI_TYPEDEF_RESP_T(m2in_resp_t, b_chan_m2in_t, r_chan_m2in_t)
+   m2in_req_t  sb_req, nic_req;
+   m2in_resp_t sb_resp, nic_resp;
+   `define C2_SB_REQ  sb_req
+   `define C2_SB_RESP sb_resp
+`else
+   `define C2_SB_REQ  masters_req[2]
+   `define C2_SB_RESP masters_resp[2]
+`endif
    //Master sb
-   assign masters_req[2].aw.id = {3'd0,i_sb_awid};
-   assign masters_req[2].aw.addr = i_sb_awaddr;
-   assign masters_req[2].aw.len = i_sb_awlen;
-   assign masters_req[2].aw.size = i_sb_awsize;
-   assign masters_req[2].aw.burst = i_sb_awburst;
-   assign masters_req[2].aw.lock = i_sb_awlock;
-   assign masters_req[2].aw.cache = i_sb_awcache;
-   assign masters_req[2].aw.prot = i_sb_awprot;
-   assign masters_req[2].aw.region = i_sb_awregion;
-   assign masters_req[2].aw.qos = i_sb_awqos;
-   assign masters_req[2].aw.atop = 6'd0;
-   assign masters_req[2].aw_valid = i_sb_awvalid;
-   assign o_sb_awready = masters_resp[2].aw_ready;
-   assign masters_req[2].ar.id = {3'd0,i_sb_arid};
-   assign masters_req[2].ar.addr = i_sb_araddr;
-   assign masters_req[2].ar.len = i_sb_arlen;
-   assign masters_req[2].ar.size = i_sb_arsize;
-   assign masters_req[2].ar.burst = i_sb_arburst;
-   assign masters_req[2].ar.lock = i_sb_arlock;
-   assign masters_req[2].ar.cache = i_sb_arcache;
-   assign masters_req[2].ar.prot = i_sb_arprot;
-   assign masters_req[2].ar.region = i_sb_arregion;
-   assign masters_req[2].ar.qos = i_sb_arqos;
-   assign masters_req[2].ar_valid = i_sb_arvalid;
-   assign o_sb_arready = masters_resp[2].ar_ready;
-   assign masters_req[2].w.data = i_sb_wdata;
-   assign masters_req[2].w.strb = i_sb_wstrb;
-   assign masters_req[2].w.last = i_sb_wlast;
-   assign masters_req[2].w_valid = i_sb_wvalid;
-   assign o_sb_wready = masters_resp[2].w_ready;
-   assign o_sb_bid = masters_resp[2].b.id[0:0];
-   assign o_sb_bresp = masters_resp[2].b.resp;
-   assign o_sb_bvalid = masters_resp[2].b_valid;
-   assign masters_req[2].b_ready = i_sb_bready;
-   assign o_sb_rid = masters_resp[2].r.id[0:0];
-   assign o_sb_rdata = masters_resp[2].r.data;
-   assign o_sb_rresp = masters_resp[2].r.resp;
-   assign o_sb_rlast = masters_resp[2].r.last;
-   assign o_sb_rvalid = masters_resp[2].r_valid;
-   assign masters_req[2].r_ready = i_sb_rready;
+   assign `C2_SB_REQ.aw.id = i_sb_awid;
+   assign `C2_SB_REQ.aw.addr = i_sb_awaddr;
+   assign `C2_SB_REQ.aw.len = i_sb_awlen;
+   assign `C2_SB_REQ.aw.size = i_sb_awsize;
+   assign `C2_SB_REQ.aw.burst = i_sb_awburst;
+   assign `C2_SB_REQ.aw.lock = i_sb_awlock;
+   assign `C2_SB_REQ.aw.cache = i_sb_awcache;
+   assign `C2_SB_REQ.aw.prot = i_sb_awprot;
+   assign `C2_SB_REQ.aw.region = i_sb_awregion;
+   assign `C2_SB_REQ.aw.qos = i_sb_awqos;
+   assign `C2_SB_REQ.aw.atop = 6'd0;
+   assign `C2_SB_REQ.aw_valid = i_sb_awvalid;
+   assign o_sb_awready = `C2_SB_RESP.aw_ready;
+   assign `C2_SB_REQ.ar.id = i_sb_arid;
+   assign `C2_SB_REQ.ar.addr = i_sb_araddr;
+   assign `C2_SB_REQ.ar.len = i_sb_arlen;
+   assign `C2_SB_REQ.ar.size = i_sb_arsize;
+   assign `C2_SB_REQ.ar.burst = i_sb_arburst;
+   assign `C2_SB_REQ.ar.lock = i_sb_arlock;
+   assign `C2_SB_REQ.ar.cache = i_sb_arcache;
+   assign `C2_SB_REQ.ar.prot = i_sb_arprot;
+   assign `C2_SB_REQ.ar.region = i_sb_arregion;
+   assign `C2_SB_REQ.ar.qos = i_sb_arqos;
+   assign `C2_SB_REQ.ar_valid = i_sb_arvalid;
+   assign o_sb_arready = `C2_SB_RESP.ar_ready;
+   assign `C2_SB_REQ.w.data = i_sb_wdata;
+   assign `C2_SB_REQ.w.strb = i_sb_wstrb;
+   assign `C2_SB_REQ.w.last = i_sb_wlast;
+   assign `C2_SB_REQ.w_valid = i_sb_wvalid;
+   assign o_sb_wready = `C2_SB_RESP.w_ready;
+   assign o_sb_bid = `C2_SB_RESP.b.id[0:0];
+   assign o_sb_bresp = `C2_SB_RESP.b.resp;
+   assign o_sb_bvalid = `C2_SB_RESP.b_valid;
+   assign `C2_SB_REQ.b_ready = i_sb_bready;
+   assign o_sb_rid = `C2_SB_RESP.r.id[0:0];
+   assign o_sb_rdata = `C2_SB_RESP.r.data;
+   assign o_sb_rresp = `C2_SB_RESP.r.resp;
+   assign o_sb_rlast = `C2_SB_RESP.r.last;
+   assign o_sb_rvalid = `C2_SB_RESP.r_valid;
+   assign `C2_SB_REQ.r_ready = i_sb_rready;
+
+`ifdef ETH_NV
+   //Master nic (c2_eth_nic DMA) -> axi_mux port 1
+   assign nic_req.aw.id = i_nic_awid;
+   assign nic_req.aw.addr = i_nic_awaddr;
+   assign nic_req.aw.len = i_nic_awlen;
+   assign nic_req.aw.size = i_nic_awsize;
+   assign nic_req.aw.burst = i_nic_awburst;
+   assign nic_req.aw.lock = i_nic_awlock;
+   assign nic_req.aw.cache = i_nic_awcache;
+   assign nic_req.aw.prot = i_nic_awprot;
+   assign nic_req.aw.region = 4'd0;
+   assign nic_req.aw.qos = 4'd0;
+   assign nic_req.aw.user = '0;
+   assign nic_req.aw.atop = 6'd0;
+   assign nic_req.aw_valid = i_nic_awvalid;
+   assign o_nic_awready = nic_resp.aw_ready;
+   assign nic_req.ar.id = i_nic_arid;
+   assign nic_req.ar.addr = i_nic_araddr;
+   assign nic_req.ar.len = i_nic_arlen;
+   assign nic_req.ar.size = i_nic_arsize;
+   assign nic_req.ar.burst = i_nic_arburst;
+   assign nic_req.ar.lock = i_nic_arlock;
+   assign nic_req.ar.cache = i_nic_arcache;
+   assign nic_req.ar.prot = i_nic_arprot;
+   assign nic_req.ar.region = 4'd0;
+   assign nic_req.ar.qos = 4'd0;
+   assign nic_req.ar.user = '0;
+   assign nic_req.ar_valid = i_nic_arvalid;
+   assign o_nic_arready = nic_resp.ar_ready;
+   assign nic_req.w.data = i_nic_wdata;
+   assign nic_req.w.strb = i_nic_wstrb;
+   assign nic_req.w.last = i_nic_wlast;
+   assign nic_req.w.user = '0;
+   assign nic_req.w_valid = i_nic_wvalid;
+   assign o_nic_wready = nic_resp.w_ready;
+   assign o_nic_bid = nic_resp.b.id;
+   assign o_nic_bresp = nic_resp.b.resp;
+   assign o_nic_bvalid = nic_resp.b_valid;
+   assign nic_req.b_ready = i_nic_bready;
+   assign o_nic_rid = nic_resp.r.id;
+   assign o_nic_rdata = nic_resp.r.data;
+   assign o_nic_rresp = nic_resp.r.resp;
+   assign o_nic_rlast = nic_resp.r.last;
+   assign o_nic_rvalid = nic_resp.r_valid;
+   assign nic_req.r_ready = i_nic_rready;
+
+   m2in_req_t  [1:0] m2_reqs;
+   m2in_resp_t [1:0] m2_resps;
+   assign m2_reqs  = {nic_req, sb_req};      // [0] = sb, [1] = nic
+   assign sb_resp  = m2_resps[0];
+   assign nic_resp = m2_resps[1];
+
+   axi_mux #(
+     .SlvAxiIDWidth (3),
+     .slv_aw_chan_t (aw_chan_m2in_t), .mst_aw_chan_t (aw_chan_mst_t),
+     .w_chan_t      (w_chan_t),
+     .slv_b_chan_t  (b_chan_m2in_t),  .mst_b_chan_t  (b_chan_mst_t),
+     .slv_ar_chan_t (ar_chan_m2in_t), .mst_ar_chan_t (ar_chan_mst_t),
+     .slv_r_chan_t  (r_chan_m2in_t),  .mst_r_chan_t  (r_chan_mst_t),
+     .slv_req_t     (m2in_req_t),     .slv_resp_t    (m2in_resp_t),
+     .mst_req_t     (slv_req_t),      .mst_resp_t    (slv_resp_t),
+     .NoSlvPorts    (2),
+     .MaxWTrans     (8),
+     .FallThrough   (1'b0),
+     .SpillAw (1'b1), .SpillW (1'b0), .SpillB (1'b0), .SpillAr (1'b1), .SpillR (1'b0)
+   ) u_m2_mux (
+     .clk_i       (clk_i),
+     .rst_ni      (rst_ni),
+     .test_i      (1'b0),
+     .slv_reqs_i  (m2_reqs),
+     .slv_resps_o (m2_resps),
+     .mst_req_o   (masters_req[2]),
+     .mst_resp_i  (masters_resp[2])
+   );
+`endif
+`undef C2_SB_REQ
+`undef C2_SB_RESP
 
 `ifdef CT_TRACE_WRITER_XBAR
    //Master ctw (commit_trace_writer, write-only; AR tied off)
@@ -1328,6 +1502,36 @@ module axi_intercon
    assign slaves_resp[8].r.last = i_sdr_rlast;
    assign slaves_resp[8].r_valid = i_sdr_rvalid;
    assign o_sdr_rready = slaves_req[8].r_ready;
+`ifdef ETH_NV
+   //Slave nicr (c2_eth_nic registers)
+   assign o_nicr_awid = slaves_req[9].aw.id;
+   assign o_nicr_awaddr = slaves_req[9].aw.addr;
+   assign o_nicr_awlen = slaves_req[9].aw.len;
+   assign o_nicr_awvalid = slaves_req[9].aw_valid;
+   assign slaves_resp[9].aw_ready = i_nicr_awready;
+   assign o_nicr_wdata = slaves_req[9].w.data;
+   assign o_nicr_wstrb = slaves_req[9].w.strb;
+   assign o_nicr_wlast = slaves_req[9].w.last;
+   assign o_nicr_wvalid = slaves_req[9].w_valid;
+   assign slaves_resp[9].w_ready = i_nicr_wready;
+   assign slaves_resp[9].b.id = i_nicr_bid;
+   assign slaves_resp[9].b.resp = i_nicr_bresp;
+   assign slaves_resp[9].b.user = '0;
+   assign slaves_resp[9].b_valid = i_nicr_bvalid;
+   assign o_nicr_bready = slaves_req[9].b_ready;
+   assign o_nicr_arid = slaves_req[9].ar.id;
+   assign o_nicr_araddr = slaves_req[9].ar.addr;
+   assign o_nicr_arlen = slaves_req[9].ar.len;
+   assign o_nicr_arvalid = slaves_req[9].ar_valid;
+   assign slaves_resp[9].ar_ready = i_nicr_arready;
+   assign slaves_resp[9].r.id = i_nicr_rid;
+   assign slaves_resp[9].r.data = i_nicr_rdata;
+   assign slaves_resp[9].r.resp = i_nicr_rresp;
+   assign slaves_resp[9].r.last = i_nicr_rlast;
+   assign slaves_resp[9].r.user = '0;
+   assign slaves_resp[9].r_valid = i_nicr_rvalid;
+   assign o_nicr_rready = slaves_req[9].r_ready;
+`endif
 
 axi_xbar
   #(.Cfg           (xbar_cfg),
