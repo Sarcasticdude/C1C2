@@ -6,6 +6,10 @@
 //   nictest tx [n]             send n broadcast test frames (ethertype 0x88B5) to the cable
 //   nictest rx [seconds]       print every frame received for a while (default 10 s)
 //   nictest ping <ip> [myip]   ARP-resolve a host on the cable, then ICMP echo it (default myip 192.168.1.50)
+//   nictest duplex [secs] [dst-mac] [check 1|0]
+//                              line-rate full-duplex test: 256-slot TX ring kept full of 1514-byte frames
+//                              (to dst-mac, default broadcast), every RX slot recycled unread, every 256th
+//                              received frame from c2_blast.py byte-checked; Mb/s + drops once a second
 //
 // Rings: RX 16 x 2 KB at 0x84000000, TX 16 x 2 KB at 0x84100000 (the uncached NIC window).
 // Integer-only (C2 is RV64IMAC: no FPU). Build with the same toolchain as the rootfs, static.
@@ -310,9 +314,122 @@ static int cmd_ping(const char *dst_s, const char *my_s) {
     return ok ? 0 : 1;
 }
 
+
+// ---------------------------------------------------------------- duplex (line-rate test)
+// The CPU stays out of the data path: TX slots are written ONCE, then only TX_TAIL moves; RX slots are
+// handed back by moving RX_TAIL, unread except for a spot check. A 1514-byte frame is 12.3 us on the
+// wire and a 256-slot ring is 3 ms deep, so the polling loop has ample time at 50 MHz.
+#define DUP_L2   8u
+#define DUP_N    (1u << DUP_L2)
+#define DUP_M    (DUP_N - 1u)
+#define FLEN     1514u
+#define BLAST_TYPE0 0x88
+#define BLAST_TYPE1 0xB6                                      // c2_blast.py frames (0x88B6)
+
+static int parse_mac(const char *s, uint8_t *m) {
+    for (int i = 0; i < 6; i++) {
+        unsigned v = 0;
+        for (int k = 0; k < 2; k++) {
+            char c = *s++;
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= c - '0';
+            else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+            else return -1;
+        }
+        m[i] = (uint8_t)v;
+        if (i < 5 && *s != ':' && *s != '-') return -1;
+        if (i < 5) s++;
+    }
+    return *s ? -1 : 0;
+}
+
+// Mb/s for n frames of FLEN bytes in us microseconds, as "x.y" (integer maths).
+static void mbps(uint64_t n, uint64_t us, char *out) {
+    uint64_t t = us ? n * FLEN * 80u / us : 0;               // tenths of Mb/s
+    char d[24]; int k = 0;
+    uint64_t w = t / 10; do { d[k++] = '0' + w % 10; w /= 10; } while (w);
+    int p = 0; while (k) out[p++] = d[--k];
+    out[p++] = '.'; out[p++] = '0' + t % 10; out[p] = 0;
+}
+
+static int cmd_duplex(int secs, const char *dst_s, int check) {
+    uint8_t dst[6], f[FLEN];
+    memset(dst, 0xFF, 6);
+    if (dst_s && parse_mac(dst_s, dst)) { printf("bad MAC %s (use aa:bb:cc:dd:ee:ff)\n", dst_s); return 1; }
+
+    wr(CTRL, 0);
+    wr(RX_LOG2N, DUP_L2); wr(TX_LOG2N, DUP_L2);
+    wr(RX_BASE, BUF_PHYS + RX_OFF); wr(TX_BASE, BUF_PHYS + TX_OFF);
+    wr(MAC_CFG, (1u << 9) | (1u << 8) | 12);
+    wr(CTRL, 4);                                              // soft reset: indices 0
+    memcpy(f, dst, 6); memcpy(f + 6, my_mac, 6); f[12] = 0x88; f[13] = 0xB5;
+    for (unsigned i = 14; i < FLEN; i++) f[i] = (uint8_t)(i * 13);
+    for (unsigned s = 0; s < DUP_N; s++) {                    // fill every TX slot once
+        f[14] = s >> 8; f[15] = s;
+        buf_write(TX_OFF + s * 2048, f, FLEN);
+        wr(TX_LEN + 4 * s, FLEN);
+    }
+    uint32_t tx0 = rd(C_TXF), rx0 = rd(C_RXF), df0 = rd(C_DROPF), do0 = rd(C_DROPO), bad0 = rd(C_BAD), ax0 = rd(C_AXIERR);
+    uint32_t txl = tx0, rxl = rx0, dfl = df0, dol = do0;
+    unsigned rx_tail = 0, loops = 0, checked = 0, chk_bad = 0, other = 0;
+    char a[24], b[24];
+    printf("duplex: %d s, 256-slot rings, %u-byte frames to %02x:%02x:%02x:%02x:%02x:%02x\n",
+           secs, FLEN, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5]);
+    printf(" sec   TX Mb/s   RX Mb/s   drop_full  drop_fifo   (line-rate ceiling for 1514 B: 984.4)\n");
+    wr(CTRL, 3);                                              // go: rx_en | tx_en
+    uint64_t t0 = now_us(), tl = t0, tend = t0 + (uint64_t)secs * 1000000u;
+    int sec = 0;
+    for (;;) {
+        wr(TX_TAIL, (rd(TX_HEAD) + DUP_M) & DUP_M);           // keep 255 frames queued
+        unsigned rh = rd(RX_HEAD);
+        if (rh != rx_tail) {
+            if (check && (++loops & 4095u) == 0) {             // cheap spot check of the newest slot:
+                unsigned s = (rh + DUP_M) & DUP_M;            // header + last 32 bytes, 12 uncached loads,
+                unsigned len = rd(RX_LEN + 4 * s) & 0xFFFF;   // so the loop never stalls long enough to
+                uint8_t g[32];                                // starve either ring (a full 1514-byte read
+                buf_read(RX_OFF + s * 2048, g, 20);           // took ms under DMA load and caused drop_full)
+                if (g[12] == BLAST_TYPE0 && g[13] == BLAST_TYPE1 && len == FLEN) {
+                    uint32_t seq = ((uint32_t)g[14] << 24) | ((uint32_t)g[15] << 16) | ((uint32_t)g[16] << 8) | g[17];
+                    int ok = !memcmp(g, my_mac, 6) && g[18] == (uint8_t)(seq + 18) && g[19] == (uint8_t)(seq + 19);
+                    buf_read(RX_OFF + s * 2048 + FLEN - 34, g, 32);   // 4-byte aligned tail: bytes 1480..1511
+                    for (unsigned i = 0; ok && i < 32; i++) ok = g[i] == (uint8_t)(seq + FLEN - 34 + i);
+                    checked++; if (!ok) chk_bad++;
+                } else other++;
+            }
+            rx_tail = rh;
+            wr(RX_TAIL, rh);
+        }
+        if ((loops++ & 63u) != 0) continue;
+        uint64_t t = now_us();
+        if (t - tl >= 1000000u || t >= tend) {
+            uint32_t txc = rd(C_TXF), rxc = rd(C_RXF), dfc = rd(C_DROPF), doc = rd(C_DROPO);
+            mbps(txc - txl, t - tl, a); mbps(rxc - rxl, t - tl, b);
+            printf("%4d  %8s  %8s   %9u  %9u\n", ++sec, a, b, dfc - dfl, doc - dol);
+            txl = txc; rxl = rxc; dfl = dfc; dol = doc; tl = t;
+            if (t >= tend) break;
+        }
+    }
+    wr(CTRL, 0);                                              // stop both engines
+    uint64_t dt = now_us() - t0;
+    uint32_t txn = rd(C_TXF) - tx0, rxn = rd(C_RXF) - rx0;
+    mbps(txn, dt, a); mbps(rxn, dt, b);
+    printf("total: TX %u frames (%s Mb/s)  RX %u frames (%s Mb/s)  over %llu ms\n",
+           txn, a, rxn, b, dt / 1000);
+    printf("       drop_full +%u  drop_fifo +%u  rx_bad +%u  axi_err +%u\n",
+           rd(C_DROPF) - df0, rd(C_DROPO) - do0, rd(C_BAD) - bad0, rd(C_AXIERR) - ax0);
+    if (check) printf("       spot checks (header + last 32 B): %u c2_blast frames, %u bad; %u other frames seen\n",
+                      checked, chk_bad, other);
+    else       printf("       spot checks off\n");
+    int pass = (rd(C_DROPF) - df0) == 0 && (rd(C_DROPO) - do0) == 0 && (rd(C_BAD) - bad0) == 0 &&
+               (rd(C_AXIERR) - ax0) == 0 && chk_bad == 0;
+    printf("%s\n", pass ? "DUPLEX CLEAN (no drops, no errors)" : "DUPLEX: see drops / errors above");
+    return !pass;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s id | phy | lb [n] | tx [n] | rx [secs] | ping <ip> [myip]\n", argv[0]);
+        fprintf(stderr, "usage: %s id | phy | lb [n] | tx [n] | rx [secs] | ping <ip> [myip] | duplex [secs] [dst-mac]\n", argv[0]);
         return 2;
     }
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -334,6 +451,8 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "tx"))   return cmd_tx(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(c, "rx"))   return cmd_rx(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(c, "ping") && argc > 2) return cmd_ping(argv[2], argc > 3 ? argv[3] : "192.168.1.50");
+    if (!strcmp(c, "duplex")) return cmd_duplex(argc > 2 ? atoi(argv[2]) : 10, argc > 3 ? argv[3] : NULL,
+                                                argc > 4 ? atoi(argv[4]) : 1);
     fprintf(stderr, "unknown command\n");
     return 2;
 }
