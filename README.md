@@ -1,3 +1,5 @@
+> **Branch `nv-eth`:** Concordia-2 on the Digilent Nexys Video with a gigabit Ethernet NIC (line rate full duplex on silicon). See [NEXYS_VIDEO_ETH.md](NEXYS_VIDEO_ETH.md).
+
 # Concordia-2 on the Alinx AXKU5 — 150 MHz
 
 A 64-bit RISC-V core (RV64IMAC, Sv39) that boots Linux from an SD card on the Alinx AXKU5 FPGA board,
