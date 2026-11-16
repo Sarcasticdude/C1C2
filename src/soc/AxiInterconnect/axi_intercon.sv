@@ -613,6 +613,18 @@ module axi_intercon
     );
 
 
+`ifdef ETH_M5
+`ifndef ETH_NV
+  `error "ETH_M5 needs ETH_NV"
+`endif
+`ifdef CT_TRACE_WRITER_XBAR
+  `error "ETH_M5 and CT_TRACE_WRITER_XBAR cannot be combined"
+`endif
+`else
+`ifdef ETH_NV
+`define C2_ETH_MUX            // ETH_NV without ETH_M5: NIC DMA shares port 2 through axi_mux
+`endif
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
   `error "DMA_EN and CT_TRACE_WRITER_XBAR both use crossbar master slot 3"
 `endif
@@ -625,7 +637,13 @@ module axi_intercon
 `else
   // DMA_EN: master 3 = the DMA's AXI4 data port. $clog2(4)==$clog2(3)==2, so the
   // slave-side ID width stays 6 (no MIG / adapter / DDR4 ID changes).
+`ifdef ETH_M5
+  // ETH_M5: master 4 = c2_eth_nic DMA. $clog2(5) = 3, so crossbar slave IDs are 7 bits;
+  // c2_idc / c2_idd below map them to the 6-bit slave ports, so nothing outside changes.
+  localparam int unsigned NoMasters   = 32'd5;
+`else
   localparam int unsigned NoMasters   = 32'd4;
+`endif
 `endif
   // 2026-09-29: 2 -> 3. Slave 2 is the boot ROM at 0xFFFFF000 (see AddrMap below).
   // 2026-10-01: 3 -> 4. Slave 3 is SPI2, moved off the Wishbone side because the
@@ -692,6 +710,34 @@ module axi_intercon
   `AXI_TYPEDEF_RESP_T(slv_resp_t, b_chan_mst_t, r_chan_mst_t)
   `AXI_TYPEDEF_REQ_T(mst_req_t, aw_chan_slv_t, w_chan_t, ar_chan_slv_t)
   `AXI_TYPEDEF_RESP_T(mst_resp_t, b_chan_slv_t, r_chan_slv_t)
+
+  // Slave-port ID mapping. Without ETH_M5 both are the identity (6 bits in, 6 out).
+  // With ETH_M5 the crossbar's slave IDs are {master[2:0], id[3:0]} (7 bits). The masters
+  // use at most: IFU 4, LSU 4, sb 1, DMA 4, NIC 3 ID bits = 58 IDs, so this bijection
+  // fits them into the existing 6-bit slave ports (MIG, adapter and slaves unchanged):
+  //   master 0 IFU -> 00iiii   1 LSU -> 01iiii   3 DMA -> 11iiii   2 sb -> 100iii   4 NIC -> 101iii
+`ifdef ETH_M5
+  function automatic logic [5:0] c2_idc(input id_slv_t i);
+    case (i[6:4])
+      3'd0:    c2_idc = {2'b00, i[3:0]};
+      3'd1:    c2_idc = {2'b01, i[3:0]};
+      3'd3:    c2_idc = {2'b11, i[3:0]};
+      3'd2:    c2_idc = {3'b100, i[2:0]};
+      default: c2_idc = {3'b101, i[2:0]};          // 3'd4: NIC
+    endcase
+  endfunction
+  function automatic id_slv_t c2_idd(input logic [5:0] o);
+    case (o[5:4])
+      2'b00:   c2_idd = {3'd0, o[3:0]};
+      2'b01:   c2_idd = {3'd1, o[3:0]};
+      2'b11:   c2_idd = {3'd3, o[3:0]};
+      default: c2_idd = o[3] ? {3'd4, 1'b0, o[2:0]} : {3'd2, 1'b0, o[2:0]};
+    endcase
+  endfunction
+`else
+  function automatic id_slv_t c2_idc(input id_slv_t i); c2_idc = i; endfunction
+  function automatic id_slv_t c2_idd(input id_slv_t o); c2_idd = o; endfunction
+`endif
 
   // Address Map (end_addr is EXCLUSIVE in PULP AXI).
   // idx 0 = IO slave (axi2wb_bridge → wb_intercon), idx 1 = RAM slave
@@ -835,7 +881,7 @@ module axi_intercon
    assign o_lsu_rvalid = masters_resp[1].r_valid;
    assign masters_req[1].r_ready = i_lsu_rready;
 
-`ifdef ETH_NV
+`ifdef C2_ETH_MUX
    // ETH_NV: crossbar master port 2 = axi_mux(sb, nic), 3-bit IDs in, 4-bit out. Port 0 (sb)
    // gets prefix 0, so sb's crossbar ID is the same {0, 0, 0, id} as without the mux; the
    // NIC gets {1, id[2:0]}. The mux adds one spill register on AW and AR for sb (MMIO).
@@ -896,7 +942,7 @@ module axi_intercon
    assign o_sb_rvalid = `C2_SB_RESP.r_valid;
    assign `C2_SB_REQ.r_ready = i_sb_rready;
 
-`ifdef ETH_NV
+`ifdef C2_ETH_MUX
    //Master nic (c2_eth_nic DMA) -> axi_mux port 1
    assign nic_req.aw.id = i_nic_awid;
    assign nic_req.aw.addr = i_nic_awaddr;
@@ -973,6 +1019,52 @@ module axi_intercon
 `endif
 `undef C2_SB_REQ
 `undef C2_SB_RESP
+`ifdef ETH_M5
+   //Master nic (c2_eth_nic DMA) = crossbar master 4 (3-bit IDs, zero-extended)
+   assign masters_req[4].aw.id = {1'b0, i_nic_awid};
+   assign masters_req[4].aw.addr = i_nic_awaddr;
+   assign masters_req[4].aw.len = i_nic_awlen;
+   assign masters_req[4].aw.size = i_nic_awsize;
+   assign masters_req[4].aw.burst = i_nic_awburst;
+   assign masters_req[4].aw.lock = i_nic_awlock;
+   assign masters_req[4].aw.cache = i_nic_awcache;
+   assign masters_req[4].aw.prot = i_nic_awprot;
+   assign masters_req[4].aw.region = 4'd0;
+   assign masters_req[4].aw.qos = 4'd0;
+   assign masters_req[4].aw.user = '0;
+   assign masters_req[4].aw.atop = 6'd0;
+   assign masters_req[4].aw_valid = i_nic_awvalid;
+   assign o_nic_awready = masters_resp[4].aw_ready;
+   assign masters_req[4].ar.id = {1'b0, i_nic_arid};
+   assign masters_req[4].ar.addr = i_nic_araddr;
+   assign masters_req[4].ar.len = i_nic_arlen;
+   assign masters_req[4].ar.size = i_nic_arsize;
+   assign masters_req[4].ar.burst = i_nic_arburst;
+   assign masters_req[4].ar.lock = i_nic_arlock;
+   assign masters_req[4].ar.cache = i_nic_arcache;
+   assign masters_req[4].ar.prot = i_nic_arprot;
+   assign masters_req[4].ar.region = 4'd0;
+   assign masters_req[4].ar.qos = 4'd0;
+   assign masters_req[4].ar.user = '0;
+   assign masters_req[4].ar_valid = i_nic_arvalid;
+   assign o_nic_arready = masters_resp[4].ar_ready;
+   assign masters_req[4].w.data = i_nic_wdata;
+   assign masters_req[4].w.strb = i_nic_wstrb;
+   assign masters_req[4].w.last = i_nic_wlast;
+   assign masters_req[4].w.user = '0;
+   assign masters_req[4].w_valid = i_nic_wvalid;
+   assign o_nic_wready = masters_resp[4].w_ready;
+   assign o_nic_bid = masters_resp[4].b.id[2:0];
+   assign o_nic_bresp = masters_resp[4].b.resp;
+   assign o_nic_bvalid = masters_resp[4].b_valid;
+   assign masters_req[4].b_ready = i_nic_bready;
+   assign o_nic_rid = masters_resp[4].r.id[2:0];
+   assign o_nic_rdata = masters_resp[4].r.data;
+   assign o_nic_rresp = masters_resp[4].r.resp;
+   assign o_nic_rlast = masters_resp[4].r.last;
+   assign o_nic_rvalid = masters_resp[4].r_valid;
+   assign masters_req[4].r_ready = i_nic_rready;
+`endif
 
 `ifdef CT_TRACE_WRITER_XBAR
    //Master ctw (commit_trace_writer, write-only; AR tied off)
@@ -1012,7 +1104,7 @@ module axi_intercon
 `endif
 
    //Slave io
-   assign o_io_awid = slaves_req[0].aw.id;
+   assign o_io_awid = c2_idc(slaves_req[0].aw.id);
    assign o_io_awaddr = slaves_req[0].aw.addr;
    assign o_io_awlen = slaves_req[0].aw.len;
    assign o_io_awsize = slaves_req[0].aw.size;
@@ -1024,7 +1116,7 @@ module axi_intercon
    assign o_io_awqos = slaves_req[0].aw.qos;
    assign o_io_awvalid = slaves_req[0].aw_valid;
    assign slaves_resp[0].aw_ready = i_io_awready;
-   assign o_io_arid = slaves_req[0].ar.id;
+   assign o_io_arid = c2_idc(slaves_req[0].ar.id);
    assign o_io_araddr = slaves_req[0].ar.addr;
    assign o_io_arlen = slaves_req[0].ar.len;
    assign o_io_arsize = slaves_req[0].ar.size;
@@ -1041,11 +1133,11 @@ module axi_intercon
    assign o_io_wlast = slaves_req[0].w.last;
    assign o_io_wvalid = slaves_req[0].w_valid;
    assign slaves_resp[0].w_ready = i_io_wready;
-   assign slaves_resp[0].b.id = i_io_bid;
+   assign slaves_resp[0].b.id = c2_idd(i_io_bid);
    assign slaves_resp[0].b.resp = i_io_bresp;
    assign slaves_resp[0].b_valid = i_io_bvalid;
    assign o_io_bready = slaves_req[0].b_ready;
-   assign slaves_resp[0].r.id = i_io_rid;
+   assign slaves_resp[0].r.id = c2_idd(i_io_rid);
    assign slaves_resp[0].r.data = i_io_rdata;
    assign slaves_resp[0].r.resp = i_io_rresp;
    assign slaves_resp[0].r.last = i_io_rlast;
@@ -1053,7 +1145,7 @@ module axi_intercon
    assign o_io_rready = slaves_req[0].r_ready;
 
    // ---- SPI2 slave: xbar mst port 3 straight out, same clock domain ----
-   assign o_spiax_awid = slaves_req[3].aw.id;
+   assign o_spiax_awid = c2_idc(slaves_req[3].aw.id);
    assign o_spiax_awaddr = slaves_req[3].aw.addr;
    assign o_spiax_awlen = slaves_req[3].aw.len;
    assign o_spiax_awsize = slaves_req[3].aw.size;
@@ -1065,7 +1157,7 @@ module axi_intercon
    assign o_spiax_awqos = slaves_req[3].aw.qos;
    assign o_spiax_awvalid = slaves_req[3].aw_valid;
    assign slaves_resp[3].aw_ready = i_spiax_awready;
-   assign o_spiax_arid = slaves_req[3].ar.id;
+   assign o_spiax_arid = c2_idc(slaves_req[3].ar.id);
    assign o_spiax_araddr = slaves_req[3].ar.addr;
    assign o_spiax_arlen = slaves_req[3].ar.len;
    assign o_spiax_arsize = slaves_req[3].ar.size;
@@ -1082,17 +1174,17 @@ module axi_intercon
    assign o_spiax_wlast = slaves_req[3].w.last;
    assign o_spiax_wvalid = slaves_req[3].w_valid;
    assign slaves_resp[3].w_ready = i_spiax_wready;
-   assign slaves_resp[3].b.id = i_spiax_bid;
+   assign slaves_resp[3].b.id = c2_idd(i_spiax_bid);
    assign slaves_resp[3].b.resp = i_spiax_bresp;
    assign slaves_resp[3].b_valid = i_spiax_bvalid;
    assign o_spiax_bready = slaves_req[3].b_ready;
-   assign slaves_resp[3].r.id = i_spiax_rid;
+   assign slaves_resp[3].r.id = c2_idd(i_spiax_rid);
    assign slaves_resp[3].r.data = i_spiax_rdata;
    assign slaves_resp[3].r.resp = i_spiax_rresp;
    assign slaves_resp[3].r.last = i_spiax_rlast;
    assign slaves_resp[3].r_valid = i_spiax_rvalid;
    assign o_spiax_rready = slaves_req[3].r_ready;
-   assign o_uartax_awid = slaves_req[4].aw.id;
+   assign o_uartax_awid = c2_idc(slaves_req[4].aw.id);
    assign o_uartax_awaddr = slaves_req[4].aw.addr;
    assign o_uartax_awlen = slaves_req[4].aw.len;
    assign o_uartax_awsize = slaves_req[4].aw.size;
@@ -1104,7 +1196,7 @@ module axi_intercon
    assign o_uartax_awqos = slaves_req[4].aw.qos;
    assign o_uartax_awvalid = slaves_req[4].aw_valid;
    assign slaves_resp[4].aw_ready = i_uartax_awready;
-   assign o_uartax_arid = slaves_req[4].ar.id;
+   assign o_uartax_arid = c2_idc(slaves_req[4].ar.id);
    assign o_uartax_araddr = slaves_req[4].ar.addr;
    assign o_uartax_arlen = slaves_req[4].ar.len;
    assign o_uartax_arsize = slaves_req[4].ar.size;
@@ -1121,17 +1213,17 @@ module axi_intercon
    assign o_uartax_wlast = slaves_req[4].w.last;
    assign o_uartax_wvalid = slaves_req[4].w_valid;
    assign slaves_resp[4].w_ready = i_uartax_wready;
-   assign slaves_resp[4].b.id = i_uartax_bid;
+   assign slaves_resp[4].b.id = c2_idd(i_uartax_bid);
    assign slaves_resp[4].b.resp = i_uartax_bresp;
    assign slaves_resp[4].b_valid = i_uartax_bvalid;
    assign o_uartax_bready = slaves_req[4].b_ready;
-   assign slaves_resp[4].r.id = i_uartax_rid;
+   assign slaves_resp[4].r.id = c2_idd(i_uartax_rid);
    assign slaves_resp[4].r.data = i_uartax_rdata;
    assign slaves_resp[4].r.resp = i_uartax_rresp;
    assign slaves_resp[4].r.last = i_uartax_rlast;
    assign slaves_resp[4].r_valid = i_uartax_rvalid;
    assign o_uartax_rready = slaves_req[4].r_ready;
-   assign o_clintax_awid = slaves_req[5].aw.id;
+   assign o_clintax_awid = c2_idc(slaves_req[5].aw.id);
    assign o_clintax_awaddr = slaves_req[5].aw.addr;
    assign o_clintax_awlen = slaves_req[5].aw.len;
    assign o_clintax_awsize = slaves_req[5].aw.size;
@@ -1143,7 +1235,7 @@ module axi_intercon
    assign o_clintax_awqos = slaves_req[5].aw.qos;
    assign o_clintax_awvalid = slaves_req[5].aw_valid;
    assign slaves_resp[5].aw_ready = i_clintax_awready;
-   assign o_clintax_arid = slaves_req[5].ar.id;
+   assign o_clintax_arid = c2_idc(slaves_req[5].ar.id);
    assign o_clintax_araddr = slaves_req[5].ar.addr;
    assign o_clintax_arlen = slaves_req[5].ar.len;
    assign o_clintax_arsize = slaves_req[5].ar.size;
@@ -1160,17 +1252,17 @@ module axi_intercon
    assign o_clintax_wlast = slaves_req[5].w.last;
    assign o_clintax_wvalid = slaves_req[5].w_valid;
    assign slaves_resp[5].w_ready = i_clintax_wready;
-   assign slaves_resp[5].b.id = i_clintax_bid;
+   assign slaves_resp[5].b.id = c2_idd(i_clintax_bid);
    assign slaves_resp[5].b.resp = i_clintax_bresp;
    assign slaves_resp[5].b_valid = i_clintax_bvalid;
    assign o_clintax_bready = slaves_req[5].b_ready;
-   assign slaves_resp[5].r.id = i_clintax_rid;
+   assign slaves_resp[5].r.id = c2_idd(i_clintax_rid);
    assign slaves_resp[5].r.data = i_clintax_rdata;
    assign slaves_resp[5].r.resp = i_clintax_rresp;
    assign slaves_resp[5].r.last = i_clintax_rlast;
    assign slaves_resp[5].r_valid = i_clintax_rvalid;
    assign o_clintax_rready = slaves_req[5].r_ready;
-   assign o_plicax_awid = slaves_req[6].aw.id;
+   assign o_plicax_awid = c2_idc(slaves_req[6].aw.id);
    assign o_plicax_awaddr = slaves_req[6].aw.addr;
    assign o_plicax_awlen = slaves_req[6].aw.len;
    assign o_plicax_awsize = slaves_req[6].aw.size;
@@ -1182,7 +1274,7 @@ module axi_intercon
    assign o_plicax_awqos = slaves_req[6].aw.qos;
    assign o_plicax_awvalid = slaves_req[6].aw_valid;
    assign slaves_resp[6].aw_ready = i_plicax_awready;
-   assign o_plicax_arid = slaves_req[6].ar.id;
+   assign o_plicax_arid = c2_idc(slaves_req[6].ar.id);
    assign o_plicax_araddr = slaves_req[6].ar.addr;
    assign o_plicax_arlen = slaves_req[6].ar.len;
    assign o_plicax_arsize = slaves_req[6].ar.size;
@@ -1199,11 +1291,11 @@ module axi_intercon
    assign o_plicax_wlast = slaves_req[6].w.last;
    assign o_plicax_wvalid = slaves_req[6].w_valid;
    assign slaves_resp[6].w_ready = i_plicax_wready;
-   assign slaves_resp[6].b.id = i_plicax_bid;
+   assign slaves_resp[6].b.id = c2_idd(i_plicax_bid);
    assign slaves_resp[6].b.resp = i_plicax_bresp;
    assign slaves_resp[6].b_valid = i_plicax_bvalid;
    assign o_plicax_bready = slaves_req[6].b_ready;
-   assign slaves_resp[6].r.id = i_plicax_rid;
+   assign slaves_resp[6].r.id = c2_idd(i_plicax_rid);
    assign slaves_resp[6].r.data = i_plicax_rdata;
    assign slaves_resp[6].r.resp = i_plicax_rresp;
    assign slaves_resp[6].r.last = i_plicax_rlast;
@@ -1211,7 +1303,7 @@ module axi_intercon
    assign o_plicax_rready = slaves_req[6].r_ready;
 
    // ---- boot ROM slave: xbar mst port 2 straight out, same clock domain ----
-   assign o_rom_awid = slaves_req[2].aw.id;
+   assign o_rom_awid = c2_idc(slaves_req[2].aw.id);
    assign o_rom_awaddr = slaves_req[2].aw.addr;
    assign o_rom_awlen = slaves_req[2].aw.len;
    assign o_rom_awsize = slaves_req[2].aw.size;
@@ -1223,7 +1315,7 @@ module axi_intercon
    assign o_rom_awqos = slaves_req[2].aw.qos;
    assign o_rom_awvalid = slaves_req[2].aw_valid;
    assign slaves_resp[2].aw_ready = i_rom_awready;
-   assign o_rom_arid = slaves_req[2].ar.id;
+   assign o_rom_arid = c2_idc(slaves_req[2].ar.id);
    assign o_rom_araddr = slaves_req[2].ar.addr;
    assign o_rom_arlen = slaves_req[2].ar.len;
    assign o_rom_arsize = slaves_req[2].ar.size;
@@ -1240,11 +1332,11 @@ module axi_intercon
    assign o_rom_wlast = slaves_req[2].w.last;
    assign o_rom_wvalid = slaves_req[2].w_valid;
    assign slaves_resp[2].w_ready = i_rom_wready;
-   assign slaves_resp[2].b.id = i_rom_bid;
+   assign slaves_resp[2].b.id = c2_idd(i_rom_bid);
    assign slaves_resp[2].b.resp = i_rom_bresp;
    assign slaves_resp[2].b_valid = i_rom_bvalid;
    assign o_rom_bready = slaves_req[2].b_ready;
-   assign slaves_resp[2].r.id = i_rom_rid;
+   assign slaves_resp[2].r.id = c2_idd(i_rom_rid);
    assign slaves_resp[2].r.data = i_rom_rdata;
    assign slaves_resp[2].r.resp = i_rom_rresp;
    assign slaves_resp[2].r.last = i_rom_rlast;
@@ -1300,7 +1392,7 @@ module axi_intercon
    (* mark_debug = "true" *) wire wbdbg_cdc_ar_pop_valid  = ram_mig_req.ar_valid;
 `endif
 
-   assign o_ram_awid = ram_mig_req.aw.id;
+   assign o_ram_awid = c2_idc(ram_mig_req.aw.id);
    assign o_ram_awaddr = ram_mig_req.aw.addr;
    assign o_ram_awlen = ram_mig_req.aw.len;
    assign o_ram_awsize = ram_mig_req.aw.size;
@@ -1312,7 +1404,7 @@ module axi_intercon
    assign o_ram_awqos = ram_mig_req.aw.qos;
    assign o_ram_awvalid = ram_mig_req.aw_valid;
    assign ram_mig_resp.aw_ready = i_ram_awready;
-   assign o_ram_arid = ram_mig_req.ar.id;
+   assign o_ram_arid = c2_idc(ram_mig_req.ar.id);
    assign o_ram_araddr = ram_mig_req.ar.addr;
    assign o_ram_arlen = ram_mig_req.ar.len;
    assign o_ram_arsize = ram_mig_req.ar.size;
@@ -1329,11 +1421,11 @@ module axi_intercon
    assign o_ram_wlast = ram_mig_req.w.last;
    assign o_ram_wvalid = ram_mig_req.w_valid;
    assign ram_mig_resp.w_ready = i_ram_wready;
-   assign ram_mig_resp.b.id = i_ram_bid;
+   assign ram_mig_resp.b.id = c2_idd(i_ram_bid);
    assign ram_mig_resp.b.resp = i_ram_bresp;
    assign ram_mig_resp.b_valid = i_ram_bvalid;
    assign o_ram_bready = ram_mig_req.b_ready;
-   assign ram_mig_resp.r.id = i_ram_rid;
+   assign ram_mig_resp.r.id = c2_idd(i_ram_rid);
    assign ram_mig_resp.r.data = i_ram_rdata;
    assign ram_mig_resp.r.resp = i_ram_rresp;
    assign ram_mig_resp.r.last = i_ram_rlast;
@@ -1423,7 +1515,7 @@ module axi_intercon
    assign masters_req[3].r_ready = i_dma_rready;
    assign masters_req[3].aw.atop = 6'd0;
    //Slave dmar (DMA registers)
-   assign o_dmar_awid = slaves_req[7].aw.id;
+   assign o_dmar_awid = c2_idc(slaves_req[7].aw.id);
    assign o_dmar_awaddr = slaves_req[7].aw.addr;
    assign o_dmar_awlen = slaves_req[7].aw.len;
    assign o_dmar_awsize = slaves_req[7].aw.size;
@@ -1435,7 +1527,7 @@ module axi_intercon
    assign o_dmar_awqos = slaves_req[7].aw.qos;
    assign o_dmar_awvalid = slaves_req[7].aw_valid;
    assign slaves_resp[7].aw_ready = i_dmar_awready;
-   assign o_dmar_arid = slaves_req[7].ar.id;
+   assign o_dmar_arid = c2_idc(slaves_req[7].ar.id);
    assign o_dmar_araddr = slaves_req[7].ar.addr;
    assign o_dmar_arlen = slaves_req[7].ar.len;
    assign o_dmar_arsize = slaves_req[7].ar.size;
@@ -1452,18 +1544,18 @@ module axi_intercon
    assign o_dmar_wlast = slaves_req[7].w.last;
    assign o_dmar_wvalid = slaves_req[7].w_valid;
    assign slaves_resp[7].w_ready = i_dmar_wready;
-   assign slaves_resp[7].b.id = i_dmar_bid;
+   assign slaves_resp[7].b.id = c2_idd(i_dmar_bid);
    assign slaves_resp[7].b.resp = i_dmar_bresp;
    assign slaves_resp[7].b_valid = i_dmar_bvalid;
    assign o_dmar_bready = slaves_req[7].b_ready;
-   assign slaves_resp[7].r.id = i_dmar_rid;
+   assign slaves_resp[7].r.id = c2_idd(i_dmar_rid);
    assign slaves_resp[7].r.data = i_dmar_rdata;
    assign slaves_resp[7].r.resp = i_dmar_rresp;
    assign slaves_resp[7].r.last = i_dmar_rlast;
    assign slaves_resp[7].r_valid = i_dmar_rvalid;
    assign o_dmar_rready = slaves_req[7].r_ready;
    //Slave sdr (LiteSDCard registers)
-   assign o_sdr_awid = slaves_req[8].aw.id;
+   assign o_sdr_awid = c2_idc(slaves_req[8].aw.id);
    assign o_sdr_awaddr = slaves_req[8].aw.addr;
    assign o_sdr_awlen = slaves_req[8].aw.len;
    assign o_sdr_awsize = slaves_req[8].aw.size;
@@ -1475,7 +1567,7 @@ module axi_intercon
    assign o_sdr_awqos = slaves_req[8].aw.qos;
    assign o_sdr_awvalid = slaves_req[8].aw_valid;
    assign slaves_resp[8].aw_ready = i_sdr_awready;
-   assign o_sdr_arid = slaves_req[8].ar.id;
+   assign o_sdr_arid = c2_idc(slaves_req[8].ar.id);
    assign o_sdr_araddr = slaves_req[8].ar.addr;
    assign o_sdr_arlen = slaves_req[8].ar.len;
    assign o_sdr_arsize = slaves_req[8].ar.size;
@@ -1492,11 +1584,11 @@ module axi_intercon
    assign o_sdr_wlast = slaves_req[8].w.last;
    assign o_sdr_wvalid = slaves_req[8].w_valid;
    assign slaves_resp[8].w_ready = i_sdr_wready;
-   assign slaves_resp[8].b.id = i_sdr_bid;
+   assign slaves_resp[8].b.id = c2_idd(i_sdr_bid);
    assign slaves_resp[8].b.resp = i_sdr_bresp;
    assign slaves_resp[8].b_valid = i_sdr_bvalid;
    assign o_sdr_bready = slaves_req[8].b_ready;
-   assign slaves_resp[8].r.id = i_sdr_rid;
+   assign slaves_resp[8].r.id = c2_idd(i_sdr_rid);
    assign slaves_resp[8].r.data = i_sdr_rdata;
    assign slaves_resp[8].r.resp = i_sdr_rresp;
    assign slaves_resp[8].r.last = i_sdr_rlast;
@@ -1504,7 +1596,7 @@ module axi_intercon
    assign o_sdr_rready = slaves_req[8].r_ready;
 `ifdef ETH_NV
    //Slave nicr (c2_eth_nic registers)
-   assign o_nicr_awid = slaves_req[9].aw.id;
+   assign o_nicr_awid = c2_idc(slaves_req[9].aw.id);
    assign o_nicr_awaddr = slaves_req[9].aw.addr;
    assign o_nicr_awlen = slaves_req[9].aw.len;
    assign o_nicr_awvalid = slaves_req[9].aw_valid;
@@ -1514,17 +1606,17 @@ module axi_intercon
    assign o_nicr_wlast = slaves_req[9].w.last;
    assign o_nicr_wvalid = slaves_req[9].w_valid;
    assign slaves_resp[9].w_ready = i_nicr_wready;
-   assign slaves_resp[9].b.id = i_nicr_bid;
+   assign slaves_resp[9].b.id = c2_idd(i_nicr_bid);
    assign slaves_resp[9].b.resp = i_nicr_bresp;
    assign slaves_resp[9].b.user = '0;
    assign slaves_resp[9].b_valid = i_nicr_bvalid;
    assign o_nicr_bready = slaves_req[9].b_ready;
-   assign o_nicr_arid = slaves_req[9].ar.id;
+   assign o_nicr_arid = c2_idc(slaves_req[9].ar.id);
    assign o_nicr_araddr = slaves_req[9].ar.addr;
    assign o_nicr_arlen = slaves_req[9].ar.len;
    assign o_nicr_arvalid = slaves_req[9].ar_valid;
    assign slaves_resp[9].ar_ready = i_nicr_arready;
-   assign slaves_resp[9].r.id = i_nicr_rid;
+   assign slaves_resp[9].r.id = c2_idd(i_nicr_rid);
    assign slaves_resp[9].r.data = i_nicr_rdata;
    assign slaves_resp[9].r.resp = i_nicr_rresp;
    assign slaves_resp[9].r.last = i_nicr_rlast;
@@ -1568,9 +1660,9 @@ axi_xbar
     // debug-only) only ever addresses 0x84000000+ which matches the RAM rule, so
     // its default-port bit is a don't-care but is set for width consistency.
 `ifdef CT_TRACE_WRITER_XBAR
-    .en_default_mst_port_i (4'b0000),   // was 4'b1111 -- see AddrMap note
+    .en_default_mst_port_i ('0),        // was 4'b1111 -- see AddrMap note
 `else
-    .en_default_mst_port_i (4'b0000),   // DMA master: no default port either
+    .en_default_mst_port_i ('0),        // DMA master: no default port either
 `endif
     .default_mst_port_i    ('0));
 

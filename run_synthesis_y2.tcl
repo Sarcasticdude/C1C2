@@ -124,6 +124,11 @@ if {$NV} {
 set ETH [expr {[info exists ::ETH_NV] && $::ETH_NV}]
 if {$ETH && !$NV} { error "ETH_NV needs BOARD_NV" }
 if {$ETH} { lappend DEFINES ETH_NV=1; lappend C2_BUILTIN ETH_NV=1 }
+# ETH_M5: NIC DMA on its own crossbar master (port 4) instead of the shared axi_mux. Needs ETH_NV.
+if {[info exists ::ETH_M5] && $::ETH_M5} {
+    if {!$ETH} { error "ETH_M5 needs ETH_NV" }
+    lappend DEFINES ETH_M5=1; lappend C2_BUILTIN ETH_M5=1
+}
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
 if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
 # AXKU5_ILA: data_path freeze-capture taps for insert_ila_axku5core.tcl (debug builds only).

@@ -2076,7 +2076,11 @@ module soc_top import cvw::*; #(
        .l_rvalid (eth_l_rvalid), .l_rready  (eth_l_rready)
    );
 
-   c2_eth_nic #(.AXI_ID_WIDTH(3), .AXI_ADDR_W(32), .MAC_TARGET("XILINX")) u_eth_nic (
+   c2_eth_nic #(.AXI_ID_WIDTH(3), .AXI_ADDR_W(32),
+`ifdef ETH_M5
+                .BUF_LO(32'h84000000), .BUF_HI(32'h86000000),   // DTB trace_ring / nic_buffers, no-map
+`endif
+                .MAC_TARGET("XILINX")) u_eth_nic (
        .clk (clk), .rst (eth_rst),
        .gtx_clk (eth_gtx_clk), .gtx_clk90 (eth_gtx_clk90), .gtx_rst (eth_gtx_rst),
        .rgmii_rx_clk (eth_rgmii_rx_clk), .rgmii_rxd (eth_rgmii_rxd), .rgmii_rx_ctl (eth_rgmii_rx_ctl),

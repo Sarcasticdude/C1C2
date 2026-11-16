@@ -26,7 +26,11 @@
 module c2_eth_nic #(
     parameter int AXI_ID_WIDTH  = 3,       // crossbar master ID width (3 bits: see spec)
     parameter int AXI_ADDR_W    = 32,
-    parameter     MAC_TARGET    = "XILINX"
+    parameter     MAC_TARGET    = "XILINX",
+    // Packet-buffer window (ETH_M5): a ring runs only if it lies wholly inside [BUF_LO, BUF_HI).
+    // BUF_HI = 0 turns the check off (testbench, ETH_NV builds).
+    parameter logic [31:0] BUF_LO = 32'h0,
+    parameter logic [31:0] BUF_HI = 32'h0
 ) (
     input  wire                     clk,            // core_clk
     input  wire                     rst,            // active high, synchronous to clk
@@ -138,8 +142,14 @@ module c2_eth_nic #(
 
     wire  [7:0]  rx_mask = 8'((9'd1 << rx_log2n) - 9'd1);
     wire  [7:0]  tx_mask = 8'((9'd1 << tx_log2n) - 9'd1);
-    wire         rx_run  = ctrl_rx_en & (rx_base != 32'd0);     // never DMA to address 0
-    wire         tx_run  = ctrl_tx_en & (tx_base != 32'd0);
+    wire  [32:0] rx_end  = {1'b0, rx_base} + (33'd1 << (5'(rx_log2n) + 5'd11));
+    wire  [32:0] tx_end  = {1'b0, tx_base} + (33'd1 << (5'(tx_log2n) + 5'd11));
+    wire         rx_base_ok = (BUF_HI == 32'd0) || (rx_base >= BUF_LO && rx_end <= {1'b0, BUF_HI});
+    wire         tx_base_ok = (BUF_HI == 32'd0) || (tx_base >= BUF_LO && tx_end <= {1'b0, BUF_HI});
+    wire         base_reject = (ctrl_rx_en & (rx_base != 32'd0) & ~rx_base_ok)
+                             | (ctrl_tx_en & (tx_base != 32'd0) & ~tx_base_ok);
+    wire         rx_run  = ctrl_rx_en & (rx_base != 32'd0) & rx_base_ok;   // never DMA to 0 or outside the window
+    wire         tx_run  = ctrl_tx_en & (tx_base != 32'd0) & tx_base_ok;
     wire         eng_rst = rst | soft_rst;
 
     // MAC status (logic_clk = clk domain)
@@ -547,7 +557,7 @@ module c2_eth_nic #(
                     unique case (s_axil_araddr)
                         12'h000: r_data_q <= NIC_ID;
                         12'h004: r_data_q <= {30'd0, ctrl_tx_en, ctrl_rx_en};
-                        12'h008: r_data_q <= {26'd0, mac_speed, 1'b0, axi_err_seen, tx_run, rx_run};
+                        12'h008: r_data_q <= {26'd0, mac_speed, base_reject, axi_err_seen, tx_run, rx_run};
                         12'h010: r_data_q <= {28'd0, irq_en};
                         12'h014: r_data_q <= {28'd0, irq_status};
                         12'h020: r_data_q <= rx_base;

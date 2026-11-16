@@ -60,8 +60,11 @@ module plic_core #(
       if(~rst_n) begin
           for(int i = 1; i <= NUM_SOURCES_P ; i=i+1)
               priority_o[i] <= 'b0;
-      end else if (wb_write_i & wb_addr_i[23:5] == 'b0) begin
-          if (wb_sel_i[0])  priority_o[wb_addr_i[4:2]][PRIORITY_WIDTH-1:0  ] <= wb_wdata_i[PRIORITY_WIDTH-1:0 ];
+      end else if (wb_write_i & wb_addr_i[23:7] == 'b0) begin
+          // Words 1..31 with a 5-bit index (was words 0..7, [4:2]: source 8 and up could not
+          // be given a priority, so their interrupts never fired). Out-of-range words ignored.
+          if (wb_sel_i[0] && wb_addr_i[6:2] != 5'd0 && 32'(wb_addr_i[6:2]) <= NUM_SOURCES_P)
+              priority_o[wb_addr_i[6:2]][PRIORITY_WIDTH-1:0  ] <= wb_wdata_i[PRIORITY_WIDTH-1:0 ];
       end
   end
 
@@ -199,11 +202,11 @@ module plic_core #(
           // aliased them back via the 3-bit index wb_addr_i[4:2]; word 0 also indexed
           // the non-existent priority_o[0]. Now only the real priority words decode,
           // and word 0 (reserved, no source 0) reads 0.
-          if (wb_addr_i[23:5] == 'b0) begin
-              if (wb_addr_i[4:2] == 3'd0)
-                  wb_rdata_o = 32'd0;                  // priority word 0 reserved
+          if (wb_addr_i[23:7] == 'b0) begin
+              if (wb_addr_i[6:2] == 5'd0 || 32'(wb_addr_i[6:2]) > NUM_SOURCES_P)
+                  wb_rdata_o = 32'd0;                  // word 0 reserved; no such source
               else
-                  wb_rdata_o = {{(32-PRIORITY_WIDTH){1'b0}}, priority_o[wb_addr_i[4:2]]};
+                  wb_rdata_o = {{(32-PRIORITY_WIDTH){1'b0}}, priority_o[wb_addr_i[6:2]]};
           end
           // Pending bits @ 0x1000 (shared across contexts)
           else if (wb_addr_i[23:2] == 22'h00400) begin
