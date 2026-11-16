@@ -54,6 +54,13 @@ module c2_eth_nic #(
     output wire                     phy_rst_n,
 
     output wire                     irq,            // level: |(IRQ_STATUS & IRQ_EN)
+    // DDR3 slave-port handshakes (axi_intercon perf taps); tie to 0 where absent
+    input  wire                     perf_ddr_rv,
+    input  wire                     perf_ddr_rr,
+    input  wire                     perf_ddr_wv,
+    input  wire                     perf_ddr_wr,
+    input  wire                     perf_ddr_arv,
+    input  wire                     perf_ddr_arr,
 
     // ---- AXI4-Lite register slave, 32-bit, 4 KB window ----
     input  wire [11:0]              s_axil_awaddr,
@@ -577,10 +584,42 @@ module c2_eth_nic #(
                         12'h060: r_data_q <= {28'd0, mdio_i_sync[1], mdio_oe_q, mdio_o_q, mdio_mdc_q};
                         12'h064: r_data_q <= {31'd0, phy_rst_q};
                         12'h068: r_data_q <= {22'd0, cfg_mac_rx_en, cfg_mac_tx_en, cfg_ifg};
+                        12'h070: r_data_q <= perf_cycles;
+                        12'h074: r_data_q <= perf_nic_r;
+                        12'h078: r_data_q <= perf_nic_w;
+                        12'h07C: r_data_q <= perf_nic_await;
+                        12'h080: r_data_q <= perf_nic_wwait;
+                        12'h084: r_data_q <= perf_ddr_r;
+                        12'h088: r_data_q <= perf_ddr_w;
+                        12'h08C: r_data_q <= perf_ddr_arwait;
+                        12'h090: r_data_q <= perf_ddr_wwait;
                         default: r_data_q <= 32'd0;
                     endcase
                 end
             end
+        end
+    end
+
+    // =========================================================================
+    // Bus-occupancy counters (free-running; software takes differences)
+    // =========================================================================
+    logic [31:0] perf_cycles, perf_nic_r, perf_nic_w, perf_nic_await, perf_nic_wwait;
+    logic [31:0] perf_ddr_r, perf_ddr_w, perf_ddr_arwait, perf_ddr_wwait;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            perf_cycles <= '0; perf_nic_r <= '0; perf_nic_w <= '0; perf_nic_await <= '0; perf_nic_wwait <= '0;
+            perf_ddr_r <= '0; perf_ddr_w <= '0; perf_ddr_arwait <= '0; perf_ddr_wwait <= '0;
+        end else begin
+            perf_cycles <= perf_cycles + 32'd1;
+            if (m_axi_rvalid & m_axi_rready)                  perf_nic_r      <= perf_nic_r      + 32'd1;
+            if (m_axi_wvalid & m_axi_wready)                  perf_nic_w      <= perf_nic_w      + 32'd1;
+            if ((m_axi_arvalid & ~m_axi_arready) | (m_axi_awvalid & ~m_axi_awready))
+                                                              perf_nic_await  <= perf_nic_await  + 32'd1;
+            if (m_axi_wvalid & ~m_axi_wready)                 perf_nic_wwait  <= perf_nic_wwait  + 32'd1;
+            if (perf_ddr_rv & perf_ddr_rr)                    perf_ddr_r      <= perf_ddr_r      + 32'd1;
+            if (perf_ddr_wv & perf_ddr_wr)                    perf_ddr_w      <= perf_ddr_w      + 32'd1;
+            if (perf_ddr_arv & ~perf_ddr_arr)                 perf_ddr_arwait <= perf_ddr_arwait + 32'd1;
+            if (perf_ddr_wv & ~perf_ddr_wr)                   perf_ddr_wwait  <= perf_ddr_wwait  + 32'd1;
         end
     end
 

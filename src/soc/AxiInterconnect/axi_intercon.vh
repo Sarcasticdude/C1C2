@@ -318,6 +318,12 @@ wire  [1:0] nicr_rresp;
 wire        nicr_rlast;
 wire        nicr_rvalid;
 wire        nicr_rready;
+wire        perf_ddr_rv;
+wire        perf_ddr_rr;
+wire        perf_ddr_wv;
+wire        perf_ddr_wr;
+wire        perf_ddr_arv;
+wire        perf_ddr_arr;
 `endif
 
 // SPI2 slave (xbar mst port 3)
@@ -1189,7 +1195,13 @@ axi_intercon axi_intercon
     .i_nicr_rresp (nicr_rresp),
     .i_nicr_rlast (nicr_rlast),
     .i_nicr_rvalid (nicr_rvalid),
-    .o_nicr_rready (nicr_rready)
+    .o_nicr_rready (nicr_rready),
+    .o_perf_ddr_rv (perf_ddr_rv),
+    .o_perf_ddr_rr (perf_ddr_rr),
+    .o_perf_ddr_wv (perf_ddr_wv),
+    .o_perf_ddr_wr (perf_ddr_wr),
+    .o_perf_ddr_arv (perf_ddr_arv),
+    .o_perf_ddr_arr (perf_ddr_arr)
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,

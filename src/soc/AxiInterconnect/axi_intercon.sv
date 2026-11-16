@@ -589,7 +589,14 @@ module axi_intercon
     input  wire  [1:0] i_nicr_rresp,
     input  wire        i_nicr_rlast,
     input  wire        i_nicr_rvalid,
-    output wire        o_nicr_rready
+    output wire        o_nicr_rready,
+    // ETH_NV perf taps: DDR3 slave port handshakes, xbar side of axi_cdc (core_clk)
+    output wire        o_perf_ddr_rv,
+    output wire        o_perf_ddr_rr,
+    output wire        o_perf_ddr_wv,
+    output wire        o_perf_ddr_wr,
+    output wire        o_perf_ddr_arv,
+    output wire        o_perf_ddr_arr
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
@@ -1623,6 +1630,12 @@ module axi_intercon
    assign slaves_resp[9].r.user = '0;
    assign slaves_resp[9].r_valid = i_nicr_rvalid;
    assign o_nicr_rready = slaves_req[9].r_ready;
+   assign o_perf_ddr_rv = slaves_resp[1].r_valid;
+   assign o_perf_ddr_rr = slaves_req[1].r_ready;
+   assign o_perf_ddr_wv = slaves_req[1].w_valid;
+   assign o_perf_ddr_wr = slaves_resp[1].w_ready;
+   assign o_perf_ddr_arv = slaves_req[1].ar_valid;
+   assign o_perf_ddr_arr = slaves_resp[1].ar_ready;
 `endif
 
 axi_xbar

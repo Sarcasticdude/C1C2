@@ -2088,6 +2088,7 @@ module soc_top import cvw::*; #(
        .mdc (eth_mdc), .mdio_o (eth_mdio_o), .mdio_oe (eth_mdio_oe), .mdio_i (eth_mdio_i),
        .phy_rst_n (eth_phy_rst_n),
        .irq (eth_irq),
+       .perf_ddr_rv (perf_ddr_rv), .perf_ddr_rr (perf_ddr_rr), .perf_ddr_wv (perf_ddr_wv), .perf_ddr_wr (perf_ddr_wr), .perf_ddr_arv (perf_ddr_arv), .perf_ddr_arr (perf_ddr_arr),
        .s_axil_awaddr (eth_l_awaddr[11:0]), .s_axil_awvalid (eth_l_awvalid), .s_axil_awready (eth_l_awready),
        .s_axil_wdata  (eth_l_wdata),  .s_axil_wstrb (eth_l_wstrb), .s_axil_wvalid (eth_l_wvalid),
        .s_axil_wready (eth_l_wready), .s_axil_bresp (eth_l_bresp), .s_axil_bvalid (eth_l_bvalid),

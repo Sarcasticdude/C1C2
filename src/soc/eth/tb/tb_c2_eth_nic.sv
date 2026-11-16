@@ -63,6 +63,7 @@ module tb_c2_eth_nic;
         .rgmii_tx_clk(rgmii_tx_clk), .rgmii_txd(rgmii_txd), .rgmii_tx_ctl(rgmii_tx_ctl),
         .mdc(mdc), .mdio_o(mdio_o), .mdio_oe(mdio_oe), .mdio_i(mdio_i), .phy_rst_n(phy_rst_n),
         .irq(irq),
+        .perf_ddr_rv(1'b0), .perf_ddr_rr(1'b0), .perf_ddr_wv(1'b0), .perf_ddr_wr(1'b0), .perf_ddr_arv(1'b0), .perf_ddr_arr(1'b0),
         .s_axil_awaddr(l_awaddr), .s_axil_awvalid(l_awvalid), .s_axil_awready(l_awready),
         .s_axil_wdata(l_wdata), .s_axil_wstrb(l_wstrb), .s_axil_wvalid(l_wvalid), .s_axil_wready(l_wready),
         .s_axil_bresp(l_bresp), .s_axil_bvalid(l_bvalid), .s_axil_bready(1'b1),

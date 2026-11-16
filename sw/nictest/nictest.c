@@ -6,6 +6,7 @@
 //   nictest tx [n]             send n broadcast test frames (ethertype 0x88B5) to the cable
 //   nictest rx [seconds]       print every frame received for a while (default 10 s)
 //   nictest ping <ip> [myip]   ARP-resolve a host on the cable, then ICMP echo it (default myip 192.168.1.50)
+//   nictest bus [secs]         bus occupancy each second (perf-counter bitstreams)
 //   nictest duplex [secs] [dst-mac] [check 1|0]
 //                              line-rate full-duplex test: 256-slot TX ring kept full of 1514-byte frames
 //                              (to dst-mac, default broadcast), every RX slot recycled unread, every 256th
@@ -29,7 +30,9 @@ enum { ID = 0x000, CTRL = 0x004, STATUS = 0x008, IRQ_EN = 0x010, IRQ_ST = 0x014,
        RX_BASE = 0x020, RX_LOG2N = 0x024, RX_HEAD = 0x028, RX_TAIL = 0x02C,
        TX_BASE = 0x030, TX_LOG2N = 0x034, TX_HEAD = 0x038, TX_TAIL = 0x03C,
        C_RXF = 0x040, C_DROPF = 0x044, C_DROPO = 0x048, C_BAD = 0x04C, C_TXF = 0x050, C_AXIERR = 0x054,
-       MDIO = 0x060, PHY_CTRL = 0x064, MAC_CFG = 0x068, RX_LEN = 0x800, TX_LEN = 0xC00 };
+       MDIO = 0x060, PHY_CTRL = 0x064, MAC_CFG = 0x068, RX_LEN = 0x800, TX_LEN = 0xC00,
+       P_CYC = 0x070, P_NIC_R = 0x074, P_NIC_W = 0x078, P_NIC_AW = 0x07C, P_NIC_WW = 0x080,
+       P_DDR_R = 0x084, P_DDR_W = 0x088, P_DDR_ARW = 0x08C, P_DDR_WW = 0x090 };
 
 static volatile uint32_t *nic;
 static volatile uint8_t  *buf;
@@ -315,6 +318,43 @@ static int cmd_ping(const char *dst_s, const char *my_s) {
 }
 
 
+// ---------------------------------------------------------------- bus occupancy (perf counters)
+// Nine free-running counters (bitstreams built with nv_patch_eth_perf.py). One sample = all nine;
+// a rate = difference of two samples. Percent of cycles, one decimal, integer maths.
+#define NPERF 9
+typedef struct { uint32_t v[NPERF]; } perf_t;
+static int perf_ok = -1;                       // -1 unknown, 0 absent, 1 present
+static void perf_read(perf_t *p) { for (int i = 0; i < NPERF; i++) p->v[i] = rd(P_CYC + 4 * i); }
+static int perf_present(void) {
+    if (perf_ok < 0) { uint32_t a = rd(P_CYC); usleep(1000); perf_ok = rd(P_CYC) != a; }
+    return perf_ok;
+}
+static void pct(uint32_t n, uint32_t cyc, char *o) {          // "xx.x"
+    uint32_t t = cyc ? (uint32_t)((uint64_t)n * 1000u / cyc) : 0;   // tenths of a percent
+    char d[8]; int k = 0; uint32_t w = t / 10;
+    do { d[k++] = '0' + w % 10; w /= 10; } while (w);
+    int q = 0; while (k) o[q++] = d[--k];
+    o[q++] = '.'; o[q++] = '0' + t % 10; o[q] = 0;
+}
+static const char *PERF_HDR = "   NIC R%   NIC W%  NICwait%   DDR R%   DDR W%  DDRwait%";
+static void perf_line(const perf_t *a, const perf_t *b) {
+    uint32_t c = b->v[0] - a->v[0];
+    char s[8][12];
+    pct(b->v[1] - a->v[1], c, s[0]); pct(b->v[2] - a->v[2], c, s[1]);
+    pct((b->v[3] - a->v[3]) + (b->v[4] - a->v[4]), c, s[2]);
+    pct(b->v[5] - a->v[5], c, s[3]); pct(b->v[6] - a->v[6], c, s[4]);
+    pct((b->v[7] - a->v[7]) + (b->v[8] - a->v[8]), c, s[5]);
+    printf("   %6s   %6s    %6s   %6s   %6s    %6s", s[0], s[1], s[2], s[3], s[4], s[5]);
+}
+static int cmd_bus(int secs) {
+    if (!perf_present()) { printf("no perf counters in this bitstream (PERF_CYCLES does not count)\n"); return 1; }
+    printf("bus occupancy, 64-bit @ core clock; %% of cycles (100 %% of one channel = 3.2 Gb/s at 50 MHz)\n");
+    printf(" sec%s\n", PERF_HDR);
+    perf_t a, b; perf_read(&a);
+    for (int t = 1; t <= secs; t++) { usleep(1000000); perf_read(&b); printf("%4d", t); perf_line(&a, &b); printf("\n"); a = b; }
+    return 0;
+}
+
 // ---------------------------------------------------------------- duplex (line-rate test)
 // The CPU stays out of the data path: TX slots are written ONCE, then only TX_TAIL moves; RX slots are
 // handed back by moving RX_TAIL, unread except for a spot check. A 1514-byte frame is 12.3 us on the
@@ -376,7 +416,10 @@ static int cmd_duplex(int secs, const char *dst_s, int check) {
     char a[24], b[24];
     printf("duplex: %d s, 256-slot rings, %u-byte frames to %02x:%02x:%02x:%02x:%02x:%02x\n",
            secs, FLEN, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5]);
-    printf(" sec   TX Mb/s   RX Mb/s   drop_full  drop_fifo   (line-rate ceiling for 1514 B: 984.4)\n");
+    int hp = perf_present();
+    perf_t pa, pb, p0;
+    if (hp) { perf_read(&pa); p0 = pa; }
+    printf(" sec   TX Mb/s   RX Mb/s   drop_full  drop_fifo%s\n", hp ? PERF_HDR : "   (line-rate ceiling for 1514 B: 984.4)");
     wr(CTRL, 3);                                              // go: rx_en | tx_en
     uint64_t t0 = now_us(), tl = t0, tend = t0 + (uint64_t)secs * 1000000u;
     int sec = 0;
@@ -405,7 +448,9 @@ static int cmd_duplex(int secs, const char *dst_s, int check) {
         if (t - tl >= 1000000u || t >= tend) {
             uint32_t txc = rd(C_TXF), rxc = rd(C_RXF), dfc = rd(C_DROPF), doc = rd(C_DROPO);
             mbps(txc - txl, t - tl, a); mbps(rxc - rxl, t - tl, b);
-            printf("%4d  %8s  %8s   %9u  %9u\n", ++sec, a, b, dfc - dfl, doc - dol);
+            printf("%4d  %8s  %8s   %9u  %9u", ++sec, a, b, dfc - dfl, doc - dol);
+            if (hp) { perf_read(&pb); perf_line(&pa, &pb); pa = pb; }
+            printf("\n");
             txl = txc; rxl = rxc; dfl = dfc; dol = doc; tl = t;
             if (t >= tend) break;
         }
@@ -416,6 +461,7 @@ static int cmd_duplex(int secs, const char *dst_s, int check) {
     mbps(txn, dt, a); mbps(rxn, dt, b);
     printf("total: TX %u frames (%s Mb/s)  RX %u frames (%s Mb/s)  over %llu ms\n",
            txn, a, rxn, b, dt / 1000);
+    if (hp) { perf_read(&pb); printf("       whole run, bus:   %s\n                       ", PERF_HDR); perf_line(&p0, &pb); printf("\n"); }
     printf("       drop_full +%u  drop_fifo +%u  rx_bad +%u  axi_err +%u\n",
            rd(C_DROPF) - df0, rd(C_DROPO) - do0, rd(C_BAD) - bad0, rd(C_AXIERR) - ax0);
     if (check) printf("       spot checks (header + last 32 B): %u c2_blast frames, %u bad; %u other frames seen\n",
@@ -429,7 +475,7 @@ static int cmd_duplex(int secs, const char *dst_s, int check) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s id | phy | lb [n] | tx [n] | rx [secs] | ping <ip> [myip] | duplex [secs] [dst-mac]\n", argv[0]);
+        fprintf(stderr, "usage: %s id | phy | lb [n] | tx [n] | rx [secs] | ping <ip> [myip] | duplex [secs] [dst-mac] [check] | bus [secs]\n", argv[0]);
         return 2;
     }
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -451,6 +497,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "tx"))   return cmd_tx(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(c, "rx"))   return cmd_rx(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(c, "ping") && argc > 2) return cmd_ping(argv[2], argc > 3 ? argv[3] : "192.168.1.50");
+    if (!strcmp(c, "bus"))    return cmd_bus(argc > 2 ? atoi(argv[2]) : 10);
     if (!strcmp(c, "duplex")) return cmd_duplex(argc > 2 ? atoi(argv[2]) : 10, argc > 3 ? argv[3] : NULL,
                                                 argc > 4 ? atoi(argv[4]) : 1);
     fprintf(stderr, "unknown command\n");

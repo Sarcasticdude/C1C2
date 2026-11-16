@@ -358,7 +358,7 @@ set ::LSUDQ_HEAD_Q 1
 set ::LSULQ_PA_SERVE 1
 set ::LSUDQ_WDATA_Q 1
 set ::BP_PREDECODE_Q 1
-set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_nexys200t_m50_512_eth_m5]]
+set ::OUT_DIR [file normalize [file join [file dirname [info script]] src out_nexys200t_m50_512_eth_m5_perf]]
 file mkdir $::OUT_DIR
 
 source [file normalize [file join [file dirname [info script]] run_synth_then_impl_y2.tcl]]
