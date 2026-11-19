@@ -17,9 +17,16 @@ Frames move between the MAC and DDR3 by DMA; the CPU only touches a 4 KB registe
 | Silicon: ping | ARP + ICMP echo 5/5 to a PC, 1.6–2.5 ms |
 | Silicon: full duplex | **TX 979–981 Mb/s** while receiving everything the PC sends (~800 Mb/s); `drop_fifo 0`, `rx_bad 0`, `axi_err 0`; every lost frame counted |
 | Silicon: bus occupancy (measured) | NIC read 30.7 %, NIC write ~25 %, DDR3 waits ~1 % (64-bit @ 50 MHz) |
+| Linux driver `c2eth.ko` (NAPI) | `eth0`, link 1000M FD, ping ~6 ms, zero drops/errors |
+| NIC interrupt (PLIC source 8) | **works on silicon** (`use_irq=1`) |
+| Linux TCP (`c2perf`) | board → PC **5.1 Mb/s**, PC → board **10.1 Mb/s**, CPU 100 % (84 % sys): CPU-bound |
 
-The remaining ~0.2–0.5 % receive drops come from the userspace test loop being preempted by Linux
-(ring not recycled for > ~3.6 ms), not from the hardware. A NAPI driver removes them.
+The remaining ~0.2–0.5 % receive drops in `nictest duplex` come from the userspace test loop being
+preempted by Linux (ring not recycled for > ~3.6 ms), not from the hardware.
+
+**ATP-02 (≥ 940 Mb/s TCP) is not met:** the NIC carries line rate, but Linux TCP on the 50 MHz core
+runs at ~5–10 Mb/s. Measured core speeds and the analysis are in
+[`docs/C2_ETH_LINUX_TCP_20261119.md`](docs/C2_ETH_LINUX_TCP_20261119.md).
 
 ## Architecture
 
@@ -81,9 +88,9 @@ read-back; `tools/write_slot.sh` uses 1 MB transfers, about 40 s for the whole c
 | Slot | File |
 |---|---|
 | stage1 | `stage1/stage1-50m-sd12m5-115k.bin` (SD at 12.5 MHz, console 115200) |
-| OpenSBI | `linux/fw_jump-50m-512m-ttys.bin` |
-| DTB | `linux/my-soc-50m-512m-ttys.dtb` |
-| kernel | `linux/Image-console-fast-nic.bin` (not in git; built below) |
+| OpenSBI | `linux/fw_jump-50m-512m-ttys.bin` (**stock OpenSBI v1.4, rebuilt 2026-11-19**, see below) |
+| DTB | `linux/my-soc-50m-512m-ttys.dtb` (ignored at boot: OpenSBI hands Linux its own embedded FDT) |
+| kernel | `linux/Image-console-fast-mod.bin` (not in git: `Image-console-fast.bin` + nictest, c2perf, c2eth.ko, …) |
 
 25 MHz SD reads failed on the ETH bitstream, so the 12.5 MHz stage1 is required. Build it with:
 
@@ -91,6 +98,55 @@ read-back; `tools/write_slot.sh` uses 1 MB transfers, about 40 s for the whole c
 make -C stage1 CROSS=<toolchain>/bin/riscv64-unknown-linux-gnu- \
      SD_NATIVE=1 DMA_SD=1 SD_HS=0 CORE_HZ=50000000 SD_CORE_HZ=100000000 UART_BAUD=115200
 ```
+
+## OpenSBI: the 1-second timer clamp (fixed)
+
+Every `linux/fw_jump*.bin` committed before 2026-11-19 carries a non-stock OpenSBI (same code in all of
+them) that arms the timer **no sooner than 1 s ahead** whatever `sbi_set_timer` asks. Linux then gets
+~1 timer interrupt per second instead of HZ=250: ping 1000 ms, TCP ~2 Mb/s, every timeout late. It still
+boots, which is why it went unnoticed. Measured with `sw/linux/c2tmr` and `c2sbi` (deadlines of 2 s / 3 s
+were exact; 0, 1 ms and past deadlines all waited 1.000 s).
+
+`fw_jump-50m-512m-ttys.bin` is now stock OpenSBI v1.4 with the old image's embedded FDT
+(at offset `0x26000`, 2999 bytes):
+
+```bash
+git clone --depth 1 -b v1.4 https://github.com/riscv-software-src/opensbi.git && cd opensbi
+make PLATFORM=generic CROSS_COMPILE=<toolchain>/bin/riscv64-unknown-linux-gnu- \
+     PLATFORM_RISCV_ISA=rv64imac_zicsr_zifencei PLATFORM_RISCV_ABI=lp64 \
+     FW_TEXT_START=0x80000000 FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x87F00000 \
+     FW_FDT_PATH=<fdt.dtb>
+```
+
+Check: ~250 `riscv-timer` interrupts per second in `/proc/interrupts`. **The other `fw_jump-*.bin`
+(10/100/137/144/145/150 MHz, 50m, 50m-512m, 115k) still have the clamp** and need the same rebuild with
+their own FDT. OpenSBI's PMP makes the CLINT M-mode only, so it cannot be read from Linux.
+
+## Linux driver (`sw/linux/c2eth`)
+
+Out-of-tree module, built against plain kernel.org 6.6.123 with the board's config
+(`scripts/extract-ikconfig` on the Image, and `select SPARSE_IRQ` removed from `arch/riscv/Kconfig`);
+see [`sw/linux/README.md`](sw/linux/README.md). No device-tree node is needed.
+
+```sh
+insmod /usr/bin/c2eth.ko use_irq=1          # PLIC source 8; use_irq=0 = 250 us hrtimer polling
+ip link set eth0 up; ip addr add 192.168.77.50/24 dev eth0
+```
+
+Parameters: `use_irq`, `poll_us`, `wide` (64-bit buffer-window accesses, works), `mac`, `ring_log2`.
+Ring drops show in `/proc/net/dev` (`drop_full` as missed, `drop_fifo` as FIFO). Modules must go under
+`usr/bin/` in the initramfs: `/root` does not exist (root's home is `/home/root`).
+
+## c2perf (TCP and core-speed meter)
+
+busybox `nc` has no listen mode and iperf3 needs an lp64 libc, so `sw/nictest/c2perf.c` (same libc-free
+build as nictest) measures throughput:
+
+| Command | Does |
+|---|---|
+| `c2perf -c <ip> [port] [secs]` | send, Mb/s per second (PC: `nc -l 5001 > /dev/null`) |
+| `c2perf -s [port]` | receive (PC: `dd if=/dev/zero bs=64k count=400 \| nc -N <board> 5001`) |
+| `c2perf -m` | cached / DRAM copy, checksum-style read, syscall cost |
 
 ## nictest (board-side test tool)
 
@@ -151,7 +207,10 @@ python c2_blast.py --dev 0 --nic "Ethernet" --secs 20      # start a few seconds
 | `src/soc/eth/eth_nv.xdc` | RGMII / MDIO / PHY reset pins, clocks, CDC exceptions |
 | `src/soc/eth/tb/` | Verilator loopback testbench (`run_nic_tb.sh`) |
 | `scripts/nv_patch_eth*.py` | the anchored patch scripts that wired the NIC in (kept for reference) |
-| `sw/nictest/` | `nictest.c`, `mini.h`, `c2_blast.py` |
+| `sw/nictest/` | `nictest.c`, `c2perf.c`, `clintpeek.c`, `mini.h`, `c2_blast.py` |
+| `sw/linux/c2eth/` | Linux network driver (out-of-tree module) |
+| `sw/linux/c2tmr/` | timer diagnostics `c2tmr.ko`, `c2sbi.ko` |
+| `docs/C2_ETH_LINUX_TCP_20261119.md` | driver, timer root cause, TCP and core-speed measurements |
 | `linux/make_image_add.py` | add files to the kernel's built-in initramfs |
 | `tools/write_slot.sh` | write and verify one SD slot |
 
@@ -164,5 +223,8 @@ lost its last 1–8 bytes. Found by the testbench on its first run.
 
 ## Next
 
-- Linux network driver: polled, then NAPI (the NIC interrupt now works with the PLIC fix).
+- Rebuild the other `fw_jump-*.bin` with stock OpenSBI.
+- ATP-02: TCP is CPU-bound on this core (~10 cycles per memory access even on cache hits, ~113k cycles
+  per TCP segment). See the plan in the project docs: hardware offloads, core speed, or a hardware
+  TCP/UDP path.
 - Inline AES-GCM (OpenTitan cores) between the MAC and the DMA for line-rate MACsec / IPsec.
