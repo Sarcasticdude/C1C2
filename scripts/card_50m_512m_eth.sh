@@ -10,12 +10,12 @@
 # after that the script refuses to write if any image has changed.
 set -eu
 T=$(cd "$(dirname "$0")/.." && pwd)
-K=$T/linux/Image-console-fast-nic.bin   # clock-independent kernel (same as the 150 MHz card)
+K=$T/linux/Image-console-fast-mod.bin   # clock-independent kernel (same as the 150 MHz card)
 want() { [ "$(md5sum "$1" | cut -c1-8)" = "$2" ] || { echo "REFUSING: $1 md5 is not $2"; exit 1; }; }
 want "$T/stage1/stage1-50m-sd12m5-115k.bin" 58bd03ad   # make SD_NATIVE=1 DMA_SD=1 SD_HS=0 CORE_HZ=50000000 (25 MHz SD clock)
 want "$T/linux/fw_jump-50m-512m-ttys.bin"      ec0a9360  # fw_jump-100m.bin, embedded FDT retargeted (nv_patch_fdt_clock.py) + memory 512 MB (nv_patch_fdt_mem.py)
 want "$T/linux/my-soc-50m-512m-ttys.dtb"       08ccf7cb      # my-soc-100m.dtb retargeted: timebase 16666666, clock-frequency 50000000, memory 512 MB
-want "$K"                            aa37c10a     # Image-console-fast (unchanged)
+want "$K"                            0cdc7c41     # Image-console-fast (unchanged)
 "$T/tools/write_slot.sh" stage1  "$T/stage1/stage1-50m-sd12m5-115k.bin"
 "$T/tools/write_slot.sh" opensbi "$T/linux/fw_jump-50m-512m-ttys.bin"
 "$T/tools/write_slot.sh" dtb     "$T/linux/my-soc-50m-512m-ttys.dtb"
