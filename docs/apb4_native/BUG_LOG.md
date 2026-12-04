@@ -16,7 +16,7 @@ Severity:
 | BL-02 | Analysis (B4) | decision | The I2C ignores the debug-module reset: `wb_rst_i` is tied to 0 | `soc_top.sv` `i2c_master_inst` | Changes debug-reset behaviour | decision needed |
 | BL-03 | Phase 0 (Q8) | major | A synchronous exception of an older instruction can still squash a younger uncached read that has already issued | none (no test reaches it) | Late faults only; F11 covers interrupts | open, needs a test |
 | BL-04 | I3 (PLIC lint) | minor | `plic_core.sv:210,213`: Verilator WIDTHTRUNC, a 33-bit replicate assigned to 32 bits (pending / enable read-back); also WIDTHEXPAND at :104 | `verilator --lint-only -Wall` of plic_core | Probably harmless (`{N{1'b0}}` sized one bit too wide); check that bit 0 / bit 31 read back as documented | open |
-| BL-05 | I1 scan (F12 path) | major | ROB assertion `fml_completion_never_dropped` (`rob.sv:563`) fires on every load that takes the new bus-error access fault; the tests still pass (gp = 1) | `apb_err_rules` (17 hits), `apb_err_read_fault` (2 hits), scan_i1 | F12 raises the fault in the same cycle the uncached ack completes the load into the ROB; the ROB sees a completion that is then dropped by the exception. Compare with how `l2_giveup_err_mem` avoids it | open |
+| BL-05 | I1 scan (F12 path) | major | see "Fixed" | | | **fixed 2026-12-04** (assertion bug, RTL correct) |
 | BL-06 | I4 A/B (SPI) | minor | `simple_spi` (upstream, both front ends): an SPCR write that sets SPIE while clearing SPE, with SPIF pending, pulses `inta_o` for one clock (`irq <= spif & spie` sees the new SPIE before SPIF clears). The PLIC gateway can latch that pulse as an interrupt with nothing pending in SPSR | `tb_periph_ab_spi` (seen as IRQ-only mismatches before the bench sampled IRQ 4 clocks after the transfer) | A spurious SPI interrupt, at most once per such write; handlers that read SPSR see SPIF = 0 | open (needs a directed test, then decide) |
 
 ## Test-infrastructure bugs (fixed during implementation)
@@ -33,6 +33,7 @@ Severity:
 | F10 | GPIO IS clear qualified with a write (`gpio_top.sv`) | `apb_gpio_is_parked`, `apb_gpio_is_parked_plic` |
 | F11 | Interrupt replay of uncached reads (`data_path.sv` `UC_RD_INT_GUARD`) | `q8_uart_csr_replay`, `q8_plic_csr_replay` (also with the 115 bitstream defines) |
 | F12 | Uncached read bus errors raised as load access faults (`data_path.sv`) | `apb_err_read_fault`, `apb_err_rules` |
+| BL-05 | ROB assertion `fml_completion_never_dropped` fired on loads that take the F12 access fault. Diagnosis (context printed by the assertion): the faulting load is the ROB head and its LSU completion arrives in the very cycle of its own `trap_flush`; the trap-flush arm resets the whole ROB and skips all completions **by design**. The RTL is correct; the assertion lacked the exemption. Fix: `fml_lsu_ok` excludes `trap_flush` cycles (`rob.sv`); the assertion now prints its context when it fails | `apb_err_rules` (17 hits -> 0), `apb_err_read_fault` (2 hits -> 0). Assertion still live: a mutant ROB that drops every 64th LSU completion makes it fire on `apb_reg_sweep` |
 
 ## Documented behaviour (not bugs; kept by decision)
 
