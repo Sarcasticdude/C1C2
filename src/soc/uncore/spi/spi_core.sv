@@ -78,6 +78,7 @@
 //   wfwe  push wdat into the TX FIFO (one clock per write)
 //   rfre  pop the RX FIFO (one clock per read)
 // rdata is registered from adr every clock, as dat_o was.
+// ChipXPRT change to the upstream logic: inta_o gated with SPE (BL-06).
 // =============================================================================
 
 module spi_core #(
@@ -214,7 +215,10 @@ module spi_core #(
     if(rst)
       irq <= 1'b0;
     else 
-      irq <= spif & spie;
+      // BL-06 (2026-12-04, ChipXPRT): gated with spe. Upstream "spif & spie" pulsed for one
+      // clock when an SPCR write set SPIE while clearing SPE with SPIF set (SPIF clears one
+      // clock after SPE drops); the PLIC gateway latched that as a spurious interrupt.
+      irq <= spif & spie & spe;
 
   //
   // hookup read/write buffer fifo

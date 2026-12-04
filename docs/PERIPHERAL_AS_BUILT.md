@@ -103,6 +103,12 @@ Stage 0 uses 0011 (/32) and 0000 (/2), the same in both tables. Guarded by `sb_s
   stage 0/1 do.
 * **SPI2 burst window (B3):** the 16-bit burst watchdog counts the whole 8-byte burst, so a burst
   at a divider of /1024 or slower always returns all-ones. Use /512 or faster (stage 1 uses /2).
+* **Interrupt gated with SPE (BL-06, ChipXPRT change, 2026-12-04):** `inta_o = SPIF & SPIE & SPE`
+  (upstream: `SPIF & SPIE`). Upstream, an SPCR write that set SPIE while clearing SPE, with SPIF
+  set, raised `inta_o` for one clock, which the PLIC latched as an interrupt with nothing in SPSR.
+  With SPE = 0 SPIF is cleared anyway, so the gate removes only that glitch. Guarded by
+  `apb_spi_irq_glitch` (scan S5) and the TB monitor `irq_pulse_mon` (any PLIC input high for
+  fewer than 2 clocks).
 
 ## UART (uart16550) -- spec `src/soc/uncore/uart/docs/UART_spec.pdf` rev 0.6
 

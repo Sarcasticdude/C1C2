@@ -67,7 +67,7 @@ if step 5; then
     TESTS="apb_reg_sweep apb_lane_sweep apb_b2b apb_decode_map apb_hole_fault apb_load_after_store apb_irq
            apb_err_rules apb_err_read_fault apb_gpio_is_parked apb_gpio_is_parked_plic apb_uart1_loopback
            apb_uart2_loopback apb_uart1_txovr apb_uart_b2b apb_spif_fifo apb_spi2_fifo apb_spi2_burst
-           q8_uart_csr_replay q8_plic_csr_replay q8_exc_replay q8_exc_plic_replay apb_plic_bits mmio_bus_test sb_gpio_out sb_i2c sb_spif_tx_m0 sb_u1_tx_8n1"
+           q8_uart_csr_replay q8_plic_csr_replay q8_exc_replay q8_exc_plic_replay apb_plic_bits apb_spi_irq_glitch mmio_bus_test sb_gpio_out sb_i2c sb_spif_tx_m0 sb_u1_tx_8n1"
     mkdir -p "$OUT/directed"
     for t in $TESTS; do
         ( w=$OUT/directed/$t; mkdir -p $w; elf=tests/directed/perif/$t.elf

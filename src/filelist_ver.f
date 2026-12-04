@@ -333,6 +333,7 @@ tb/periph_vip/oc_i2c_slave_model.v
 tb/periph_vip/periph_sb.sv
 tb/periph_vip/gpio_pin_chk.sv
 tb/periph_vip/pwm_mon.sv
+tb/periph_vip/irq_pulse_mon.sv
 tb/periph_vip/sd_spi_check.sv
 soc/core/axi_mig_id_adapter.sv
 soc/core/l2_cache_axi.sv

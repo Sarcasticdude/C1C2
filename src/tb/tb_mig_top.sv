@@ -702,6 +702,11 @@ module tb_mig_top;
                  (pwm_n >= 3 && pwm_hmin == pwm_hi_exp && pwm_hmax == pwm_hi_exp && pwm_pmin == pwm_pmax &&
                   (pwm_pmin == pwm_per_exp || pwm_pmin == pwm_per_exp + 1)) ? "PASS" : "FAIL");
 
+    // D6.1 (BUG_FIX_PLAN.md §4): report any PLIC input high for fewer than 2 clocks (a glitch
+    // the gateway would latch as an interrupt). Same port name on both bus configurations.
+    irq_pulse_mon #(.N(7), .MIN_CLK(2)) u_irq_pulse_mon (
+        .clk(DUT.clk), .rst(DUT.wb_rst), .src(DUT.plic_inst.int_sources));
+
     // +sb_fault=apbw/apbr: corrupt the APB data of one transfer (the DUT really sees it).
     // Applied on the FALLING edge, while the targeted transfer's data is stable, so the
     // value latched on the next rising edge (by the UART for writes, by the bridge for reads)

@@ -86,4 +86,11 @@ for e in "1 PASS" "2 FAIL" "3 FAIL" "4 PASS" "5 FAIL" "6 PASS"; do
     if [ "$g" = "$2" ] && [ "$p" = "PASS" ]; then echo "  gpio scenario $1: GPIO $g (as expected), PWM $p"
     else echo "  gpio scenario $1: GPIO '$g' expected $2, PWM '$p'"; echo "$out" | grep -E "SB|PWM"; fail=1; fi
 done
+echo "== irq_pulse_mon"
+verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style --top-module tb_irq_pulse_mon \
+    -Mdir obj_irq -o Vtb $VIP/irq_pulse_mon.sv tb_irq_pulse_mon.sv > build_irq.log 2>&1 \
+    || { tail -20 build_irq.log; exit 1; }
+out=$(./obj_irq/Vtb 2>&1 || true)
+if echo "$out" | grep -q "IRQMON_UNIT: PASS"; then echo "  irq_pulse_mon: PASS"
+else echo "$out" | grep IRQMON; fail=1; fi
 [ $fail = 0 ] && echo "PERIPH_VIP UNIT: ALL PASS" || { echo "PERIPH_VIP UNIT: FAIL"; exit 1; }
