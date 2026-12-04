@@ -21,7 +21,7 @@ LOCAL := $(basename $(wildcard apb_*.S))
 SB    := $(basename $(wildcard sb_*.S))
 # Q8 regression guards (UC_RD_INT_GUARD, F11): deterministic, fast. The sweep variants stay
 # out of the suite (make q8).
-Q8REG := q8_uart_csr_replay q8_plic_csr_replay
+Q8REG := q8_uart_csr_replay q8_plic_csr_replay q8_exc_replay q8_exc_plic_replay
 ALL   := $(TESTS) $(LOCAL) $(SB) $(Q8REG)
 
 # sb_* tests also get <test>.sbi: their scoreboard INTENT, extracted from the ELF

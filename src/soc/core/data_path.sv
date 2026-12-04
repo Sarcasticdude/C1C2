@@ -3122,9 +3122,22 @@ module data_path import cvw::*; #(
     // that is already in MEM, so only a trap can kill a launched read; a trap (exception)
     // clears the guard. Stores are unaffected (they reach the bus only after commit).
 `ifndef NO_UC_RD_INT_GUARD
-    wire uc_rd_fire_ok = ~trap;
+    wire uc_rd_fire_ok_int = ~trap;
 `else
-    wire uc_rd_fire_ok = 1'b1;
+    wire uc_rd_fire_ok_int = 1'b1;
+`endif
+    // UC_RD_HEAD_ONLY (BL-03, 2026-12-04): an uncached read is launched only when its load is
+    // the ROB head, i.e. every older instruction has committed. Before, it could launch while
+    // an OLDER instruction had already excepted in MEM (misaligned load, illegal instruction,
+    // PSLVERR fault, ...) but was not yet at the head (e.g. behind a slow divu): the read's side
+    // effect happened for a load that never executes architecturally (bl03_exc_replay.S: 8/8
+    // UART bytes lost per case). Exceptions are recorded in MEM but taken at commit, and
+    // exception_mem does not stop younger instructions, so "head only" is the general rule.
+    // A waiting load is re-checked every cycle; older instructions never wait on it.
+`ifndef NO_UC_RD_HEAD_ONLY
+    wire uc_rd_fire_ok = uc_rd_fire_ok_int & (rob_id_mem == rob_head);
+`else
+    wire uc_rd_fire_ok = uc_rd_fire_ok_int;
 `endif
     // A load that is waiting for the UC FSM when a trap is taken is squashed, but the LSU
     // keeps presenting it after the trap (measured: c=71123 trap with rdreq=1, c=71124 the

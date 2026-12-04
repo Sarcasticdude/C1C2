@@ -15,6 +15,8 @@ All tests are in `tests/directed/perif/`.
 | `q8_uart_csr_replay.S` | UART1 loopback holds bytes A, B. `msip` is pending with MIE = 0. Then `divu` ; `csrsi mstatus,MIE` ; `lwu RBR`. Case 2 replaces the `csrsi` with a plain CSR write; case 3 is a control | **case 1: 8/8 A lost** (returns B); cases 2 and 3 clean | 0/8 lost |
 | `q8_plic_csr_replay.S` | The same with the PLIC claim register (UART1 RDA pending as source 6) | **8/8 claims lost** (returns 0); 16 claim reads on the bus for 8 retired loads | 0/8 lost |
 | `q8_uart_irq_replay.S`, `q8_plic_claim_replay.S` | `msip` raised, then a 0..63-iteration delay sweep before one RBR / claim read | clean (the `msip` store occupies the same uncached FSM, so the interrupt is always pending before the load can issue) | clean |
+| `q8_exc_replay.S` (BL-03) | `divu` ; older exception (misaligned load / illegal instruction / PSLVERR fault) ; `lwu RBR`, handler skips the faulting instruction | **8/8 lost in each exception case** | 0/8 (with fix 4) |
+| `q8_exc_plic_replay.S` (BL-03) | `divu` ; illegal instruction ; `lwu CLAIM` | **1/8 claims lost** | 0/8 (with fix 4) |
 | `*_div.S` variants | As above with a `divu` before the load | clean (64 reads issued before the load was the ROB head, but no interrupt landed in the window) | clean |
 
 The deterministic tests are in the perif suite. The sweep variants are not (`make -C tests/directed/perif q8`).
@@ -49,7 +51,9 @@ Stores are safe: they reach the bus only from the committed-store queue (`data_p
 
 On by default. `+define+NO_UC_RD_INT_GUARD` restores the old behaviour for comparison. No new combinational loops: the Verilator UNOPTFLAT list is identical before and after.
 
-Residual case: a *synchronous exception* of an older instruction taken after a younger uncached read has issued still squashes that read. No current test reaches it. Exceptions are detected in MEM before younger loads issue, except for late faults.
+Residual case (BL-03), found reachable and fixed on 2026-12-04: a *synchronous exception* of an older instruction squashed a younger uncached read that had already issued. The estimate above ("late faults only") was wrong: exceptions are recorded in MEM but taken at commit, and younger instructions keep flowing, so any exception behind a slow older instruction reached it (`q8_exc_replay`: misaligned load, illegal instruction and PSLVERR fault, 8/8 bytes lost each; `q8_exc_plic_replay`: claims lost). Fix 4 below.
+
+4. **`UC_RD_HEAD_ONLY` (BL-03):** an uncached read is launched only when its load is the ROB head, so every older instruction has committed and none can trap afterwards. Interrupts at the load's own boundary stay covered by points 1-3. `+define+NO_UC_RD_HEAD_ONLY` restores the old behaviour.
 
 ## 4. Effect on peripherals (before the fix)
 
