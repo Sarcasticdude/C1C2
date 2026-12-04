@@ -318,5 +318,6 @@ rule (above) cannot drop them silently. Pass a define only to change the default
 | `CX_<P>_BUS_WB` (`UART`, `GPIO`, `SPI`, `I2C`, `PTC`, `PLIC`) | undefined, except `CX_PTC_BUS_WB` (always, no native PTC) | puts one peripheral back on the Wishbone path, e.g. to bisect a failure |
 | `CX_APB_ERR_MODE` | `2` | PSLVERR rules of `apb_err_pkg.sv`: 0 off, 1 shadow (logged in sim, behaves as before), 2 enforce |
 | `CX_APB_PROT_CHECK` | undefined | class C7: PPROT[0] = 0 (unprivileged) -> PSLVERR |
-| `NO_UC_RD_INT_GUARD` | undefined | **disables** F11 (interrupt replay of uncached reads); for A/B comparison only |
+| `NO_UC_RD_INT_GUARD` | undefined | **disables** F11 (interrupt replay of uncached reads); for A/B comparison only. Kept until the tape-out RTL freeze (BUG_FIX_PLAN.md D3.2) |
+| `NO_UC_RD_HEAD_ONLY` | undefined | **disables** BL-03 (uncached reads launch only at the ROB head, `data_path.sv` `UC_RD_HEAD_ONLY`): a younger uncached read may launch again behind an older excepting instruction. For A/B comparison only (e.g. the D3.1 cost check on hardware); kept until the tape-out RTL freeze (D3.2) |
 | `Q8_MON` | undefined | TB only: binds `src/tb/q8/q8_uc_mon.sv` into `data_path` |
