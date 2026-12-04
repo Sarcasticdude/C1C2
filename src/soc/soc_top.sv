@@ -1068,6 +1068,7 @@ module soc_top import cvw::*; #(
     //    2 GPIO  0x2000_0100 /256 B   3 SPI-flash 0x2000_0200 /128 B
     //    4 SPI2  0x2000_0280 /128 B   5 I2C       0x2000_0300 /256 B
     //    6 PTC   0x2000_0400 /256 B   7 PLIC      0x2100_0000 /16 MB
+    //    8 ERRCAP 0x2000_0700 /256 B  (apb_err_cap, BL-01: captures the first PSLVERR)
     //  Anything else that reaches the bridge gets PSLVERR -> SLVERR -> access
     //  fault (the Wishbone window used to hang on holes).
     // ======================================================================
@@ -1096,15 +1097,16 @@ module soc_top import cvw::*; #(
         .prdata  (apb_prdata), .pready  (apb_pready),  .pslverr(apb_pslverr)
     );
 
-    localparam int unsigned APB_NSLV = 8;
+    localparam int unsigned APB_NSLV = 9;
     localparam int unsigned APB_UART1 = 0, APB_UART2 = 1, APB_GPIO = 2, APB_SPIF = 3,
-                            APB_SPI2 = 4, APB_I2C = 5, APB_PTC = 6, APB_PLIC = 7;
+                            APB_SPI2 = 4, APB_I2C = 5, APB_PTC = 6, APB_PLIC = 7,
+                            APB_ERRCAP = 8;
     localparam logic [31:0] APB_BASE [APB_NSLV] = '{
         32'h2000_0000, 32'h2000_0080, 32'h2000_0100, 32'h2000_0200,
-        32'h2000_0280, 32'h2000_0300, 32'h2000_0400, 32'h2100_0000};
+        32'h2000_0280, 32'h2000_0300, 32'h2000_0400, 32'h2100_0000, 32'h2000_0700};
     localparam logic [31:0] APB_MASK [APB_NSLV] = '{
         32'hFFFF_FF80, 32'hFFFF_FF80, 32'hFFFF_FF00, 32'hFFFF_FF80,
-        32'hFFFF_FF80, 32'hFFFF_FF00, 32'hFFFF_FF00, 32'hFF00_0000};
+        32'hFFFF_FF80, 32'hFFFF_FF00, 32'hFFFF_FF00, 32'hFF00_0000, 32'hFFFF_FF00};
 
     logic [APB_NSLV-1:0] apb_sel, apb_rdy, apb_err;
     logic [31:0]         apb_rd [APB_NSLV];
@@ -1119,10 +1121,12 @@ module soc_top import cvw::*; #(
     // gates PRDATA/PREADY/PSLVERR with PSEL. CX_APB_ERR_MODE: 0 off, 1 shadow, 2 enforce.
     logic [APB_NSLV-1:0] dev_sel, dev_rdy, dev_err;
     logic [31:0]         dev_rd [APB_NSLV];
+    logic [2:0]          apb_cls [APB_NSLV];     // rule class per slot (apb_err_cap)
     localparam apb_err_pkg::slot_kind_e APB_KIND [APB_NSLV] = '{
         apb_err_pkg::K_UART, apb_err_pkg::K_UART, apb_err_pkg::K_GPIO, apb_err_pkg::K_SPIF,
-        apb_err_pkg::K_SPI2, apb_err_pkg::K_I2C,  apb_err_pkg::K_PTC,  apb_err_pkg::K_PLIC};
-    localparam string APB_NAME [APB_NSLV] = '{"UART1", "UART2", "GPIO", "SPIF", "SPI2", "I2C", "PTC", "PLIC"};
+        apb_err_pkg::K_SPI2, apb_err_pkg::K_I2C,  apb_err_pkg::K_PTC,  apb_err_pkg::K_PLIC,
+        apb_err_pkg::K_ERRCAP};
+    localparam string APB_NAME [APB_NSLV] = '{"UART1", "UART2", "GPIO", "SPIF", "SPI2", "I2C", "PTC", "PLIC", "ERRCAP"};
 `ifdef CX_APB_PROT_CHECK
     localparam bit APB_PROT_CHECK = 1'b1;
 `else
@@ -1134,9 +1138,23 @@ module soc_top import cvw::*; #(
             .clk     (clk),
             .psel_i  (apb_sel[gi]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
             .pstrb   (apb_pstrb),   .pprot  (apb_pprot),
-            .prdata_o(apb_rd[gi]),  .pready_o(apb_rdy[gi]), .pslverr_o(apb_err[gi]),
+            .prdata_o(apb_rd[gi]),  .pready_o(apb_rdy[gi]), .pslverr_o(apb_err[gi]), .cls_o(apb_cls[gi]),
             .psel_o  (dev_sel[gi]), .prdata_i(dev_rd[gi]),  .pready_i(dev_rdy[gi]), .pslverr_i(dev_err[gi]));
     end
+
+    // BL-01 (docs/apb4_native/BUG_FIX_PLAN.md §6, option B1): error-capture registers. Posted
+    // uncached stores cannot trap on PSLVERR; this block records the first erroring transfer
+    // (address, read/write, class, PPROT, PSTRB, slot) for firmware and the debugger.
+    apb_err_cap #(.N_SLV(APB_NSLV)) u_apb_err_cap (
+        .clk      (clk),
+        .rst      (wb_rst),
+        .m_psel   (apb_psel),   .m_penable(apb_penable), .m_pready(apb_pready),
+        .m_pslverr(apb_pslverr), .m_pwrite (apb_pwrite), .m_paddr (apb_paddr),
+        .m_pprot  (apb_pprot),  .m_pstrb  (apb_pstrb),
+        .slot_sel (apb_sel),    .slot_cls (apb_cls),
+        .psel     (dev_sel[APB_ERRCAP]), .penable(apb_penable), .pwrite(apb_pwrite),
+        .paddr    (apb_paddr[7:2]),      .pwdata (apb_pwdata),
+        .prdata   (dev_rd[APB_ERRCAP]),  .pready (dev_rdy[APB_ERRCAP]), .pslverr(dev_err[APB_ERRCAP]));
 
 
     // One adapter per classic-Wishbone peripheral (plan §5 Phase 2 table). UART1,

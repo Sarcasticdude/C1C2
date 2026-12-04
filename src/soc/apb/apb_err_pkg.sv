@@ -8,7 +8,7 @@
 // =============================================================================
 package apb_err_pkg;
 
-    typedef enum logic [2:0] {K_UART, K_GPIO, K_SPIF, K_SPI2, K_I2C, K_PTC, K_PLIC} slot_kind_e;
+    typedef enum logic [2:0] {K_UART, K_GPIO, K_SPIF, K_SPI2, K_I2C, K_PTC, K_PLIC, K_ERRCAP} slot_kind_e;
     typedef enum logic [2:0] {E_NONE = 3'd0, E_C1 = 3'd1, E_C2 = 3'd2, E_C4 = 3'd4, E_C7 = 3'd7} err_e;
 
     /* verilator lint_off UNUSEDSIGNAL */  // prot[2:1]: secure/instruction, kept for the CSP
@@ -56,6 +56,10 @@ package apb_err_pkg;
                 else if (w == 22'h80000 || w == 22'h80400)       ;   // thresholds
                 else if (w == 22'h80001 || w == 22'h80401)       ;   // claim / complete
                 else                        return E_C1;
+            end
+            K_ERRCAP: begin                  // apb_err_cap (BL-01): STATUS ADDR INFO, slot 256 B
+                if (off[7:0] >= 8'h0C)        return E_C1;
+                if (wr && r != 3'd0)          return E_C2;   // ADDR, INFO
             end
             default: ;
         endcase

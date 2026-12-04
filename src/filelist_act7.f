@@ -307,6 +307,7 @@ soc/apb/axi_apb_bridge.sv
 soc/apb/apb_decoder.sv
 soc/apb/apb_err_pkg.sv
 soc/apb/apb_slot_port.sv
+soc/apb/apb_err_cap.sv
 soc/apb/apb2wb_classic.sv
 soc/apb/apb_spi_burst.sv
 soc/apb/apb_checker.sv

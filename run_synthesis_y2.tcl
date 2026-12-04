@@ -1766,6 +1766,7 @@ read_verilog -sv $SOC_DIR/apb/axi_apb_bridge.sv
 read_verilog -sv $SOC_DIR/apb/apb_decoder.sv
 read_verilog -sv $SOC_DIR/apb/apb_err_pkg.sv
 read_verilog -sv $SOC_DIR/apb/apb_slot_port.sv
+read_verilog -sv $SOC_DIR/apb/apb_err_cap.sv
 read_verilog -sv $SOC_DIR/apb/apb2wb_classic.sv
 read_verilog -sv $SOC_DIR/apb/apb_spi_burst.sv
 read_verilog -sv $SOC_DIR/apb/apb_checker.sv

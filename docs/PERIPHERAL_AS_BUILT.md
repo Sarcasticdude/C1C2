@@ -29,11 +29,33 @@ What software sees:
 * **Loads:** a load access fault (mcause 5), mtval = the address (F12).
 * **Stores:** the write is dropped, **but no trap is taken**: uncached stores reach the bus only
   after they commit, so the core cannot report a store error precisely. Do not rely on a store
-  fault.
+  fault; read the error-capture registers below instead.
+* **Holes** (an address in the APB window that no slot decodes, e.g. `0x2000_0600`): the core's
+  PMA (`adrdecs.sv`) has no region there, so loads **and stores** take a precise access fault
+  (mcause 5 / 7) before the bus.
 * `CX_APB_ERR_MODE` (`src/soc/apb/periph_cfg.svh`): 2 enforce (default), 1 shadow (logged in
   simulation only, behaves as before), 0 off.
 * Before 2026-11-26 every one of these accesses answered OK: aliases read the aliased register,
   read-only writes were ignored, and a PTC byte write wrote the whole word with undefined lanes.
+
+### Error-capture registers (BL-01, since 2026-12-04)
+
+`src/soc/apb/apb_err_cap.sv`, APB slot 8 at **`0x2000_0700`** (256 B; a PMA region of its own in
+`adrdecs.sv`, `ERRCAP_*` in `config.vh`). It records the **first** APB transfer that ends with
+PSLVERR, from any slot (including its own) or a decoder hole, read or write. Reset by `wb_rst`.
+
+| Offset | Register | Fields |
+|---|---|---|
+| 0x00 | STATUS (W1C) | [0] VALID: an error was captured (W1C also clears ADDR/INFO); [1] OVERFLOW: another error came while VALID |
+| 0x04 | ADDR (RO) | PADDR of the captured transfer |
+| 0x08 | INFO (RO) | [0] WRITE; [6:4] CLASS: 1 C1, 2 C2, 3 DECERR, 4 C4, 5 DEV (the device's own PSLVERR), 7 C7; [10:8] PPROT; [15:12] PSTRB; [19:16] SLOT (0-8, 0xF = hole) |
+
+Other offsets are C1 and writes to ADDR/INFO are C2 (and are captured themselves). While VALID = 1
+a new error only sets OVERFLOW, so ADDR/INFO always describe the first error since the last clear.
+DECERR is only reachable by a bus master other than the core (the core's PMA faults holes first).
+There is no interrupt (option C in `docs/apb4_native/BUG_FIX_PLAN.md` §6, not built): poll it, e.g.
+after a driver's probe or from a periodic check. Tests: `apb_err_cap` (scan S5), unit bench
+`tb_apb_err_cap` (`tests/unit/apb/run.sh`).
 
 ## Native APB4 front ends -- since 2026-12-04
 

@@ -10,6 +10,8 @@
 //      PRDATA=0 (IHI 0024D §3.4).
 //  * PRDATA/PREADY/PSLVERR are driven only while PSEL is high (AND-OR-mux ready) and
 //    PSLVERR only in the ACCESS cycle.
+//  * cls_o: the rule class of an access this port rejects (enforce mode), else 0; read by
+//    apb_err_cap (BL-01) to label the captured error.
 // =============================================================================
 module apb_slot_port #(
     parameter apb_err_pkg::slot_kind_e KIND = apb_err_pkg::K_UART,
@@ -30,6 +32,7 @@ module apb_slot_port #(
     output logic [31:0] prdata_o,
     output logic        pready_o,
     output logic        pslverr_o,
+    output logic [2:0]  cls_o,         // rule class when this port answers with an error, else 0
     // device side
     output logic        psel_o,
     input  logic [31:0] prdata_i,
@@ -46,6 +49,7 @@ module apb_slot_port #(
     assign pready_o  = psel_i & (enforce ? 1'b1 : pready_i);
     assign pslverr_o = psel_i & penable & (enforce ? 1'b1 : pslverr_i);
     assign prdata_o  = (psel_i & ~enforce) ? prdata_i : 32'h0;
+    assign cls_o     = enforce ? cls : E_NONE;     // for apb_err_cap (BL-01)
 
 `ifndef SYNTHESIS
     // One line per illegal transfer, in its completing cycle.

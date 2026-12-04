@@ -33,7 +33,7 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   input  logic [P.PA_BITS-1:0] PhysicalAddress,
   input  logic                 AccessRW, AccessRX, AccessRWXC,
   input  logic [1:0]           Size,
-  output logic [12:0]          SelRegions
+  output logic [13:0]          SelRegions
 );
 
   localparam logic [3:0]       SUPPORTED_SIZE = (P.LLEN == 32 ? 4'b0111 : 4'b1111);
@@ -53,6 +53,7 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [64 : 0] SPI2_MASK  = 'h0000007F;
   localparam logic [64 : 0] I2C_MASK   = 'h000000FF;
   localparam logic [64 : 0] PTC_MASK   = 'h000000FF;
+  localparam logic [64 : 0] ERRCAP_MASK = 'h000000FF;   // APB error capture (BL-01)
   // bug#6 fix: CLINT window was 16B ('h0F) — only covered MSIP@base+0x0. MTIMECMP
   // @base+0x4000 and MTIME@base+0xBFF8 were past it -> Store/Load access fault on
   // every timer access (would break OpenSBI/Linux timekeeping right after bug#5).
@@ -115,7 +116,10 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) bootromdec(PhysicalAddress, P.BOOTROM_BASE[P.PA_BITS-1:0], P.BOOTROM_RANGE[P.PA_BITS-1:0], P.BOOTROM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[12]);
 
 
-  assign SelRegions[0] = ~|(SelRegions[12:1]); // none of the regions are selected
+  // APB error-capture registers (BL-01, ChipXPRT 2026-12-04): uncached I/O like the peripherals.
+  adrdec #(P.PA_BITS) errcapdec(PhysicalAddress, P.ERRCAP_BASE_ADDRESS[P.PA_BITS-1:0], ERRCAP_MASK, P.ERRCAP_SUPPORTED, AccessRW, Size, 4'b1111, SelRegions[13]);
+
+  assign SelRegions[0] = ~|(SelRegions[13:1]); // none of the regions are selected
 endmodule
 
   // verilator lint_on UNOPTFLAT

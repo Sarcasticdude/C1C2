@@ -17,9 +17,9 @@ note() { echo "$*" | tee -a "$SUM"; }
 fail=0
 SIM=$OUT/obj_perif/Vtb_mig_top
 # RTL checked by S1 (add new native front ends here as they land)
-APB_RTL="src/soc/apb/apb_err_pkg.sv src/soc/apb/apb_slot_port.sv src/soc/apb/apb2wb_classic.sv \
+APB_RTL="src/soc/apb/apb_err_pkg.sv src/soc/apb/apb_slot_port.sv src/soc/apb/apb_err_cap.sv src/soc/apb/apb2wb_classic.sv \
          src/soc/apb/apb_decoder.sv src/soc/apb/axi_apb_bridge.sv src/soc/apb/apb_spi_burst.sv"
-LINT_TOPS="apb_slot_port apb2wb_classic apb_decoder axi_apb_bridge apb_spi_burst"
+LINT_TOPS="apb_slot_port apb_err_cap apb2wb_classic apb_decoder axi_apb_bridge apb_spi_burst"
 # Unchanged cores the native front ends instantiate (their own warnings are not scanned)
 DEP_RTL="src/soc/uncore/plic/plic_pkg.sv src/soc/uncore/plic/plic_gateway.sv src/soc/uncore/plic/plic_core.sv \
          src/soc/uncore/spi/spi_core.sv src/soc/uncore/spi/fifo4.v \
@@ -67,7 +67,7 @@ if step 5; then
     TESTS="apb_reg_sweep apb_lane_sweep apb_b2b apb_decode_map apb_hole_fault apb_load_after_store apb_irq
            apb_err_rules apb_err_read_fault apb_gpio_is_parked apb_gpio_is_parked_plic apb_uart1_loopback
            apb_uart2_loopback apb_uart1_txovr apb_uart_b2b apb_spif_fifo apb_spi2_fifo apb_spi2_burst
-           q8_uart_csr_replay q8_plic_csr_replay q8_exc_replay q8_exc_plic_replay apb_plic_bits apb_spi_irq_glitch apb_i2c_ndmreset mmio_bus_test sb_gpio_out sb_i2c sb_spif_tx_m0 sb_u1_tx_8n1"
+           q8_uart_csr_replay q8_plic_csr_replay q8_exc_replay q8_exc_plic_replay apb_plic_bits apb_spi_irq_glitch apb_i2c_ndmreset apb_err_cap mmio_bus_test sb_gpio_out sb_i2c sb_spif_tx_m0 sb_u1_tx_8n1"
     mkdir -p "$OUT/directed"
     for t in $TESTS; do
         ( w=$OUT/directed/$t; mkdir -p $w; elf=tests/directed/perif/$t.elf
