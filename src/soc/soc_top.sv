@@ -12,6 +12,8 @@
 
 
 // Added a comment
+`include "soc/apb/periph_cfg.svh"   // peripheral bus front-end / PSLVERR configuration
+
 module soc_top import cvw::*; #(
     parameter cvw_t P,
     parameter DMEM_DEPTH = 8*256,
@@ -374,6 +376,7 @@ module soc_top import cvw::*; #(
     wire   [3:0] uncached_axi_arid_o;
     wire   [7:0] uncached_axi_arlen_o;
     wire   [1:0] uncached_axi_arburst_o;
+    wire   [2:0] uncached_axi_arprot_o, uncached_axi_awprot_o;   // P0-8
     // Read Data Channel
     `UDBG wire         uncached_axi_rvalid_i;
     `UDBG wire         uncached_axi_rready_o;
@@ -1111,6 +1114,30 @@ module soc_top import cvw::*; #(
         .prdata_o(apb_prdata), .pready_o(apb_pready), .pslverr_o(apb_pslverr),
         .psel_o  (apb_sel),   .prdata_i(apb_rd),     .pready_i(apb_rdy), .pslverr_i(apb_err));
 
+    // ---- Slot ports (docs/apb4_native/PHASE0_PREP_PLAN.md §3-§5): decoder side apb_*,
+    // device side dev_*. Each port applies its peripheral's PSLVERR rules (apb_err_pkg) and
+    // gates PRDATA/PREADY/PSLVERR with PSEL. CX_APB_ERR_MODE: 0 off, 1 shadow, 2 enforce.
+    logic [APB_NSLV-1:0] dev_sel, dev_rdy, dev_err;
+    logic [31:0]         dev_rd [APB_NSLV];
+    localparam apb_err_pkg::slot_kind_e APB_KIND [APB_NSLV] = '{
+        apb_err_pkg::K_UART, apb_err_pkg::K_UART, apb_err_pkg::K_GPIO, apb_err_pkg::K_SPIF,
+        apb_err_pkg::K_SPI2, apb_err_pkg::K_I2C,  apb_err_pkg::K_PTC,  apb_err_pkg::K_PLIC};
+    localparam string APB_NAME [APB_NSLV] = '{"UART1", "UART2", "GPIO", "SPIF", "SPI2", "I2C", "PTC", "PLIC"};
+`ifdef CX_APB_PROT_CHECK
+    localparam bit APB_PROT_CHECK = 1'b1;
+`else
+    localparam bit APB_PROT_CHECK = 1'b0;
+`endif
+    for (genvar gi = 0; gi < APB_NSLV; gi++) begin : g_apb_slot
+        apb_slot_port #(.KIND(APB_KIND[gi]), .ERR_MODE(`CX_APB_ERR_MODE),
+                        .PROT_CHECK(APB_PROT_CHECK), .NAME(APB_NAME[gi])) u_port (
+            .clk     (clk),
+            .psel_i  (apb_sel[gi]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+            .pstrb   (apb_pstrb),   .pprot  (apb_pprot),
+            .prdata_o(apb_rd[gi]),  .pready_o(apb_rdy[gi]), .pslverr_o(apb_err[gi]),
+            .psel_o  (dev_sel[gi]), .prdata_i(dev_rd[gi]),  .pready_i(dev_rdy[gi]), .pslverr_i(dev_err[gi]));
+    end
+
 
     // One adapter per classic-Wishbone peripheral (plan §5 Phase 2 table). UART1,
     // SPI2 and the PLIC have theirs next to their instances below.
@@ -1127,46 +1154,66 @@ module soc_top import cvw::*; #(
     wire  [7:0]  uart2_rdt, spi_rdt;
     wire [31:0]  gpio_rdt;
 
+    `ifdef CX_UART_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) apb_uart2 (
-        .psel(apb_sel[APB_UART2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_UART2]),
-        .pready(apb_rdy[APB_UART2]), .pslverr(apb_err[APB_UART2]),
+        .psel(dev_sel[APB_UART2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_UART2]),
+        .pready(dev_rdy[APB_UART2]), .pslverr(dev_err[APB_UART2]),
         .wb_adr(uart2_wb_adr), .wb_dat_o(uart2_wb_dat_o), .wb_dat_i(uart2_rdt), .wb_sel(),
         .wb_we(uart2_wb_we), .wb_cyc(uart2_wb_cyc), .wb_stb(uart2_wb_stb),
         .wb_ack(uart2_wb_ack), .wb_err(1'b0));
+    `else
+    // native: uart_apb uart16550_1 is instantiated with the UART2 block below
+    `endif
 
+    `ifdef CX_GPIO_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     apb2wb_classic #(.DW(32), .ADR_LO(2), .ADR_W(3)) apb_gpio (
-        .psel(apb_sel[APB_GPIO]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_GPIO]),
-        .pready(apb_rdy[APB_GPIO]), .pslverr(apb_err[APB_GPIO]),
+        .psel(dev_sel[APB_GPIO]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_GPIO]),
+        .pready(dev_rdy[APB_GPIO]), .pslverr(dev_err[APB_GPIO]),
         .wb_adr(gpio_wb_adr), .wb_dat_o(gpio_wb_dat_o), .wb_dat_i(gpio_rdt), .wb_sel(gpio_wb_sel),
         .wb_we(gpio_wb_we), .wb_cyc(gpio_wb_cyc), .wb_stb(gpio_wb_stb),
         .wb_ack(gpio_wb_ack), .wb_err(gpio_wb_err));
+    `else
+    // native: gpio_apb is instantiated with the GPIO block below
+    `endif
 
+    `ifdef CX_SPI_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) apb_spif (
-        .psel(apb_sel[APB_SPIF]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_SPIF]),
-        .pready(apb_rdy[APB_SPIF]), .pslverr(apb_err[APB_SPIF]),
+        .psel(dev_sel[APB_SPIF]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_SPIF]),
+        .pready(dev_rdy[APB_SPIF]), .pslverr(dev_err[APB_SPIF]),
         .wb_adr(spif_wb_adr), .wb_dat_o(spif_wb_dat_o), .wb_dat_i(spi_rdt), .wb_sel(),
         .wb_we(spif_wb_we), .wb_cyc(spif_wb_cyc), .wb_stb(spif_wb_stb),
         .wb_ack(spif_wb_ack), .wb_err(1'b0));
+    `else
+    // native: simple_spi_apb spi1 is instantiated with the SPI-flash block below
+    `endif
 
+    `ifdef CX_I2C_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) apb_i2c (
-        .psel(apb_sel[APB_I2C]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_I2C]),
-        .pready(apb_rdy[APB_I2C]), .pslverr(apb_err[APB_I2C]),
+        .psel(dev_sel[APB_I2C]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_I2C]),
+        .pready(dev_rdy[APB_I2C]), .pslverr(dev_err[APB_I2C]),
         .wb_adr(i2c_wb_adr), .wb_dat_o(i2c_wb_dat_o), .wb_dat_i(i2c_rdt), .wb_sel(),
         .wb_we(i2c_wb_we), .wb_cyc(i2c_wb_cyc), .wb_stb(i2c_wb_stb),
         .wb_ack(i2c_wb_ack), .wb_err(1'b0));
+    `else
+    // native: i2c_master_apb is instantiated with the I2C block below
+    `endif
 
     // PTC: 32-bit accesses only (PTC_STRICT_32BIT_ACCESS); sel forced to 4'b1111 (§6.5).
+    `ifdef CX_PTC_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     apb2wb_classic #(.DW(32), .ADR_LO(2), .ADR_W(4), .FORCE_SEL(4'b1111)) apb_ptc (
-        .psel(apb_sel[APB_PTC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_PTC]),
-        .pready(apb_rdy[APB_PTC]), .pslverr(apb_err[APB_PTC]),
+        .psel(dev_sel[APB_PTC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_PTC]),
+        .pready(dev_rdy[APB_PTC]), .pslverr(dev_err[APB_PTC]),
         .wb_adr(ptc_wb_adr), .wb_dat_o(ptc_wb_dat_o), .wb_dat_i(ptc_rdt), .wb_sel(ptc_wb_sel),
         .wb_we(ptc_wb_we), .wb_cyc(ptc_wb_cyc), .wb_stb(ptc_wb_stb),
         .wb_ack(ptc_wb_ack), .wb_err(ptc_wb_err));
+    `else
+    `CX_NATIVE_MISSING("PTC", APB_PTC)
+    `endif
 
 `ifndef SYNTHESIS
     apb_checker #(.NAME("apb_bridge")) apb_chk (
@@ -1313,6 +1360,7 @@ module soc_top import cvw::*; #(
     //                  SPI Flash
     // ============================================   
 
+   `ifdef CX_SPI_BUS_WB
    simple_spi spi1
      (// Wishbone slave interface
       .clk_i  (clk),
@@ -1330,6 +1378,26 @@ module soc_top import cvw::*; #(
       .ss_o   (o_flash_cs_n),
       .mosi_o (o_flash_mosi),
       .miso_i (i_flash_miso));
+   `else
+   // Native APB4 SPI-flash (src/soc/apb/periph/simple_spi_apb.sv); 0x20-0x7F alias the registers.
+   simple_spi_apb #(.BURST_EN(1'b0)) spi1 (
+      .pclk   (clk),
+      .rst    (wb_rst),
+      .psel   (dev_sel[APB_SPIF]),
+      .penable(apb_penable),
+      .pwrite (apb_pwrite),
+      .paddr  (apb_paddr[6:2]),
+      .pwdata (apb_pwdata),
+      .pstrb  (apb_pstrb),
+      .prdata (dev_rd[APB_SPIF]),
+      .pready (dev_rdy[APB_SPIF]),
+      .pslverr(dev_err[APB_SPIF]),
+      .inta_o (spi_flash_irq),
+      .sck_o  (o_flash_sclk),
+      .ss_o   (o_flash_cs_n),
+      .mosi_o (o_flash_mosi),
+      .miso_i (i_flash_miso));
+   `endif
    
 
 
@@ -1349,14 +1417,19 @@ module soc_top import cvw::*; #(
    // APB slot 4, 0x20000280. Registers at +0x00..+0x1F
    // (stage 0 boots through these) and spi2_axi's 8-byte burst read window at +0x20..
    // (stage 1's SD payload copy) -- see apb_spi_burst.sv.
+   `ifdef CX_SPI_BUS_WB   // Wishbone debug path (periph_cfg.svh)
    apb_spi_burst apb_spi2 (
        .clk(clk), .rst(~reset_n | dbg_ndmreset),
-       .psel(apb_sel[APB_SPI2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_SPI2]),
-       .pready(apb_rdy[APB_SPI2]), .pslverr(apb_err[APB_SPI2]),
+       .psel(dev_sel[APB_SPI2]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_SPI2]),
+       .pready(dev_rdy[APB_SPI2]), .pslverr(dev_err[APB_SPI2]),
        .wb_adr(spi2_wb_adr), .wb_dat_o(spi2_wb_dat_o), .wb_dat_i(spi_rdt_2),
        .wb_we(spi2_wb_we), .wb_cyc(spi2_wb_cyc), .wb_stb(spi2_wb_stb), .wb_ack(spi2_wb_ack));
+   `else
+   // native: simple_spi_apb spi2 (BURST_EN = 1) is instantiated below
+   `endif
 
+   `ifdef CX_SPI_BUS_WB
    simple_spi spi2
      (// classic Wishbone slave interface, driven by apb_spi_burst
       .clk_i  (clk),
@@ -1374,6 +1447,26 @@ module soc_top import cvw::*; #(
       .ss_o   (o_cs_n),
       .mosi_o (o_mosi),
       .miso_i (i_miso));
+   `else
+   // Native APB4 SPI2 with the stage-1 burst window at +0x20 (simple_spi_apb.sv).
+   simple_spi_apb #(.BURST_EN(1'b1)) spi2 (
+      .pclk   (clk),
+      .rst    (wb_rst),
+      .psel   (dev_sel[APB_SPI2]),
+      .penable(apb_penable),
+      .pwrite (apb_pwrite),
+      .paddr  (apb_paddr[6:2]),
+      .pwdata (apb_pwdata),
+      .pstrb  (apb_pstrb),
+      .prdata (dev_rd[APB_SPI2]),
+      .pready (dev_rdy[APB_SPI2]),
+      .pslverr(dev_err[APB_SPI2]),
+      .inta_o (spi2_irq),
+      .sck_o  (o_sclk),
+      .ss_o   (o_cs_n),
+      .mosi_o (o_mosi),
+      .miso_i (i_miso));
+   `endif
 
 
 
@@ -1392,14 +1485,28 @@ module soc_top import cvw::*; #(
 
    // APB slot 0, 0x20000000, register index addr[4:2].
    // uart1_wb_* keep their names: tb_mig_top's [UART] console decoder probes them.
+   `ifdef CX_UART_BUS_WB   // Wishbone debug path (periph_cfg.svh)
    apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) apb_uart1 (
-       .psel(apb_sel[APB_UART1]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_UART1]),
-       .pready(apb_rdy[APB_UART1]), .pslverr(apb_err[APB_UART1]),
+       .psel(dev_sel[APB_UART1]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+       .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_UART1]),
+       .pready(dev_rdy[APB_UART1]), .pslverr(dev_err[APB_UART1]),
        .wb_adr(uart1_wb_adr), .wb_dat_o(uart1_wb_dat_o), .wb_dat_i(uart1_rdt), .wb_sel(),
        .wb_we(uart1_wb_we), .wb_cyc(uart1_wb_cyc), .wb_stb(uart1_wb_stb),
        .wb_ack(uart1_wb_ack), .wb_err(1'b0));
+   `else
+   // Native APB4 (uart_apb.sv). uart1_wb_* are kept as probe wires for tb_mig_top's
+   // [UART] console decoder: one "Wishbone" write per APB write, in its ACCESS cycle.
+   assign uart1_wb_cyc   = dev_sel[APB_UART1] & apb_penable;
+   assign uart1_wb_stb   = uart1_wb_cyc;
+   assign uart1_wb_ack   = uart1_wb_cyc;          // PREADY = 1
+   assign uart1_wb_we    = apb_pwrite;
+   assign uart1_wb_adr   = apb_paddr[4:2];
+   assign uart1_wb_dat_o = apb_pstrb[0] ? apb_pwdata[7:0]   : apb_pstrb[1] ? apb_pwdata[15:8] :
+                           apb_pstrb[2] ? apb_pwdata[23:16] : apb_pstrb[3] ? apb_pwdata[31:24] :
+                                                              apb_pwdata[7:0];
+   `endif
 
+   `ifdef CX_UART_BUS_WB
    uart_top uart16550_0
      (// Wishbone slave interface
 
@@ -1425,6 +1532,30 @@ module soc_top import cvw::*; #(
       .dsr_pad_i (1'b0),
       .ri_pad_i  (1'b0),
       .dcd_pad_i (1'b0));
+   `else
+   // Native APB4 UART (src/soc/apb/periph/uart_apb.sv); instance `regs` inside, as before.
+   uart_apb uart16550_0 (
+      .pclk     (clk),
+      .rst      (wb_rst),
+      .psel     (dev_sel[APB_UART1]),
+      .penable  (apb_penable),
+      .pwrite   (apb_pwrite),
+      .paddr    (apb_paddr[4:2]),
+      .pwdata   (apb_pwdata),
+      .pstrb    (apb_pstrb),
+      .prdata   (dev_rd[APB_UART1]),
+      .pready   (dev_rdy[APB_UART1]),
+      .pslverr  (dev_err[APB_UART1]),
+      .int_o    (uart1_irq),
+      .stx_pad_o(o_uart1_tx),
+      .rts_pad_o(), // intentionally left unconnected
+      .dtr_pad_o(), // intentionally left unconnected
+      .srx_pad_i(i_uart1_rx),
+      .cts_pad_i(1'b0),
+      .dsr_pad_i(1'b0),
+      .ri_pad_i (1'b0),
+      .dcd_pad_i(1'b0));
+   `endif
 
 
     // ============================================
@@ -1432,6 +1563,7 @@ module soc_top import cvw::*; #(
     // ============================================  
 
 
+   `ifdef CX_UART_BUS_WB
    uart_top uart16550_1
      (// Wishbone slave interface
 
@@ -1457,6 +1589,30 @@ module soc_top import cvw::*; #(
       .dsr_pad_i (1'b0),
       .ri_pad_i  (1'b0),
       .dcd_pad_i (1'b0));
+   `else
+   // Native APB4 UART (src/soc/apb/periph/uart_apb.sv); instance `regs` inside, as before.
+   uart_apb uart16550_1 (
+      .pclk     (clk),
+      .rst      (wb_rst),
+      .psel     (dev_sel[APB_UART2]),
+      .penable  (apb_penable),
+      .pwrite   (apb_pwrite),
+      .paddr    (apb_paddr[4:2]),
+      .pwdata   (apb_pwdata),
+      .pstrb    (apb_pstrb),
+      .prdata   (dev_rd[APB_UART2]),
+      .pready   (dev_rdy[APB_UART2]),
+      .pslverr  (dev_err[APB_UART2]),
+      .int_o    (uart2_irq),
+      .stx_pad_o(o_uart2_tx),
+      .rts_pad_o(), // intentionally left unconnected
+      .dtr_pad_o(), // intentionally left unconnected
+      .srx_pad_i(i_uart2_rx),
+      .cts_pad_i(1'b0),
+      .dsr_pad_i(1'b0),
+      .ri_pad_i (1'b0),
+      .dcd_pad_i(1'b0));
+   `endif
 
     // ============================================
     //                  GPIO
@@ -1464,6 +1620,7 @@ module soc_top import cvw::*; #(
 
 
 
+`ifdef CX_GPIO_BUS_WB   // Wishbone debug path: apb_gpio (apb2wb_classic) + gpio_top
    gpio_top #(
     .NO_OF_GPIO_PINS(NO_OF_GPIO_PINS),
     .NO_OF_SHARED_PINS(NO_OF_SHARED_PINS)
@@ -1486,7 +1643,22 @@ module soc_top import cvw::*; #(
         .en_gpio(en_gpio_),
         .io_sel(io_sel)
         );
+`else                   // native APB4 (APB4_NATIVE_PLAN.md N1): same instance name
+   gpio_apb #(
+    .NO_OF_GPIO_PINS(NO_OF_GPIO_PINS),
+    .NO_OF_SHARED_PINS(NO_OF_SHARED_PINS)
+   ) gpio_module (
+        .pclk   (clk),
+        .rst    (wb_rst),
+        .psel   (dev_sel[APB_GPIO]), .penable(apb_penable), .pwrite(apb_pwrite),
+        .paddr  (apb_paddr[4:2]),    .pwdata (apb_pwdata),  .pstrb (apb_pstrb),
+        .prdata (dev_rd[APB_GPIO]),  .pready (dev_rdy[APB_GPIO]), .pslverr(dev_err[APB_GPIO]),
+        .i_gpio (i_gpio_), .o_gpio(o_gpio_), .en_gpio(en_gpio_), .io_sel(io_sel),
+        .irq    (gpio_irq)
+        );
+`endif
 
+`ifdef CX_I2C_BUS_WB    // Wishbone debug path: apb_i2c (apb2wb_classic) + i2c_master_top
     i2c_master_top  i2c_master_inst (
         .wb_clk_i     (clk), 
         .wb_rst_i     (1'b0), 
@@ -1507,6 +1679,19 @@ module soc_top import cvw::*; #(
         .sda_pad_o (o_sda),
         .sda_padoen_o (o_sda_oen)
         );
+`else                   // native APB4 (APB4_NATIVE_PLAN.md N2): same instance name
+    i2c_master_apb  i2c_master_inst (
+        .pclk   (clk),
+        .rst    (1'b0),          // as the Wishbone path: reset by arst_i only (BUG_LOG BL-02)
+        .arst_i (reset_n),
+        .psel   (dev_sel[APB_I2C]), .penable(apb_penable), .pwrite(apb_pwrite),
+        .paddr  (apb_paddr[4:2]),   .pwdata (apb_pwdata),  .pstrb (apb_pstrb),
+        .prdata (dev_rd[APB_I2C]),  .pready (dev_rdy[APB_I2C]), .pslverr(dev_err[APB_I2C]),
+        .wb_inta_o (i2c_irq),
+        .scl_pad_i (i_scl), .scl_pad_o (o_scl), .scl_padoen_o (o_scl_oen),
+        .sda_pad_i (i_sda), .sda_pad_o (o_sda), .sda_padoen_o (o_sda_oen)
+        );
+`endif
 
 
 
@@ -1773,20 +1958,25 @@ module soc_top import cvw::*; #(
     // PLIC: 32-bit slave (adr[23:0], sel[3:0], dat[31:0]) on APB slot 7. History:
     // moved off axim2wbsp 2026-10-01 (zero-data writes hung Linux at
     // local_irq_enable()) onto a wb_axi_slave port, then onto APB 2026-10-07.
+
+    // APB slot 7, 0x21000000/16 MB; plic_top takes the byte address adr[23:0].
+    `ifdef CX_PLIC_BUS_WB   // Wishbone debug path (periph_cfg.svh)
     logic [23:0] plic_wb_adr;
     logic [31:0] plic_wb_dat_o, plic_wb_dat_i;
     logic  [3:0] plic_wb_sel;
     logic        plic_wb_we, plic_wb_cyc, plic_wb_stb, plic_wb_ack;
-
-    // APB slot 7, 0x21000000/16 MB; plic_top takes the byte address adr[23:0].
     apb2wb_classic #(.DW(32), .ADR_LO(0), .ADR_W(24)) apb_plic (
-        .psel(apb_sel[APB_PLIC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
-        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(apb_rd[APB_PLIC]),
-        .pready(apb_rdy[APB_PLIC]), .pslverr(apb_err[APB_PLIC]),
+        .psel(dev_sel[APB_PLIC]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
+        .pwdata(apb_pwdata), .pstrb(apb_pstrb), .prdata(dev_rd[APB_PLIC]),
+        .pready(dev_rdy[APB_PLIC]), .pslverr(dev_err[APB_PLIC]),
         .wb_adr(plic_wb_adr), .wb_dat_o(plic_wb_dat_o), .wb_dat_i(plic_wb_dat_i), .wb_sel(plic_wb_sel),
         .wb_we(plic_wb_we), .wb_cyc(plic_wb_cyc), .wb_stb(plic_wb_stb),
         .wb_ack(plic_wb_ack), .wb_err(1'b0));
+    `else
+    // native APB4: plic_apb below drives dev_*[APB_PLIC] itself (APB4_NATIVE_PLAN.md N3)
+    `endif
 
+    `ifdef CX_PLIC_BUS_WB
     plic_top #(
         .NUM_SOURCES_P (7),
         .NUM_CONTEXTS_P(PLIC_NUM_CONTEXTS)
@@ -1804,5 +1994,27 @@ module soc_top import cvw::*; #(
         .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}), // lsb has the small id number so high priority incase of priority clash
         .irq_pending_vec(irq_mode_vec)
     );
-    
+    `else
+    // Native APB4 PLIC (src/soc/apb/periph/plic_apb.sv). Same instance name and hierarchy
+    // (plic_inst.core_i, plic_inst.gateway_pending) for the TB probes.
+    plic_apb #(
+        .NUM_SOURCES_P (7),
+        .NUM_CONTEXTS_P(PLIC_NUM_CONTEXTS)
+    ) plic_inst (
+        .pclk       (clk),
+        .rst        (wb_rst),
+        .psel       (dev_sel[APB_PLIC]),
+        .penable    (apb_penable),
+        .pwrite     (apb_pwrite),
+        .paddr      (apb_paddr[23:0]),
+        .pwdata     (apb_pwdata),
+        .pstrb      (apb_pstrb),
+        .prdata     (dev_rd[APB_PLIC]),
+        .pready     (dev_rdy[APB_PLIC]),
+        .pslverr    (dev_err[APB_PLIC]),
+        .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
+        .irq_pending_vec(irq_mode_vec)
+    );
+    `endif
+
 endmodule : soc_top

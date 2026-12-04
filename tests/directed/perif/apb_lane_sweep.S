@@ -2,7 +2,8 @@
  *  GPIO OUT (32-bit, byte strobes): sb at +0..+3, sh at +0/+2, sw; every load width at
  *  every legal offset must see the right bytes.
  *  UART2 SCR (8-bit): sb/sh/sw/sd store; lbu/lhu/lwu read it ZERO-extended, lb sign-extends.
- *  sd to UART2 +0x18 (MSR, read-only | SCR): two APB writes, SCR gets the upper word's byte.
+ *  sd to UART2 +0x18 (MSR, read-only | SCR): two APB writes, SCR gets the upper word's byte;
+ *  with PSLVERR enforced the MSR half faults (store access fault), the SCR half still lands.
  *  ld of GPIO OE (+0x08, addr[2]=0): one read, the word returned in both halves. */
 #include "apb_common.h"
 TEST_START
@@ -83,9 +84,18 @@ TEST_START
     sw      t0, U_SCR(s1)
     lwu     t1, U_SCR(s1)
     CHECK_EQ(t1, t0, 18)
-    /* sd: low word -> MSR (read-only), high word -> SCR */
+    /* sd: low word -> MSR (read-only), high word -> SCR. With PSLVERR rules enforced
+     * (CX_APB_ERR_MODE = 2) the MSR half is rejected (class C2), the SCR half is still
+     * written, and the store takes an access fault (mcause 7). In off/shadow mode there is no
+     * fault. Either way SCR must hold the upper word's byte. */
     li      t0, 0x000000C300000099
+    li      s11, 1
     sd      t0, U_MSR(s1)
+    fence
+    bnez    s11, 1f                 # no fault (off / shadow mode)
+    li      t2, 7
+    CHECK_EQ(s10, t2, 20)
+1:  li      s11, 0
     lbu     t1, U_SCR(s1)
     li      t2, 0xC3
     CHECK_EQ(t1, t2, 19)

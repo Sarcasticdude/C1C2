@@ -7,9 +7,9 @@ cd "$(dirname "$0")"
 ROOT=../../..
 NSEEDS=${1:-20}; NTXN=${2:-10000}
 SRCS="$ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb_checker.sv $ROOT/src/tb/apb/tb_axi_apb_bridge.sv"
-LINT="$ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb2wb_classic.sv $ROOT/src/soc/apb/apb_spi_burst.sv"
+LINT="$ROOT/src/soc/apb/apb_err_pkg.sv $ROOT/src/soc/apb/axi_apb_bridge.sv $ROOT/src/soc/apb/apb_decoder.sv $ROOT/src/soc/apb/apb2wb_classic.sv $ROOT/src/soc/apb/apb_spi_burst.sv $ROOT/src/soc/apb/apb_slot_port.sv"
 echo "== lint (-Wall) of the RTL blocks"
-for top in axi_apb_bridge apb_decoder apb2wb_classic apb_spi_burst; do
+for top in axi_apb_bridge apb_decoder apb2wb_classic apb_spi_burst apb_slot_port; do
     verilator --lint-only -Wall --top-module $top $LINT
     verilator --lint-only -Wall +define+APB_PREADY_WDOG --top-module $top $LINT
 done
@@ -33,7 +33,7 @@ for v in plain wdog; do
         fi
     done
 done
-if command -v vcs >/dev/null 2>&1 || [ -x /mnt/storage/synopsys/vcs/X-2025.06/bin/vcs ]; then
+if [ -z "${SKIP_VCS:-}" ] && { command -v vcs >/dev/null 2>&1 || [ -x /mnt/storage/synopsys/vcs/X-2025.06/bin/vcs ]; }; then
     mkdir -p vcs
     for v in plain wdog; do
         def=""; [ $v = wdog ] && def="+define+APB_PREADY_WDOG"

@@ -19,7 +19,10 @@ TESTS := perif_uart_cfg perif_uart2_cfg perif_uart_tx_test perif_gpio_rw perif_g
          test_clint_sd
 LOCAL := $(basename $(wildcard apb_*.S))
 SB    := $(basename $(wildcard sb_*.S))
-ALL   := $(TESTS) $(LOCAL) $(SB)
+# Q8 regression guards (UC_RD_INT_GUARD, F11): deterministic, fast. The sweep variants stay
+# out of the suite (make q8).
+Q8REG := q8_uart_csr_replay q8_plic_csr_replay
+ALL   := $(TESTS) $(LOCAL) $(SB) $(Q8REG)
 
 # sb_* tests also get <test>.sbi: their scoreboard INTENT, extracted from the ELF
 # (docs/PERIPHERAL_VERIFICATION.md §2.1).
@@ -32,8 +35,17 @@ sb_%.elf: sb_%.S apb_common.h sb_intent.h $(wildcard *.inc)
 	$(CROSS)gcc $(CFLAGS) -o $@ $<
 sb_%.sbi: sb_%.elf ../../../scripts/sb_extract.py
 	CROSS=$(CROSS) python3 ../../../scripts/sb_extract.py $< $@
+# Q8 investigation tests (docs/apb4_native/Q8_SPECULATIVE_MMIO.md): not in the perif suite.
+Q8 := $(basename $(wildcard q8_*.S))
+q8: $(addsuffix .elf,$(Q8))
+q8_%.elf: q8_%.S
+	$(CROSS)gcc $(CFLAGS) -o $@ $<
+# PPROT test: needs a +define+CX_APB_PROT_CHECK simulator; not in the perif suite.
+prot: prot_umode_check.elf
+prot_%.elf: prot_%.S
+	$(CROSS)gcc $(CFLAGS) -o $@ $<
 list:
 	@echo $(ALL)
 clean:
 	rm -f *.elf *.sbi
-.PHONY: all clean list
+.PHONY: all clean list q8 prot

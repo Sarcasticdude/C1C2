@@ -305,3 +305,18 @@ HPTW_STORE_ORDER_FIX                  RVC_RESERVED_TRAP                     ZICN
 HPTW_UC_SETTLE                        RVFI_RETIRE_FIX
 ICACHE_B2B_STALL                      SATP_WRITE_REFETCH
 ```
+
+## Peripheral-bus and Phase 0 defines (2026-11-26, updated 2026-12-04; not in the c2fix12 bitstream)
+
+All defaults are correct **without** passing any define, so `run_synthesis_y2.tcl`'s pass-through
+rule (above) cannot drop them silently. Pass a define only to change the default, and add the
+`lappend DEFINES` pass-through when you do.
+
+| Define | Default | Effect |
+|---|---|---|
+| `CX_PERIPH_BUS_WB` | undefined (since 2026-12-04) | defined: every peripheral goes APB -> `apb2wb_classic` -> original Wishbone front end (debug path, kept permanently). Undefined: native APB4 front ends (`src/soc/apb/periph/*_apb.*`) for UART, GPIO, SPI, I2C and PLIC; the PTC stays on the Wishbone path (APB4_NATIVE_PLAN.md N7). `CX_PERIPH_BUS_NATIVE` is still accepted and now means the default |
+| `CX_<P>_BUS_WB` (`UART`, `GPIO`, `SPI`, `I2C`, `PTC`, `PLIC`) | undefined, except `CX_PTC_BUS_WB` (always, no native PTC) | puts one peripheral back on the Wishbone path, e.g. to bisect a failure |
+| `CX_APB_ERR_MODE` | `2` | PSLVERR rules of `apb_err_pkg.sv`: 0 off, 1 shadow (logged in sim, behaves as before), 2 enforce |
+| `CX_APB_PROT_CHECK` | undefined | class C7: PPROT[0] = 0 (unprivileged) -> PSLVERR |
+| `NO_UC_RD_INT_GUARD` | undefined | **disables** F11 (interrupt replay of uncached reads); for A/B comparison only |
+| `Q8_MON` | undefined | TB only: binds `src/tb/q8/q8_uc_mon.sv` into `data_path` |

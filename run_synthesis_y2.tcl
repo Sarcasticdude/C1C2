@@ -1764,6 +1764,8 @@ read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
 ## APB peripheral bus (docs/APB_PERIPHERAL_MIGRATION_PLAN.md): replaced axim2wbsp + wb_intercon.
 read_verilog -sv $SOC_DIR/apb/axi_apb_bridge.sv
 read_verilog -sv $SOC_DIR/apb/apb_decoder.sv
+read_verilog -sv $SOC_DIR/apb/apb_err_pkg.sv
+read_verilog -sv $SOC_DIR/apb/apb_slot_port.sv
 read_verilog -sv $SOC_DIR/apb/apb2wb_classic.sv
 read_verilog -sv $SOC_DIR/apb/apb_spi_burst.sv
 read_verilog -sv $SOC_DIR/apb/apb_checker.sv
@@ -1820,8 +1822,11 @@ read_verilog -sv $SOC_DIR/core/sram_32k_wrapper.sv
 ## ---------- Peripherals ----------
 read_verilog     $SOC_DIR/uncore/gpio/gpio_defines.v
 read_verilog -sv $SOC_DIR/uncore/gpio/bidirec.sv
+read_verilog -sv $SOC_DIR/uncore/gpio/gpio_core.sv
 read_verilog -sv $SOC_DIR/uncore/gpio/gpio_top.sv
+read_verilog -sv $SOC_DIR/apb/periph/gpio_apb.sv
 read_verilog     $SOC_DIR/uncore/spi/fifo4.v
+read_verilog -sv $SOC_DIR/uncore/spi/spi_core.sv
 read_verilog -sv $SOC_DIR/uncore/spi/simple_spi.sv
 read_verilog     $SOC_DIR/uncore/uart/uart_defines.v
 read_verilog     $SOC_DIR/uncore/uart/raminfr.v
@@ -1841,8 +1846,12 @@ read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_defines.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_bit_ctrl.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_byte_ctrl.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_top.v
+read_verilog     $SOC_DIR/apb/periph/i2c_master_apb.v
 read_verilog -sv $SOC_DIR/uncore/plic/plic_gateway.sv
 read_verilog -sv $SOC_DIR/uncore/plic/plic_core.sv
+read_verilog -sv $SOC_DIR/apb/periph/plic_apb.sv
+read_verilog -sv $SOC_DIR/apb/periph/simple_spi_apb.sv
+read_verilog -sv $SOC_DIR/apb/periph/uart_apb.sv
 read_verilog -sv $SOC_DIR/uncore/plic/plic_top.sv
 
 ## ---------- Debug Unit ----------

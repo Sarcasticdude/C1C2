@@ -325,6 +325,8 @@ def suite_trapsafe(cfg, out, sims):
 PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject_at=2000"],
               "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"],
               "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"],
+              "apb_gpio_is_parked":      ["+gpio_toggle_bit=20"],
+              "apb_gpio_is_parked_plic": ["+gpio_toggle_bit=20"],
               "sb_u1_extloop":           ["+uart_ext_loop=1"],
               "sb_i2c_ocref":            ["+i2c_ocref"],
               "sb_gpio_out":             ["+gpio_check"],

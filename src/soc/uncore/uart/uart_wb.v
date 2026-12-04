@@ -134,6 +134,32 @@
 // Company: Flextronics Semiconductor
 //
 
+// -----------------------------------------------------------------------------
+// ChipXPRT integration note (8-bit-only build)
+//
+// This copy is the 8-bit Wishbone build of uart16550. The 32-bit bus mode was
+// removed from the source, not just disabled:
+//   * there is no DATA_BUS_WIDTH_8, UART_ADDR_WIDTH or UART_DATA_WIDTH define;
+//     register addresses are hard-coded 3-bit values in uart_defines.v;
+//   * the ports are wb_adr_i[2:0] and wb_dat_i/wb_dat_o[7:0]; there is no
+//     wb_sel_i and no wb_dat32_o;
+//   * uart_debug_if.v (the two 32-bit debug registers at 0x08/0x0C) is not
+//     included.
+// The "Added full 32-bit data bus interface, now as default" entries in the
+// revision history above describe upstream, not this copy.
+//
+// Integration: apb2wb_classic #(.DW(8), .ADR_LO(2), .ADR_W(3)) drives
+// wb_adr_i = PADDR[4:2], so the registers are 4 bytes apart (reg-shift = 2).
+// The adapter writes the lowest strobed byte and returns reads zero-extended.
+// Keep the 8-bit build; IPS-003 (CX-ENG-IPS-003) records this decision.
+//
+// Timing: the inputs are sampled (wb_*_is) and wb_ack_o is registered, so ACK
+// comes 2 clocks after STB, and one APB access takes 4 PCLK cycles (SETUP +
+// 3 ACCESS). we_o/re_o pulse once per access. Local change from upstream: the
+// ACK FSM walks all four states 1->2->3->0 (upstream goes 2,3->0), one more
+// idle clock after each ACK.
+// -----------------------------------------------------------------------------
+
 // `include "uart_defines.v"
  
 module uart_wb (clk, wb_rst_i, 

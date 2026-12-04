@@ -131,8 +131,11 @@ soc/AxiInterconnect/axi_intercon.sv
 # Peripheral files
 soc/uncore/gpio/gpio_defines.v
 soc/uncore/gpio/bidirec.sv
+soc/uncore/gpio/gpio_core.sv
 soc/uncore/gpio/gpio_top.sv
+soc/apb/periph/gpio_apb.sv
 soc/uncore/spi/fifo4.v
+soc/uncore/spi/spi_core.sv
 soc/uncore/spi/simple_spi.sv
 soc/uncore/uart/uart_defines.v
 soc/uncore/uart/raminfr.v
@@ -152,9 +155,13 @@ soc/uncore/i2c/rtl/i2c_master_defines.v
 soc/uncore/i2c/rtl/i2c_master_bit_ctrl.v
 soc/uncore/i2c/rtl/i2c_master_byte_ctrl.v
 soc/uncore/i2c/rtl/i2c_master_top.v
+soc/apb/periph/i2c_master_apb.v
 soc/uncore/plic/plic_pkg.sv
 soc/uncore/plic/plic_gateway.sv
 soc/uncore/plic/plic_core.sv
+soc/apb/periph/plic_apb.sv
+soc/apb/periph/simple_spi_apb.sv
+soc/apb/periph/uart_apb.sv
 soc/uncore/plic/plic_top.sv
 
 # Debug Unit
@@ -175,6 +182,8 @@ soc/core/boot_rom_axi.sv
 soc/core/wb_axi_slave.sv
 soc/apb/axi_apb_bridge.sv
 soc/apb/apb_decoder.sv
+soc/apb/apb_err_pkg.sv
+soc/apb/apb_slot_port.sv
 soc/apb/apb2wb_classic.sv
 soc/apb/apb_spi_burst.sv
 soc/apb/apb_checker.sv

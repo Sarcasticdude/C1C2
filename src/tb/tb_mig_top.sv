@@ -544,16 +544,17 @@ module tb_mig_top;
     wire spi_mosi = DUT.spi1.mosi_o;
     wire spi_ss   = DUT.spi1.ss_o[0];
     // Probe internal FIFO / spcr state to debug stuck transfers.
-    wire        spi_wfwe   = DUT.spi1.wfwe;
-    wire        spi_wfempty = DUT.spi1.wfempty;
-    wire [7:0]  spi_dat_i  = DUT.spi1.dat_i;
-    wire [2:0]  spi_adr_i  = DUT.spi1.adr_i;
-    wire [7:0]  spi_spcr   = DUT.spi1.spcr;
-    wire [1:0]  spi_state  = DUT.spi1.state;
-    wire        spi_cyc    = DUT.spi1.cyc_i;
-    wire        spi_stb    = DUT.spi1.stb_i;
-    wire        spi_we     = DUT.spi1.we_i;
-    wire        spi_ack    = DUT.spi1.ack_o;
+    // core.* = spi_core.sv; bus_* exist in both front ends (simple_spi / simple_spi_apb).
+    wire        spi_wfwe   = DUT.spi1.core.wfwe;
+    wire        spi_wfempty = DUT.spi1.core.wfempty;
+    wire [7:0]  spi_dat_i  = DUT.spi1.core.wdat;
+    wire [2:0]  spi_adr_i  = DUT.spi1.core.adr;
+    wire [7:0]  spi_spcr   = DUT.spi1.core.spcr;
+    wire [1:0]  spi_state  = DUT.spi1.core.state;
+    wire        spi_cyc    = DUT.spi1.bus_acc;
+    wire        spi_stb    = DUT.spi1.bus_acc;
+    wire        spi_we     = DUT.spi1.bus_we;
+    wire        spi_ack    = DUT.spi1.bus_ack;
     always @(posedge ui_clk) begin
         if (spi_wfwe) begin
             $display("[PERIF_SPI] t=%0t  wfwe! adr=%h dat_i=0x%02h (loaded into TX FIFO)",
@@ -4735,10 +4736,15 @@ module tb_mig_top;
           jam_write_sz(r8[r], pats[p], 3'd2);
           jam_read_sz (r8[r], 3'd2, amrd);
           jcheck($sformatf("DM word %08h <- %02h", r8[r], pats[p]), amrd & m8[r], pats[p] & m8[r]);
+          // PTC (0x2000_04xx) is 32-bit only: a byte write gets PSLVERR (class C4,
+          // docs/apb4_native/PHASE0_PREP_PLAN.md §4.2; before 2026-11-26 FORCE_SEL turned it
+          // into a full-word write with undefined upper lanes). Covered by apb_err_rules.S.
+          if (r8[r][31:8] != 24'h2000_04) begin
           jam_write_sz(r8[r], ~pats[p], 3'd0);
           jam_read_sz (r8[r], 3'd0, amrd);
           jcheck($sformatf("DM byte %08h <- %02h", r8[r], (~pats[p]) & 8'hFF),
                  amrd & 32'hFF & m8[r], (~pats[p]) & 32'hFF & m8[r]);
+          end
         end
       // GPIO OUT (32-bit, byte strobes): build a word one byte lane at a time
       jam_write_sz(32'h2000_0104, 32'h0, 3'd2);

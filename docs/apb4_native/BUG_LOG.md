@@ -1,0 +1,43 @@
+# APB4 Native Conversion: Bug Log
+
+Rules ([APB4_NATIVE_PLAN.md](APB4_NATIVE_PLAN.md) §0): during implementation, bugs are logged here, not fixed (blockers excepted). After step I6 they are fixed one by one, most severe first, each with a test that fails before and passes after.
+
+Severity:
+- **blocker**: wrong data, hang, lost access
+- **major**: a protocol or rule violation without data loss
+- **minor**: lint, docs, test-only
+- **decision**: needs a human decision before any fix
+
+## Open
+
+| ID | Found in | Severity | Symptom | Test / evidence | Suspicion / note | Status |
+|---|---|---|---|---|---|---|
+| BL-01 | Phase 0 (F12) | decision | An uncached store that gets PSLVERR is blocked, but the core takes no exception | `apb_err_rules.S` store rows | Stores reach the bus after commit, so they cannot be precise. Options: leave silent; a status register; an imprecise "bus error" interrupt | decision needed |
+| BL-02 | Analysis (B4) | decision | The I2C ignores the debug-module reset: `wb_rst_i` is tied to 0 | `soc_top.sv` `i2c_master_inst` | Changes debug-reset behaviour | decision needed |
+| BL-03 | Phase 0 (Q8) | major | A synchronous exception of an older instruction can still squash a younger uncached read that has already issued | none (no test reaches it) | Late faults only; F11 covers interrupts | open, needs a test |
+| BL-04 | I3 (PLIC lint) | minor | `plic_core.sv:210,213`: Verilator WIDTHTRUNC, a 33-bit replicate assigned to 32 bits (pending / enable read-back); also WIDTHEXPAND at :104 | `verilator --lint-only -Wall` of plic_core | Probably harmless (`{N{1'b0}}` sized one bit too wide); check that bit 0 / bit 31 read back as documented | open |
+| BL-05 | I1 scan (F12 path) | major | ROB assertion `fml_completion_never_dropped` (`rob.sv:563`) fires on every load that takes the new bus-error access fault; the tests still pass (gp = 1) | `apb_err_rules` (17 hits), `apb_err_read_fault` (2 hits), scan_i1 | F12 raises the fault in the same cycle the uncached ack completes the load into the ROB; the ROB sees a completion that is then dropped by the exception. Compare with how `l2_giveup_err_mem` avoids it | open |
+| BL-06 | I4 A/B (SPI) | minor | `simple_spi` (upstream, both front ends): an SPCR write that sets SPIE while clearing SPE, with SPIF pending, pulses `inta_o` for one clock (`irq <= spif & spie` sees the new SPIE before SPIF clears). The PLIC gateway can latch that pulse as an interrupt with nothing pending in SPSR | `tb_periph_ab_spi` (seen as IRQ-only mismatches before the bench sampled IRQ 4 clocks after the transfer) | A spurious SPI interrupt, at most once per such write; handlers that read SPSR see SPIF = 0 | open (needs a directed test, then decide) |
+
+## Test-infrastructure bugs (fixed during implementation)
+
+| ID | Bug | Effect | Fix |
+|---|---|---|---|
+| TB-01 | The A/B benches' APB master drove PENABLE with a nonblocking assignment right after `@(posedge clk)` and sampled PREADY just after the edge. Against a registered ACK (Wishbone path) the transfer ended one cycle early, so the completing cycle never happened on side A | GPIO and I2C A/B passed only because their Wishbone cores write in both cycles / on `we & ack` with PWRITE still high. SPI (push on ACK) exposed it | Drive `#1` after the edge, sample PREADY/PRDATA at the negedge, end at the next edge (all four benches). GPIO, I2C and PLIC A/B re-run after the fix: 0 mismatches |
+| TB-02 | `scripts/scan.sh` S1 listed `plic_pkg` after the files that import it; S6 lacked `--timing` | Lint and alt-config steps failed for script reasons | Order fixed; `--timing` added |
+
+## Fixed (with test)
+
+| ID | Fix | Tests (failed before, pass after) |
+|---|---|---|
+| F10 | GPIO IS clear qualified with a write (`gpio_top.sv`) | `apb_gpio_is_parked`, `apb_gpio_is_parked_plic` |
+| F11 | Interrupt replay of uncached reads (`data_path.sv` `UC_RD_INT_GUARD`) | `q8_uart_csr_replay`, `q8_plic_csr_replay` (also with the 115 bitstream defines) |
+| F12 | Uncached read bus errors raised as load access faults (`data_path.sv`) | `apb_err_read_fault`, `apb_err_rules` |
+
+## Documented behaviour (not bugs; kept by decision)
+
+| ID | Item | Where |
+|---|---|---|
+| B2 | SPI: reading SPDR with the RX FIFO empty corrupts it; writing it with the TX FIFO full overwrites an entry (upstream) | `PERIPHERAL_AS_BUILT.md` SPI |
+| B3 | SPI2 burst fails at divider /1024 or slower | `PERIPHERAL_AS_BUILT.md` SPI |
+| F7 | GPIO interrupts only on OE = 1 pins (`sb_gpio_irq_spec` XFAIL) | `PERIPHERAL_AS_BUILT.md` GPIO |

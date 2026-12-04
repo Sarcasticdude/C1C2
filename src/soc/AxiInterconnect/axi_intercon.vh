@@ -285,12 +285,22 @@ assign sb_arsize    = 3'b011;
 `endif
 assign sb_awlock    = 1'b0;
 assign sb_awcache   = 4'd0;
-assign sb_awprot    = 3'd0;
+// P0-8: the uncached master carries the core's privilege; the debug module (core halted,
+// DBG_AXI_MEM) is a privileged agent.
+`ifdef DBG_AXI_MEM
+assign sb_awprot    = core_halted ? 3'b001 : uncached_axi_awprot_o;
+`else
+assign sb_awprot    = uncached_axi_awprot_o;
+`endif
 assign sb_awregion  = 4'd0;
 assign sb_awqos     = 4'd0;
 assign sb_arlock    = 1'b0;
 assign sb_arcache   = 4'd0;
-assign sb_arprot    = 3'd0;
+`ifdef DBG_AXI_MEM
+assign sb_arprot    = core_halted ? 3'b001 : uncached_axi_arprot_o;
+`else
+assign sb_arprot    = uncached_axi_arprot_o;
+`endif
 assign sb_arregion  = 4'd0;
 assign sb_arqos     = 4'd0;
 

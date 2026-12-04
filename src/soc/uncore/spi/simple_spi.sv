@@ -66,100 +66,40 @@
 // Currently only MASTER mode is supported
 //
 
+//
+// Motorola MC68HC11E based SPI interface
+//
+// Currently only MASTER mode is supported
+//
+// Since 2026-12-04: classic Wishbone front end around spi_core.sv (the debug path,
+// CX_SPI_BUS_WB); behaviour unchanged. The native APB4 front end is simple_spi_apb.sv.
+
 module simple_spi #(
   parameter SS_WIDTH = 2
 )(
   // 8bit WISHBONE bus slave interface
   input  wire       clk_i,         // clock
-  input  wire       rst_i,         // reset (synchronous active high)
+  input  wire       rst_i,         // reset (asynchronous active high)
   input  wire       cyc_i,         // cycle
   input  wire       stb_i,         // strobe
   input  wire [2:0] adr_i,         // address
   input  wire       we_i,          // write enable
   input  wire [7:0] dat_i,         // data input
-  output reg  [7:0] dat_o,         // data output
+  output wire [7:0] dat_o,         // data output
   output reg        ack_o,         // normal bus termination
-  output reg        inta_o,        // interrupt output
+  output wire       inta_o,        // interrupt output
 
   // SPI port
-  output reg        sck_o,         // serial clock output
+  output wire       sck_o,         // serial clock output
   output [SS_WIDTH-1:0] ss_o,      // slave select (active low)
   output wire       mosi_o,        // MasterOut SlaveIN
   input  wire       miso_i         // MasterIn SlaveOut
 );
 
   //
-  // Module body
-  //
-  reg  [7:0]          spcr;       // Serial Peripheral Control   Register ('HC11 naming)
-  wire [7:0]          spsr;       // Serial Peripheral Status    Register ('HC11 naming)
-  reg  [7:0]          sper;       // Serial Peripheral Extension Register
-  reg  [7:0]          treg;       // Transmit Register
-  reg  [SS_WIDTH-1:0] ss_r;       // Slave Select Register
-
-  // fifo signals
-  wire [7:0] rfdout;
-  reg        wfre, rfwe;
-  wire       rfre, rffull, rfempty;
-  wire [7:0] wfdout;
-  wire       wfwe, wffull, wfempty;
-
-  // misc signals
-  wire      tirq;     // transfer interrupt (selected number of transfers done)
-  wire      wfov;     // write fifo overrun (writing while fifo full)
-  reg [1:0] state;    // statemachine state
-  reg [2:0] bcnt;
-
-  //
   // Wishbone interface
   wire wb_acc = cyc_i & stb_i;       // WISHBONE access
-  wire wb_wr  = wb_acc & we_i;       // WISHBONE write access
-
-  // dat_i
-  always @(posedge clk_i, posedge rst_i)
-    if (rst_i)
-      begin
-          spcr <= 8'h10;  // set master bit
-          sper <= 8'h00;
-          ss_r <= 0;
-      end
-    else if (wb_wr)
-      begin
-        if (adr_i == 3'b000)
-          spcr <= dat_i | 8'h10; // always set master bit
-
-        if (adr_i == 3'b011)
-          sper <= dat_i;
-
-		if (adr_i == 3'b100)
-          ss_r <= dat_i[SS_WIDTH-1:0];
-      end
-
-  // slave select (active low)
-  assign ss_o = ~ss_r;
-
-  // write fifo
-  assign wfwe = wb_acc & (adr_i == 3'b010) & ack_o &  we_i;
-  assign wfov = wfwe & wffull;
-
-  // dat_o
-  always @(posedge clk_i, posedge rst_i)
-  if(rst_i)
-    dat_o <= 'b0;
-  else begin 
-    // case(adr_i) //sinopsys full_case parallel_case
-    case(adr_i) 
-       3'b000: dat_o <= spcr;
-       3'b001: dat_o <= spsr;
-       3'b010: dat_o <= rfdout;
-       3'b011: dat_o <= sper;
-       3'b100: dat_o <= {{ (8-SS_WIDTH){1'b0} }, ss_r};
-      default: dat_o <= 'b0;
-    endcase
-  end
-
-  // read fifo
-  assign rfre = wb_acc & (adr_i == 3'b010) & ack_o & ~we_i;
+  wire wb_wr  = wb_acc & we_i;       // WISHBONE write access (both cycles: idempotent)
 
   // ack_o
   always @(posedge clk_i, posedge rst_i)
@@ -168,255 +108,27 @@ module simple_spi #(
     else
       ack_o <= wb_acc & !ack_o;
 
-  // decode Serial Peripheral Control Register
-  wire       spie = spcr[7];   // Interrupt enable bit
-  wire       spe  = spcr[6];   // System Enable bit
-  wire       cpol = spcr[3];   // Clock Polarity Bit
-  wire       cpha = spcr[2];   // Clock Phase Bit
-  wire [1:0] spr  = spcr[1:0]; // Clock Rate Select Bits
+  // common probe names in both front ends (tb_mig_top.sv)
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire bus_acc = wb_acc;
+  wire bus_we  = we_i;
+  wire bus_ack = ack_o;
+  /* verilator lint_on UNUSEDSIGNAL */
 
-  // decode Serial Peripheral Extension Register
-  wire [1:0] icnt = sper[7:6]; // interrupt on transfer count
-  wire [1:0] spre = sper[1:0]; // extended clock rate select
-
-  wire [3:0] espr = {spre, spr};
-
-  // generate status register
-  wire wr_spsr = wb_wr & (adr_i == 3'b001);
-
-  reg spif;
-  always @(posedge clk_i, posedge rst_i)
-    if (rst_i)
-      spif <= 1'b0;
-    else if (~spe)
-      spif <= 1'b0;
-    else
-      spif <= (tirq | spif) & ~(wr_spsr & dat_i[7]);
-
-  reg wcol;
-  always @(posedge clk_i, posedge rst_i)
-    if (rst_i)
-      wcol <= 1'b0;
-    else if (~spe)
-      wcol <= 1'b0;
-    else
-      wcol <= (wfov | wcol) & ~(wr_spsr & dat_i[6]);
-
-  assign spsr[7]   = spif;
-  assign spsr[6]   = wcol;
-  assign spsr[5:4] = 2'b00;
-  assign spsr[3]   = wffull;
-  assign spsr[2]   = wfempty;
-  assign spsr[1]   = rffull;
-  assign spsr[0]   = rfempty;
-  
-
-  // generate IRQ output (inta_o)
-  always @(posedge clk_i, posedge rst_i)
-    if(rst_i)
-      inta_o <= 1'b0;
-    else 
-      inta_o <= spif & spie;
-
-  //
-  // hookup read/write buffer fifo
-  fifo4 #(8)
-  rfifo(
-	.clk   ( clk_i   ),
-	.rst   ( ~rst_i  ),
-	.clr   ( ~spe    ),
-	.din   ( treg    ),
-	.we    ( rfwe    ),
-	.dout  ( rfdout  ),
-	.re    ( rfre    ),
-	.full  ( rffull  ),
-	.empty ( rfempty )
-  ),
-  wfifo(
-	.clk   ( clk_i   ),
-	.rst   ( ~rst_i  ),
-	.clr   ( ~spe    ),
-	.din   ( dat_i   ),
-	.we    ( wfwe    ),
-	.dout  ( wfdout  ),
-	.re    ( wfre    ),
-	.full  ( wffull  ),
-	.empty ( wfempty )
+  spi_core #(.SS_WIDTH(SS_WIDTH)) core (
+    .clk    (clk_i),
+    .rst    (rst_i),
+    .wr     (wb_wr),
+    .adr    (adr_i),
+    .wdat   (dat_i),
+    .wfwe   (wb_acc & (adr_i == 3'b010) & ack_o &  we_i),   // one push per write
+    .rfre   (wb_acc & (adr_i == 3'b010) & ack_o & ~we_i),   // one pop per read
+    .rdata  (dat_o),
+    .irq    (inta_o),
+    .sck_o  (sck_o),
+    .ss_o   (ss_o),
+    .mosi_o (mosi_o),
+    .miso_i (miso_i)
   );
 
-  //
-  // generate clk divider
-  reg [11:0] clkcnt;
-  always @(posedge clk_i, posedge rst_i)
-    if(rst_i)
-      clkcnt <= 'b0;
-    else if(spe & (|clkcnt & |state))
-      clkcnt <= clkcnt - 11'h1;
-    else
-      // SCK period = 2*(clkcnt+1) clocks. Three codes differ from the datasheet table; kept as
-      // built (2026-10-14): stage 1 uses 0010 = /8. docs/PERIPHERAL_AS_BUILT.md, finding F3.
-      // case (espr) // sinopsys full_case parallel_case
-      case (espr) 
-        4'b0000: clkcnt <= 12'h0;   // 2   -- original M68HC11 coding
-        4'b0001: clkcnt <= 12'h1;   // 4   -- original M68HC11 coding
-        4'b0010: clkcnt <= 12'h3;   // 8   (datasheet: 16)  -- see docs/PERIPHERAL_AS_BUILT.md F3
-        4'b0011: clkcnt <= 12'hf;   // 32  -- original M68HC11 coding
-        4'b0100: clkcnt <= 12'h1f;  // 64  (datasheet: 8)
-        4'b0101: clkcnt <= 12'h7;   // 16  (datasheet: 64)
-        4'b0110: clkcnt <= 12'h3f;  // 128
-        4'b0111: clkcnt <= 12'h7f;  // 256
-        4'b1000: clkcnt <= 12'hff;  // 512
-        4'b1001: clkcnt <= 12'h1ff; // 1024
-        4'b1010: clkcnt <= 12'h3ff; // 2048
-        4'b1011: clkcnt <= 12'h7ff; // 4096
-        default : clkcnt <= 12'hfff;
-      endcase
-
-  // generate clock enable signal
-  wire ena = ~|clkcnt;
-
-  // transfer statemachine
-  always @(posedge clk_i, posedge rst_i)
-    if(rst_i) begin
-          state <= 2'b00; // idle
-          bcnt  <= 3'h0;
-          treg  <= 8'h00;
-          wfre  <= 1'b0;
-          rfwe  <= 1'b0;
-          sck_o <= 1'b0;
-    end else if (~spe)
-      begin
-          state <= 2'b00; // idle
-          bcnt  <= 3'h0;
-          treg  <= 8'h00;
-          wfre  <= 1'b0;
-          rfwe  <= 1'b0;
-          sck_o <= 1'b0;
-      end
-    else
-      begin
-         wfre <= 1'b0;
-         rfwe <= 1'b0;
-
-         case (state) //sinopsys full_case parallel_case
-           2'b00: // idle state
-              begin
-                  bcnt  <= 3'h7;   // set transfer counter
-                  treg  <= wfdout; // load transfer register
-                  sck_o <= cpol;   // set sck
-
-                  if (~wfempty) begin
-                    wfre  <= 1'b1;
-                    state <= 2'b01;
-                    if (cpha) sck_o <= ~sck_o;
-                  end
-              end
-
-           2'b01: // clock-phase2, next data
-              if (ena) begin
-                sck_o   <= ~sck_o;
-                state   <= 2'b11;
-              end
-
-           2'b11: // clock phase1
-              if (ena) begin
-                treg <= {treg[6:0], miso_i};
-                bcnt <= bcnt -3'h1;
-
-                if (~|bcnt) begin
-                  state <= 2'b00;
-                  sck_o <= cpol;
-                  rfwe  <= 1'b1;
-                end else begin
-                  state <= 2'b01;
-                  sck_o <= ~sck_o;
-                end
-              end
-
-           2'b10: state <= 2'b00;
-         endcase
-      end
-
-  assign mosi_o = treg[7];
-
-
-  // count number of transfers (for interrupt generation)
-  reg [1:0] tcnt; // transfer count
-  always @(posedge clk_i, posedge rst_i)
-    if(rst_i)
-      tcnt <= 'b0;
-    else if (~spe)
-      tcnt <= icnt;
-    else if (rfwe) begin // rfwe gets asserted when all bits have been transfered
-      if (|tcnt)
-        tcnt <= tcnt - 2'h1;
-     else
-        tcnt <= icnt;
-    end
-
-  assign tirq = ~|tcnt & rfwe;
-
 endmodule
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
