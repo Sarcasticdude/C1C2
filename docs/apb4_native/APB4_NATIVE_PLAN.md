@@ -69,6 +69,8 @@ The PTC stays on the Wishbone path (N7; replaced by IPS-019 on the chip).
 | I4 SPI | done | `spi_core.sv` (split, body unchanged), `simple_spi.sv` (wrapper), `periph/simple_spi_apb.sv` (`BURST_EN`) | SPI-flash and SPI2: 0 mismatches over 5 x 3000 transactions, 10-14k pin changes, ~190 burst pairs, ~60 FIFO-full chains | `scan_i4`: S1-S5 pass apart from BL-05 |
 | I5 UART | done | `periph/uart_apb.sv` (one file; instance `regs` kept; `uart1_wb_*` probe wires driven from APB) | cycle-aligned bench: 0 mismatches over 5 x 4000 transactions | `scan_i5` + `scan_i5_s1`: S1-S6 pass apart from BL-05 |
 | I6 | done | `periph_cfg.svh` (default native; `CX_PERIPH_BUS_WB` = all Wishbone; PTC always Wishbone), `scan.sh` S2 builds the default; docs: `PERIPHERAL_AS_BUILT.md`, `BITSTREAM_DEFINES.md`, IPS-003/004/005/007/023 (cx-docs v0.5/0.4/0.3/0.4/0.3) | all five benches pass | `scan_i6`: S1-S6 pass apart from BL-05; preprocessor check confirms native instances in the default and all-Wishbone with `CX_PERIPH_BUS_WB` |
+| Bug fixes (§0.3) | done | BL-01..BL-06, see BUG_FIX_PLAN.md and BUG_LOG.md | SPI and PLIC re-run after BL-06 / BL-04: 0 mismatches | `bl01`: S1-S6 pass, S5 31/31 |
+| Final verification (§0.4) | done | [NATIVE_RESULTS.md](NATIVE_RESULTS.md), [PHASE0_RESULTS.md](PHASE0_RESULTS.md) | all benches pass (VCS not run: licence) | both configurations: no test changed status against the baselines |
 
 The A/B benches found one test-infrastructure bug (TB-01 in BUG_LOG.md: the APB master ended Wishbone transfers a cycle early); fixed in all benches, earlier results re-run.
 

@@ -1,6 +1,6 @@
 # APB4 Native Conversion: Bug-Fix Plan and Design Decisions
 
-Status: **accepted 2026-12-04** (all recommendations: BL-01 option B1, BL-02 option A, BL-06 option A + pulse monitor, D3.1 A, D3.2 keep defines, one commit per bug). Companion to [BUG_LOG.md](BUG_LOG.md) and [APB4_NATIVE_PLAN.md](APB4_NATIVE_PLAN.md) §0.3.
+Status: **done 2026-12-04**: all six items fixed and committed (BL-05 `f87361e`, BL-03 `e49db1e`, BL-04 `56ece1b`, BL-06 `1eb98a4`, BL-02 `7ba3328`, BL-01 `12e7272`, D3.2 `7f7c8f1`); final verification in [PHASE0_RESULTS.md](PHASE0_RESULTS.md) and [NATIVE_RESULTS.md](NATIVE_RESULTS.md). Accepted 2026-12-04 (all recommendations: BL-01 option B1, BL-02 option A, BL-06 option A + pulse monitor, D3.1 A, D3.2 keep defines, one commit per bug). Companion to [BUG_LOG.md](BUG_LOG.md) and [APB4_NATIVE_PLAN.md](APB4_NATIVE_PLAN.md) §0.3.
 
 Implementation steps I1-I6 are done. BL-05 is fixed and committed (`f87361e`). BL-03 is fixed and committed. This plan covers the remaining items and the follow-up decisions BL-03 raised. Every fix follows the same rule as before: a test that fails first, the fix, the test passing, the scan, a log entry, one commit per bug.
 
