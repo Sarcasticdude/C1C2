@@ -326,6 +326,7 @@ PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject
               "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"],
               "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"],
               "apb_gpio_is_parked":      ["+gpio_toggle_bit=20"],
+              "apb_i2c_ndmreset":        ["+ndm_pulse_i2c"],
               "apb_gpio_is_parked_plic": ["+gpio_toggle_bit=20"],
               "sb_u1_extloop":           ["+uart_ext_loop=1"],
               "sb_i2c_ocref":            ["+i2c_ocref"],
@@ -390,8 +391,8 @@ def suite_perif(cfg, out, sims):
                         if caught else ("FAIL", "fault %s NOT detected" % fault))
             # any other scoreboard verdict line (GPIO / PWM checkers) must not say FAIL, and one
             # must exist when the test enabled that checker
-            other = re.findall(rb"^\[SB\] (GPIO|PWM) .*?(PASS|FAIL)\s*$", txt, re.M)
-            need = [k for k, flag in (("GPIO", "+gpio_check"), ("PWM", "+pwm_hi"))
+            other = re.findall(rb"^\[SB\] (GPIO|PWM|NDMRST) .*?(PASS|FAIL)\s*$", txt, re.M)
+            need = [k for k, flag in (("GPIO", "+gpio_check"), ("PWM", "+pwm_hi"), ("NDMRST", "+ndm_pulse_i2c"))
                     if any(a.startswith(flag) for a in PERIF_ARGS.get(elf.stem, []))]
             for k in need:
                 if not any(o[0].decode() == k for o in other):

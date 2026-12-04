@@ -127,6 +127,16 @@ Stage 0 uses 0011 (/32) and 0000 (/2), the same in both tables. Guarded by `sb_s
   synchronisation / stretching, `slave_wait` in `rtl/i2c_master_bit_ctrl.v`). Measured:
   PRER = 4, nominal 25, actual **31** core clocks (+6). Measured at this one setting only; size
   PRER for the wanted maximum rate, not the exact one.
+* **Reset (BL-02, 2026-12-04):** the I2C now resets on `wb_rst = ~reset_n | dbg_ndmreset`
+  (synchronous, `wb_rst_i` / `rst`), like every other peripheral; `arst_i` stays on `reset_n`.
+  Before, a debugger's "reset the system" (DMCONTROL.ndmreset) left PRER, CTR and the command
+  state running. Guarded by `apb_i2c_ndmreset` (`+ndm_pulse_i2c`: the TB pulses ndmreset and
+  checks PRER = 0xFFFF).
+* **Bus recovery after any reset (software):** a reset of the master in the middle of a transfer
+  (power-on, ndmreset) can leave a slave driving SDA low. Software must recover the bus after
+  every reset before the first transfer: if SDA is low, clock SCL up to 9 times until the slave
+  releases SDA, then send a STOP. The core has no recovery command; use the GPIO/pinmux to drive
+  SCL by hand, or issue a START + STOP and check SR.AL / SR.BUSY.
 
 ## GPIO (gpio_top, in-house) -- reference spec `src/soc/uncore/gpio/docs/gpio_spec.pdf` rev 1.1
 

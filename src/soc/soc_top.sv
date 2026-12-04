@@ -1661,7 +1661,7 @@ module soc_top import cvw::*; #(
 `ifdef CX_I2C_BUS_WB    // Wishbone debug path: apb_i2c (apb2wb_classic) + i2c_master_top
     i2c_master_top  i2c_master_inst (
         .wb_clk_i     (clk), 
-        .wb_rst_i     (1'b0), 
+        .wb_rst_i     (wb_rst),        // BL-02: reset on dbg_ndmreset like every peripheral
         .arst_i       (reset_n),
         .wb_cyc_i     (i2c_wb_cyc), 
         .wb_adr_i      (i2c_wb_adr), 
@@ -1682,7 +1682,7 @@ module soc_top import cvw::*; #(
 `else                   // native APB4 (APB4_NATIVE_PLAN.md N2): same instance name
     i2c_master_apb  i2c_master_inst (
         .pclk   (clk),
-        .rst    (1'b0),          // as the Wishbone path: reset by arst_i only (BUG_LOG BL-02)
+        .rst    (wb_rst),        // BL-02: synchronous reset on ~reset_n | dbg_ndmreset; arst_i stays
         .arst_i (reset_n),
         .psel   (dev_sel[APB_I2C]), .penable(apb_penable), .pwrite(apb_pwrite),
         .paddr  (apb_paddr[4:2]),   .pwdata (apb_pwdata),  .pstrb (apb_pstrb),

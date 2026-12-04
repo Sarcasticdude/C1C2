@@ -707,6 +707,27 @@ module tb_mig_top;
     irq_pulse_mon #(.N(7), .MIN_CLK(2)) u_irq_pulse_mon (
         .clk(DUT.clk), .rst(DUT.wb_rst), .src(DUT.plic_inst.int_sources));
 
+    // BL-02 (BUG_FIX_PLAN.md §5), test apb_i2c_ndmreset: +ndm_pulse_i2c waits for the I2C
+    // prescaler to be programmed (0x1234), pulses dbg_ndmreset once (as the debug module's
+    // DMCONTROL.ndmreset does) and checks that the prescaler is back at its reset value.
+    // Same instance and register name on both bus configurations.
+    bit ndm_i2c_en = 1'b0, ndm_i2c_done = 1'b0;
+    initial begin
+        ndm_i2c_en = $test$plusargs("ndm_pulse_i2c");
+        if (ndm_i2c_en) begin
+            wait (DUT.i2c_master_inst.prer == 16'h1234);
+            repeat (50) @(posedge DUT.clk);
+            force DUT.dbg_ndmreset = 1'b1;
+            repeat (16) @(posedge DUT.clk);
+            release DUT.dbg_ndmreset;
+            repeat (2) @(posedge DUT.clk);
+            $display("[SB] NDMRST I2C PRER after ndmreset = 0x%04h (expect 0xffff) %s",
+                     DUT.i2c_master_inst.prer, DUT.i2c_master_inst.prer == 16'hffff ? "PASS" : "FAIL");
+            ndm_i2c_done = 1'b1;
+        end
+    end
+    final if (ndm_i2c_en && !ndm_i2c_done) $display("[SB] NDMRST I2C check never ran: FAIL");
+
     // +sb_fault=apbw/apbr: corrupt the APB data of one transfer (the DUT really sees it).
     // Applied on the FALLING edge, while the targeted transfer's data is stable, so the
     // value latched on the next rising edge (by the UART for writes, by the bridge for reads)
