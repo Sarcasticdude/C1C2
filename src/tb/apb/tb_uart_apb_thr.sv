@@ -8,6 +8,8 @@
 //   2. back-to-back THR writes (SETUP of the next write right after ACCESS), 16 per burst;
 //   3. THR write followed immediately by a write to another register (SCR) and by a read;
 //   4. register writes/readback through sparse lanes still work (SCR, LCR, DLL).
+// Also finding F3 (uart_regs): after a THR write into an empty FIFO, LSR.THRE and the THRE
+// interrupt return as soon as the FIFO is empty again (step 5).
 //   tests/unit/apb/run_ab.sh
 // =============================================================================
 `timescale 1ns/1ps
@@ -117,6 +119,32 @@ module tb_uart_apb_thr;
             wr(3'd7, d, s); rd_chk(3'd7, low_byte(d, s), "SCR lanes");
         end
         idle(2);
+
+        // 5. finding F3: one THR write into an empty FIFO, transmitter idle. THRE and the THRE
+        //    interrupt drop on the write and come back as soon as the byte has moved to the
+        //    shift register (FIFO empty again), not one character time later; TEMT stays 0
+        //    until the character is out.
+        drain();
+        wr(3'd1, 32'h0000_0002); idle(4);                               // IER: THRE interrupt
+        if (irq !== 1'b1) begin $display("ERROR: F3: no THRE interrupt with the FIFO empty"); nerr++; end
+        for (int i = 0; i < 3; i++) begin
+            logic [31:0] x;
+            d = $urandom;
+            wr(3'd0, d); exp.push_back(d[7:0]);
+            xfer(0, 3'd5, 0, 0, x);                                     // LSR right after the write
+            if (x[6:5] !== 2'b00) begin $display("ERROR: F3: LSR=%02h right after a THR write", x[7:0]); nerr++; end
+            idle(1);
+            if (irq !== 1'b0) begin $display("ERROR: F3: THRE interrupt not cleared by the THR write"); nerr++; end
+            idle(16 * DIV);                                             // one bit time later
+            if (irq !== 1'b1) begin $display("ERROR: F3: THRE interrupt still 0 one bit time after the write"); nerr++; end
+            xfer(0, 3'd5, 0, 0, x);
+            if (x[6:5] !== 2'b01) begin
+                $display("ERROR: F3: LSR=%02h one bit time after the write, expected THRE=1 TEMT=0", x[7:0]); nerr++;
+            end
+            idle(2);
+            drain();
+        end
+        wr(3'd1, 32'h0); idle(2);
 
         if (got.size() != exp.size()) begin
             $display("ERROR: %0d STX frames, expected %0d", got.size(), exp.size()); nerr++;

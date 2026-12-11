@@ -375,9 +375,6 @@ wire [`UART_FIFO_COUNTER_W-1:0] 	tf_count;
 wire [2:0] 								tstate;
 wire [9:0] 								counter_t;
 
-wire                      thre_set_en; // THRE status is delayed one character time when a character is written to fifo.
-reg  [7:0]                block_cnt;   // While counter counts, THRE status is blocked (delayed one character cycle)
-reg  [7:0]                block_value; // One character length minus stop bit
 
 // Transmitter Instance
 wire serial_out;
@@ -619,8 +616,16 @@ assign lsr1 = rf_overrun;     // Receiver overrun error
 assign lsr2 = rf_data_out[1]; // parity error bit
 assign lsr3 = rf_data_out[0]; // framing error bit
 assign lsr4 = rf_data_out[2]; // break error in the character
-assign lsr5 = (tf_count==5'b0 && thre_set_en);  // transmitter fifo is empty
-assign lsr6 = (tf_count==5'b0 && thre_set_en && (tstate == /*`S_IDLE */ 0)); // transmitter empty
+// 2026-12-11 (verification finding F3, docs/apb4_native/UART.md): THRE/TEMT follow the TX FIFO
+// directly. Upstream blocked both for about one character time after a THR write into an empty
+// FIFO (block_cnt / thre_set_en), which also delayed the THRE interrupt. UART_spec: THRE = 1
+// when the transmitter FIFO is empty. A write still clears lsr5r/lsr6r (fifo_write); THRE is
+// set again when tf_count returns to 0, i.e. when the byte has moved to the shift register.
+// ~tf_push: a byte on its way into the FIFO (the clock after the THR write) counts as "not
+// empty". Without it, a write landing in the clock where the last byte is popped saw tf_count
+// reach 0 for one clock and set THRE with that new byte still in the FIFO.
+assign lsr5 = (tf_count==5'b0 && ~tf_push);  // transmitter fifo is empty
+assign lsr6 = (tf_count==5'b0 && ~tf_push && (tstate == /*`S_IDLE */ 0)); // transmitter empty
 assign lsr7 = rf_error_bit | rf_overrun;
 
 // lsr bit0 (receiver data available)
@@ -735,36 +740,6 @@ begin
 		else
 			enable <= 1'b0;
 end
-
-// Delaying THRE status for one character cycle after a character is written to an empty fifo.
-always @(lcr)
-  case (lcr[3:0])
-    4'b0000                             : block_value =  95; // 6 bits
-    4'b0100                             : block_value = 103; // 6.5 bits
-    4'b0001, 4'b1000                    : block_value = 111; // 7 bits
-    4'b1100                             : block_value = 119; // 7.5 bits
-    4'b0010, 4'b0101, 4'b1001           : block_value = 127; // 8 bits
-    4'b0011, 4'b0110, 4'b1010, 4'b1101  : block_value = 143; // 9 bits
-    4'b0111, 4'b1011, 4'b1110           : block_value = 159; // 10 bits
-    4'b1111                             : block_value = 175; // 11 bits
-  endcase // case(lcr[3:0])
-
-// Counting time of one character minus stop bit
-always @(posedge clk or posedge wb_rst_i)
-begin
-  if (wb_rst_i)
-    block_cnt <= 8'd0;
-  else
-  if(lsr5r & fifo_write)  // THRE bit set & write to fifo occured
-    block_cnt <= SIM ? 8'd1 : block_value;
-  else
-  if (enable & block_cnt != 8'b0)  // only work on enable times
-    block_cnt <= block_cnt - 8'd1;  // decrement break counter
-end // always of break condition detection
-
-// Generating THRE status enable signal
-assign thre_set_en = ~(|block_cnt);
-
 
 //
 //	INTERRUPT LOGIC
