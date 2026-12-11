@@ -12,6 +12,8 @@
 // so read data, INT and the TX line must match exactly.
 // Each side's SIN is its own SOUT (external loopback); MCR.LOOP (internal loopback) is also
 // toggled at random. Divisor kept at 1..3 so characters complete within a few transfers.
+// After every transfer the master drives inverted PWDATA/PSTRB on the idle bus, so a front end
+// that uses write data after its ACCESS cycle is caught (finding F1, THR push).
 // Compared per transfer: PRDATA (reads), PSLVERR, INT sampled at a fixed grid point; at the
 // end the sequence of SOUT/RTS/DTR changes.
 // +define+AB_MUTANT: side B starts with B_DELAY = 0 and takes write data from byte lane 1 when
@@ -85,6 +87,9 @@ module tb_periph_ab_uart;
             if (!P``_rdy) $fatal(1, "side %s: no PREADY on txn %0d", `"P`", i); \
             r.rdata = P``_prdata; r.err = P``_err; \
             @(posedge clk); t0++; #1; P``_psel = 0; P``_pen = 0; \
+            /* idle bus right after ACCESS: other data and strobes (finding F1: the TX FIFO */ \
+            /* push comes one clock after the THR write, the byte must have been held)      */ \
+            P``_pwdata = ~P``_pwdata; P``_pstrb = ~P``_pstrb; \
             /* INT at the same absolute clock on both sides (the cores are aligned in time) */ \
             repeat (PER - 2 - t0 - DLY) @(posedge clk); \
             r.irq = P``_irq; \

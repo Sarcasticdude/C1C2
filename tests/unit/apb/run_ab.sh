@@ -83,5 +83,11 @@ done
 line=$(./obj_uart_mutant/Vtb +seed=1 +ntxn=$((NTXN * 2)) | grep TB_PERIPH_AB)
 echo "uart mutant: $line"
 [[ "$line" == *FAIL* ]] || { echo "uart mutant NOT detected"; fail=1; }
+# ---- UART directed: THR writes with the bus changing right after ACCESS (finding F1)
+SRCS_UTHR="$U/uart_defines.v $U/raminfr.v $U/uart_sync_flops.v $U/uart_tfifo.v $U/uart_rfifo.v $U/uart_transmitter.v $U/uart_receiver.v $U/uart_regs.v $ROOT/src/soc/apb/periph/uart_apb.sv $ROOT/src/tb/apb/tb_uart_apb_thr.sv"
+verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -j 8 -I$U --top-module tb_uart_apb_thr \
+    -Mdir obj_uart_thr -o Vtb $SRCS_UTHR > build_uart_thr.log 2>&1 || { tail -20 build_uart_thr.log; exit 1; }
+line=$(./obj_uart_thr/Vtb | grep TB_UART_APB_THR)
+echo "$line"; [[ "$line" == *PASS* ]] || fail=1
 
 [ $fail = 0 ] && echo "RUN_AB PASS" || { echo "RUN_AB FAIL"; exit 1; }
