@@ -626,7 +626,9 @@ assign lsr4 = rf_data_out[2]; // break error in the character
 // reach 0 for one clock and set THRE with that new byte still in the FIFO.
 assign lsr5 = (tf_count==5'b0 && ~tf_push);  // transmitter fifo is empty
 assign lsr6 = (tf_count==5'b0 && ~tf_push && (tstate == /*`S_IDLE */ 0)); // transmitter empty
-assign lsr7 = rf_error_bit | rf_overrun;
+// 2026-12-15 (verification finding F4): was rf_error_bit | rf_overrun. LSR[7] reports a PE/FE/BI
+// character in the RX FIFO only; an overrun is reported by LSR[1].
+assign lsr7 = rf_error_bit;
 
 // lsr bit0 (receiver data available)
 reg 	 lsr0_d;
@@ -651,6 +653,10 @@ always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr1r <= 0;
 	else	lsr1r <= lsr_mask ? 1'b0 : lsr1r || (lsr1 && ~lsr1_d); // set on rise
 
+// 2026-12-15 (verification finding F2): in lsr2r/lsr3r/lsr4r the set pulse now wins over the
+// clear by an LSR read. The set is a one-clock rise pulse (new character at the top of the RX
+// FIFO); an LSR read in that same clock cleared the bit and the flag of that character was
+// never shown. Now that read still returns 0 and the next LSR read returns the flag.
 // lsr bit 2 (parity error)
 reg lsr2_d; // delayed
 
@@ -660,7 +666,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr2r <= 0;
-	else lsr2r <= lsr_mask ? 1'b0 : lsr2r || (lsr2 && ~lsr2_d); // set on rise
+	else lsr2r <= (lsr2 && ~lsr2_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr2r; // set on rise, set wins (F2)
 
 // lsr bit 3 (framing error)
 reg lsr3_d; // delayed
@@ -671,7 +677,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr3r <= 0;
-	else lsr3r <= lsr_mask ? 1'b0 : lsr3r || (lsr3 && ~lsr3_d); // set on rise
+	else lsr3r <= (lsr3 && ~lsr3_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr3r; // set on rise, set wins (F2)
 
 // lsr bit 4 (break indicator)
 reg lsr4_d; // delayed
@@ -682,7 +688,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr4r <= 0;
-	else lsr4r <= lsr_mask ? 1'b0 : lsr4r || (lsr4 && ~lsr4_d);
+	else lsr4r <= (lsr4 && ~lsr4_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr4r; // set on rise, set wins (F2)
 
 // lsr bit 5 (transmitter fifo is empty)
 reg lsr5_d;
@@ -715,7 +721,9 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr7r <= 0;
-	else lsr7r <= lsr_mask ? 1'b0 : lsr7r || (lsr7 && ~lsr7_d);
+	// 2026-12-15 (verification finding F5): also cleared by the RX FIFO reset (FCR[1]); the
+	// FIFO is empty then, so no error character is left in it.
+	else lsr7r <= (lsr_mask | rx_reset) ? 1'b0 : lsr7r || (lsr7 && ~lsr7_d);
 
 // Frequency divider
 always @(posedge clk or posedge wb_rst_i) 
@@ -842,13 +850,15 @@ begin
 	if (wb_rst_i)	
 		int_o <= 1'b0;
 	else
-		int_o <=
-					rls_int_pnd		?	~lsr_mask					:
-					rda_int_pnd		? 1'b1								:
-					ti_int_pnd		? ~fifo_read					:
-					thre_int_pnd	? !(fifo_write & iir_read) :
-					ms_int_pnd		? ~msr_read						:
-					1'd0;	// if no interrupt are pending
+		// 2026-12-15 (verification finding F9-a): OR of all pending interrupts, each with its own
+		// clear term. This was a priority chain: in the clock where the highest pending interrupt
+		// was cleared the chain gave 0 without looking at the lower ones, so INT_O dropped for
+		// one clock although another interrupt was still pending.
+		int_o <= (rls_int_pnd  & ~lsr_mask)  |
+		          rda_int_pnd                |
+		         (ti_int_pnd   & ~fifo_read) |
+		          thre_int_pnd               |
+		         (ms_int_pnd   & ~msr_read);
 end
 
 

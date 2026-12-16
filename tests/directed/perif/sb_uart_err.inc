@@ -4,7 +4,11 @@
  * Expected per UART16550 spec §4.7 (LSR read BEFORE RBR -- the flags describe the character at
  * the top of the FIFO, and reading LSR clears them):
  *   parity  -> PE set; OE FE BI clear; RBR = the byte as sent
- *   framing -> FE set; OE PE BI clear; RBR = the byte as sent
+ *   framing -> FE set; OE PE BI clear; RBR = the byte as sent.
+ *              Then ONE MORE character (2026-12-15, verification finding F7): like a 16550 the
+ *              receiver re-synchronises, it takes the bad stop bit as the start bit of the next
+ *              character. The line is idle (1) after it, so that character is 0xFF with parity
+ *              bit 1, which is a parity error in 8E1: RBR = 0xFF, PE set; OE FE BI clear.
  *   break   -> BI set; OE clear; RBR = 0x00 (FE/PE not checked: the spec does not say)
  *   others  -> OE PE FE BI clear; RBR exact
  */
@@ -27,6 +31,7 @@ exp_tab:
     .byte 0x41, 0x00, 0x1E
     .byte 0x42, 0x04, 0x1A
     .byte 0x43, 0x08, 0x16
+    .byte 0xFF, 0x04, 0x1A           /* re-synchronised character after the framing error */
     .byte 0x00, 0x10, 0x02
     .byte 0x44, 0x00, 0x1E
     .byte 0x45, 0x00, 0x1E
@@ -37,7 +42,7 @@ TEST_START
     jal     ra, uart_init
     jal     ra, sb_go
     la      s1, exp_tab
-    li      s2, 7
+    li      s2, 8
     li      s3, 0x10                 # failure id base: 0x10 + 2*char (+1 for data)
 1:  li      a1, 0x01
     jal     ra, wait_lsr_set         # a0 = LSR with DR set: its error bits are for this char

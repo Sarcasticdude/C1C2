@@ -431,13 +431,26 @@ module periph_sb #(
                 end
                 mis += st[i].pin_flag_err;
             end else begin                                      // RX: PIN = INTENT (or 0 on break); BUS = PIN&mask
-                if (np != ni || (!nobus && nb != ni)) mis++;
+                // 2026-12-15 (UART finding F7): after a character with an injected framing error
+                // the receiver re-synchronises like a 16550, i.e. it takes the bad stop bit as the
+                // start bit of one more character. The driver leaves the line idle after it, so
+                // that character is all ones. Not for an all-zero character (data and parity 0):
+                // that one can still become a break and the receiver waits instead. Needs at
+                // least one character time of idle line after the injected character.
+                automatic logic [7:0] expb[$];
                 for (int k = 0; k < ni; k++) begin
                     automatic logic [7:0] exp_pin = ((st[i].inj[k] & 8'h7F) == 3) ? 8'h00 : st[i].data[k];
+                    automatic logic [7:0] lc = 8'(st[i].lcr);
+                    automatic logic [7:0] dm = exp_pin & mask;
+                    automatic logic par = !lc[3] ? 1'b0 : lc[5] ? ~lc[4] : lc[4] ? (^dm) : ~(^dm);
                     if (k < np && st[i].pin[k] != exp_pin) mis++;
-                    // masked: for words < 8 bits the spec does not define RBR's upper bits
-                    if (!nobus && k < nb && (st[i].bus[k] & mask) != (exp_pin & mask)) mis++;
+                    expb.push_back(dm);
+                    if ((st[i].inj[k] & 8'h7F) == 2 && (dm != 0 || par)) expb.push_back(mask);
                 end
+                if (np != ni || (!nobus && nb != expb.size())) mis++;
+                // masked: for words < 8 bits the spec does not define RBR's upper bits
+                if (!nobus) foreach (expb[k])
+                    if (k < nb && (st[i].bus[k] & mask) != expb[k]) mis++;
             end
             total_bad += mis;
             $display("[SB] %s %s s%0d intent=%0d bus=%0d%s pin=%0d mismatch=%0d %s", pname(st[i].periph),
