@@ -17,8 +17,9 @@
 //         FIFO is lost when an LSR read (status polling) falls in the clock where it arrives
 //   N3    (not in the report) two error characters in a row: the flag of the second one is
 //         not shown after an LSR read of the first (no rise of the top-of-FIFO flag)
-// F2, F4, F5, F7, F9A were fixed on 2026-12-15, F3B on 2026-12-11 (docs/apb4_native/UART.md).
-// F9B, F6, N1 and N3 are OPEN (decision pending): they are reported but do not fail the bench.
+// F2, F4, F5, F7, F9A were fixed on 2026-12-15, N1 and N3 on 2026-12-17, F3B on 2026-12-11
+// (docs/apb4_native/UART.md).
+// F9B and F6 are OPEN (decision pending): they are reported but do not fail the bench.
 // The bench prints one line per finding (count of mismatches) and
 //   TB_UART_APB_RX16550 errors=N open=N PASS|FAIL
 // Run by tests/unit/apb/run_ab.sh.
@@ -216,6 +217,22 @@ module tb_uart_apb_rx16550;
         rd_exp(LSR, 8'hE1, SETUP, "LSR first read");
         idle(4);
         rd_exp(LSR, 8'hE1, N1, "LSR second read (PE character still in FIFO)");
+        rd_exp(RBR, 8'h60, SETUP, "RBR"); rd_exp(RBR, 8'h61, SETUP, "RBR"); idle(4);
+        // PC16550D: an LSR read clears bit 7 if no further error is in the FIFO
+        rd_exp(LSR, 8'hE5, N1, "LSR, PE character at the top (only error in the FIFO)");
+        idle(2);
+        rd_exp(LSR, 8'h61, N1, "LSR again, its error was reported, no other error in the FIFO");
+        rd_exp(RBR, 8'h62, SETUP, "RBR"); idle(4);
+        rd_exp(LSR, 8'h60, N1, "LSR, FIFO empty");
+        // two error characters: bit 7 stays after the first one was reported and read
+        send(8'h63, 2); send(8'h64, 2); line_idle(3);
+        rd_exp(LSR, 8'hE5, N1, "LSR, two PE characters in the FIFO");
+        idle(2);
+        rd_exp(LSR, 8'hE1, N1, "LSR again (second PE character below the top)");
+        rd_exp(RBR, 8'h63, SETUP, "RBR"); idle(4);
+        rd_exp(LSR, 8'hE5, N1, "LSR, second PE character at the top");
+        rd_exp(RBR, 8'h64, SETUP, "RBR"); idle(4);
+        rd_exp(LSR, 8'h60, N1, "LSR, FIFO empty");
 
         // ------------------------------------------------------------------ N3
         $display("N3: A1, then two PE characters in a row");
@@ -226,6 +243,16 @@ module tb_uart_apb_rx16550;
         rd_exp(RBR, 8'hB1, SETUP, "RBR"); idle(4);
         rd_exp(LSR, 8'h04, N3, "LSR, second PE character at the top", 8'h04);
         rd_exp(RBR, 8'hB2, SETUP, "RBR");
+        // same with the reads back-to-back, and no flag left over for a clean character after them
+        idle(1);
+        send(8'hB3, 2); send(8'hB4, 2); send(8'hB5, 1); line_idle(3);
+        rd_exp(LSR, 8'hE5, N3, "LSR, first PE character");
+        rd_exp(RBR, 8'hB3, SETUP, "RBR");
+        rd(LSR, v); rd(LSR, v2);
+        if (!((v | v2) & 8'h04)) bad(N3, $sformatf("PE of the second character never shown: LSR = %02h, then %02h", v, v2));
+        rd_exp(RBR, 8'hB4, SETUP, "RBR"); idle(4);
+        rd_exp(LSR, 8'h61, N3, "LSR, clean character after two PE characters");
+        rd_exp(RBR, 8'hB5, SETUP, "RBR");
 
         // ------------------------------------------------------------------ N2
         $display("N2: PE character into an empty FIFO, LSR polled around its arrival (sweep of 1 clock steps)");
@@ -287,7 +314,7 @@ module tb_uart_apb_rx16550;
         begin
             int tot = 0, nopen = 0;
             for (int i = 0; i < NTAG; i++) begin
-                bit is_open = (i == F9B || i == F6 || i == N1 || i == N3);
+                bit is_open = (i == F9B || i == F6);
                 $display("FINDING %-5s mismatches=%0d %s", tname[i], nerr[i],
                          i == SETUP ? (nerr[i] == 0 ? "(bench sanity ok)" : "(BENCH PROBLEM)")
                                     : nerr[i] == 0 ? "not present"

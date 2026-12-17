@@ -197,7 +197,7 @@
 `default_nettype wire
 
 module uart_receiver (clk, wb_rst_i, lcr, rf_pop, srx_pad_i, enable, 
-	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse);
+	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse, rf_error_bit_below);
 
 input				clk;
 input				wb_rst_i;
@@ -214,6 +214,7 @@ output	[`UART_FIFO_REC_WIDTH-1:0]	rf_data_out;
 output				rf_overrun;
 output				rf_error_bit;
 output 				rf_push_pulse;
+output 				rf_error_bit_below;
 
 reg	[3:0]	rstate;
 reg	[3:0]	rcounter16;
@@ -248,6 +249,7 @@ uart_rfifo #(`UART_FIFO_REC_WIDTH) fifo_rx(
 	.overrun(	rf_overrun	),
 	.count(		rf_count	),
 	.error_bit(	rf_error_bit	),
+	.error_bit_below(	rf_error_bit_below	),
 	.fifo_reset(	rx_reset	),
 	.reset_status(lsr_mask)
 );

@@ -329,8 +329,9 @@ wire 										rts_pad_o, dtr_pad_o;		   // modem control outputs
 `else
 wire [7:0] 								lsr;
 `endif
-wire 										lsr0, lsr1, lsr2, lsr3, lsr4, lsr5, lsr6, lsr7;
-reg										lsr0r, lsr1r, lsr2r, lsr3r, lsr4r, lsr5r, lsr6r, lsr7r;
+wire 										lsr0, lsr1, lsr2, lsr3, lsr4, lsr5, lsr6;
+reg										lsr0r, lsr1r, lsr2r, lsr3r, lsr4r, lsr5r, lsr6r;
+wire										lsr7r;
 wire 										lsr_mask; // lsr_mask
 
 //
@@ -369,6 +370,7 @@ reg 										rf_pop;
 wire [`UART_FIFO_REC_WIDTH-1:0] 	rf_data_out;
 wire 										rf_error_bit; // an error (parity or framing) is inside the fifo
 wire 					rf_overrun;
+wire 					rf_error_bit_below; // an error is in the fifo below the top character
 wire 					rf_push_pulse;
 wire [`UART_FIFO_COUNTER_W-1:0] 	rf_count;
 wire [`UART_FIFO_COUNTER_W-1:0] 	tf_count;
@@ -400,7 +402,7 @@ assign stx_pad_o = loopback ? 1'b1 : serial_out;
 
 // Receiver Instance
 uart_receiver receiver(clk, wb_rst_i, lcr, rf_pop, serial_in, enable, 
-	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse);
+	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse, rf_error_bit_below);
 
 
 // Asynchronous reading here because the outputs are sampled in uart_wb.v file 
@@ -626,9 +628,7 @@ assign lsr4 = rf_data_out[2]; // break error in the character
 // reach 0 for one clock and set THRE with that new byte still in the FIFO.
 assign lsr5 = (tf_count==5'b0 && ~tf_push);  // transmitter fifo is empty
 assign lsr6 = (tf_count==5'b0 && ~tf_push && (tstate == /*`S_IDLE */ 0)); // transmitter empty
-// 2026-12-15 (verification finding F4): was rf_error_bit | rf_overrun. LSR[7] reports a PE/FE/BI
-// character in the RX FIFO only; an overrun is reported by LSR[1].
-assign lsr7 = rf_error_bit;
+// lsr7: see "lsr bit 7" below (F4 2026-12-15: no overrun term; N1 2026-12-17: not sticky)
 
 // lsr bit0 (receiver data available)
 reg 	 lsr0_d;
@@ -657,6 +657,15 @@ always @(posedge clk or posedge wb_rst_i)
 // clear by an LSR read. The set is a one-clock rise pulse (new character at the top of the RX
 // FIFO); an LSR read in that same clock cleared the bit and the flag of that character was
 // never shown. Now that read still returns 0 and the next LSR read returns the flag.
+// 2026-12-17 (verification finding N3): the set condition is also true in the clock where a
+// new character has come to the top of the RX FIFO (rf_pop_d, the clock after rf_pop). With
+// the rise alone, the second of two error characters in a row gave no rise (the flag goes from
+// 1 to 1), so after an LSR read of the first one its flag was never shown.
+reg rf_pop_d;
+always @(posedge clk or posedge wb_rst_i)
+	if (wb_rst_i) rf_pop_d <= 0;
+	else rf_pop_d <= rf_pop;
+
 // lsr bit 2 (parity error)
 reg lsr2_d; // delayed
 
@@ -666,7 +675,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr2r <= 0;
-	else lsr2r <= (lsr2 && ~lsr2_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr2r; // set on rise, set wins (F2)
+	else lsr2r <= (lsr2 && (~lsr2_d || rf_pop_d)) ? 1'b1 : lsr_mask ? 1'b0 : lsr2r; // set on rise or new top (N3), set wins (F2)
 
 // lsr bit 3 (framing error)
 reg lsr3_d; // delayed
@@ -677,7 +686,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr3r <= 0;
-	else lsr3r <= (lsr3 && ~lsr3_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr3r; // set on rise, set wins (F2)
+	else lsr3r <= (lsr3 && (~lsr3_d || rf_pop_d)) ? 1'b1 : lsr_mask ? 1'b0 : lsr3r; // set on rise or new top (N3), set wins (F2)
 
 // lsr bit 4 (break indicator)
 reg lsr4_d; // delayed
@@ -688,7 +697,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr4r <= 0;
-	else lsr4r <= (lsr4 && ~lsr4_d) ? 1'b1 : lsr_mask ? 1'b0 : lsr4r; // set on rise, set wins (F2)
+	else lsr4r <= (lsr4 && (~lsr4_d || rf_pop_d)) ? 1'b1 : lsr_mask ? 1'b0 : lsr4r; // set on rise or new top (N3), set wins (F2)
 
 // lsr bit 5 (transmitter fifo is empty)
 reg lsr5_d;
@@ -713,17 +722,21 @@ always @(posedge clk or posedge wb_rst_i)
 	else lsr6r <= (fifo_write) ? 1'b0 : lsr6r || (lsr6 && ~lsr6_d);
 
 // lsr bit 7 (error in fifo)
-reg lsr7_d;
+// 2026-12-17 (verification finding N1): LSR[7] follows the RX FIFO: 1 while a PE/FE/BI
+// character is in it. It was a sticky bit, set on a rise of lsr7 and cleared by ANY LSR read,
+// so it read 0 with an error character still in the FIFO. PC16550D: "cleared when the CPU
+// reads the LSR, if there are no subsequent errors in the FIFO". So an LSR read that returns
+// the error of the top character (top_err_rep) clears the bit only when no other entry has an
+// error; top_err_rep ends when that character is read (rf_pop) or the FIFO is reset. This also
+// covers F5 (FCR[1] empties the FIFO).
+reg top_err_rep; // the error of the top character has been returned by an LSR read
 
 always @(posedge clk or posedge wb_rst_i)
-	if (wb_rst_i) lsr7_d <= 0;
-	else lsr7_d <= lsr7;
+	if (wb_rst_i) top_err_rep <= 0;
+	else top_err_rep <= (rf_pop | rx_reset) ? 1'b0 :
+	                    (lsr_mask && (lsr2r | lsr3r | lsr4r)) ? 1'b1 : top_err_rep;
 
-always @(posedge clk or posedge wb_rst_i)
-	if (wb_rst_i) lsr7r <= 0;
-	// 2026-12-15 (verification finding F5): also cleared by the RX FIFO reset (FCR[1]); the
-	// FIFO is empty then, so no error character is left in it.
-	else lsr7r <= (lsr_mask | rx_reset) ? 1'b0 : lsr7r || (lsr7 && ~lsr7_d);
+assign lsr7r = rf_error_bit_below | ((|rf_data_out[2:0]) & ~top_err_rep);
 
 // Frequency divider
 always @(posedge clk or posedge wb_rst_i) 

@@ -152,6 +152,7 @@ module uart_rfifo (clk,
 	overrun,
 	count,
 	error_bit,
+	error_bit_below,
 	fifo_reset,
 	reset_status
 	);
@@ -175,6 +176,7 @@ output	[fifo_width-1:0]	data_out;
 output				overrun;
 output	[fifo_counter_w-1:0]	count;
 output				error_bit;
+output				error_bit_below; // 2026-12-17 (N1): an error is in the FIFO below the top character
 
 wire	[fifo_width-1:0]	data_out;
 wire [7:0] data8_out;
@@ -273,6 +275,10 @@ begin
 		2'b11 : begin
 				bottom   <= bottom + 4'd1;
 				top       <= top_plus_1;
+				// 2026-12-17 (N1): the flags of the popped character were left in their slot
+				// here, so error_bit could stay 1 with no error character in the FIFO. Cleared
+				// first; the write below wins when top == bottom (FIFO full).
+				fifo[bottom] <= 0;
 				fifo[top] <= data_in[2:0];
 		        end
 		endcase
@@ -321,5 +327,16 @@ assign	error_bit = |(word0[2:0]  | word1[2:0]  | word2[2:0]  | word3[2:0]  |
             		      word4[2:0]  | word5[2:0]  | word6[2:0]  | word7[2:0]  |
             		      word8[2:0]  | word9[2:0]  | word10[2:0] | word11[2:0] |
             		      word12[2:0] | word13[2:0] | word14[2:0] | word15[2:0] );
+
+// 2026-12-17 (verification finding N1): the same for all entries except the top character
+// (fifo[bottom], the one RBR and LSR[4:2] show)
+reg	error_bit_below;
+integer k;
+always @*
+begin
+	error_bit_below = 1'b0;
+	for (k = 0; k < fifo_depth; k = k + 1)
+		if (k != bottom) error_bit_below = error_bit_below | (|fifo[k]);
+end
 
 endmodule
