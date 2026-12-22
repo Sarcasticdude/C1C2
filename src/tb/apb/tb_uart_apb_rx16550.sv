@@ -11,15 +11,22 @@
 //   F9A   INT_O drops for one clock while another interrupt is still pending
 //   F9B   IIR still shows RDA two PCLK after the RBR read that cleared it
 //   F6    received break: BI = 1 but FE = 0 (VIP rule: BI + FE)
-//   N1    (not in the report) LSR[7] is cleared by an LSR read while the error character is
-//         still in the RX FIFO
 //   N2    (not in the report, same RTL lines as F2) PE of a character received into an EMPTY
 //         FIFO is lost when an LSR read (status polling) falls in the clock where it arrives
 //   N3    (not in the report) two error characters in a row: the flag of the second one is
 //         not shown after an LSR read of the first (no rise of the top-of-FIFO flag)
-// F2, F4, F5, F7, F9A were fixed on 2026-12-15, N1 and N3 on 2026-12-17, F3B on 2026-12-11
-// (docs/apb4_native/UART.md).
-// F9B and F6 are OPEN (decision pending): they are reported but do not fail the bench.
+// Second report "APB UART: 4 open items for the designer" (2026-12-21), reference UART_spec.pdf:
+//   DB1   LSR[7]: set when an error character enters the RX FIFO, cleared by an LSR read (also
+//         with the error character still in the FIFO), set again by the next error character
+//   DB2   PE/FE/BI of the new top character: shown by the LSR read 2 PCLK after the RBR read,
+//         not one read later, and never after that character has been read out
+//   DB3   THRE = 1 in the LSR read 2 PCLK after FCR[2] (TX FIFO clear), not one PCLK later
+//   F9B   = DB-4 of that report
+// F2, F4, F5, F7, F9A were fixed on 2026-12-15, N3 on 2026-12-17, F3B on 2026-12-11, DB1, DB2,
+// DB3 on 2026-12-22 (docs/apb4_native/UART.md). The N1 change of 2026-12-17 (LSR[7] as in the
+// PC16550D) was replaced by the UART_spec rule DB1.
+// F6 is closed: UART_spec does not require FE for a break, FE of a break is not checked.
+// F9B (DB-4) is OPEN (decision pending): it is reported but does not fail the bench.
 // The bench prints one line per finding (count of mismatches) and
 //   TB_UART_APB_RX16550 errors=N open=N PASS|FAIL
 // Run by tests/unit/apb/run_ab.sh.
@@ -45,9 +52,9 @@ module tb_uart_apb_rx16550;
     localparam logic [2:0] RBR = 0, IER = 1, IIR = 2, FCR = 2, LCR = 3, LSR = 5;
 
     // per-finding mismatch counters
-    typedef enum int {F2, F7, F3B, F4, F5, F9A, F9B, F6, N1, N2, N3, SETUP, NTAG} tag_e;
+    typedef enum int {F2, F7, F3B, F4, F5, F9A, F9B, F6, DB1, DB2, DB3, N2, N3, SETUP, NTAG} tag_e;
     int nerr[NTAG];
-    string tname[NTAG] = '{"F2", "F7", "F3B", "F4", "F5", "F9A", "F9B", "F6", "N1", "N2", "N3", "SETUP"};
+    string tname[NTAG] = '{"F2", "F7", "F3B", "F4", "F5", "F9A", "F9B", "F6", "DB1", "DB2", "DB3", "N2", "N3", "SETUP"};
     task automatic bad(tag_e t, string msg);
         $display("  [%s] @cyc %0d: %s", tname[t], cyc, msg); nerr[t]++;
     endtask
@@ -75,6 +82,14 @@ module tb_uart_apb_rx16550;
         if ((v & mask) !== (e & mask))
             bad(t, $sformatf("%s = %02h, 16550: %02h (mask %02h)", what, v, e, mask));
         else $display("      @cyc %0d: %s = %02h ok", cyc, what, v);
+    endtask
+
+    // LSR read: bit 7 is booked on DB1, bits 6:0 on DB2
+    task automatic lsr_chk(logic [7:0] e, string what);
+        logic [7:0] v; rd(LSR, v);
+        if (v[7] !== e[7]) bad(DB1, $sformatf("%s = %02h, UART_spec: %02h (bit 7)", what, v, e));
+        if (v[6:0] !== e[6:0]) bad(DB2, $sformatf("%s = %02h, UART_spec: %02h", what, v, e));
+        if (v === e) $display("      @cyc %0d: %s = %02h ok", cyc, what, v);
     endtask
 
     // ---- SRX line
@@ -124,6 +139,10 @@ module tb_uart_apb_rx16550;
         if (!((v1 | v2) & bitm))
             bad(t, $sformatf("%s of the top character never shown: LSR = %02h, then %02h", kn, v1, v2));
         else $display("      @cyc %0d: LSR = %02h, then %02h: %s shown", cyc, v1, v2, kn);
+        // DB-2: the first read shows the flag and clears it
+        if (!(v1 & bitm)) bad(DB2, $sformatf("%s not in the first LSR read after RBR: LSR = %02h, then %02h", kn, v1, v2));
+        if (v2 & bitm)    bad(DB2, $sformatf("%s still set in the second LSR read: LSR = %02h, then %02h", kn, v1, v2));
+        if (v1[7] | v2[7]) bad(DB1, $sformatf("LSR[7] set again without a new error character: LSR = %02h, then %02h", v1, v2));
         idle(4);
     endtask
 
@@ -192,6 +211,25 @@ module tb_uart_apb_rx16550;
         end
         repeat (12 * BIT) @(posedge clk);
 
+        // ------------------------------------------------------------------ DB-3
+        $display("DB-3: 5 THR writes, FCR[2] during the first character, LSR read back-to-back");
+        init(8'h03, 8'hC7, 8'h00);
+        for (int i = 0; i < 5; i++) wr(3'd0, 8'h50 + i);
+        idle(3 * BIT);
+        wr(FCR, 8'hC4);
+        rd_exp(LSR, 8'h20, DB3, "LSR 2 PCLK after the FCR write (THRE, transmitter still sending)");
+        rd_exp(LSR, 8'h20, DB3, "LSR, next read");
+        idle(1);
+        repeat (12 * BIT) @(posedge clk);
+        rd_exp(LSR, 8'h60, SETUP, "LSR, transmitter idle");
+        // THRE after a normal THR write: 0 while the byte is in the FIFO, 1 when it has moved on
+        wr(3'd0, 8'hA7);
+        rd_exp(LSR, 8'h00, DB3, "LSR right after a THR write (THRE = 0)", 8'h60);
+        idle(1);
+        repeat (12 * BIT) @(posedge clk);
+        rd_exp(LSR, 8'h60, SETUP, "LSR, transmitter idle");
+        idle(1);
+
         // ------------------------------------------------------------------ F4
         $display("F4: 16 characters, then a 17th (overrun)");
         init(8'h03, 8'hC7, 8'h00);
@@ -209,30 +247,57 @@ module tb_uart_apb_rx16550;
         wr(FCR, 8'hC2);
         rd_exp(LSR, 8'h60, F5, "LSR after RX FIFO clear");
 
-        // ------------------------------------------------------------------ N1
-        $display("N1: 3 characters (3rd with PE), LSR read twice, error character still in the FIFO");
+        // ------------------------------------------------------------------ DB-1 / DB-2
+        $display("DB-1: LSR[7] is set by an error character entering the FIFO and cleared by an LSR read");
         init(8'h1B, 8'hC7, 8'h00);
         for (int i = 0; i < 3; i++) send(8'h60 + i, (i == 2) ? 2 : 1);
         line_idle(3);
-        rd_exp(LSR, 8'hE1, SETUP, "LSR first read");
+        lsr_chk(8'hE1, "LSR first read");
         idle(4);
-        rd_exp(LSR, 8'hE1, N1, "LSR second read (PE character still in FIFO)");
-        rd_exp(RBR, 8'h60, SETUP, "RBR"); rd_exp(RBR, 8'h61, SETUP, "RBR"); idle(4);
-        // PC16550D: an LSR read clears bit 7 if no further error is in the FIFO
-        rd_exp(LSR, 8'hE5, N1, "LSR, PE character at the top (only error in the FIFO)");
-        idle(2);
-        rd_exp(LSR, 8'h61, N1, "LSR again, its error was reported, no other error in the FIFO");
-        rd_exp(RBR, 8'h62, SETUP, "RBR"); idle(4);
-        rd_exp(LSR, 8'h60, N1, "LSR, FIFO empty");
-        // two error characters: bit 7 stays after the first one was reported and read
+        lsr_chk(8'h61, "LSR second read (bit 7 was cleared by the first read)");
+        rd_exp(RBR, 8'h60, SETUP, "RBR"); rd_exp(RBR, 8'h61, SETUP, "RBR");
+        lsr_chk(8'h65, "LSR right after RBR, PE character at the top");
+        lsr_chk(8'h61, "LSR again");
+        rd_exp(RBR, 8'h62, SETUP, "RBR");
+        lsr_chk(8'h60, "LSR right after RBR, FIFO empty");
+        idle(1);
+        // two error characters in a row
         send(8'h63, 2); send(8'h64, 2); line_idle(3);
-        rd_exp(LSR, 8'hE5, N1, "LSR, two PE characters in the FIFO");
-        idle(2);
-        rd_exp(LSR, 8'hE1, N1, "LSR again (second PE character below the top)");
-        rd_exp(RBR, 8'h63, SETUP, "RBR"); idle(4);
-        rd_exp(LSR, 8'hE5, N1, "LSR, second PE character at the top");
-        rd_exp(RBR, 8'h64, SETUP, "RBR"); idle(4);
-        rd_exp(LSR, 8'h60, N1, "LSR, FIFO empty");
+        lsr_chk(8'hE5, "LSR, two PE characters in the FIFO");
+        lsr_chk(8'h61, "LSR again");
+        rd_exp(RBR, 8'h63, SETUP, "RBR");
+        lsr_chk(8'h65, "LSR right after RBR, second PE character at the top");
+        rd_exp(RBR, 8'h64, SETUP, "RBR");
+        lsr_chk(8'h60, "LSR right after RBR, FIFO empty");
+        lsr_chk(8'h60, "LSR again");
+
+        // T47 of the report: FE character, LSR read, then the re-synchronised 0xFF with PE arrives
+        $display("DB-1 / DB-2 (T47): FE character, LSR, then 0xFF with PE enters the FIFO; IER = RLS");
+        init(8'h1B, 8'hC7, 8'h04);
+        send(8'h11, 1, 0);                              // good parity, stop bit 0
+        lsr_chk(8'hE9, "LSR (FE character, FIFO count 1)");
+        idle(1);
+        line_idle(14);                                  // 0xFF with PE is received meanwhile
+        if (dut.regs.rf_count !== 5'd2) bad(SETUP, $sformatf("T47: RX FIFO count = %0d", dut.regs.rf_count));
+        lsr_chk(8'hE1, "LSR after the new error character came in");
+        rd_exp(RBR, 8'h11, SETUP, "RBR");
+        lsr_chk(8'h65, "LSR right after RBR, 0xFF with PE at the top");
+        rd_exp(RBR, 8'hFF, SETUP, "RBR");
+        lsr_chk(8'h60, "LSR right after RBR, FIFO empty");
+        rd_exp(IIR, 8'hC1, DB2, "IIR (no interrupt for a character that is gone)");
+        idle(4);
+        if (irq !== 1'b0) bad(DB2, "INT_O = 1 with the RX FIFO empty and all flags read");
+        // an error character that arrives after the clear sets bit 7 again, also with reads around it
+        send(8'h22, 2); line_idle(2);
+        lsr_chk(8'hE5, "LSR, new PE character");
+        lsr_chk(8'h61, "LSR again");
+        send(8'h23, 2); line_idle(2);
+        lsr_chk(8'hE1, "LSR, second PE character came in below the top");
+        rd_exp(RBR, 8'h22, SETUP, "RBR"); rd_exp(RBR, 8'h23, SETUP, "RBR");
+        idle(4);
+        rd(LSR, v);                                     // not checked: RBR was read before LSR
+        lsr_chk(8'h60, "LSR again");
+        idle(1);
 
         // ------------------------------------------------------------------ N3
         $display("N3: A1, then two PE characters in a row");
@@ -250,6 +315,7 @@ module tb_uart_apb_rx16550;
         rd_exp(RBR, 8'hB3, SETUP, "RBR");
         rd(LSR, v); rd(LSR, v2);
         if (!((v | v2) & 8'h04)) bad(N3, $sformatf("PE of the second character never shown: LSR = %02h, then %02h", v, v2));
+        if (v !== 8'h65 || v2 !== 8'h61) bad(DB2, $sformatf("LSR after RBR = %02h, then %02h, UART_spec: 65, then 61", v, v2));
         rd_exp(RBR, 8'hB4, SETUP, "RBR"); idle(4);
         rd_exp(LSR, 8'h61, N3, "LSR, clean character after two PE characters");
         rd_exp(RBR, 8'hB5, SETUP, "RBR");
@@ -307,14 +373,14 @@ module tb_uart_apb_rx16550;
         init(8'h03, 8'hC7, 8'h00);
         send_break(20); line_idle(4);
         if (dut.regs.rf_count !== 5'd1) bad(SETUP, $sformatf("break: RX FIFO count = %0d", dut.regs.rf_count));
-        rd_exp(LSR, 8'hF9, F6, "LSR after break (VIP rule BI + FE)");
+        rd_exp(LSR, 8'hF1, F6, "LSR after break (BI; FE of a break is not checked)", 8'hF7);
         rd_exp(RBR, 8'h00, SETUP, "RBR (break character)");
 
         // ------------------------------------------------------------------ summary
         begin
             int tot = 0, nopen = 0;
             for (int i = 0; i < NTAG; i++) begin
-                bit is_open = (i == F9B || i == F6);
+                bit is_open = (i == F9B);
                 $display("FINDING %-5s mismatches=%0d %s", tname[i], nerr[i],
                          i == SETUP ? (nerr[i] == 0 ? "(bench sanity ok)" : "(BENCH PROBLEM)")
                                     : nerr[i] == 0 ? "not present"

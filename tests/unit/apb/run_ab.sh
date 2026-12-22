@@ -90,8 +90,8 @@ verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -j 8 -I$U --top-modu
 line=$(./obj_uart_thr/Vtb | grep TB_UART_APB_THR)
 echo "$line"; [[ "$line" == *PASS* ]] || fail=1
 
-# UART 16550 behaviour bench (verification report 2026-12-14: F2, F4, F5, F7, F9-a, N1, N3 fixed;
-# F9-b and F6 are open and only reported)
+# UART 16550 behaviour bench (verification reports 2026-12-14 and 2026-12-21: F2, F4, F5, F7, F9-a,
+# N3, DB-1, DB-2, DB-3 fixed; F9-b = DB-4 is open and only reported)
 verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -j 8 -I$U --top-module tb_uart_apb_rx16550 \
     -Mdir obj_uart_rx16550 -o Vtb ${SRCS_UTHR/tb_uart_apb_thr.sv/tb_uart_apb_rx16550.sv} > build_uart_rx16550.log 2>&1 || { tail -20 build_uart_rx16550.log; exit 1; }
 ./obj_uart_rx16550/Vtb | grep "FINDING\|TB_UART_APB_RX16550" > uart_rx16550.log
