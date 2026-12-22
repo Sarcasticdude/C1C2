@@ -894,39 +894,42 @@ end
 
 
 // Interrupt Identification register
-always @(posedge clk or posedge wb_rst_i)
+// 2026-12-22 (verification finding DB-4, was F9-b): iir is the priority encoding of the pending
+// interrupts in the current clock. It was a register loaded from them, one clock later. After
+// an RBR read that removed the RDA interrupt, an IIR read 2 PCLK later (the next native APB
+// transfer) still returned RDA; as it did not show THRE it did not clear THRE either, so the
+// read after it was wrong too. The THRE clear (thre_int_pnd above) uses this same value, so a
+// read that returns THRE is the read that clears it.
+always @*
 begin
-	if (wb_rst_i)
-		iir <= 1;
-	else
 	if (rls_int_pnd)  // interrupt is pending
 	begin
-		iir[`UART_II_II] <= `UART_II_RLS;	// set identification register to correct value
-		iir[`UART_II_IP] <= 1'b0;		// and clear the IIR bit 0 (interrupt pending)
+		iir[`UART_II_II] = `UART_II_RLS;	// set identification register to correct value
+		iir[`UART_II_IP] = 1'b0;		// and clear the IIR bit 0 (interrupt pending)
 	end else // the sequence of conditions determines priority of interrupt identification
 	if (rda_int)
 	begin
-		iir[`UART_II_II] <= `UART_II_RDA;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_RDA;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (ti_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_TI;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_TI;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (thre_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_THRE;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_THRE;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (ms_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_MS;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_MS;
+		iir[`UART_II_IP] = 1'b0;
 	end else	// no interrupt is pending
 	begin
-		iir[`UART_II_II] <= 0;
-		iir[`UART_II_IP] <= 1'b1;
+		iir[`UART_II_II] = 0;
+		iir[`UART_II_IP] = 1'b1;
 	end
 end
 

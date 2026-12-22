@@ -21,12 +21,11 @@
 //   DB2   PE/FE/BI of the new top character: shown by the LSR read 2 PCLK after the RBR read,
 //         not one read later, and never after that character has been read out
 //   DB3   THRE = 1 in the LSR read 2 PCLK after FCR[2] (TX FIFO clear), not one PCLK later
-//   F9B   = DB-4 of that report
+//   F9B   = DB-4 of that report (IIR shows the next interrupt in the read 2 PCLK after the RBR read)
 // F2, F4, F5, F7, F9A were fixed on 2026-12-15, N3 on 2026-12-17, F3B on 2026-12-11, DB1, DB2,
-// DB3 on 2026-12-22 (docs/apb4_native/UART.md). The N1 change of 2026-12-17 (LSR[7] as in the
+// DB3 and F9B (DB-4) on 2026-12-22 (docs/apb4_native/UART.md). The N1 change of 2026-12-17 (LSR[7] as in the
 // PC16550D) was replaced by the UART_spec rule DB1.
 // F6 is closed: UART_spec does not require FE for a break, FE of a break is not checked.
-// F9B (DB-4) is OPEN (decision pending): it is reported but does not fail the bench.
 // The bench prints one line per finding (count of mismatches) and
 //   TB_UART_APB_RX16550 errors=N open=N PASS|FAIL
 // Run by tests/unit/apb/run_ab.sh.
@@ -355,6 +354,16 @@ module tb_uart_apb_rx16550;
         rd_exp(IIR, 8'hC2, F9B, "IIR right after the RBR read (THRE)");
         rd_exp(IIR, 8'hC1, F9B, "IIR, next read (none)");
         idle(4);
+        if (irq !== 1'b0) bad(F9B, "INT_O = 1 with nothing pending");
+        // THRE is cleared by the IIR read that returns it, not by one that returns a higher interrupt
+        send(8'h5B, 1); wr(3'd0, 8'hA7); idle(1);       // RDA pending; THRE pending again when the byte is sent
+        repeat (12 * BIT) @(posedge clk);
+        rd_exp(IIR, 8'hC4, F9B, "IIR (RDA, THRE also pending)");
+        rd_exp(IIR, 8'hC4, F9B, "IIR again (RDA; THRE must not be cleared by these reads)");
+        rd_exp(RBR, 8'h5B, SETUP, "RBR");
+        rd_exp(IIR, 8'hC2, F9B, "IIR right after the RBR read (THRE)");
+        rd_exp(IIR, 8'hC1, F9B, "IIR, next read (none)");
+        idle(4);
 
         $display("F9-a: character timeout + THRE pending, RBR read");
         init(8'h03, 8'hC7, 8'h03);                      // trigger level 14, IER = THRE | RDA
@@ -380,7 +389,7 @@ module tb_uart_apb_rx16550;
         begin
             int tot = 0, nopen = 0;
             for (int i = 0; i < NTAG; i++) begin
-                bit is_open = (i == F9B);
+                bit is_open = 0;                     // no open finding
                 $display("FINDING %-5s mismatches=%0d %s", tname[i], nerr[i],
                          i == SETUP ? (nerr[i] == 0 ? "(bench sanity ok)" : "(BENCH PROBLEM)")
                                     : nerr[i] == 0 ? "not present"
