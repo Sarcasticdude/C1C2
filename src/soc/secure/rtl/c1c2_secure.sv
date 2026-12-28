@@ -28,7 +28,7 @@
 //
 // Interrupts: machine timer; machine external = mailbox request or abort.
 module c1c2_secure #(
-    parameter int          ROM_WORDS  = 2048,     //  8 KB
+    parameter int          ROM_WORDS  = 8192,     // 32 KB (the boot ROM of sw/secure/boot needs 14 KB)
     parameter int          ITCM_WORDS = 64*256,   // 64 KB
     parameter int          DTCM_WORDS = 32*256,   // 32 KB
     parameter logic [31:0] ITCM_BASE  = 32'h1000_0000,

@@ -39,6 +39,19 @@ if {$NV} {
     set MIG_DIR $SOC_DIR/mig_nv/mig_7series_0/mig_7series_0/user_design
     if {![file isdirectory $MIG_DIR]} { error "BOARD_NV: MIG not found at $MIG_DIR -- run regen_mig_nv.tcl" }
 }
+## ---- Xilinx VC707 variant (::BOARD_VC707, set by wrap_vc707_c1c2.tcl) ----
+## XC7VX485T-2FFG1761 + 1 GB DDR3 SODIMM (7-series MIG generated from src/vc707/mig_vc707.prj
+## into src/soc/mig_vc707 by regen_mig_vc707.tcl; module mig_vc707). Top: src/vc707/
+## soc_top_synth_wrapper_vc707.sv. Every VC707 difference in this script is behind $VC707.
+set VC707 [expr {[info exists ::BOARD_VC707] && $::BOARD_VC707}]
+if {$VC707 && ($NV || $AXKU5)} { error "BOARD_VC707 excludes BOARD_NV and BOARD_AXKU5" }
+set MIG_NAME mig_7series_0
+if {$VC707} {
+    set PART     xc7vx485tffg1761-2
+    set MIG_NAME mig_vc707
+    set MIG_DIR  $SOC_DIR/mig_vc707/mig_vc707/mig_vc707/user_design
+    if {![file isdirectory $MIG_DIR]} { error "BOARD_VC707: MIG not found at $MIG_DIR -- run regen_mig_vc707.tcl" }
+}
 
 ## ---- Top module ----
 set TOP soc_top_synth_wrapper
@@ -115,15 +128,22 @@ if {$AXKU5} { lappend DEFINES DDR4_AXKU5=1 }
 # DDR3_NV: soc_top's Nexys Video DDR3 port/MIG branch; the _nv wrapper requires it.
 # NV_CORE_MULT / NV_CORE_CDIV: core MMCM, core = 100 MHz * MULT / CDIV (RTL default
 # 6.5 / 64 = 10.15625 MHz). run_synth_then_impl_y2.tcl reads the same two variables.
+if {$VC707} {
+    lappend DEFINES DDR3_VC707=1
+    if {[info exists ::VC707_CORE_CDIV]} { lappend DEFINES VC707_CORE_CDIV=$::VC707_CORE_CDIV }
+}
 if {$NV} {
     lappend DEFINES DDR3_NV=1
     if {[info exists ::NV_CORE_MULT]} { lappend DEFINES NV_CORE_MULT=$::NV_CORE_MULT }
     if {[info exists ::NV_CORE_CDIV]} { lappend DEFINES NV_CORE_CDIV=$::NV_CORE_CDIV }
 }
-# ETH_NV: c2_eth_nic (src/soc/eth) on the Nexys Video RGMII PHY. Needs BOARD_NV.
+# ETH_NV: c2_eth_nic (src/soc/eth) on the Nexys Video RGMII PHY (BOARD_NV), or on the VC707's
+# 88E1111 over SGMII (BOARD_VC707: adds ETH_GMII, the NIC's GMII side on the Xilinx PCS/PMA core
+# src/vc707/ip/sgmii_vc707, made by src/vc707/create_sgmii_ip.tcl).
 set ETH [expr {[info exists ::ETH_NV] && $::ETH_NV}]
-if {$ETH && !$NV} { error "ETH_NV needs BOARD_NV" }
+if {$ETH && !$NV && !$VC707} { error "ETH_NV needs BOARD_NV or BOARD_VC707" }
 if {$ETH} { lappend DEFINES ETH_NV=1; lappend C2_BUILTIN ETH_NV=1 }
+if {$ETH && $VC707} { lappend DEFINES ETH_GMII=1; lappend C2_BUILTIN ETH_GMII=1 }
 # ETH_M5: NIC DMA on its own crossbar master (port 4) instead of the shared axi_mux. Needs ETH_NV.
 if {[info exists ::ETH_M5] && $::ETH_M5} {
     if {!$ETH} { error "ETH_M5 needs ETH_NV" }
@@ -137,7 +157,7 @@ if {[info exists ::ETH_M5] && $::ETH_M5} {
 # block RAMs through $OUT_DIR/c1c2_img/c1v2_img.svh, which c1v2_tcm.sv includes under C1V2_IMG.
 set C1C2 [expr {[info exists ::C1C2] && $::C1C2}]
 if {$C1C2} {
-    if {!$NV} { error "C1C2 needs BOARD_NV" }
+    if {!$NV && !$VC707} { error "C1C2 needs BOARD_NV or BOARD_VC707" }
     if {$ETH && !([info exists ::ETH_M5] && $::ETH_M5)} { error "C1C2 with ETH_NV needs ETH_M5" }
     if {![info exists ::C1C2_FW_DIR]} { error "C1C2 needs ::C1C2_FW_DIR (the secure core's firmware images)" }
     set _c1fw [file normalize $::C1C2_FW_DIR]
@@ -153,6 +173,12 @@ if {$C1C2} {
     lappend INCDIRS $OUT_DIR/c1c2_img $SOC_DIR/secure/trng/rtl
     lappend DEFINES C1C2=1 C1V2_IMG=1; lappend C2_BUILTIN C1C2=1
     puts "INFO: C1C2 secure zone ON, firmware images from $_c1fw"
+    # ::C1C2_JUMP_ROM: two-stage secure boot. The application core's boot ROM only jumps to what
+    # the secure core loaded and verified (src/soc/core/rom_jump.S) instead of reading the SD card.
+    if {[info exists ::C1C2_JUMP_ROM] && $::C1C2_JUMP_ROM} {
+        lappend DEFINES C1C2_JUMP_ROM=1; lappend C2_BUILTIN C1C2_JUMP_ROM=1
+        puts "INFO: C1C2 secure boot: application core boot ROM = rom_jump.mem"
+    }
 }
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
 if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
@@ -1856,8 +1882,8 @@ read_verilog -sv $SOC_DIR/soc_top.sv
 ## (AXKU5: skipped; the DDR4 IP is read below instead.)
 ## =============================================================================
 
-if {$NV} {
-## Nexys Video DDR3 MIG (v4_2 file names): read the whole generated rtl/ tree
+if {$NV || $VC707} {
+## Nexys Video / VC707 DDR3 MIG (v4_2 file names): read the whole generated rtl/ tree
 ## instead of a hard-coded list, minus the simulation-only top that redefines
 ## mig_7series_0_mig. Same file set as nv_ddr3_test (silicon-proven).
 proc _nv_rglob {dir pat} {
@@ -1869,8 +1895,8 @@ set _nv_mig {}
 foreach _f [_nv_rglob $MIG_DIR/rtl *.v] {
     if {![string match *_mig_sim.v $_f]} { lappend _nv_mig $_f }
 }
-if {[llength $_nv_mig] < 50} { error "BOARD_NV: only [llength $_nv_mig] MIG RTL files under $MIG_DIR/rtl" }
-puts "INFO: BOARD_NV: reading [llength $_nv_mig] DDR3 MIG RTL files from $MIG_DIR/rtl"
+if {[llength $_nv_mig] < 50} { error "only [llength $_nv_mig] MIG RTL files under $MIG_DIR/rtl" }
+puts "INFO: reading [llength $_nv_mig] DDR3 MIG RTL files from $MIG_DIR/rtl"
 read_verilog $_nv_mig
 } elseif {!$AXKU5} {
 # -- clocking --
@@ -2000,11 +2026,23 @@ generate_target all [get_ips ddr4_0]
 synth_ip [get_ips ddr4_0]
 }
 
+## ---------- VC707 Ethernet: the SGMII PCS/PMA core, synthesized out of context ----------
+if {$VC707 && $ETH} {
+    set SGMII_XCI $SRC_DIR/vc707/ip/sgmii_vc707/sgmii_vc707.xci
+    if {![file exists $SGMII_XCI]} { error "VC707 Ethernet: $SGMII_XCI missing -- run src/vc707/create_sgmii_ip.tcl" }
+    set_part $PART
+    read_ip $SGMII_XCI
+    generate_target all [get_ips sgmii_vc707]
+    synth_ip [get_ips sgmii_vc707]
+}
+
 ## ---------- Synthesis Wrapper (top-level) ----------
 if {$AXKU5} {
     read_verilog -sv $SRC_DIR/axku5/soc_top_synth_wrapper_axku5.sv
 } elseif {$NV} {
     read_verilog -sv $SRC_DIR/soc_top_synth_wrapper_nv.sv
+} elseif {$VC707} {
+    read_verilog -sv $SRC_DIR/vc707/soc_top_synth_wrapper_vc707.sv
 } else {
 read_verilog -sv $SRC_DIR/soc_top_synth_wrapper.sv
 }
@@ -2019,12 +2057,28 @@ if {$AXKU5} {
     # micro-SD pins: native 4-bit (the SD controller is built in; axku5_sd_spi.xdc is the old SPI mode)
     read_xdc $SRC_DIR/axku5/axku5_sd_native.xdc
 } else {
-read_xdc $MIG_DIR/constraints/mig_7series_0.xdc
+read_xdc $MIG_DIR/constraints/$MIG_NAME.xdc
 
 # SoC-level pin constraints (UART, JTAG, GPIO, reset).
 # Onboard-JTAG build drops the Pmod JTAG pin block (those ports no longer exist
 # under USE_FPGA_JTAG); BSCANE2 needs no pin constraints.
-if {$NV} {
+if {$VC707} {
+    if {!$ONBOARD_JTAG} { error "BOARD_VC707 supports only the onboard-JTAG (BSCAN) build" }
+    read_xdc $SRC_DIR/vc707/vc707_pins.xdc
+    if {$ETH} {
+        read_xdc $SRC_DIR/vc707/vc707_eth.xdc
+        # Forencich's per-instance CDC constraints, then the rest of the NIC's crossings
+        # (Tcl, applied to the synthesized netlist)
+        foreach _t {eth_mac_fifo axis_async_fifo sync_reset} {
+            read_xdc -unmanaged $SOC_DIR/eth/forencich/$_t.tcl
+        }
+        read_xdc -unmanaged $SRC_DIR/vc707/vc707_eth_cdc.tcl
+    }
+    if {$C1C2} {
+        # TRNG ring oscillators (Tcl, applied to the synthesized netlist; checked below)
+        read_xdc -unmanaged $SOC_DIR/c1c2/c1c2_trng.tcl
+    }
+} elseif {$NV} {
     if {!$ONBOARD_JTAG} { error "BOARD_NV supports only the onboard-JTAG (BSCAN) build" }
     read_xdc $SOC_DIR/pin-assignment-nv-bscan.xdc
     if {$ETH} {

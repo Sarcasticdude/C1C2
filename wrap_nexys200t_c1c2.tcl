@@ -10,6 +10,7 @@
 ##   (scripts/build_c1c2_nv.sh does both)
 ##
 ## Environment: C1C2_FW_DIR  secure core firmware images (c1_rom/imem/dmem.hex)   required
+##              C1C2_JUMP_ROM=1  application core boot ROM = jump to DDR (two-stage secure boot)
 ##              C1C2_OUT_DIR output directory          default src/out_nexys200t_c1c2
 ##
 ## The define stack is NOT repeated here: every `set` line of the base wrap is taken as it
@@ -33,6 +34,7 @@ if {!([info exists ::ETH_M5] && $::ETH_M5) || !([info exists ::BOARD_NV] && $::B
 set ::C1C2 1
 if {![info exists ::env(C1C2_FW_DIR)]} { error "set C1C2_FW_DIR to the secure core's firmware image directory" }
 set ::C1C2_FW_DIR $::env(C1C2_FW_DIR)
+if {[info exists ::env(C1C2_JUMP_ROM)] && $::env(C1C2_JUMP_ROM)} { set ::C1C2_JUMP_ROM 1 }
 if {[info exists ::env(C1C2_OUT_DIR)]} {
     set ::OUT_DIR [file normalize $::env(C1C2_OUT_DIR)]
 } else {

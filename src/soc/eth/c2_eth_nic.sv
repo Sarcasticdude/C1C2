@@ -1,11 +1,12 @@
 // =============================================================================
-// c2_eth_nic.sv -- gigabit Ethernet NIC for Concordia-2 (Nexys Video, nv-port)
+// c2_eth_nic.sv -- gigabit Ethernet NIC for Concordia-2 (Nexys Video, AXKU5: RGMII; VC707: GMII/SGMII)
 //
 // Spec: "C2 Ethernet NIC: Block Spec" (2026-11-12). One AXI4 master (the DMA,
 // crossbar master 4) and one 32-bit AXI4-Lite register slave (crossbar slave 9 at
 // 0x2000_4000, behind the same 64->32 bridge as the SD controller).
 //
-//   RGMII <-> eth_mac_1g_rgmii_fifo (Forencich, 64-bit AXIS, logic_clk = clk)
+//   RGMII <-> eth_mac_1g_rgmii_fifo (Forencich, 64-bit AXIS, logic_clk = clk)   PHY_IF "RGMII"
+//   GMII  <-> eth_mac_1g_gmii_fifo  (eth_mac_1g + the same FIFOs)                PHY_IF "GMII"
 //         <-> RX/TX ring engines <-> axi_dma (Forencich verilog-axi) <-> AXI4 master
 //
 // Everything here runs on `clk` (C2 core_clk) except the MAC's wire side
@@ -27,6 +28,15 @@ module c2_eth_nic #(
     parameter int AXI_ID_WIDTH  = 3,       // crossbar master ID width (3 bits: see spec)
     parameter int AXI_ADDR_W    = 32,
     parameter     MAC_TARGET    = "XILINX",
+    // RGMII clocking. Nexys Video (7-series, RTL8211E without TX delay): BUFR + 90-degree TX clock.
+    // AXKU5 (UltraScale+, no BUFR; JL2121 strapped with 2 ns RX and TX clock delays): "BUFG" +
+    // USE_CLK90 "FALSE" (edge-aligned TX clock; the PHY adds the 2 ns).
+    parameter     MAC_CLOCK_INPUT_STYLE = "BUFR",
+    parameter     MAC_USE_CLK90 = "TRUE",
+    // PHY interface: "RGMII" (Nexys Video, AXKU5: rgmii_* pins, gtx_clk / gtx_clk90 / gtx_rst) or "GMII"
+    // (VC707: an on-chip GMII from the Xilinx 1G PCS/PMA core in SGMII mode, gmii_* ports on gmii_clk; the
+    // rgmii_* outputs are tied off and the gtx_* / rgmii_* inputs unused).
+    parameter     PHY_IF        = "RGMII",
     // Packet-buffer window (ETH_M5): a ring runs only if it lies wholly inside [BUF_LO, BUF_HI).
     // BUF_HI = 0 turns the check off (testbench, ETH_NV builds).
     parameter logic [31:0] BUF_LO = 32'h0,
@@ -45,6 +55,17 @@ module c2_eth_nic #(
     output wire                     rgmii_tx_clk,
     output wire [3:0]               rgmii_txd,
     output wire                     rgmii_tx_ctl,
+    // ---- MAC wire side, PHY_IF "GMII" (gmii_clk: 125 MHz, TX and RX) ----
+    input  wire                     gmii_clk,
+    input  wire                     gmii_rst,       // active high, synchronous to gmii_clk
+    input  wire                     gmii_clk_en,    // 1 at 1000 Mb/s, 1 in 10 / 100 at 100 / 10 Mb/s
+    input  wire [7:0]               gmii_rxd,
+    input  wire                     gmii_rx_dv,
+    input  wire                     gmii_rx_er,
+    output wire [7:0]               gmii_txd,
+    output wire                     gmii_tx_en,
+    output wire                     gmii_tx_er,
+    input  wire [1:0]               gmii_speed,     // from the PCS: 2'b10 1000, 2'b01 100, 2'b00 10 Mb/s
 
     // ---- PHY management (bit-banged through the MDIO register) ----
     output wire                     mdc,
@@ -181,56 +202,112 @@ module c2_eth_nic #(
     wire [63:0] tx_tdata;  wire [7:0] tx_tkeep;  wire tx_tvalid, tx_tlast, tx_tuser;
     wire        tx_tready;
 
-    eth_mac_1g_rgmii_fifo #(
-        .TARGET             (MAC_TARGET),
-        .IODDR_STYLE        ("IODDR"),
-        .CLOCK_INPUT_STYLE  ("BUFR"),
-        .USE_CLK90          ("TRUE"),
-        .AXIS_DATA_WIDTH    (64),
-        .ENABLE_PADDING     (1),
-        .MIN_FRAME_LENGTH   (64),
-        .TX_FIFO_DEPTH      (4096),
-        .TX_FRAME_FIFO      (1),
-        .RX_FIFO_DEPTH      (4096),
-        .RX_FRAME_FIFO      (1)            // bad/oversize frames dropped here, counted below
-    ) u_mac (
-        .gtx_clk            (gtx_clk),
-        .gtx_clk90          (gtx_clk90),
-        .gtx_rst            (gtx_rst),
-        .logic_clk          (clk),
-        .logic_rst          (rst),
-        .tx_axis_tdata      (tx_tdata),
-        .tx_axis_tkeep      (tx_tkeep),
-        .tx_axis_tvalid     (tx_tvalid),
-        .tx_axis_tready     (tx_tready),
-        .tx_axis_tlast      (tx_tlast),
-        .tx_axis_tuser      (tx_tuser),
-        .rx_axis_tdata      (rx_tdata),
-        .rx_axis_tkeep      (rx_tkeep),
-        .rx_axis_tvalid     (rx_tvalid),
-        .rx_axis_tready     (rx_tready),
-        .rx_axis_tlast      (rx_tlast),
-        .rx_axis_tuser      (rx_tuser),
-        .rgmii_rx_clk       (rgmii_rx_clk),
-        .rgmii_rxd          (rgmii_rxd),
-        .rgmii_rx_ctl       (rgmii_rx_ctl),
-        .rgmii_tx_clk       (rgmii_tx_clk),
-        .rgmii_txd          (rgmii_txd),
-        .rgmii_tx_ctl       (rgmii_tx_ctl),
-        .tx_error_underflow (),
-        .tx_fifo_overflow   (),
-        .tx_fifo_bad_frame  (),
-        .tx_fifo_good_frame (),
-        .rx_error_bad_frame (rx_error_bad_frame),
-        .rx_error_bad_fcs   (rx_error_bad_fcs),
-        .rx_fifo_overflow   (rx_fifo_overflow),
-        .rx_fifo_bad_frame  (rx_fifo_bad_frame),
-        .rx_fifo_good_frame (),
-        .speed              (mac_speed),
-        .cfg_ifg            (cfg_ifg),
-        .cfg_tx_enable      (cfg_mac_tx_en),
-        .cfg_rx_enable      (cfg_mac_rx_en)
-    );
+    if (PHY_IF == "GMII") begin : g_gmii
+        eth_mac_1g_gmii_fifo #(
+            .AXIS_DATA_WIDTH    (64),
+            .ENABLE_PADDING     (1),
+            .MIN_FRAME_LENGTH   (64),
+            .TX_FIFO_DEPTH      (4096),
+            .TX_FRAME_FIFO      (1),
+            .RX_FIFO_DEPTH      (4096),
+            .RX_FRAME_FIFO      (1)            // bad/oversize frames dropped here, counted below
+        ) u_mac (
+            .gmii_clk           (gmii_clk),
+            .gmii_rst           (gmii_rst),
+            .gmii_clk_en        (gmii_clk_en),
+            .logic_clk          (clk),
+            .logic_rst          (rst),
+            .tx_axis_tdata      (tx_tdata),
+            .tx_axis_tkeep      (tx_tkeep),
+            .tx_axis_tvalid     (tx_tvalid),
+            .tx_axis_tready     (tx_tready),
+            .tx_axis_tlast      (tx_tlast),
+            .tx_axis_tuser      (tx_tuser),
+            .rx_axis_tdata      (rx_tdata),
+            .rx_axis_tkeep      (rx_tkeep),
+            .rx_axis_tvalid     (rx_tvalid),
+            .rx_axis_tready     (rx_tready),
+            .rx_axis_tlast      (rx_tlast),
+            .rx_axis_tuser      (rx_tuser),
+            .gmii_rxd           (gmii_rxd),
+            .gmii_rx_dv         (gmii_rx_dv),
+            .gmii_rx_er         (gmii_rx_er),
+            .gmii_txd           (gmii_txd),
+            .gmii_tx_en         (gmii_tx_en),
+            .gmii_tx_er         (gmii_tx_er),
+            .gmii_speed         (gmii_speed),
+            .tx_error_underflow (),
+            .tx_fifo_overflow   (),
+            .tx_fifo_bad_frame  (),
+            .tx_fifo_good_frame (),
+            .rx_error_bad_frame (rx_error_bad_frame),
+            .rx_error_bad_fcs   (rx_error_bad_fcs),
+            .rx_fifo_overflow   (rx_fifo_overflow),
+            .rx_fifo_bad_frame  (rx_fifo_bad_frame),
+            .rx_fifo_good_frame (),
+            .speed              (mac_speed),
+            .cfg_ifg            (cfg_ifg),
+            .cfg_tx_enable      (cfg_mac_tx_en),
+            .cfg_rx_enable      (cfg_mac_rx_en)
+        );
+        assign rgmii_tx_clk = 1'b0;
+        assign rgmii_txd    = 4'd0;
+        assign rgmii_tx_ctl = 1'b0;
+    end else begin : g_rgmii
+        eth_mac_1g_rgmii_fifo #(
+            .TARGET             (MAC_TARGET),
+            .IODDR_STYLE        ("IODDR"),
+            .CLOCK_INPUT_STYLE  (MAC_CLOCK_INPUT_STYLE),
+            .USE_CLK90          (MAC_USE_CLK90),
+            .AXIS_DATA_WIDTH    (64),
+            .ENABLE_PADDING     (1),
+            .MIN_FRAME_LENGTH   (64),
+            .TX_FIFO_DEPTH      (4096),
+            .TX_FRAME_FIFO      (1),
+            .RX_FIFO_DEPTH      (4096),
+            .RX_FRAME_FIFO      (1)            // bad/oversize frames dropped here, counted below
+        ) u_mac (
+            .gtx_clk            (gtx_clk),
+            .gtx_clk90          (gtx_clk90),
+            .gtx_rst            (gtx_rst),
+            .logic_clk          (clk),
+            .logic_rst          (rst),
+            .tx_axis_tdata      (tx_tdata),
+            .tx_axis_tkeep      (tx_tkeep),
+            .tx_axis_tvalid     (tx_tvalid),
+            .tx_axis_tready     (tx_tready),
+            .tx_axis_tlast      (tx_tlast),
+            .tx_axis_tuser      (tx_tuser),
+            .rx_axis_tdata      (rx_tdata),
+            .rx_axis_tkeep      (rx_tkeep),
+            .rx_axis_tvalid     (rx_tvalid),
+            .rx_axis_tready     (rx_tready),
+            .rx_axis_tlast      (rx_tlast),
+            .rx_axis_tuser      (rx_tuser),
+            .rgmii_rx_clk       (rgmii_rx_clk),
+            .rgmii_rxd          (rgmii_rxd),
+            .rgmii_rx_ctl       (rgmii_rx_ctl),
+            .rgmii_tx_clk       (rgmii_tx_clk),
+            .rgmii_txd          (rgmii_txd),
+            .rgmii_tx_ctl       (rgmii_tx_ctl),
+            .tx_error_underflow (),
+            .tx_fifo_overflow   (),
+            .tx_fifo_bad_frame  (),
+            .tx_fifo_good_frame (),
+            .rx_error_bad_frame (rx_error_bad_frame),
+            .rx_error_bad_fcs   (rx_error_bad_fcs),
+            .rx_fifo_overflow   (rx_fifo_overflow),
+            .rx_fifo_bad_frame  (rx_fifo_bad_frame),
+            .rx_fifo_good_frame (),
+            .speed              (mac_speed),
+            .cfg_ifg            (cfg_ifg),
+            .cfg_tx_enable      (cfg_mac_tx_en),
+            .cfg_rx_enable      (cfg_mac_rx_en)
+        );
+        assign gmii_txd   = 8'd0;
+        assign gmii_tx_en = 1'b0;
+        assign gmii_tx_er = 1'b0;
+    end
 
     // =========================================================================
     // DMA
