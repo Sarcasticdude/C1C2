@@ -50,15 +50,26 @@ volatile uint8_t  *cx_mbx_shared;          /* start of the shared window, as map
 uint32_t           cx_mbx_shared_phys;     /* the same place as the secure core addresses it */
 #define BNC_PARAM 0x0000u                  /* MBX2_PARAM_MAX bytes */
 #define BNC_TX    0x1000u
-#define BNC_RX    0x2000u
-#define BNC_MAX   0x1000u                  /* per buffer; the token's largest are 3840 / 2432 */
+#define BNC_RX    0x3000u
+#define BNC_MAX   0x2000u                  /* per buffer; the largest is a 4 KB record + tag + IV */
 
 static inline volatile uint32_t *reg(uint32_t off) { return cx_mbx_regs + off / 4; }
 
+typedef uint64_t __attribute__((may_alias)) u64a;      /* a doubleword of somebody's byte buffer */
 static void to_window(uint32_t off, const void *src, uint32_t n)
 {
     const uint8_t *s = src;
     volatile uint8_t *d = cx_mbx_shared + off;
+#if __riscv_xlen == 64      /* the window is not cached on this side: one access costs about 30 cycles
+                               whatever its width (VC707: 4 KB in 595 us with 32-bit words, 297 us with 64).
+                               An aligned buffer is read a doubleword at a time; for any other the compiler
+                               builds each doubleword from eight byte loads, which made this copy three
+                               times slower than the window alone (1098 us measured for 4 KB) */
+    for (; n && ((uintptr_t)d & 7u); n--) *d++ = *s++;      /* the window is only ever accessed aligned */
+    if (((uintptr_t)s & 7u) == 0)
+        for (; n >= 8; n -= 8, s += 8, d += 8) *(volatile uint64_t *)d = *(const u64a *)(const void *)s;
+    for (; n >= 8; n -= 8, s += 8, d += 8) { uint64_t w; memcpy(&w, s, 8); *(volatile uint64_t *)d = w; }
+#endif
     for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w; memcpy(&w, s, 4); *(volatile uint32_t *)d = w; }
     while (n--) *d++ = *s++;
 }
@@ -67,17 +78,39 @@ static void from_window(void *dst, uint32_t off, uint32_t n)
 {
     uint8_t *d = dst;
     const volatile uint8_t *s = cx_mbx_shared + off;
+#if __riscv_xlen == 64
+    for (; n && ((uintptr_t)s & 7u); n--) *d++ = *s++;      /* the window is only ever accessed aligned */
+    if (((uintptr_t)d & 7u) == 0)
+        for (; n >= 8; n -= 8, s += 8, d += 8) *(u64a *)(void *)d = *(const volatile uint64_t *)s;
+    for (; n >= 8; n -= 8, s += 8, d += 8) { uint64_t w = *(const volatile uint64_t *)s; memcpy(d, &w, 8); }
+#endif
     for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w = *(const volatile uint32_t *)s; memcpy(d, &w, 4); }
     while (n--) *d++ = *s++;
 }
 
-static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const void *tx, uint32_t txlen,
-                         void *rx, uint32_t rxlen, mbx_resp_t *r)
+#ifdef CX_P11_PROF      /* where a request's time goes, in microseconds: [0] request into the window,
+                           [1] waiting for the token, [2] response out of the window; [3] requests */
+#include <time.h>
+unsigned long long cx_p11_prof[4];
+static unsigned long long prof_us(void)
+{ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (unsigned long long)t.tv_sec * 1000000u + t.tv_nsec / 1000u; }
+#define PROF(i) do { unsigned long long n_ = prof_us(); cx_p11_prof[i] += n_ - pt_; pt_ = n_; } while (0)
+#define PROF_START unsigned long long pt_ = prof_us(); cx_p11_prof[3]++
+#else
+#define PROF(i) do { } while (0)
+#define PROF_START do { } while (0)
+#endif
+/* The response may be taken in two parts: its first rxlen bytes to rx and the next rx2len to
+ * rx2. An encrypted record comes back as ciphertext followed by tag and IV, and this lets the
+ * ciphertext go straight into the caller's buffer. The token is told rxlen + rx2len. */
+static uint32_t mbx_call_split(uint32_t cmd, const void *param, uint32_t plen, const void *tx, uint32_t txlen,
+                               void *rx, uint32_t rxlen, void *rx2, uint32_t rx2len, mbx_resp_t *r)
 {
     r->rv = CKR_ARGUMENTS_BAD; r->out_len = 0; r->arg[0] = r->arg[1] = r->arg[2] = 0;
     if (!cx_mbx_regs || !cx_mbx_shared) return r->rv = CKR_CRYPTOKI_NOT_INITIALIZED;
-    if (plen > MBX2_PARAM_MAX || txlen > BNC_MAX || rxlen > BNC_MAX) return r->rv;
+    if (plen > MBX2_PARAM_MAX || txlen > BNC_MAX || rxlen > BNC_MAX || rx2len > BNC_MAX - rxlen) return r->rv;
     while (!(*reg(MBX_CSR_NS) & MBX_NS_READY)) { }
+    PROF_START;
     to_window(BNC_PARAM, param, plen);
     if (txlen) to_window(BNC_TX, tx, txlen);
     *reg(MBX_CMD) = cmd;
@@ -86,21 +119,34 @@ static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const v
     *reg(MBX_TX_ADDR) = cx_mbx_shared_phys + BNC_TX;
     *reg(MBX_TX_LEN) = txlen;
     *reg(MBX_RX_ADDR) = cx_mbx_shared_phys + BNC_RX;
-    *reg(MBX_RX_LEN) = rxlen;
+    *reg(MBX_RX_LEN) = rxlen + rx2len;
+    PROF(0);
     *reg(MBX_CSR_NS) = MBX_NS_VALID;
     uint32_t s;
     while (!((s = *reg(MBX_CSR_S)) & (MBX_S_DONE | MBX_S_ERROR))) { }
+    PROF(1);
     r->rv = *reg(MBX_RV);
     r->out_len = *reg(MBX_OUTPUT_LEN);
     r->arg[0] = *reg(MBX_ARG0);
     r->arg[1] = *reg(MBX_ARG1);
     r->arg[2] = *reg(MBX_ARG2);
-    if (r->rv == CKR_OK && !(s & MBX_S_ERROR) && rx && r->out_len)
-        from_window(rx, BNC_RX, r->out_len < rxlen ? r->out_len : rxlen);
+    if (r->rv == CKR_OK && !(s & MBX_S_ERROR) && rx && r->out_len) {
+        uint32_t n1 = r->out_len < rxlen ? r->out_len : rxlen;
+        from_window(rx, BNC_RX, n1);
+        if (rx2 && r->out_len > n1)
+            from_window(rx2, BNC_RX + rxlen, r->out_len - n1 < rx2len ? r->out_len - n1 : rx2len);
+    }
     *reg(MBX_CSR_NS) = MBX_NS_RESP_ACK;
+    PROF(2);
     /* the mailbox itself answers RV=1 with ERROR when it rejects a buffer address */
     if ((s & MBX_S_ERROR) && (r->rv == CKR_OK || r->rv == 1u)) r->rv = r->rv ? CKR_ARGUMENTS_BAD : CKR_DEVICE_ERROR;
     return r->rv;
+}
+
+static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const void *tx, uint32_t txlen,
+                         void *rx, uint32_t rxlen, mbx_resp_t *r)
+{
+    return mbx_call_split(cmd, param, plen, tx, txlen, rx, rxlen, 0, 0, r);
 }
 #else
 static inline volatile uint32_t *reg(uint32_t off) { return (volatile uint32_t *)(uintptr_t)(MBX_BASE + off); }
@@ -151,7 +197,7 @@ static uint32_t g_find_cls, g_find_kt, g_find_done;
 /* parameter blocks live in NS memory and must stay put during the call */
 static union { mbx2_hdr_t h; mbx2_random_t rnd; mbx2_keypair_t kp; mbx2_getattr_t ga; mbx2_create_t co;
                mbx2_handle_t hd; mbx2_kem_t kem; mbx2_derive_t dv; mbx2_sign_t sg; mbx2_gcm_t gcm;
-               mbx2_boot_t bt; uint8_t raw[MBX2_PARAM_MAX]; } PB __attribute__((aligned(4)));
+               mbx2_boot_t bt; uint8_t raw[MBX2_PARAM_MAX]; } PB __attribute__((aligned(8)));
 
 static void *pb(uint32_t cmd, CK_SESSION_HANDLE s, CK_MECHANISM_TYPE mech)
 {
@@ -554,7 +600,7 @@ CK_RV C_MessageDecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM_PTR pMechani
     return mbx_call(MBX2_MSG_DECRYPT_INIT, p, sizeof *p, 0, 0, 0, 0, &r);
 }
 
-static uint8_t gbuf[CX3_P11_MAX_REC + 28] __attribute__((aligned(4)));
+static uint8_t gbuf[CX3_P11_MAX_REC + 28] __attribute__((aligned(8)));
 
 /* CK_GCM_MESSAGE_PARAMS with CKG_GENERATE_COUNTER_XOR: pIv in = the fixed IV,
  * out = the IV the token used; pTag out. Ciphertext written to pCiphertext. */
@@ -575,13 +621,27 @@ CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     p->aad_len = (uint32_t)ulAssociatedDataLen;
     memcpy(p->iv, g->pIv, 12);
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
-    if (ulPlaintextLen) memcpy(gbuf, pPlaintext, ulPlaintextLen);
-    if (mbx_call(MBX2_ENCRYPT_MESSAGE, p, sizeof *p, gbuf, (uint32_t)ulPlaintextLen, gbuf,
+    const uint8_t *in = pPlaintext;                     /* CX_C1C2: an aligned record goes out as it is */
+    if (((uintptr_t)in & 7u) && ulPlaintextLen) { memcpy(gbuf, pPlaintext, ulPlaintextLen); in = gbuf; }
+#ifdef CX_C1C2          /* an aligned caller buffer takes the ciphertext straight from the window: every
+                           4 KB buffer less matters to a 16 KB data cache (a cold line costs this
+                           application core about 600 cycles) */
+    uint8_t tail[28] = { 0 };
+    uint8_t *out = ((uintptr_t)pCiphertext & 7u) ? gbuf : pCiphertext;
+    if (mbx_call_split(MBX2_ENCRYPT_MESSAGE, p, sizeof *p, in, (uint32_t)ulPlaintextLen, out,
+                       (uint32_t)ulPlaintextLen, tail, 28, &r))
+        return r.rv;
+    if (out == gbuf && ulPlaintextLen) memcpy(pCiphertext, gbuf, ulPlaintextLen);
+    memcpy(g->pTag, tail, 16);
+    memcpy(g->pIv, tail + 16, 12);
+#else
+    if (mbx_call(MBX2_ENCRYPT_MESSAGE, p, sizeof *p, in, (uint32_t)ulPlaintextLen, gbuf,
                  (uint32_t)(ulPlaintextLen + 28), &r))
         return r.rv;
     if (ulPlaintextLen) memcpy(pCiphertext, gbuf, ulPlaintextLen);
     memcpy(g->pTag, gbuf + ulPlaintextLen, 16);
     memcpy(g->pIv, gbuf + ulPlaintextLen + 16, 12);
+#endif
     *pulCiphertextLen = ulPlaintextLen;
     return CKR_OK;
 }
@@ -603,11 +663,17 @@ CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     memcpy(p->iv, g->pIv, 12);
     memcpy(p->tag, g->pTag, 16);
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
-    if (ulCiphertextLen) memcpy(gbuf, pCiphertext, ulCiphertextLen);
-    if (mbx_call(MBX2_DECRYPT_MESSAGE, p, sizeof *p, gbuf, (uint32_t)ulCiphertextLen, gbuf,
+    const uint8_t *in = pCiphertext;
+    if (((uintptr_t)in & 7u) && ulCiphertextLen) { memcpy(gbuf, pCiphertext, ulCiphertextLen); in = gbuf; }
+#ifdef CX_C1C2          /* this transport writes nothing to the buffer unless the token answered CKR_OK */
+    uint8_t *out = ((uintptr_t)pPlaintext & 7u) ? gbuf : pPlaintext;
+#else
+    uint8_t *out = gbuf;
+#endif
+    if (mbx_call(MBX2_DECRYPT_MESSAGE, p, sizeof *p, in, (uint32_t)ulCiphertextLen, out,
                  (uint32_t)ulCiphertextLen, &r))
         return r.rv;
-    if (ulCiphertextLen) memcpy(pPlaintext, gbuf, ulCiphertextLen);
+    if (out == gbuf && ulCiphertextLen) memcpy(pPlaintext, gbuf, ulCiphertextLen);
     *pulPlaintextLen = ulCiphertextLen;
     return CKR_OK;
 }

@@ -10,6 +10,8 @@
 #        at 0x86000000 that the kernel unpacks over its built-in root; initrd= is patched into
 #        the boot arguments). Throw-away SSH host keys go the same way, which saves the four
 #        minutes the board otherwise spends generating its own at every boot.
+#        The archive also switches the board's SSH server to key-only root login (the image
+#        allows an empty password); the key is \$WORK/hostkeys/board_test_key.
 # The application core is first reset and halted through the debug module: the debugger writes DDR
 # directly, past that core's caches, so whatever they held from an earlier run has to go (a core
 # only halted in a running kernel started OpenSBI on stale cache lines and hung). The secure core
@@ -22,7 +24,8 @@
 #   KEEP=1        the kernel is written high in DDR (0x9C100000) and copied to its run address by
 #                 the core at each start (kcopy.S): a kernel that has run cannot be started again
 #                 in place. Implies MEM_MB=448 and needs a bitstream with the 512 MB fix.
-#   REUSE=1       with KEEP=1: the kernel is still there from the last load, start in seconds
+#   REUSE=1       with KEEP=1: use the kernel still there from the last load if its checksum
+#                 (computed by the core, ksum.S) matches the file; a restart then takes seconds
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 SECS=${1:-150}
@@ -35,7 +38,7 @@ UART=${UART:-/dev/serial/by-id/usb-Silicon_Labs_CP2103_USB_to_UART_Bridge_Contro
 WORK=${WORK:-$PWD}; LOG=${LOG:-$WORK/vc707_linux.log}
 OCD_LOG=$WORK/openocd.log
 NCHUNK=${NCHUNK:-16}
-KEEP_AT=0x9C100000; STUB_AT=0x9C000000
+KEEP_AT=0x9C100000; STUB_AT=0x9C000000; SUM_AT=0x9C000800
 [ -n "${KEEP:-}" ] && MEM_MB=${MEM_MB:-448}
 INITRD_AT=0x86000000; INITRD_K=0
 if [ -n "${EXTRA:-}" ]; then    # an initramfs archive the kernel unpacks over its built-in root
@@ -47,8 +50,20 @@ if [ -n "${EXTRA:-}" ]; then    # an initramfs archive the kernel unpacks over i
     [ -f "$WORK/hostkeys/ssh_host_${t}_key" ] || ssh-keygen -q -t $t -N "" -C c1c2-test -f "$WORK/hostkeys/ssh_host_${t}_key"
     cp "$WORK/hostkeys/ssh_host_${t}_key" "$WORK/hostkeys/ssh_host_${t}_key.pub" "$WORK/extra_root/etc/ssh/"
   done
-  chmod 755 "$WORK/extra_root" "$WORK/extra_root/c1c2" "$WORK/extra_root/etc" "$WORK/extra_root/etc/ssh"
-  chmod 600 "$WORK/extra_root/etc/ssh/"*_key
+  # the image lets root log in over SSH with an empty password: on a network that must not stand.
+  # Key-only login, with a test key made here ($WORK/hostkeys/board_test_key)
+  [ -f "$WORK/hostkeys/board_test_key" ] || ssh-keygen -q -t ed25519 -N "" -C c1c2-board-test -f "$WORK/hostkeys/board_test_key"
+  mkdir -p "$WORK/extra_root/home/root/.ssh"
+  cp "$WORK/hostkeys/board_test_key.pub" "$WORK/extra_root/home/root/.ssh/authorized_keys"
+  for f in sshd_config sshd_config_readonly; do
+    printf '%s\n' 'PermitRootLogin prohibit-password' 'PasswordAuthentication no' 'PermitEmptyPasswords no' \
+      'KbdInteractiveAuthentication no' 'AuthorizedKeysFile .ssh/authorized_keys' \
+      'Subsystem sftp /usr/libexec/sftp-server' > "$WORK/extra_root/etc/ssh/$f"
+  done
+  chmod 755 "$WORK/extra_root" "$WORK/extra_root/c1c2" "$WORK/extra_root/etc" "$WORK/extra_root/etc/ssh" "$WORK/extra_root/home"
+  chmod 700 "$WORK/extra_root/home/root" "$WORK/extra_root/home/root/.ssh"
+  chmod 600 "$WORK/extra_root/etc/ssh/"*_key "$WORK/extra_root/home/root/.ssh/authorized_keys"
+  chmod 644 "$WORK/extra_root/etc/ssh/sshd_config" "$WORK/extra_root/etc/ssh/sshd_config_readonly"
   (cd "$WORK/extra_root" && find . -mindepth 1 | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > "$WORK/extra.cpio" || exit 2
   INITRD_K=$(( ($(stat -c%s "$WORK/extra.cpio") + 65535) / 65536 * 64 ))
   truncate -s $((INITRD_K * 1024)) "$WORK/extra.cpio"
@@ -85,8 +100,26 @@ if [ -n "${KEEP:-}" ]; then
   /opt/riscv/bin/riscv64-unknown-linux-gnu-gcc -nostdlib -nostartfiles -march=rv64i -mabi=lp64 -Wl,-Ttext=$STUB_AT -Wl,--build-id=none \
       -DSRC=$KEEP_AT -DDST=0x80200000 -DLEN=$KLEN -DDTB=0x87F00000 -DENTRY=0x80000000 -o "$WORK/kcopy.elf" "$HERE/kcopy.S" \
     && /opt/riscv/bin/riscv64-unknown-linux-gnu-objcopy -O binary "$WORK/kcopy.elf" "$WORK/kcopy.bin" || { echo "kcopy build failed"; exit 2; }
+  /opt/riscv/bin/riscv64-unknown-linux-gnu-gcc -nostdlib -nostartfiles -march=rv64i -mabi=lp64 -Wl,-Ttext=$SUM_AT -Wl,--build-id=none \
+      -DSRC=$KEEP_AT -DLEN=$KLEN -o "$WORK/ksum.elf" "$HERE/ksum.S" \
+    && /opt/riscv/bin/riscv64-unknown-linux-gnu-objcopy -O binary "$WORK/ksum.elf" "$WORK/ksum.bin" || { echo "ksum build failed"; exit 2; }
+  KSUM=$(python3 -c "
+import sys,struct
+d=open(sys.argv[1],'rb').read(); d+=bytes(-len(d)%8); s=0; M=(1<<64)-1
+for (w,) in struct.iter_unpack('<Q',d):
+    s=(s+w)&M; s=((s<<1)|(s>>63))&M
+print('0x%x'%s)" "$KERN")
   PC=$STUB_AT
 fi
+kept_ok() {    # the kept kernel image still matches the file: checksum computed by the core
+  load "$WORK/ksum.bin" $SUM_AT || return 1
+  printf 'monitor halt\nmonitor riscv set_ebreakm off\nset $pc = '$SUM_AT'\nmonitor resume\n' | gdb_do || return 1
+  sleep 6
+  printf 'monitor halt\np/x $a1\np/x $a0\n' | gdb_do || return 1
+  local got; got=$(grep -ao '\$[0-9]* = 0x[0-9a-f]*' "$WORK/gdb.log" | sed 's/.*= //' | tr '\n' ' ')
+  log "kept kernel: checksum by the core ${got#* } (done flag ${got%% *}), file $KSUM"
+  [ "${got%% *}" = 0x600d ] && [ "$(echo ${got#* })" = "$KSUM" ]
+}
 log() { echo "[$(date +%T)] $*"; }
 pkill -u "$(id -u)" -x hw_server 2>/dev/null
 kill_ocd() { pkill -u "$(id -u)" -f ftdi_vc707.cfg 2>/dev/null; sleep 1; }
@@ -128,7 +161,13 @@ fi
 load "$FW" 0x80000000 && load "$DTB" 0x87F00000 || { log "load FAILED"; kill_ocd; exit 3; }
 if [ -n "${KEEP:-}" ]; then
   load "$WORK/kcopy.bin" $STUB_AT || { log "load FAILED"; kill_ocd; exit 3; }
-  if [ -z "${REUSE:-}" ]; then load "$KERN" $KEEP_AT || { log "load FAILED"; kill_ocd; exit 3; }; fi
+  if [ -n "${REUSE:-}" ] && kept_ok; then
+    log "kept kernel image is intact: not loaded again"
+    printf 'monitor reset halt\n' | gdb_do || { log "reset of the application core FAILED"; kill_ocd; exit 2; }
+  else
+    [ -n "${REUSE:-}" ] && log "kept kernel image is NOT intact: loading it again"
+    load "$KERN" $KEEP_AT || { log "load FAILED"; kill_ocd; exit 3; }
+  fi
 else
   load "$KERN" 0x80200000 || { log "load FAILED"; kill_ocd; exit 3; }
 fi

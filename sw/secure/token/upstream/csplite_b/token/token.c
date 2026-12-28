@@ -76,9 +76,16 @@ static uint8_t  dev_pk[MLDSA44_PUBLICKEYBYTES];
 static uint32_t h_dev_priv, h_dev_pub;
 
 /* scratch in secure memory (inputs copied here) */
-static uint8_t  xin[3840];                               /* message (+ signature, e.g. a CX-Cert:
+#ifdef CX_C1C2
+#define REC_MAX 4096u                                    /* CX_C1C2: 4 KB records (p11_client.h) */
+#define XIN_LEN (REC_MAX + 32u)                          /* record + tag + IV */
+#else
+#define REC_MAX (CX3_FRAG + 32)
+#define XIN_LEN 3840u
+#endif
+static uint8_t  xin[XIN_LEN] __attribute__((aligned(4)));   /* CX_C1C2: word copies need it */                            /* message (+ signature, e.g. a CX-Cert:
                                                             1372 + 2420), ct, records */
-static uint8_t  xout[MLDSA44_SIGBYTES + 12];             /* signature / ciphertext / random out */
+static uint8_t  xout[MLDSA44_SIGBYTES + 12] __attribute__((aligned(4)));             /* signature / ciphertext / random out */
 static uint8_t  sk_tmp[MLDSA44_SECRETKEYBYTES];
 _Static_assert(sizeof xout >= KYBER_CIPHERTEXTBYTES && sizeof xout >= MLDSA44_PUBLICKEYBYTES, "scratch");
 static union {
@@ -101,6 +108,14 @@ static void copy_in(void *dst, const volatile uint8_t *src, uint32_t n)
 {
     uint8_t *d = dst;
     if ((((uintptr_t)src | (uintptr_t)d) & 3) == 0) {
+#ifdef CX_C1C2          /* four words a pass: a taken branch costs this core about as much as a store */
+        for (; n >= 16; n -= 16, src += 16, d += 16) {
+            const volatile uint32_t *s4 = (const volatile uint32_t *)src;
+            uint32_t *d4 = (uint32_t *)d;
+            uint32_t a = s4[0], b = s4[1], c = s4[2], e = s4[3];
+            d4[0] = a; d4[1] = b; d4[2] = c; d4[3] = e;
+        }
+#endif
         for (; n >= 4; n -= 4, src += 4, d += 4) *(uint32_t *)d = *(const volatile uint32_t *)src;
     }
     while (n--) *d++ = *src++;
@@ -110,6 +125,14 @@ static void copy_out(volatile uint8_t *dst, const void *src, uint32_t n)
 {
     const uint8_t *s = src;
     if ((((uintptr_t)s | (uintptr_t)dst) & 3) == 0) {
+#ifdef CX_C1C2
+        for (; n >= 16; n -= 16, s += 16, dst += 16) {
+            const uint32_t *s4 = (const uint32_t *)s;
+            volatile uint32_t *d4 = (volatile uint32_t *)dst;
+            uint32_t a = s4[0], b = s4[1], c = s4[2], e = s4[3];
+            d4[0] = a; d4[1] = b; d4[2] = c; d4[3] = e;
+        }
+#endif
         for (; n >= 4; n -= 4, s += 4, dst += 4) *(volatile uint32_t *)dst = *(const uint32_t *)s;
     }
     while (n--) *dst++ = *s++;
@@ -497,7 +520,7 @@ static uint32_t do_message(sess_t *s, const token_req_t *q, token_resp_t *r, int
 {
     const mbx2_gcm_t *g = &P.gcm;
     if (g->aad_len > sizeof g->aad) return CKR_MECHANISM_PARAM_INVALID;
-    if (q->tx_len > CX3_FRAG + 32) return CKR_DATA_LEN_RANGE;
+    if (q->tx_len > REC_MAX) return CKR_DATA_LEN_RANGE;
     uint32_t n = q->tx_len;
     if (enc) {
         if (!s->enc_on || !obj_get(s->enc_key)) return CKR_OPERATION_NOT_INITIALIZED;
@@ -569,6 +592,24 @@ static uint32_t do_boot_verify(const token_req_t *q, token_resp_t *r)
 }
 
 /* ------------------------------------------------------------ dispatch */
+#ifdef CX_DDR_BENCH
+/* CX_C1C2 diagnostic build: the parts of one 4 KB ENCRYPT_MESSAGE as this core runs them
+ * (record in from the shared window, seal, record out, wipe), in cycles */
+static inline uint32_t bench_cyc(void) { uint32_t v; __asm__ volatile("csrr %0, mcycle" : "=r"(v)); return v; }
+void token_bench(uint32_t t[4])
+{
+    static cx_gcm_t g;
+    uint8_t key[32] = { 1 }, iv[12] = { 2 };
+    volatile uint8_t *w = (volatile uint8_t *)0x85001000u;
+    cx_gcm_init(&g, key);
+    uint32_t c = bench_cyc();
+    copy_in(xin, w, 4096);                              t[0] = bench_cyc() - c; c = bench_cyc();
+    cx_gcm_seal(&g, iv, iv, 12, xin, 4096, xin + 4096); t[1] = bench_cyc() - c; c = bench_cyc();
+    copy_out(w + 0x2000, xin, 4096 + 28);               t[2] = bench_cyc() - c; c = bench_cyc();
+    secure_zero(xin, 4096 + 28);                        t[3] = bench_cyc() - c;
+}
+#endif
+
 void token_dispatch(const token_req_t *q, token_resp_t *r)
 {
     memset(r, 0, sizeof *r);

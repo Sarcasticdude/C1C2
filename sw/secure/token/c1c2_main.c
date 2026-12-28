@@ -40,6 +40,37 @@
 
 static inline volatile uint32_t *reg(uint32_t off) { return (volatile uint32_t *)(uintptr_t)(MBX_BASE + off); }
 
+#ifdef CX_DDR_BENCH
+/* Diagnostic build: what one access of the secure core to the application zone's DDR costs,
+ * printed at start. 1024 word reads, 1024 word writes, and the same in this core's own memory. */
+static inline uint32_t mcycle(void) { uint32_t v; __asm__ volatile("csrr %0, mcycle" : "=r"(v)); return v; }
+static uint32_t bench_loc[256];
+static void ddr_bench(void)
+{
+    volatile uint32_t *w = (volatile uint32_t *)0x85006000u;
+    volatile uint32_t *l = bench_loc;
+    uint32_t t, acc = 0;
+    t = mcycle(); for (int i = 0; i < 1024; i++) w[i] = (uint32_t)i * 0x01010101u; t = mcycle() - t;
+    cx_puts("ddr bench: 1024 word writes "); cx_puthex(t, 8);
+    t = mcycle(); for (int i = 0; i < 1024; i++) acc += w[i]; t = mcycle() - t;
+    cx_puts(" cycles, 1024 word reads "); cx_puthex(t, 8);
+    cx_puts(" cycles, sum "); cx_puthex(acc, 8);
+    t = mcycle(); for (int i = 0; i < 1024; i++) l[i & 255] = (uint32_t)i; t = mcycle() - t;
+    cx_puts("\nddr bench: own memory, 1024 writes "); cx_puthex(t, 8);
+    t = mcycle(); for (int i = 0; i < 1024; i++) acc += l[i & 255]; t = mcycle() - t;
+    cx_puts(" cycles, 1024 reads "); cx_puthex(t, 8);
+    cx_puts(" cycles\n");
+    extern void token_bench(uint32_t t[4]);
+    uint32_t tb[4];
+    token_bench(tb);
+    cx_puts("ddr bench: 4 KB record: in "); cx_puthex(tb[0], 8);
+    cx_puts(", seal "); cx_puthex(tb[1], 8);
+    cx_puts(", out "); cx_puthex(tb[2], 8);
+    cx_puts(", wipe "); cx_puthex(tb[3], 8);
+    cx_puts(" cycles\n");
+}
+#endif
+
 int main(void)
 {
     hal_uart_init(CX_PORT_PC);
@@ -52,6 +83,9 @@ int main(void)
     cx_puts("token ready, status ");
     cx_puthex(token_status(), 8);
     cx_puts("\n");
+#ifdef CX_DDR_BENCH
+    ddr_bench();
+#endif
 #ifdef CX_FSBL
     cx_puts("second stage: application core images from the SD card\n");
     if (c2_boot(cx_boot_pk, C2_MIN_SECVER)) {

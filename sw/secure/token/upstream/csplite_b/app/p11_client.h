@@ -5,7 +5,13 @@
 #include <stdint.h>
 #include "p11.h"
 
+#ifdef CX_C1C2
+/* CX_C1C2: 4 KB records. A request costs about 75,000 secure-core cycles before the first byte
+ * is encrypted, half the time of a 1 KB record (measured on the VC707, 2026-12-28). */
+#define CX3_P11_MAX_REC 4096u      /* record plaintext per C_EncryptMessage */
+#else
 #define CX3_P11_MAX_REC 1024u      /* record plaintext per C_EncryptMessage */
+#endif
 
 /* token status from C_Initialize's HELLO (MBX2_ST_*) */
 uint32_t p11_token_status(void);
