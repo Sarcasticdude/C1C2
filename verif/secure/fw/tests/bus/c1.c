@@ -1,8 +1,9 @@
-/* Secure-zone AXI4-Lite bus: decode, byte lanes, error responses.
+/* Secure-zone AXI4-Lite bus: decode, byte lanes, error responses, the
+ * guard on the application zone before and after APP_LOCK, system control.
  *
- * The testbench puts a 4 KB RAM at 0x8500_0000 on the application-memory
- * port (with wait states) and answers SLVERR everywhere else on that port
- * and on the mailbox port.
+ * The testbench puts a RAM in the shared window (0x8500_0000, with wait
+ * states) and one where the device window's 0xE000_3000 must arrive, and
+ * answers SLVERR everywhere else on that port and on the mailbox port.
  * info: 0 trap count, 1 last mcause, 2 last mtval, 3 mtime delta */
 #include "result.h"
 
@@ -13,6 +14,11 @@
 #define UART   0x20000000u
 #define TIMER  0x20000C00u
 #define MBX    0x20000500u
+#define SYS    0x20000600u       /* 0 CTRL, 4 GUARD_CNT, 8 GUARD_ADDR */
+#define DEV    0xE0003000u       /* application-zone device window */
+#define C2_RELEASE 1u
+#define APP_LOCK   2u
+#define C2_DEBUG   4u
 
 /* a load / store that is expected to fault: 4-byte instruction, skipped by trap_entry */
 static uint32_t ld(uint32_t a) {
@@ -64,7 +70,7 @@ int main(void)
     /* 4: address outside every window (the core's own access fault) */
     n = trap_count; (void)ld(0x30000000u);        check(22, faulted(n, 5, 0x30000000u));
     n = trap_count; st(0x60000000u, 0);           check(23, faulted(n, 7, 0x60000000u));
-    n = trap_count; (void)ld(0xA0000000u);        check(24, faulted(n, 5, 0xA0000000u));
+    check(24, W(SYS + 4) == 0);                   /* none of those is the guard's */
     /* 5: the mailbox port answers with an error in this bench */
     n = trap_count; (void)ld(MBX);                check(25, faulted(n, 5, MBX));
     n = trap_count; st(MBX + 4, 0);               check(26, faulted(n, 7, MBX + 4));
@@ -97,6 +103,41 @@ int main(void)
         W(UART + 4 * 0) = (uint8_t)*p;
     }
     while ((W(UART + 4 * 5) & 0x40) == 0) {}      /* wait until the shifter is empty */
+
+    /* 8: application zone before the lock: all of the DDR and the device
+     *    window, nothing else; the device window arrives at 0x2000_3000 */
+    W(DEV + 0x10) = 0xD0D0CAFEu;
+    B(DEV + 0x11) = 0x5A;
+    check(50, W(DEV + 0x10) == 0xD0D05AFEu && W(RAM + 0x10) != 0xD0D05AFEu);
+    uint32_t g = W(SYS + 4);
+    check(51, g == 0);
+    n = trap_count; (void)ld(0xA0000000u);        check(52, faulted(n, 5, 0xA0000000u));   /* past the DDR */
+    n = trap_count; st(0xE0010000u, 0);           check(53, faulted(n, 7, 0xE0010000u));   /* past the devices */
+    n = trap_count; (void)ld(0xDFFFFFFCu);        check(54, faulted(n, 5, 0xDFFFFFFCu));
+    n = trap_count; st(0xFFFFFFFCu, 0);           check(55, faulted(n, 7, 0xFFFFFFFCu));
+    check(56, W(SYS + 4) == 4 && W(SYS + 8) == 0xFFFFFFFCu);
+
+    /* 9: system control */
+    check(60, W(SYS) == 0);
+    n = trap_count; stb(SYS, C2_DEBUG);           check(61, faulted(n, 7, SYS) && W(SYS) == 0);   /* word writes only */
+    n = trap_count; st(SYS + 4, 0);               check(62, faulted(n, 7, SYS + 4));             /* read-only */
+    n = trap_count; (void)ld(SYS + 0xC);          check(63, faulted(n, 5, SYS + 0xC));
+    W(SYS) = C2_RELEASE;                          check(64, W(SYS) == 0);              /* not without the lock */
+    W(SYS) = C2_DEBUG;                            check(65, W(SYS) == C2_DEBUG);
+    W(SYS) = APP_LOCK | C2_RELEASE;               check(66, W(SYS) == (C2_DEBUG | APP_LOCK | C2_RELEASE));
+    W(SYS) = 0;                                   check(67, W(SYS) == 7);              /* bits only set */
+
+    /* 10: after the lock: the shared window only */
+    check(70, W(RAM + 0x100) == 0x5C7EAA01u);
+    W(0x85FFFFFCu) = 0x1234ABCDu;                 check(71, W(0x85FFFFFCu) == 0x1234ABCDu);
+    n = trap_count; (void)ld(0x84FFFFFCu);        check(72, faulted(n, 5, 0x84FFFFFCu));
+    n = trap_count; st(0x86000000u, 1);           check(73, faulted(n, 7, 0x86000000u));
+    n = trap_count; (void)ld(0x80000000u);        check(74, faulted(n, 5, 0x80000000u));
+    n = trap_count; (void)ld(0x80200000u);        check(75, faulted(n, 5, 0x80200000u));
+    n = trap_count; st(DEV + 0x10, 0);            check(76, faulted(n, 7, DEV + 0x10));
+    n = trap_count; stb(0x84FFFFFFu, 0);          check(77, faulted(n, 7, 0x84FFFFFFu));
+    check(78, W(SYS + 4) == 4 + 6 && W(SYS + 8) == 0x84FFFFFFu);
+    check(79, W(UART + 4 * 7) == 0xA5 && W(TIMER + 8) > t1);   /* own devices unaffected */
 
     res_info(0, trap_count); res_info(1, trap_mcause); res_info(2, trap_mtval); res_info(3, t1 - t0);
     res_done();

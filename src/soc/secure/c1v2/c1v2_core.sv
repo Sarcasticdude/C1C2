@@ -32,8 +32,7 @@ module c1v2_core
     parameter logic [31:0] PERI_BASE  = 32'h2000_0000, PERI_MASK = 32'hFE00_0000,
     // two more windows on the peripheral port (C1C2: the application zone's
     // memory and devices). The defaults match no address.
-    parameter logic [31:0] PERI2_BASE = 32'hFFFF_FFFF, PERI2_MASK = 32'h0000_0000,
-    parameter logic [31:0] PERI3_BASE = 32'hFFFF_FFFF, PERI3_MASK = 32'h0000_0000
+    parameter logic [31:0] PERI2_BASE = 32'hFFFF_FFFF, PERI2_MASK = 32'h0000_0000
 )(
     input  logic        clk,
     input  logic        rst_n,
@@ -353,8 +352,7 @@ module c1v2_core
   assign ex_itcm  = (agu & ITCM_MASK) == ITCM_BASE;
   assign ex_dtcm  = (agu & DTCM_MASK) == DTCM_BASE;
   assign ex_peri  = (agu & PERI_MASK)  == PERI_BASE  ||
-                    (agu & PERI2_MASK) == PERI2_BASE ||
-                    (agu & PERI3_MASK) == PERI3_BASE;
+                    (agu & PERI2_MASK) == PERI2_BASE;
 
   // data PMP: checked in EX on the AGU result (privilege can only change by a
   // trap / mret / CSR write, which flush EX), registered into EX/MEM

@@ -9,18 +9,37 @@
 //   0x1000_0000  ITCM              (ITCM_WORDS), DTCM right after it
 //   0x2000_0000  console UART      (16550, register n at offset 4*n)
 //   0x2000_0500  mailbox, secure port          -> mbx_* (outside this module)
+//   0x2000_0600  system control (c1s_sysctrl)
 //   0x2000_0C00  machine timer
-//   0x8000_0000  application-zone DDR, 512 MB  -> ext_* (same addresses as
-//                the application core uses, so pointers need no translation)
+//   0x8000_0000 and up: the application zone   -> ext_*
+//     0x8000_0000  its DDR, at the addresses the application core uses, so
+//                  pointers need no translation
+//     0xE000_0000  64 KB of its device registers (0x2000_0000 over there)
 // Anything else is a bus error (DECERR from the decoder, or the core's own
-// access fault for addresses outside its windows).
+// access fault for addresses outside its windows). The core fetches from
+// the ROM and the ITCM only, never from the application zone.
+//
+// Reach into the application zone (data accesses only): until the secure
+// core sets APP_LOCK, the whole DDR and the device window, so that it can
+// load and check what the application core will run; after that the shared
+// window only (SHARED_BASE..SHARED_LIMIT, the same window the mailbox
+// accepts pointers into). A refused access is an access fault and never
+// leaves this module.
 //
 // Interrupts: machine timer; machine external = mailbox request or abort.
 module c1c2_secure #(
     parameter int          ROM_WORDS  = 2048,     //  8 KB
     parameter int          ITCM_WORDS = 64*256,   // 64 KB
     parameter int          DTCM_WORDS = 32*256,   // 32 KB
-    parameter logic [31:0] ITCM_BASE  = 32'h1000_0000
+    parameter logic [31:0] ITCM_BASE  = 32'h1000_0000,
+    // application zone, as seen from here (all word-aligned)
+    parameter logic [31:0] APP_DDR_BASE   = 32'h8000_0000,
+    parameter logic [31:0] APP_DDR_LIMIT  = 32'h9FFF_FFFF,   // 512 MB
+    parameter logic [31:0] SHARED_BASE    = 32'h8500_0000,
+    parameter logic [31:0] SHARED_LIMIT   = 32'h85FF_FFFF,
+    parameter logic [31:0] APP_DEV_BASE   = 32'hE000_0000,   // here
+    parameter logic [31:0] APP_DEV_MASK   = 32'hFFFF_0000,
+    parameter logic [31:0] APP_DEV_TARGET = 32'h2000_0000    // there
 )(
     input  logic        clk,
     input  logic        rst_n,
@@ -33,6 +52,11 @@ module c1c2_secure #(
 
     output logic        alert_fatal_o,
     output logic        alert_recov_o,
+
+    // system control (c1s_sysctrl)
+    output logic        c2_release_o,      // application core out of reset
+    output logic        app_lock_o,        // reach narrowed to the shared window
+    output logic        c2_debug_en_o,     // application core's debug module allowed
 
     // AXI4-Lite master: mailbox secure port
     output logic [31:0] mbx_awaddr,
@@ -55,7 +79,7 @@ module c1c2_secure #(
     input  logic        mbx_rvalid,
     output logic        mbx_rready,
 
-    // AXI4-Lite master: application-zone memory
+    // AXI4-Lite master: application zone, its own addresses
     output logic [31:0] ext_awaddr,
     output logic [2:0]  ext_awprot,
     output logic        ext_awvalid,
@@ -91,16 +115,27 @@ module c1c2_secure #(
     INVALID_SECURE_MEMORY_MAP u_bad ();
   end
 
-  localparam logic [31:0] APP_MEM_BASE = 32'h8000_0000;
-  localparam logic [31:0] APP_MEM_MASK = 32'hE000_0000;   // 512 MB
+  // the upper half of the address space is the application zone
+  localparam logic [31:0] APP_BASE = 32'h8000_0000;
+  localparam logic [31:0] APP_MASK = 32'h8000_0000;
+  if (APP_DDR_BASE < APP_BASE || APP_DDR_LIMIT < APP_DDR_BASE || SHARED_BASE < APP_DDR_BASE ||
+      SHARED_LIMIT > APP_DDR_LIMIT || SHARED_LIMIT < SHARED_BASE ||
+      (APP_DEV_BASE & APP_DEV_MASK) != APP_DEV_BASE || APP_DEV_BASE <= APP_DDR_LIMIT ||
+      (APP_DEV_TARGET & APP_DEV_MASK) != APP_DEV_TARGET ||
+      SHARED_BASE[1:0] != 2'b00 || SHARED_LIMIT[1:0] != 2'b11) begin : gen_bad_app_map
+    INVALID_APPLICATION_ZONE_MAP u_bad ();
+  end
 
   // decoder ports. A packed-array literal lists the highest index first, so
-  // the entries below read P_EXT, P_TIMER, P_MBX, P_UART.
-  localparam int P_UART = 0, P_MBX = 1, P_TIMER = 2, P_EXT = 3, NP = 4;
-  localparam logic [NP-1:0][31:0] P_BASE = {APP_MEM_BASE, 32'h2000_0C00, 32'h2000_0500, 32'h2000_0000};
-  localparam logic [NP-1:0][31:0] P_MASK = {APP_MEM_MASK, 32'hFFFF_FF00, 32'hFFFF_FF00, 32'hFFFF_FF80};
+  // the entries below read P_EXT, P_TIMER, P_SYS, P_MBX, P_UART.
+  localparam int P_UART = 0, P_MBX = 1, P_SYS = 2, P_TIMER = 3, P_EXT = 4, NP = 5;
+  localparam logic [NP-1:0][31:0] P_BASE =
+      {APP_BASE, 32'h2000_0C00, 32'h2000_0600, 32'h2000_0500, 32'h2000_0000};
+  localparam logic [NP-1:0][31:0] P_MASK =
+      {APP_MASK, 32'hFFFF_FF00, 32'hFFFF_FF00, 32'hFFFF_FF00, 32'hFFFF_FF80};
   if (P_BASE[P_UART] != 32'h2000_0000 || P_BASE[P_MBX] != 32'h2000_0500 ||
-      P_BASE[P_TIMER] != 32'h2000_0C00 || P_BASE[P_EXT] != APP_MEM_BASE) begin : gen_bad_port_map
+      P_BASE[P_SYS] != 32'h2000_0600 || P_BASE[P_TIMER] != 32'h2000_0C00 ||
+      P_BASE[P_EXT] != APP_BASE) begin : gen_bad_port_map
     INVALID_SECURE_PORT_MAP u_bad ();
   end
 
@@ -132,7 +167,7 @@ module c1c2_secure #(
       .ITCM_BASE(ITCM_BASE), .ITCM_MASK(ITCM_MASK),
       .DTCM_BASE(DTCM_BASE), .DTCM_MASK(DTCM_MASK),
       .PERI_BASE(32'h2000_0000),  .PERI_MASK(32'hFE00_0000),
-      .PERI2_BASE(APP_MEM_BASE),  .PERI2_MASK(APP_MEM_MASK)
+      .PERI2_BASE(APP_BASE),      .PERI2_MASK(APP_MASK)
   ) u_core (
       .clk, .rst_n,
       .if_req_o(c_if_req), .if_addr_o(c_if_addr), .if_rdata_i(c_if_rdata), .if_err_i(c_if_err),
@@ -198,10 +233,23 @@ module c1c2_secure #(
   logic        b_awvalid, b_awready, b_wvalid, b_wready, b_bvalid, b_bready;
   logic        b_arvalid, b_arready, b_rvalid, b_rready;
 
+  // Guard on the application zone: a refused access is answered here with
+  // an error, in the cycle it is requested, and nothing goes out. app_lock
+  // changes only by a write to c1s_sysctrl, which is itself the access in
+  // progress then, so the decision cannot change under an access.
+  logic app_lock, m_p_err;
+  logic g_app, g_ddr, g_dev, g_shared, g_blocked;
+  assign g_app     = (c_p_addr & APP_MASK) == APP_BASE;
+  assign g_ddr     = c_p_addr >= APP_DDR_BASE && c_p_addr <= APP_DDR_LIMIT;
+  assign g_dev     = (c_p_addr & APP_DEV_MASK) == APP_DEV_BASE;
+  assign g_shared  = c_p_addr >= SHARED_BASE && c_p_addr <= SHARED_LIMIT;
+  assign g_blocked = c_p_req && g_app && !(app_lock ? g_shared : (g_ddr || g_dev));
+  assign c_p_err   = m_p_err || g_blocked;
+
   c1s_axil_master u_master (
       .clk, .rst_n,
-      .p_req_i(c_p_req), .p_we_i(c_p_we), .p_addr_i(c_p_addr), .p_be_i(c_p_be),
-      .p_wdata_i(c_p_wdata), .p_rdata_o(c_p_rdata), .p_ack_o(c_p_ack), .p_err_o(c_p_err),
+      .p_req_i(c_p_req && !g_blocked), .p_we_i(c_p_we), .p_addr_i(c_p_addr), .p_be_i(c_p_be),
+      .p_wdata_i(c_p_wdata), .p_rdata_o(c_p_rdata), .p_ack_o(c_p_ack), .p_err_o(m_p_err),
       .m_awaddr(b_awaddr), .m_awprot(b_awprot), .m_awvalid(b_awvalid), .m_awready(b_awready),
       .m_wdata(b_wdata), .m_wstrb(b_wstrb), .m_wvalid(b_wvalid), .m_wready(b_wready),
       .m_bresp(b_bresp), .m_bvalid(b_bvalid), .m_bready(b_bready),
@@ -274,6 +322,31 @@ module c1c2_secure #(
       .reg_wstrb_i(t_wstrb), .reg_ack_o(t_ack), .reg_rdata_o(t_rdata), .reg_err_o(t_err),
       .irq_o(timer_irq));
 
+  // ------------------------------------------------------------ system control
+  logic        y_req, y_we, y_ack, y_err;
+  logic [7:0]  y_addr;
+  logic [31:0] y_wdata, y_rdata;
+  logic [3:0]  y_wstrb;
+
+  c1s_axil_regs #(.AW(8)) u_sys_if (
+      .clk, .rst_n,
+      .s_awaddr(s_awaddr[P_SYS]), .s_awvalid(s_awvalid[P_SYS]), .s_awready(s_awready[P_SYS]),
+      .s_wdata(s_wdata[P_SYS]), .s_wstrb(s_wstrb[P_SYS]), .s_wvalid(s_wvalid[P_SYS]),
+      .s_wready(s_wready[P_SYS]), .s_bresp(s_bresp[P_SYS]), .s_bvalid(s_bvalid[P_SYS]),
+      .s_bready(s_bready[P_SYS]), .s_araddr(s_araddr[P_SYS]), .s_arvalid(s_arvalid[P_SYS]),
+      .s_arready(s_arready[P_SYS]), .s_rdata(s_rdata[P_SYS]), .s_rresp(s_rresp[P_SYS]),
+      .s_rvalid(s_rvalid[P_SYS]), .s_rready(s_rready[P_SYS]),
+      .reg_req_o(y_req), .reg_we_o(y_we), .reg_addr_o(y_addr), .reg_wdata_o(y_wdata),
+      .reg_wstrb_o(y_wstrb), .reg_ack_i(y_ack), .reg_rdata_i(y_rdata), .reg_err_i(y_err));
+
+  c1s_sysctrl u_sysctrl (
+      .clk, .rst_n,
+      .reg_req_i(y_req), .reg_we_i(y_we), .reg_addr_i(y_addr), .reg_wdata_i(y_wdata),
+      .reg_wstrb_i(y_wstrb), .reg_ack_o(y_ack), .reg_rdata_o(y_rdata), .reg_err_o(y_err),
+      .guard_blocked_i(g_blocked), .guard_addr_i(c_p_addr),
+      .c2_release_o, .app_lock_o(app_lock), .c2_debug_en_o);
+  assign app_lock_o = app_lock;
+
   // ------------------------------------------------------------ outward ports
   assign mbx_awaddr  = s_awaddr[P_MBX];   assign mbx_awprot  = s_awprot[P_MBX];
   assign mbx_awvalid = s_awvalid[P_MBX];  assign s_awready[P_MBX] = mbx_awready;
@@ -286,13 +359,18 @@ module c1c2_secure #(
   assign s_rdata[P_MBX]  = mbx_rdata;     assign s_rresp[P_MBX]   = mbx_rresp;
   assign s_rvalid[P_MBX] = mbx_rvalid;    assign mbx_rready  = s_rready[P_MBX];
 
-  assign ext_awaddr  = s_awaddr[P_EXT];   assign ext_awprot  = s_awprot[P_EXT];
+  // device window: the application zone's own addresses go out
+  function automatic logic [31:0] app_addr(input logic [31:0] a);
+    return ((a & APP_DEV_MASK) == APP_DEV_BASE) ? (APP_DEV_TARGET | (a & ~APP_DEV_MASK)) : a;
+  endfunction
+
+  assign ext_awaddr  = app_addr(s_awaddr[P_EXT]);  assign ext_awprot  = s_awprot[P_EXT];
   assign ext_awvalid = s_awvalid[P_EXT];  assign s_awready[P_EXT] = ext_awready;
   assign ext_wdata   = s_wdata[P_EXT];    assign ext_wstrb   = s_wstrb[P_EXT];
   assign ext_wvalid  = s_wvalid[P_EXT];   assign s_wready[P_EXT]  = ext_wready;
   assign s_bresp[P_EXT]  = ext_bresp;     assign s_bvalid[P_EXT]  = ext_bvalid;
   assign ext_bready  = s_bready[P_EXT];
-  assign ext_araddr  = s_araddr[P_EXT];   assign ext_arprot  = s_arprot[P_EXT];
+  assign ext_araddr  = app_addr(s_araddr[P_EXT]);  assign ext_arprot  = s_arprot[P_EXT];
   assign ext_arvalid = s_arvalid[P_EXT];  assign s_arready[P_EXT] = ext_arready;
   assign s_rdata[P_EXT]  = ext_rdata;     assign s_rresp[P_EXT]   = ext_rresp;
   assign s_rvalid[P_EXT] = ext_rvalid;    assign ext_rready  = s_rready[P_EXT];

@@ -3,9 +3,11 @@
 // Firmware contract (fw/common/result.h): a result block in the top 256 B
 // of the DTCM, polled here; the console UART is decoded and printed.
 // +TRACE=<file> writes one line per retired instruction in a Spike-like
-// format. On the application-memory port sits a 4 KB RAM at 0x8500_0000 with
-// pseudo-random wait states; every other address on that port, and the whole
-// mailbox port, answers SLVERR.
+// format. On the application-zone port sit two 4 KB RAMs with pseudo-random
+// wait states: one for the shared window (every 4 KB of 0x8500_0000 ..
+// 0x85FF_FFFF is the same RAM) and one at 0x2000_3000, where the device
+// window's 0xE000_3000 must arrive. Every other address on that port, and
+// the whole mailbox port, answers SLVERR.
 `timescale 1ns / 1ps
 module tb_c1c2_secure;
   localparam int unsigned MAX_CYCLES = 4_000_000;
@@ -17,6 +19,7 @@ module tb_c1c2_secure;
 
   logic        uart_tx, mbx_irq = 1'b0;
   logic        alert_fatal, alert_recov;
+  logic        c2_release, app_lock, c2_debug_en;
 
   logic [31:0] mbx_awaddr, mbx_wdata, mbx_araddr, mbx_rdata;
   logic [2:0]  mbx_awprot, mbx_arprot;
@@ -35,7 +38,8 @@ module tb_c1c2_secure;
   c1c2_secure dut (
       .clk, .rst_n, .uart_tx_o(uart_tx), .uart_rx_i(1'b1),
       .mbx_irq_i(mbx_irq), .mbx_abort_irq_i(1'b0),
-      .alert_fatal_o(alert_fatal), .alert_recov_o(alert_recov), .*);
+      .alert_fatal_o(alert_fatal), .alert_recov_o(alert_recov),
+      .c2_release_o(c2_release), .app_lock_o(app_lock), .c2_debug_en_o(c2_debug_en), .*);
 
   // ---- mailbox port: error responder
   logic        m_req;
@@ -49,11 +53,11 @@ module tb_c1c2_secure;
       .reg_req_o(m_req), .reg_we_o(), .reg_addr_o(), .reg_wdata_o(), .reg_wstrb_o(),
       .reg_ack_i(m_req), .reg_rdata_i(32'hDEAD_BEEF), .reg_err_i(1'b1));
 
-  // ---- application-memory port: 4 KB RAM at 0x8500_0000, random wait states
-  logic        x_req, x_we, x_ack, x_hit;
+  // ---- application-zone port: shared-window RAM and device RAM, random wait states
+  logic        x_req, x_we, x_ack, x_hit, x_dev;
   logic [31:0] x_addr, x_wdata, x_rdata;
   logic [3:0]  x_wstrb;
-  logic [31:0] xram [1024];
+  logic [31:0] xram [1024], xdev [1024];
   logic [2:0]  x_wait;
   logic [15:0] lfsr = 16'hACE1;
   c1s_axil_regs #(.AW(32)) u_ext_ram (
@@ -64,10 +68,11 @@ module tb_c1c2_secure;
       .s_araddr(ext_araddr), .s_arvalid(ext_arvalid), .s_arready(ext_arready),
       .s_rdata(ext_rdata), .s_rresp(ext_rresp), .s_rvalid(ext_rvalid), .s_rready(ext_rready),
       .reg_req_o(x_req), .reg_we_o(x_we), .reg_addr_o(x_addr), .reg_wdata_o(x_wdata),
-      .reg_wstrb_o(x_wstrb), .reg_ack_i(x_ack), .reg_rdata_i(x_rdata), .reg_err_i(!x_hit));
-  assign x_hit   = x_addr[31:12] == 20'h85000;
+      .reg_wstrb_o(x_wstrb), .reg_ack_i(x_ack), .reg_rdata_i(x_rdata), .reg_err_i(!x_hit && !x_dev));
+  assign x_hit   = x_addr[31:24] == 8'h85;
+  assign x_dev   = x_addr[31:12] == 20'h20003;
   assign x_ack   = x_req && x_wait == 3'd0;
-  assign x_rdata = xram[x_addr[11:2]];
+  assign x_rdata = x_dev ? xdev[x_addr[11:2]] : xram[x_addr[11:2]];
   always @(posedge clk) begin
     lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
     if (!x_req || x_ack) x_wait <= lfsr[2:0] & {3{lfsr[7]}};
@@ -75,6 +80,21 @@ module tb_c1c2_secure;
     if (x_ack && x_we && x_hit)
       for (int i = 0; i < 4; i++)
         if (x_wstrb[i]) xram[x_addr[11:2]][8*i +: 8] <= x_wdata[8*i +: 8];
+    if (x_ack && x_we && x_dev)
+      for (int i = 0; i < 4; i++)
+        if (x_wstrb[i]) xdev[x_addr[11:2]][8*i +: 8] <= x_wdata[8*i +: 8];
+  end
+
+  // the application core is never released before the lock, and nothing
+  // outside the shared window goes out once the lock is set
+  int unsigned n_ext_locked = 0;
+  always @(posedge clk) if (rst_n) begin
+    if (c2_release && !app_lock) begin $display("[TB] FAIL C2 released without the lock"); $finish; end
+    if (app_lock && ((ext_awvalid && ext_awaddr[31:24] != 8'h85) ||
+                     (ext_arvalid && ext_araddr[31:24] != 8'h85))) begin
+      $display("[TB] FAIL access outside the shared window after the lock"); $finish;
+    end
+    if (app_lock && (ext_awvalid && ext_awready || ext_arvalid && ext_arready)) n_ext_locked++;
   end
 
   localparam int DTCM_WORDS = dut.DTCM_WORDS;
@@ -87,7 +107,7 @@ module tb_c1c2_secure;
     $readmemh({fw, "/c1_imem.hex"}, dut.u_itcm.mem);
     $readmemh({fw, "/c1_dmem.hex"}, dut.u_dtcm.mem);
     for (int i = 0; i < 64; i++) dut.u_dtcm.mem[RES_IDX+i] = '0;
-    for (int i = 0; i < 1024; i++) xram[i] = 32'hXXXX_XXXX;
+    for (int i = 0; i < 1024; i++) begin xram[i] = 32'hXXXX_XXXX; xdev[i] = 32'hXXXX_XXXX; end
     repeat (10) @(posedge clk);
     rst_n = 1'b1;
   end
@@ -196,7 +216,8 @@ module tb_c1c2_secure;
     end
     if (!done) $display("[C1] TIMEOUT status=%h checks=%0d pc=%h", res(0), res(1), dut.dbg_pc);
     $display("[C1] info: %h %h %h %h %h %h", res(4), res(5), res(6), res(7), res(8), res(9));
-    $display("[C1] alerts fatal=%0b recov=%0b", alert_fatal, alert_recov);
+    $display("[C1] alerts fatal=%0b recov=%0b  c2_release=%0b app_lock=%0b c2_debug_en=%0b  accesses after lock=%0d",
+             alert_fatal, alert_recov, c2_release, app_lock, c2_debug_en, n_ext_locked);
     if (alert_fatal && inj == "") begin
       $display("[C1] FAIL  unexpected fatal alert"); done = 0;
     end
