@@ -3,11 +3,14 @@
 # Source: tests/<name>/c1.c.
 include memmap.mk
 TEST ?= isa
+# optional per-test flags: tests/<name>/flags.mk sets TEST_CFLAGS
+-include tests/$(TEST)/flags.mk
 OUT  ?= build/$(TEST)
 CC   := riscv32-unknown-elf-gcc
 ARCH := -march=rv32imc_zicsr_zkne_zknd_zknh -mabi=ilp32
 CFLAGS := $(ARCH) -O2 -g -ffreestanding -fno-builtin -nostdlib -Wall -Icommon -Itests/$(TEST) \
-          -DIMEM_BASE=$(IMEM_BASE)u -DIMEM_SIZE=$(IMEM_SIZE)u -DDMEM_BASE=$(DMEM_BASE)u $(EXTRA_CFLAGS)
+          -DIMEM_BASE=$(IMEM_BASE)u -DIMEM_SIZE=$(IMEM_SIZE)u -DDMEM_BASE=$(DMEM_BASE)u \
+          $(TEST_CFLAGS) $(EXTRA_CFLAGS)
 
 all: $(OUT)/c1_imem.hex
 
