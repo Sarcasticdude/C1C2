@@ -257,6 +257,7 @@ localparam logic I2C_SUPPORTED   = 1;
 localparam logic DMEM_SUPPORTED  = 1;
 localparam logic IMEM_SUPPORTED  = 1;
 localparam logic PTC_SUPPORTED   = 1;
+localparam logic ERRCAP_SUPPORTED = 1;   // apb_err_cap (BL-01)
 
 localparam logic [63 : 0] DMEM_BASE_ADDRESS  = 32'h80000000;
 localparam logic [63 : 0] DMEM_END_ADDRESS   = 32'h8003FFFF;
@@ -276,6 +277,8 @@ localparam logic [63 : 0] I2C_BASE_ADDRESS   = 32'h20000300;
 localparam logic [63 : 0] I2C_END_ADDRESS    = 32'h200003FF;
 localparam logic [63 : 0] PTC_BASE_ADDRESS   = 32'h20000400;
 localparam logic [63 : 0] PTC_END_ADDRESS    = 32'h200004FF;
+localparam logic [63 : 0] ERRCAP_BASE_ADDRESS = 32'h20000700;   // APB error capture (BL-01)
+localparam logic [63 : 0] ERRCAP_END_ADDRESS  = 32'h200007FF;
 localparam logic [63 : 0] CLINT_BASE_ADDRESS = 32'h20010000;
 localparam logic [63 : 0] CLINT_END_ADDRESS  = 32'h2001FFFF;
 localparam logic [63 : 0] PLIC_BASE_ADDRESS  = 32'h21000000;

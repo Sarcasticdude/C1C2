@@ -137,6 +137,8 @@ module rv64imac_top import cvw::*; #(
     output logic [3:0]   uncached_axi_arid_o,
     output logic [7:0]   uncached_axi_arlen_o,
     output logic [1:0]   uncached_axi_arburst_o,
+    output logic [2:0]   uncached_axi_arprot_o,
+    output logic [2:0]   uncached_axi_awprot_o,
     // AXI Read Data Channel
     input  logic         uncached_axi_rvalid_i,
     output logic         uncached_axi_rready_o,

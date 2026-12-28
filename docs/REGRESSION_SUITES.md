@@ -5,6 +5,8 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 **2026-10-08:** branch `axku5-lsudq-amoq`, 0 FAIL and 0 TIMEOUT in both builds:
 - **Default core (LSUDQ: load + store queues):** rows 1–3, 5–6, 8 and 10–12, plus L1–L9 of row 7, 531 tests.
 - **Optional AMOQ build:** all 533 tests.
+After the APB peripheral-bus migration (`docs/APB_PERIPHERAL_MIGRATION_PLAN.md`) was merged into this line, the
+rows marked APB below came with it; their results are those of branch `linux_boot_apb`.
 
 ## Simulation
 
@@ -22,6 +24,10 @@ Categories follow CVA6 `verif/regress`. Status as of 2026-10-07; supersedes `VER
 | 10 | smoke | Boot ROM gate 1 (`src/soc/core/rom_gate1.S`) | reset at 0xFFFFF000 → ROM fetch, store, ecall | first commit in ROM, markers x18–x22 | **PASS** (10-07) |
 | 11 | system | SD-boot (SD model) | stage0 → stage1 → load | UART milestones | PASS (10-02) |
 | 12 | linux / OS | xv6 | boot to shell | `init: starting sh` | PASS, 6.3M commits (09-26) |
+| 13 | peripheral / issue | `perif` (`tests/directed/perif`, +PERIF_TEST) | 49 register-level tests (plan_e + `apb_*`) + 66 pin-level scoreboard tests `sb_*` / `apb_uart*_txovr` (UART/SPI/I2C/GPIO/PTC, docs/PERIPHERAL_VERIFICATION.md) | gp == 1, and every `[SB]` verdict PASS (INTENT = BUS = PIN) | **114/115 + 1 XFAIL** (F7) (10-14) |
+| 13a | checker self-test | `sbfault` | 14 fault injections (APB write/read data, UART pin TX/RX) into scoreboard tests | the test must FAIL | **14/14 detected** (10-09) |
+| 14 | debug | `jtag` (JTAG_TEST + APB_DM_SWEEP) | DTM/DM checks + T10 peripheral sweep via the debug module | no [FAIL] beyond 5 known pre-existing | **PASS**, 106 checks (10-07) |
+| 15 | system | `opensbi` (`linux/` images) | OpenSBI on UART1 after PLIC + CLINT init | `OpenSBI v` + `Platform Name` | **PASS** (10-07); full run to `Linux version` also passes (~2 h) |
 
 ## Silicon
 
@@ -63,6 +69,10 @@ scripts/regress.py --baseline --define LSU_QL_TRAPSAFE=1   # same, queueless LSU
 scripts/regress.py --ext M            # one extension (--ext list for the map)
 scripts/regress.py --test t2_exc      # one test by name (globs ok)
 scripts/regress.py --suites dhrystone,bootrom   # one or more suites
+scripts/regress.py --suites perif,jtag          # peripheral bus (builds the PERIF_TEST / JTAG_TEST sims)
+tests/unit/apb/run.sh                          # APB bridge unit TB (20 seeds x 10k, Verilator + VCS)
+tests/unit/periph_vip/run.sh                   # peripheral TB models vs spec golden/hand vectors (+ mutate_*.sh)
+scripts/regress.py --suites perif,sbfault      # pin-level scoreboard + its fault-injection self-test
 scripts/regress.py --bin my.elf --check x20   # ad-hoc directed test
 scripts/regress.py --list --suites act,rvtests # show tests only
 BOARD=axku5 STRESS=1 scripts/boot_sd.sh       # silicon
@@ -77,4 +87,6 @@ Exit 1 on any FAIL / TIMEOUT / ERROR.
 - Interrupts unverifiable against Sail (no msip/PLIC model).
 - No riscv-tests `-v`, debug/Sdtrig or CSR-access suites.
 - dtest2: 8 of the 69 tests self-check; some binaries have no single source file.
+- Directed suite (`dtest2`) has no testlist; drivers and results are untracked (scratchpad).
+- `dtest2` no-check tests that hit the 600 s wall limit under load report NOCHECK, not TIMEOUT.
 - `LSU_QL_TRAPSAFE` is not in `filelist_ver.f` (sim default ≠ AXKU5 bitstream).

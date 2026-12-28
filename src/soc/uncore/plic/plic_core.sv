@@ -104,7 +104,7 @@ module plic_core #(
              logic any_claim;
              any_claim = 1'b0;
              for (int c = 0; c < NUM_CONTEXTS_P; c++)
-                 any_claim = any_claim | (claim_sig[c] & (claim_id[c] == i));
+                 any_claim = any_claim | (claim_sig[c] & (claim_id[c] == SOURCE_ID_WIDTH'(i)));  // BL-04
              if(gateway_pending[i])
                   ip_reg[i] <= 1'b1;
               else if (any_claim)
@@ -210,11 +210,11 @@ module plic_core #(
           end
           // Pending bits @ 0x1000 (shared across contexts)
           else if (wb_addr_i[23:2] == 22'h00400) begin
-              wb_rdata_o = {{(32-NUM_SOURCES_P){1'b0}}, ip_reg};
+              wb_rdata_o = {{(31-NUM_SOURCES_P){1'b0}}, ip_reg};   // ip_reg[0] = source 0 (BL-04)
           end
           // Per-context Enable / Threshold / Claim
-          else if (wb_addr_i[23:2] == EN_ADDR_M)  wb_rdata_o = {{(32-NUM_SOURCES_P){1'b0}}, en_reg[0]};
-          else if (wb_addr_i[23:2] == EN_ADDR_S)  wb_rdata_o = {{(32-NUM_SOURCES_P){1'b0}}, en_reg[1]};
+          else if (wb_addr_i[23:2] == EN_ADDR_M)  wb_rdata_o = {{(31-NUM_SOURCES_P){1'b0}}, en_reg[0]};
+          else if (wb_addr_i[23:2] == EN_ADDR_S)  wb_rdata_o = {{(31-NUM_SOURCES_P){1'b0}}, en_reg[1]};
           else if (wb_addr_i[23:2] == THR_ADDR_M) wb_rdata_o = thr_reg[0];
           else if (wb_addr_i[23:2] == THR_ADDR_S) wb_rdata_o = thr_reg[1];
           else if (wb_addr_i[23:2] == CLM_ADDR_M) wb_rdata_o = {{(32-SOURCE_ID_WIDTH){1'b0}}, claim_id[0]};

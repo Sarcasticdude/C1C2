@@ -329,8 +329,10 @@ wire 										rts_pad_o, dtr_pad_o;		   // modem control outputs
 `else
 wire [7:0] 								lsr;
 `endif
-wire 										lsr0, lsr1, lsr2, lsr3, lsr4, lsr5, lsr6, lsr7;
-reg										lsr0r, lsr1r, lsr2r, lsr3r, lsr4r, lsr5r, lsr6r, lsr7r;
+wire 										lsr0, lsr1, lsr2, lsr3, lsr4, lsr5, lsr6;
+reg										lsr0r, lsr1r, lsr2r, lsr3r, lsr4r, lsr5r, lsr6r;
+reg										lsr7r;
+wire [7:0] 								lsr_rd; // LSR value returned by a read
 wire 										lsr_mask; // lsr_mask
 
 //
@@ -369,15 +371,13 @@ reg 										rf_pop;
 wire [`UART_FIFO_REC_WIDTH-1:0] 	rf_data_out;
 wire 										rf_error_bit; // an error (parity or framing) is inside the fifo
 wire 					rf_overrun;
+wire 					rf_error_push; // a character with PE/FE/BI has entered the fifo (one clock pulse)
 wire 					rf_push_pulse;
 wire [`UART_FIFO_COUNTER_W-1:0] 	rf_count;
 wire [`UART_FIFO_COUNTER_W-1:0] 	tf_count;
 wire [2:0] 								tstate;
 wire [9:0] 								counter_t;
 
-wire                      thre_set_en; // THRE status is delayed one character time when a character is written to fifo.
-reg  [7:0]                block_cnt;   // While counter counts, THRE status is blocked (delayed one character cycle)
-reg  [7:0]                block_value; // One character length minus stop bit
 
 // Transmitter Instance
 wire serial_out;
@@ -403,19 +403,19 @@ assign stx_pad_o = loopback ? 1'b1 : serial_out;
 
 // Receiver Instance
 uart_receiver receiver(clk, wb_rst_i, lcr, rf_pop, serial_in, enable, 
-	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse);
+	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse, rf_error_push);
 
 
 // Asynchronous reading here because the outputs are sampled in uart_wb.v file 
 always @(dl or dlab or ier or iir or scratch
-			or lcr or lsr or msr or rf_data_out or wb_addr_i or wb_re_i)   // asynchrounous reading
+			or lcr or lsr_rd or msr or rf_data_out or wb_addr_i or wb_re_i)   // asynchrounous reading
 begin
 	case (wb_addr_i)
 		`UART_REG_RB   : wb_dat_o = dlab ? dl[`UART_DL1] : rf_data_out[10:3];
 		`UART_REG_IE	: wb_dat_o = dlab ? dl[`UART_DL2] : {4'd0,ier};
 		`UART_REG_II	: wb_dat_o = {4'b1100,iir};
 		`UART_REG_LC	: wb_dat_o = lcr;
-		`UART_REG_LS	: wb_dat_o = lsr;
+		`UART_REG_LS	: wb_dat_o = lsr_rd;
 		`UART_REG_MS	: wb_dat_o = msr;
 		`UART_REG_SR	: wb_dat_o = scratch;
 		default:  wb_dat_o = 8'b0; // ??
@@ -619,9 +619,17 @@ assign lsr1 = rf_overrun;     // Receiver overrun error
 assign lsr2 = rf_data_out[1]; // parity error bit
 assign lsr3 = rf_data_out[0]; // framing error bit
 assign lsr4 = rf_data_out[2]; // break error in the character
-assign lsr5 = (tf_count==5'b0 && thre_set_en);  // transmitter fifo is empty
-assign lsr6 = (tf_count==5'b0 && thre_set_en && (tstate == /*`S_IDLE */ 0)); // transmitter empty
-assign lsr7 = rf_error_bit | rf_overrun;
+// 2026-12-11 (verification finding F3, docs/apb4_native/UART.md): THRE/TEMT follow the TX FIFO
+// directly. Upstream blocked both for about one character time after a THR write into an empty
+// FIFO (block_cnt / thre_set_en), which also delayed the THRE interrupt. UART_spec: THRE = 1
+// when the transmitter FIFO is empty. A write still clears lsr5r/lsr6r (fifo_write); THRE is
+// set again when tf_count returns to 0, i.e. when the byte has moved to the shift register.
+// ~tf_push: a byte on its way into the FIFO (the clock after the THR write) counts as "not
+// empty". Without it, a write landing in the clock where the last byte is popped saw tf_count
+// reach 0 for one clock and set THRE with that new byte still in the FIFO.
+assign lsr5 = (tf_count==5'b0 && ~tf_push);  // transmitter fifo is empty
+assign lsr6 = (tf_count==5'b0 && ~tf_push && (tstate == /*`S_IDLE */ 0)); // transmitter empty
+// lsr7: see "lsr bit 7" below (F4 2026-12-15: no overrun term)
 
 // lsr bit0 (receiver data available)
 reg 	 lsr0_d;
@@ -646,6 +654,25 @@ always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr1r <= 0;
 	else	lsr1r <= lsr_mask ? 1'b0 : lsr1r || (lsr1 && ~lsr1_d); // set on rise
 
+// 2026-12-15 (verification finding F2): in lsr2r/lsr3r/lsr4r the set pulse now wins over the
+// clear by an LSR read. The set is a one-clock rise pulse (new character at the top of the RX
+// FIFO); an LSR read in that same clock cleared the bit and the flag of that character was
+// never shown. Now that read still returns 0 and the next LSR read returns the flag.
+// 2026-12-22 (verification finding DB-2): that was one LSR read late, and the flag was stored
+// and shown by the next read also when the character had been read out in between (PE = 1 and
+// an RLS interrupt with an empty FIFO). Now the LSR read in the clock of the set pulse returns
+// the flag (lsr_rd below) and clears it, so the clear wins again in the registers. Without a
+// read in that clock the flag is stored as before.
+// 2026-12-17 (verification finding N3): the set condition is also true in the clock where a
+// new character has come to the top of the RX FIFO (rf_pop_d, the clock after rf_pop). With
+// the rise alone, the second of two error characters in a row gave no rise (the flag goes from
+// 1 to 1), so after an LSR read of the first one its flag was never shown.
+reg rf_pop_d;
+always @(posedge clk or posedge wb_rst_i)
+	if (wb_rst_i) rf_pop_d <= 0;
+	else rf_pop_d <= rf_pop;
+wire lsr2_set, lsr3_set, lsr4_set; // set pulses of LSR bits 2-4, assigned below
+
 // lsr bit 2 (parity error)
 reg lsr2_d; // delayed
 
@@ -655,7 +682,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr2r <= 0;
-	else lsr2r <= lsr_mask ? 1'b0 : lsr2r || (lsr2 && ~lsr2_d); // set on rise
+	else lsr2r <= lsr_mask ? 1'b0 : lsr2r || lsr2_set; // a read in the clock of the set shows the flag (lsr_rd)
 
 // lsr bit 3 (framing error)
 reg lsr3_d; // delayed
@@ -666,7 +693,7 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr3r <= 0;
-	else lsr3r <= lsr_mask ? 1'b0 : lsr3r || (lsr3 && ~lsr3_d); // set on rise
+	else lsr3r <= lsr_mask ? 1'b0 : lsr3r || lsr3_set;
 
 // lsr bit 4 (break indicator)
 reg lsr4_d; // delayed
@@ -677,7 +704,12 @@ always @(posedge clk or posedge wb_rst_i)
 
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr4r <= 0;
-	else lsr4r <= lsr_mask ? 1'b0 : lsr4r || (lsr4 && ~lsr4_d);
+	else lsr4r <= lsr_mask ? 1'b0 : lsr4r || lsr4_set;
+
+// set pulses: rise of the flag of the top character, or a new top character after an RBR read (N3)
+assign lsr2_set = lsr2 && (~lsr2_d || rf_pop_d);
+assign lsr3_set = lsr3 && (~lsr3_d || rf_pop_d);
+assign lsr4_set = lsr4 && (~lsr4_d || rf_pop_d);
 
 // lsr bit 5 (transmitter fifo is empty)
 reg lsr5_d;
@@ -702,15 +734,27 @@ always @(posedge clk or posedge wb_rst_i)
 	else lsr6r <= (fifo_write) ? 1'b0 : lsr6r || (lsr6 && ~lsr6_d);
 
 // lsr bit 7 (error in fifo)
-reg lsr7_d;
-
-always @(posedge clk or posedge wb_rst_i)
-	if (wb_rst_i) lsr7_d <= 0;
-	else lsr7_d <= lsr7;
-
+// UART_spec: "At least one parity error, framing error or break indications have been received
+// and are inside the FIFO. The bit is cleared upon reading from the register."
+// 2026-12-22 (verification finding DB-1): set when a character with PE/FE/BI enters the RX
+// FIFO (rf_error_push), cleared by an LSR read or by the RX FIFO reset (F5). Upstream set it
+// on a rise of "some error in the FIFO", so a new error character did not set it again while
+// an older one was still in the FIFO. This replaces the change of 2026-12-17 (N1), which kept
+// the bit at 1 until the error was reported, as the PC16550D does; UART_spec is the reference.
+// As for bits 2-4, an LSR read in the clock of the set pulse returns the bit and clears it.
 always @(posedge clk or posedge wb_rst_i)
 	if (wb_rst_i) lsr7r <= 0;
-	else lsr7r <= lsr_mask ? 1'b0 : lsr7r || (lsr7 && ~lsr7_d);
+	else lsr7r <= (lsr_mask | rx_reset) ? 1'b0 : lsr7r || rf_error_push;
+
+// LSR value returned by a read.
+// 2026-12-22 (verification findings DB-1, DB-2, DB-3): the registers above are loaded one clock
+// after their set condition. A read in that clock returned the old value, and a native APB read
+// lands exactly there: 2 PCLK after the RBR read for PE/FE/BI of the new top character, 2 PCLK
+// after the FCR write for THRE. The read value now includes the set conditions of that clock.
+// THRE/TEMT: fifo_write clears lsr5r/lsr6r and cannot be in the same clock as a read.
+// The interrupt logic still uses the registers (lsr), its timing is not changed.
+assign lsr_rd = lsr | { rf_error_push & ~rx_reset, lsr6 & ~lsr6_d, lsr5 & ~lsr5_d,
+                        lsr4_set, lsr3_set, lsr2_set, 2'b00 };
 
 // Frequency divider
 always @(posedge clk or posedge wb_rst_i) 
@@ -735,36 +779,6 @@ begin
 		else
 			enable <= 1'b0;
 end
-
-// Delaying THRE status for one character cycle after a character is written to an empty fifo.
-always @(lcr)
-  case (lcr[3:0])
-    4'b0000                             : block_value =  95; // 6 bits
-    4'b0100                             : block_value = 103; // 6.5 bits
-    4'b0001, 4'b1000                    : block_value = 111; // 7 bits
-    4'b1100                             : block_value = 119; // 7.5 bits
-    4'b0010, 4'b0101, 4'b1001           : block_value = 127; // 8 bits
-    4'b0011, 4'b0110, 4'b1010, 4'b1101  : block_value = 143; // 9 bits
-    4'b0111, 4'b1011, 4'b1110           : block_value = 159; // 10 bits
-    4'b1111                             : block_value = 175; // 11 bits
-  endcase // case(lcr[3:0])
-
-// Counting time of one character minus stop bit
-always @(posedge clk or posedge wb_rst_i)
-begin
-  if (wb_rst_i)
-    block_cnt <= 8'd0;
-  else
-  if(lsr5r & fifo_write)  // THRE bit set & write to fifo occured
-    block_cnt <= SIM ? 8'd1 : block_value;
-  else
-  if (enable & block_cnt != 8'b0)  // only work on enable times
-    block_cnt <= block_cnt - 8'd1;  // decrement break counter
-end // always of break condition detection
-
-// Generating THRE status enable signal
-assign thre_set_en = ~(|block_cnt);
-
 
 //
 //	INTERRUPT LOGIC
@@ -867,50 +881,55 @@ begin
 	if (wb_rst_i)	
 		int_o <= 1'b0;
 	else
-		int_o <=
-					rls_int_pnd		?	~lsr_mask					:
-					rda_int_pnd		? 1'b1								:
-					ti_int_pnd		? ~fifo_read					:
-					thre_int_pnd	? !(fifo_write & iir_read) :
-					ms_int_pnd		? ~msr_read						:
-					1'd0;	// if no interrupt are pending
+		// 2026-12-15 (verification finding F9-a): OR of all pending interrupts, each with its own
+		// clear term. This was a priority chain: in the clock where the highest pending interrupt
+		// was cleared the chain gave 0 without looking at the lower ones, so INT_O dropped for
+		// one clock although another interrupt was still pending.
+		int_o <= (rls_int_pnd  & ~lsr_mask)  |
+		          rda_int_pnd                |
+		         (ti_int_pnd   & ~fifo_read) |
+		          thre_int_pnd               |
+		         (ms_int_pnd   & ~msr_read);
 end
 
 
 // Interrupt Identification register
-always @(posedge clk or posedge wb_rst_i)
+// 2026-12-22 (verification finding DB-4, was F9-b): iir is the priority encoding of the pending
+// interrupts in the current clock. It was a register loaded from them, one clock later. After
+// an RBR read that removed the RDA interrupt, an IIR read 2 PCLK later (the next native APB
+// transfer) still returned RDA; as it did not show THRE it did not clear THRE either, so the
+// read after it was wrong too. The THRE clear (thre_int_pnd above) uses this same value, so a
+// read that returns THRE is the read that clears it.
+always @*
 begin
-	if (wb_rst_i)
-		iir <= 1;
-	else
 	if (rls_int_pnd)  // interrupt is pending
 	begin
-		iir[`UART_II_II] <= `UART_II_RLS;	// set identification register to correct value
-		iir[`UART_II_IP] <= 1'b0;		// and clear the IIR bit 0 (interrupt pending)
+		iir[`UART_II_II] = `UART_II_RLS;	// set identification register to correct value
+		iir[`UART_II_IP] = 1'b0;		// and clear the IIR bit 0 (interrupt pending)
 	end else // the sequence of conditions determines priority of interrupt identification
 	if (rda_int)
 	begin
-		iir[`UART_II_II] <= `UART_II_RDA;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_RDA;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (ti_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_TI;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_TI;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (thre_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_THRE;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_THRE;
+		iir[`UART_II_IP] = 1'b0;
 	end
 	else if (ms_int_pnd)
 	begin
-		iir[`UART_II_II] <= `UART_II_MS;
-		iir[`UART_II_IP] <= 1'b0;
+		iir[`UART_II_II] = `UART_II_MS;
+		iir[`UART_II_IP] = 1'b0;
 	end else	// no interrupt is pending
 	begin
-		iir[`UART_II_II] <= 0;
-		iir[`UART_II_IP] <= 1'b1;
+		iir[`UART_II_II] = 0;
+		iir[`UART_II_IP] = 1'b1;
 	end
 end
 

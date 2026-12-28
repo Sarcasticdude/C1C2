@@ -252,6 +252,7 @@ module data_path import cvw::*; #(
     output logic [3:0]   uncached_axi_awid_o,
     output logic [7:0]   uncached_axi_awlen_o,
     output logic [1:0]   uncached_axi_awburst_o,
+    output logic [2:0]   uncached_axi_awprot_o,   // P0-8: {instr=0, nonsecure=0, privileged}
     // AXI Write Data Channel
     output logic         uncached_axi_wvalid_o,
     input  logic         uncached_axi_wready_i,
@@ -270,6 +271,7 @@ module data_path import cvw::*; #(
     output logic [3:0]   uncached_axi_arid_o,
     output logic [7:0]   uncached_axi_arlen_o,
     output logic [1:0]   uncached_axi_arburst_o,
+    output logic [2:0]   uncached_axi_arprot_o,   // P0-8: {instr=0, nonsecure=0, privileged}
     // AXI Read Data Channel
     input  logic         uncached_axi_rvalid_i,
     output logic         uncached_axi_rready_o,
@@ -2148,6 +2150,8 @@ module data_path import cvw::*; #(
     // uc_ack_q mark_debug'd for the ILA_UNCSTORE ILA (single-cycle UC-complete
     // pulse). TEMPORARY — see TEMPORARY_FPGA_CHANGES.md.
     logic        uc_ack_q;
+    logic        uc_error_q;      // F12: forward-declared, read by load_access_fault_mem
+    logic        uc_is_write_q;   // F12: forward-declared, read by load_access_fault_mem
     `UCDBG logic uncached_stall;              // ILA: is the pipeline actually held?
 
     // enable the SFENCE_DRAIN_FIX plumbing
@@ -2439,6 +2443,14 @@ module data_path import cvw::*; #(
     // anyway. The sticky giveup_fault_q below still turns every give-up into a precise access fault on
     // the next valid MEM instruction (stval = give-up address). Only a bus give-up changes behaviour.
     wire l2_giveup_err_mem = 1'b0;
+    // F12 (2026-11-26, docs/apb4_native/PHASE0_PREP_PLAN.md B6): an uncached READ that gets an
+    // AXI error (SLVERR from APB PSLVERR, DECERR from the xbar) was completed with its data and
+    // the error dropped (uc_error_q had no reader). The load is still in MEM (uncached_stall holds
+    // it until uc_ack_q), so raise a precise load access fault exactly like l2_giveup_err_mem.
+    // Uncached STORES reach the bus only after commit (see the UC FSM), so their errors cannot
+    // be precise; they stay unreported (the write itself is blocked by the slave).
+    // Tests: apb_err_read_fault.S, apb_err_rules.S (enforce mode).
+    wire uc_rd_bus_err_mem = uc_ack_q & uc_error_q & ~uc_is_write_q & ~sel_hptw;
     // DFAULT_Q (2026-10-08): D-MMU faults reach the MEM stage only through the precheck flops,
     // never live. The live D-TLB -> PA -> PMP -> fault cone headed every failing path of the
     // 81.25 MHz cut4b build (-> exception_mem / LSU request gating / dfault arming -> ROB).
@@ -2446,6 +2458,7 @@ module data_path import cvw::*; #(
     // later from the flop instead: +1 cycle on a faulting paged access, nothing otherwise.
     assign load_access_fault_mem      = (mmu_active_w ? precheck_laf_q : pma_load_fault_mem)
                                         | (l2_giveup_err_mem & mem_to_reg_req_mem)
+                                        | (uc_rd_bus_err_mem & mem_to_reg_req_mem)
                                         | atomic_malign_laf
                                         ;
     assign store_amo_access_fault_mem = (mmu_active_w ? precheck_saf_q : pma_store_amo_fault_mem)
@@ -3217,14 +3230,13 @@ module data_path import cvw::*; #(
     `UCDBG uc_state_t uc_state_q;
     uc_state_t uc_state_d;
     logic [63:0] uc_rdata_q;
-    // uc_ack_q declared earlier (forward declaration before LSU instance)
-    logic        uc_error_q;
+    // uc_ack_q, uc_error_q declared earlier (forward declarations)
 
     // Registered request info (latched when starting transaction)
     logic [31:0] uc_addr_q;
     logic [63:0] uc_wdata_q;
     logic [7:0]  uc_wstrb_q;
-    logic        uc_is_write_q;
+    // uc_is_write_q declared earlier (forward declaration)
 
     // Uncached AXI output registers
     `UCDBG logic uc_awvalid_q;
@@ -3278,6 +3290,91 @@ module data_path import cvw::*; #(
                 uc_done_q <= 1'b0;
         end
     end
+
+    // ============================================================
+    // UC_RD_INT_GUARD (F11, 2026-11-26; docs/apb4_native/Q8_SPECULATIVE_MMIO.md)
+    // ============================================================
+    // An uncached READ has a side effect at the peripheral the moment it reaches the bus
+    // (UART RBR pop, LSR/IIR/MSR clear, PLIC claim, SPI SPDR pop / SPI2 burst). An interrupt
+    // is taken at a commit boundary (int_boundary_ok) and resets the whole ROB, so a younger
+    // load whose read has already gone out is squashed and later re-executed: the side effect
+    // happens twice. int_committed_busy covered only (uc_state_q != IDLE & ~uc_ack_q), which
+    // misses (a) the cycle the read is launched and (b) the time between uc_ack_q and the
+    // load's retirement. Reproduced: tests/directed/perif/q8_uart_csr_replay.S (8/8 bytes
+    // lost) and q8_plic_csr_replay.S (8/8 claims lost).
+    // Fix: never launch a read in a trap cycle, and block interrupts from launch until that
+    // load retires. Branch flushes come from MEM (rob.sv flush_rst) and cannot squash a load
+    // that is already in MEM, so only a trap can kill a launched read; a trap (exception)
+    // clears the guard. Stores are unaffected (they reach the bus only after commit).
+`ifndef NO_UC_RD_INT_GUARD
+    wire uc_rd_fire_ok_int = ~trap;
+`else
+    wire uc_rd_fire_ok_int = 1'b1;
+`endif
+    // UC_RD_HEAD_ONLY (BL-03, 2026-12-04): an uncached read is launched only when its load is
+    // the ROB head, i.e. every older instruction has committed. Before, it could launch while
+    // an OLDER instruction had already excepted in MEM (misaligned load, illegal instruction,
+    // PSLVERR fault, ...) but was not yet at the head (e.g. behind a slow divu): the read's side
+    // effect happened for a load that never executes architecturally (bl03_exc_replay.S: 8/8
+    // UART bytes lost per case). Exceptions are recorded in MEM but taken at commit, and
+    // exception_mem does not stop younger instructions, so "head only" is the general rule.
+    // A waiting load is re-checked every cycle; older instructions never wait on it.
+`ifndef NO_UC_RD_HEAD_ONLY
+    wire uc_rd_fire_ok = uc_rd_fire_ok_int & (rob_id_mem == rob_head);
+`else
+    wire uc_rd_fire_ok = uc_rd_fire_ok_int;
+`endif
+    // A load that is waiting for the UC FSM when a trap is taken is squashed, but the LSU
+    // keeps presenting it after the trap (measured: c=71123 trap with rdreq=1, c=71124 the
+    // same request launched on the bus with the ROB already reset). Mark it stale; the FSM
+    // completes it without touching the bus (UC_IDLE below). Cleared once consumed or once
+    // the LSU drops the request (e.g. it was a cacheable load).
+    logic uc_rd_stale_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            uc_rd_stale_q <= 1'b0;
+`ifndef NO_UC_RD_INT_GUARD
+        else if (trap & core_mem_read)
+            uc_rd_stale_q <= 1'b1;
+`endif
+        else if (uc_rd_stale_q & (((uc_state_q == UC_IDLE) & ~uc_ack_q & uncached_rd_req) | ~core_mem_read))
+            uc_rd_stale_q <= 1'b0;
+    end
+    logic                         uc_rd_live_q;
+    logic [$clog2(ROB_DEPTH)-1:0] uc_rd_live_rob_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            uc_rd_live_q     <= 1'b0;
+            uc_rd_live_rob_q <= '0;
+        end else if (trap) begin
+            uc_rd_live_q     <= 1'b0;                 // whole ROB reset: the load is gone
+        end else if ((uc_state_q == UC_IDLE) & ~uc_ack_q & uncached_rd_req & uc_rd_fire_ok & ~uc_rd_stale_q) begin
+            uc_rd_live_q     <= 1'b1;                 // read launched this cycle
+            uc_rd_live_rob_q <= rob_id_mem;
+        end else if (uc_rd_live_q & flush_rst & (uc_state_q != UC_IDLE) & ~uc_is_write_q) begin
+            uc_rd_live_q     <= 1'b0;                 // FSM discards it (flushed-read path)
+        end else if (uc_rd_live_q & rob_head_commit & (rob_head == uc_rd_live_rob_q)) begin
+            uc_rd_live_q     <= 1'b0;                 // the load retired
+        end
+    end
+`ifndef NO_UC_RD_INT_GUARD
+    wire uc_rd_int_block = uc_rd_live_q;
+`else
+    wire uc_rd_int_block = 1'b0;
+`endif
+`ifndef SYNTHESIS
+    // A guard that never clears would block interrupts forever: flag it in simulation.
+    int unsigned uc_rd_live_cnt;
+    always_ff @(posedge clk) begin
+        if (!reset_n || !uc_rd_live_q) uc_rd_live_cnt <= 0;
+        else begin
+            uc_rd_live_cnt <= uc_rd_live_cnt + 1;
+            if (uc_rd_live_cnt == 200000)
+                $error("UC_RD_INT_GUARD: guard held for 200000 cycles (rob %0d, head %0d)",
+                       uc_rd_live_rob_q, rob_head);
+        end
+    end
+`endif
 
     // ============================================================
     // UC-FSM watchdog (silicon S-mode MMIO hang)
@@ -3455,7 +3552,14 @@ module data_path import cvw::*; #(
 
             case (uc_state_q)
                 UC_IDLE: begin
-                    if (~uc_ack_q & uncached_rd_req) begin
+                    if (~uc_ack_q & uncached_rd_req & uc_rd_stale_q) begin
+                        // F11: this request belongs to a load squashed by a trap (the LSU keeps
+                        // presenting an in-progress load after a trap). Complete it WITHOUT a
+                        // bus access, so the peripheral's read side effect never happens; the
+                        // LSU's stale-completion logic discards the (zero) data.
+                        uc_rdata_q <= '0;
+                        uc_ack_q   <= 1'b1;
+                    end else if (~uc_ack_q & uncached_rd_req & uc_rd_fire_ok) begin
                         // hw065 read fix: same addr[2] loss as the store path, but loads
                         // have no byte strobe. Recover addr[2] from mem_addr_mem_virt[2]
                         // (the un-aligned LSU effective address) so uncached MMIO reads
@@ -3627,6 +3731,20 @@ module data_path import cvw::*; #(
     assign uncached_axi_arid_o    = 4'd1;           // Different ID from cache
     assign uncached_axi_arlen_o   = 8'd0;           // Single beat
     assign uncached_axi_arburst_o = 2'b00;          // FIXED
+    // P0-8 (docs/apb4_native/PHASE0_PREP_PLAN.md §5.2): AxPROT for the uncached master.
+    // [0] privileged = effective data privilege (MPRV-aware, as the PMP check) is S or M;
+    // [1] = 0 secure (no TrustZone-style split on this SoC); [2] = 0 data. Latched when the
+    // UC FSM accepts the access. A committed store drains after commit, so a store issued
+    // just before an xRET/trap carries the privilege at drain time (documented limitation;
+    // PPROT is informational unless CX_APB_PROT_CHECK is defined).
+    logic uc_priv_q;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n)                                   uc_priv_q <= 1'b1;
+        else if ((uc_state_q == UC_IDLE) & ~uc_ack_q & (uncached_rd_req | uncached_wr_req))
+                                                        uc_priv_q <= (pmp_bare_priv != 2'b00);
+    end
+    assign uncached_axi_arprot_o = {2'b00, uc_priv_q};
+    assign uncached_axi_awprot_o = {2'b00, uc_priv_q};
     // Assert RREADY across the whole read transaction (UC_AR_WAIT and UC_R_WAIT) whenever
     // the 1-deep skid is empty, so a 0-cycle, single-cycle or skewed RVALID from the
     // un-registered xbar R channel is always captured and never lost.
@@ -4450,7 +4568,7 @@ module data_path import cvw::*; #(
     wire int_sfence_busy = sfencevmaM;
     wire int_committed_busy = int_walk_busy | lsu_txn_busy | uncached_stall | int_sfence_busy
                             | fencei_drain_stall | wfi_wait_stall | atomic_unit_stall_q
-                            | int_store_busy;
+                            | int_store_busy | uc_rd_int_block;  // F11 UC_RD_INT_GUARD (APB line)
     wire int_boundary_ok    = rob_head_commit & ~int_committed_busy;
     // debug halt (F11): everything dispatched has retired and committed stores are globally visible
     // merged 2026-10-13 (F11 + LSUDQ_CQ): the ROB can be empty while committed stores are still

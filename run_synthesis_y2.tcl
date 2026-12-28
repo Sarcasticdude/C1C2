@@ -1713,8 +1713,6 @@ read_verilog -sv $SOC_DIR/core/inst_mem.sv
 read_verilog -sv $SOC_DIR/core/l2_cache.sv
 read_verilog -sv $SOC_DIR/core/axi_mem_slave.sv
 read_verilog -sv $SOC_DIR/core/boot_rom_axi.sv
-read_verilog -sv $SOC_DIR/core/spi2_axi.sv
-read_verilog -sv $SOC_DIR/core/uart_axi.sv
 read_verilog -sv $SOC_DIR/core/wb_axi_slave.sv
 ## ---------- DMA (docs/DMA_INTEGRATION_PLAN.md): xbar master 3 + slave 7 (built in) ----------
 foreach _f {deps/pulp_axi_stream/axi_stream_intf.sv deps/opentitan/prim_util_pkg.sv deps/opentitan/top_pkg.sv deps/opentitan/prim_mubi_pkg.sv deps/opentitan/prim_secded_pkg.sv deps/opentitan/tlul_pkg.sv deps/opentitan/prim_subreg_pkg.sv rtl/dma_pkg.sv rtl/dma_reg_pkg.sv deps/opentitan/top_racl_pkg.sv deps/opentitan/prim_alert_pkg.sv rtl/dma.sv rtl/dma_axi_datapath.sv rtl/dma_axi_lite_csr_adapter.sv rtl/dma_reg_top.sv deps/opentitan/prim_alert_sender.sv deps/opentitan/prim_buf.sv deps/opentitan/prim_diff_decode.sv deps/opentitan/prim_flop.sv deps/opentitan/prim_flop_2sync.sv deps/opentitan/prim_flop_en.sv deps/opentitan/prim_intr_hw.sv deps/opentitan/prim_onehot_check.sv deps/opentitan/prim_reg_we_check.sv deps/opentitan/prim_sec_anchor_buf.sv deps/opentitan/prim_sec_anchor_flop.sv deps/opentitan/prim_sparse_fsm_flop.sv deps/opentitan/prim_subreg.sv deps/opentitan/prim_subreg_arb.sv deps/opentitan/prim_subreg_ext.sv deps/opentitan/prim_xnor2.sv dma_lite_bridge.sv dma_wrap.sv} {
@@ -1742,6 +1740,15 @@ if {$C1C2} {
         }
     }
 }
+## APB peripheral bus (docs/APB_PERIPHERAL_MIGRATION_PLAN.md): replaced axim2wbsp + wb_intercon.
+read_verilog -sv $SOC_DIR/apb/axi_apb_bridge.sv
+read_verilog -sv $SOC_DIR/apb/apb_decoder.sv
+read_verilog -sv $SOC_DIR/apb/apb_err_pkg.sv
+read_verilog -sv $SOC_DIR/apb/apb_slot_port.sv
+read_verilog -sv $SOC_DIR/apb/apb_err_cap.sv
+read_verilog -sv $SOC_DIR/apb/apb2wb_classic.sv
+read_verilog -sv $SOC_DIR/apb/apb_spi_burst.sv
+read_verilog -sv $SOC_DIR/apb/apb_checker.sv
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
@@ -1789,24 +1796,17 @@ read_verilog     $SOC_DIR/core/l2_cache_tag_ram_32.v
 read_verilog -sv $SOC_DIR/core/sram_32k_wrapper.sv
 
 ## ---------- Wishbone interconnect ----------
-read_verilog     $SOC_DIR/WishboneInterconnect/wb_intercon_1.2.2-r1/wb_mux.v
-read_verilog -sv $SOC_DIR/WishboneInterconnect/wb_intercon.sv
-read_verilog -sv $SOC_DIR/WishboneInterconnect/wishbone_controller.sv
 
 ## ---------- AXI-to-Wishbone bridge (ZipCPU) ----------
-read_verilog     $SOC_DIR/axi2wb_bridge/skidbuffer.v
-read_verilog     $SOC_DIR/axi2wb_bridge/sfifo.v
-read_verilog     $SOC_DIR/axi2wb_bridge/axi_addr.v
-read_verilog     $SOC_DIR/axi2wb_bridge/aximrd2wbsp.v
-read_verilog     $SOC_DIR/axi2wb_bridge/aximwr2wbsp.v
-read_verilog     $SOC_DIR/axi2wb_bridge/wbarbiter.v
-read_verilog     $SOC_DIR/axi2wb_bridge/axim2wbsp.v
 
 ## ---------- Peripherals ----------
 read_verilog     $SOC_DIR/uncore/gpio/gpio_defines.v
 read_verilog -sv $SOC_DIR/uncore/gpio/bidirec.sv
+read_verilog -sv $SOC_DIR/uncore/gpio/gpio_core.sv
 read_verilog -sv $SOC_DIR/uncore/gpio/gpio_top.sv
+read_verilog -sv $SOC_DIR/apb/periph/gpio_apb.sv
 read_verilog     $SOC_DIR/uncore/spi/fifo4.v
+read_verilog -sv $SOC_DIR/uncore/spi/spi_core.sv
 read_verilog -sv $SOC_DIR/uncore/spi/simple_spi.sv
 read_verilog     $SOC_DIR/uncore/uart/uart_defines.v
 read_verilog     $SOC_DIR/uncore/uart/raminfr.v
@@ -1826,8 +1826,12 @@ read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_defines.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_bit_ctrl.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_byte_ctrl.v
 read_verilog     $SOC_DIR/uncore/i2c/rtl/i2c_master_top.v
+read_verilog     $SOC_DIR/apb/periph/i2c_master_apb.v
 read_verilog -sv $SOC_DIR/uncore/plic/plic_gateway.sv
 read_verilog -sv $SOC_DIR/uncore/plic/plic_core.sv
+read_verilog -sv $SOC_DIR/apb/periph/plic_apb.sv
+read_verilog -sv $SOC_DIR/apb/periph/simple_spi_apb.sv
+read_verilog -sv $SOC_DIR/apb/periph/uart_apb.sv
 read_verilog -sv $SOC_DIR/uncore/plic/plic_top.sv
 
 ## ---------- Debug Unit ----------

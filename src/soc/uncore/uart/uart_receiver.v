@@ -197,7 +197,7 @@
 `default_nettype wire
 
 module uart_receiver (clk, wb_rst_i, lcr, rf_pop, srx_pad_i, enable, 
-	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse);
+	counter_t, rf_count, rf_data_out, rf_error_bit, rf_overrun, rx_reset, lsr_mask, rf_push_pulse, rf_error_push);
 
 input				clk;
 input				wb_rst_i;
@@ -214,6 +214,7 @@ output	[`UART_FIFO_REC_WIDTH-1:0]	rf_data_out;
 output				rf_overrun;
 output				rf_error_bit;
 output 				rf_push_pulse;
+output 				rf_error_push;
 
 reg	[3:0]	rstate;
 reg	[3:0]	rcounter16;
@@ -248,9 +249,13 @@ uart_rfifo #(`UART_FIFO_REC_WIDTH) fifo_rx(
 	.overrun(	rf_overrun	),
 	.count(		rf_count	),
 	.error_bit(	rf_error_bit	),
+	.error_push(	rf_error_push	),
 	.fifo_reset(	rx_reset	),
 	.reset_status(lsr_mask)
 );
+
+// F7: the character in rshift can still become a break (all data bits 0, parity bit 0)
+wire 		maybe_break = (rshift == 8'b0) & ~(lcr[`UART_LC_PE] & rparity);
 
 wire 		rcounter16_eq_7 = (rcounter16 == 4'd7);
 wire		rcounter16_eq_0 = (rcounter16 == 4'd0);
@@ -309,6 +314,7 @@ begin
 				rcounter16 <= rcounter16_minus_1;
 			end
 	sr_rec_prepare:begin
+				rf_push <= 1'b0;   // 2026-12-15 (F7): sr_push can enter here directly
 				case (lcr[/*`UART_LC_BITS*/1:0])  // number of bits in a word
 				2'b00 : rbit_counter <= 3'b100;
 				2'b01 : rbit_counter <= 3'b101;
@@ -403,6 +409,20 @@ begin
         			rf_data_in  <= {rshift, 1'b0, rparity_error, rframing_error};
       		  rf_push 		  <= 1'b1;
     				rstate        <= sr_idle;
+          end
+        // 2026-12-15 (verification finding F7): re-synchronise after a framing error as a
+        // 16550 does. The stop bit was 0 and the line is still 0, and the character cannot be
+        // a break (a data or parity bit was 1): push it at once and take the bad stop bit as
+        // the start bit of the next character. That bit was sampled in its middle one enable
+        // tick ago, so continue in sr_rec_prepare exactly as sr_rec_start does after its check.
+        // Before, the receiver waited here until the line went high and received nothing.
+        // A possible break (all data and parity bits 0) still waits for break_error or line high.
+        else if(rframing_error & ~maybe_break)
+          begin
+       			rf_data_in  <= {rshift, 1'b0, rparity_error, rframing_error};
+      		  rf_push 		  <= 1'b1;
+      			rcounter16 	  <= rcounter16_minus_1;
+    				rstate 		  <= sr_rec_prepare;
           end
         else if(~rframing_error)  // There's always a framing before break_error -> wait for break or srx_pad_i
           begin

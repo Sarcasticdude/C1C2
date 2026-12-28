@@ -621,9 +621,9 @@ end       // close always_ff
   end
   final $display("[LSU_STALE_ASSERT] TOTAL stale lsu completions = %0d", lsu_stale_cnt);
 `endif
-`ifdef ROB_ASSERT   // was `FORMAL: that macro is ALSO used by soc/axi2wb_bridge/*.v,
-                    // whose formal harness does not compile under Verilator, so these
-                    // four ROB invariants could never be enabled. Own macro now.
+`ifdef ROB_ASSERT   // was `FORMAL: that macro was ALSO used by soc/axi2wb_bridge/*.v
+                    // (removed 2026-10-07), whose formal harness never compiled under
+                    // the simulator, so these four ROB invariants could not be enabled.
   // ---- num_entries <-> head/tail coherence (the interface invariant AEP pointed at) ----
   // If this can be violated, the completion guard misjudges liveness: it either accepts a STALE
   // completion (corruption) or discards a LEGITIMATE one (the silent wedge).
@@ -664,7 +664,10 @@ end       // close always_ff
   // not already complete, that entry MUST become complete on the next cycle. If FPV finds a
   // counterexample, it hands back the precise cycle-by-cycle trace that causes a dropped
   // completion -- WITHOUT needing the rare event to reproduce on silicon (~90 min per attempt).
-  wire fml_lsu_ok = lsu_complete
+  // BL-05 (2026-12-04): a completion in a trap_flush cycle is discarded by design (the whole
+  // ROB is reset; the trap_flush arm skips every completion). It happens for a load that took
+  // a bus-error access fault (F12): its own completion lands in the cycle of its trap flush.
+  wire fml_lsu_ok = lsu_complete && !trap_flush
                   && (lsu_rob_dist < num_entries)
                   && rob_entries[lsu_rob_id].valid
                   && !rob_entries[lsu_rob_id].complete;
@@ -672,7 +675,10 @@ end       // close always_ff
   fml_completion_never_dropped: assert property (
       @(posedge clk) disable iff (!reset_n)
       fml_lsu_ok |=> rob_entries[$past(lsu_rob_id)].complete
-  );
+  ) else $error("fml_completion_never_dropped: id=%0d trap_flush=%b exc_mem=%b rob_id_mem=%0d pc_sel=%b tfp=%b head=%0d num=%0d valid_now=%b",
+                $past(lsu_rob_id), $past(trap_flush), $past(exception_mem), $past(rob_id_mem),
+                $past(pc_sel_mem), $past(trap_flush_prev), $past(head), $past(num_entries),
+                rob_entries[$past(lsu_rob_id)].valid);
 
   // Corollary: an entry that is complete must not silently revert to incomplete while it is
   // still the valid head -- that would strand it exactly as the silicon wedge does.

@@ -158,91 +158,7 @@ module axi_intercon
     input  wire        i_io_rvalid,
     output wire        o_io_rready,
 
-    // ---- SPI2 slave (xbar mst port 3, core clock, no CDC) ----
-    output wire  [5:0] o_spiax_awid,
-    output wire [31:0] o_spiax_awaddr,
-    output wire  [7:0] o_spiax_awlen,
-    output wire  [2:0] o_spiax_awsize,
-    output wire  [1:0] o_spiax_awburst,
-    output wire        o_spiax_awlock,
-    output wire  [3:0] o_spiax_awcache,
-    output wire  [2:0] o_spiax_awprot,
-    output wire  [3:0] o_spiax_awregion,
-    output wire  [3:0] o_spiax_awqos,
-    output wire        o_spiax_awvalid,
-    input  wire        i_spiax_awready,
-    output wire  [5:0] o_spiax_arid,
-    output wire [31:0] o_spiax_araddr,
-    output wire  [7:0] o_spiax_arlen,
-    output wire  [2:0] o_spiax_arsize,
-    output wire  [1:0] o_spiax_arburst,
-    output wire        o_spiax_arlock,
-    output wire  [3:0] o_spiax_arcache,
-    output wire  [2:0] o_spiax_arprot,
-    output wire  [3:0] o_spiax_arregion,
-    output wire  [3:0] o_spiax_arqos,
-    output wire        o_spiax_arvalid,
-    input  wire        i_spiax_arready,
-    output wire [63:0] o_spiax_wdata,
-    output wire  [7:0] o_spiax_wstrb,
-    output wire        o_spiax_wlast,
-    output wire        o_spiax_wvalid,
-    input  wire        i_spiax_wready,
-    input  wire  [5:0] i_spiax_bid,
-    input  wire  [1:0] i_spiax_bresp,
-    input  wire        i_spiax_bvalid,
-    output wire        o_spiax_bready,
-    input  wire  [5:0] i_spiax_rid,
-    input  wire [63:0] i_spiax_rdata,
-    input  wire  [1:0] i_spiax_rresp,
-    input  wire        i_spiax_rlast,
-    input  wire        i_spiax_rvalid,
-    output wire        o_spiax_rready,
-
-    // ---- UART1 slave (xbar mst port 4, core clock, no CDC) ----
-    // Moved off Wishbone 2026-10-01: every WB write reached the register
-    // with ZERO DATA on silicon (LCR 03 -> 00). Same cure as SPI2.
-    output wire  [5:0] o_uartax_awid,
-    output wire [31:0] o_uartax_awaddr,
-    output wire  [7:0] o_uartax_awlen,
-    output wire  [2:0] o_uartax_awsize,
-    output wire  [1:0] o_uartax_awburst,
-    output wire        o_uartax_awlock,
-    output wire  [3:0] o_uartax_awcache,
-    output wire  [2:0] o_uartax_awprot,
-    output wire  [3:0] o_uartax_awregion,
-    output wire  [3:0] o_uartax_awqos,
-    output wire        o_uartax_awvalid,
-    input  wire        i_uartax_awready,
-    output wire  [5:0] o_uartax_arid,
-    output wire [31:0] o_uartax_araddr,
-    output wire  [7:0] o_uartax_arlen,
-    output wire  [2:0] o_uartax_arsize,
-    output wire  [1:0] o_uartax_arburst,
-    output wire        o_uartax_arlock,
-    output wire  [3:0] o_uartax_arcache,
-    output wire  [2:0] o_uartax_arprot,
-    output wire  [3:0] o_uartax_arregion,
-    output wire  [3:0] o_uartax_arqos,
-    output wire        o_uartax_arvalid,
-    input  wire        i_uartax_arready,
-    output wire [63:0] o_uartax_wdata,
-    output wire  [7:0] o_uartax_wstrb,
-    output wire        o_uartax_wlast,
-    output wire        o_uartax_wvalid,
-    input  wire        i_uartax_wready,
-    input  wire  [5:0] i_uartax_bid,
-    input  wire  [1:0] i_uartax_bresp,
-    input  wire        i_uartax_bvalid,
-    output wire        o_uartax_bready,
-    input  wire  [5:0] i_uartax_rid,
-    input  wire [63:0] i_uartax_rdata,
-    input  wire  [1:0] i_uartax_rresp,
-    input  wire        i_uartax_rlast,
-    input  wire        i_uartax_rvalid,
-    output wire        o_uartax_rready,
-
-    // ---- CLINT slave (xbar mst port 5) ----
+    // ---- CLINT slave (xbar mst port 3) ----
     output wire  [5:0] o_clintax_awid,
     output wire [31:0] o_clintax_awaddr,
     output wire  [7:0] o_clintax_awlen,
@@ -282,47 +198,6 @@ module axi_intercon
     input  wire        i_clintax_rlast,
     input  wire        i_clintax_rvalid,
     output wire        o_clintax_rready,
-
-    // ---- PLIC slave (xbar mst port 6) ----
-    output wire  [5:0] o_plicax_awid,
-    output wire [31:0] o_plicax_awaddr,
-    output wire  [7:0] o_plicax_awlen,
-    output wire  [2:0] o_plicax_awsize,
-    output wire  [1:0] o_plicax_awburst,
-    output wire        o_plicax_awlock,
-    output wire  [3:0] o_plicax_awcache,
-    output wire  [2:0] o_plicax_awprot,
-    output wire  [3:0] o_plicax_awregion,
-    output wire  [3:0] o_plicax_awqos,
-    output wire        o_plicax_awvalid,
-    input  wire        i_plicax_awready,
-    output wire  [5:0] o_plicax_arid,
-    output wire [31:0] o_plicax_araddr,
-    output wire  [7:0] o_plicax_arlen,
-    output wire  [2:0] o_plicax_arsize,
-    output wire  [1:0] o_plicax_arburst,
-    output wire        o_plicax_arlock,
-    output wire  [3:0] o_plicax_arcache,
-    output wire  [2:0] o_plicax_arprot,
-    output wire  [3:0] o_plicax_arregion,
-    output wire  [3:0] o_plicax_arqos,
-    output wire        o_plicax_arvalid,
-    input  wire        i_plicax_arready,
-    output wire [63:0] o_plicax_wdata,
-    output wire  [7:0] o_plicax_wstrb,
-    output wire        o_plicax_wlast,
-    output wire        o_plicax_wvalid,
-    input  wire        i_plicax_wready,
-    input  wire  [5:0] i_plicax_bid,
-    input  wire  [1:0] i_plicax_bresp,
-    input  wire        i_plicax_bvalid,
-    output wire        o_plicax_bready,
-    input  wire  [5:0] i_plicax_rid,
-    input  wire [63:0] i_plicax_rdata,
-    input  wire  [1:0] i_plicax_rresp,
-    input  wire        i_plicax_rlast,
-    input  wire        i_plicax_rvalid,
-    output wire        o_plicax_rready,
 
     // ---- boot ROM slave (xbar mst port 2, core clock, no CDC) ----
     output wire  [5:0] o_rom_awid,
@@ -405,7 +280,7 @@ module axi_intercon
     output wire        o_ram_rready
     ,
     // DMA (docs/DMA_INTEGRATION_PLAN.md): master 3 = its AXI4 data port,
-    // slave 7 = its register window 0x20002000-0x20002FFF.
+    // slave 4 = its register window 0x20002000-0x20002FFF.
     input  wire  [3:0] i_dma_awid,
     input  wire [31:0] i_dma_awaddr,
     input  wire  [7:0] i_dma_awlen,
@@ -485,7 +360,7 @@ module axi_intercon
     input  wire        i_dmar_rvalid,
     output wire        o_dmar_rready
     ,
-    // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): slave 8 = its register window
+    // LiteSDCard (src/soc/sdcard/sdcard_wrap.sv): slave 5 = its register window
     // 0x20003000-0x20003FFF. Its DMA master is not on the crossbar yet.
     output wire  [5:0] o_sdr_awid,
     output wire [31:0] o_sdr_awaddr,
@@ -529,7 +404,7 @@ module axi_intercon
 `ifdef ETH_NV
     ,
     // ETH_NV: c2_eth_nic. Its DMA (3-bit IDs) shares crossbar master port 2 with sb
-    // through an axi_mux; its registers are slave 9 (0x20004000-0x20004FFF).
+    // through an axi_mux; its registers are slave 6 (0x20004000-0x20004FFF).
     input  wire  [2:0] i_nic_awid,
     input  wire [31:0] i_nic_awaddr,
     input  wire  [7:0] i_nic_awlen,
@@ -710,23 +585,28 @@ module axi_intercon
   localparam int unsigned NoMasters   = 32'd4 + `C2_C1C2_N;
 `endif
 `endif
-  // 2026-09-29: 2 -> 3. Slave 2 is the boot ROM at 0xFFFFF000 (see AddrMap below).
-  // 2026-10-01: 3 -> 4. Slave 3 is SPI2, moved off the Wishbone side because the
-  // pipelined-WB bridge cannot drive a classic-WB slave (see spi2_axi.sv).
-  // 2026-10-01: 4 -> 5. Slave 4 is UART1 at 0x20000000, moved off Wishbone for
-  // the same reason as SPI2 -- measured on silicon, WB writes delivered 0x00.
-  // 2026-10-01: 5 -> 7. Slaves 5/6 are CLINT and PLIC, taken off Wishbone
-  // because its write path delivers ZERO DATA on silicon (measured from both
-  // the core and the debug module), which hangs Linux at local_irq_enable().
-  // SDCARD_EN: slave 7 = DMA registers, slave 8 = LiteSDCard registers.
+  // Slaves (APB migration, docs/APB_PERIPHERAL_MIGRATION_PLAN.md, merged into this line):
+  //   idx 0  APB peripheral bus: axi_apb_bridge -> apb_decoder -> UART1/2, GPIO,
+  //          SPI-flash, SPI2, I2C, PTC (0x20000000, 4 KB) and the PLIC (0x21000000)
+  //   idx 1  DRAM (MIG)        idx 2  boot ROM        idx 3  CLINT (64-bit, own port)
+  //   idx 4  DMA registers     idx 5  LiteSDCard registers
+  //   idx 6  c2_eth_nic registers (ETH_NV)             last: mailbox (C1C2)
+  // History: the boot ROM got its own port 2026-09-29; SPI2, UART1, CLINT and PLIC were
+  // each moved off the axim2wbsp/wb_intercon path 2026-10-01 because its write path
+  // delivered zero data on silicon; that path was replaced by the APB bus, which took
+  // SPI2/UART1/PLIC back off their own ports. The CLINT keeps its own 64-bit port: RV64
+  // software accesses mtime/mtimecmp as single 8-byte words.
+  localparam int unsigned IDX_CLINT   = 32'd3;
+  localparam int unsigned IDX_DMA     = 32'd4;
+  localparam int unsigned IDX_SD      = 32'd5;
+  localparam int unsigned IDX_NIC     = 32'd6;   // ETH_NV only
 `ifdef ETH_NV
-  // ETH_NV: slave 9 = c2_eth_nic registers. NoMasters stays 4 (the NIC shares port 2),
-  // so AxiIdWidthSlaves stays 6: no MIG / adapter / slave ID changes.
-  localparam int unsigned NoSlaves    = 32'd10 + `C2_C1C2_N;
-  localparam int unsigned NoRules     = 32'd11 + `C2_C1C2_N;
+  // NoMasters stays as it was without the NIC unless ETH_M5 (the NIC shares port 2).
+  localparam int unsigned NoSlaves    = 32'd7 + `C2_C1C2_N;
+  localparam int unsigned NoRules     = 32'd8 + `C2_C1C2_N;
 `else
-  localparam int unsigned NoSlaves    = 32'd9 + `C2_C1C2_N;
-  localparam int unsigned NoRules     = 32'd10 + `C2_C1C2_N;
+  localparam int unsigned NoSlaves    = 32'd6 + `C2_C1C2_N;
+  localparam int unsigned NoRules     = 32'd7 + `C2_C1C2_N;
 `endif
   // C1C2 only: the secure core's master port and the mailbox's slave port
   localparam int unsigned C1Mst       = NoMasters - 1;
@@ -752,7 +632,7 @@ module axi_intercon
     AxiIdUsedSlvPorts:  AxiIdUsed,
     AxiAddrWidth:       AxiAddrWidth,
     AxiDataWidth:       AxiDataWidth,
-    NoAddrRules:        NoRules // DRAM + boot ROM + SPI2 + UART1 + CLINT + PLIC + 2x io (+ DMA)
+    NoAddrRules:        NoRules // see AddrMap
   };
 
   typedef logic [AxiIdWidthMasters-1:0] id_mst_t;
@@ -847,48 +727,26 @@ module axi_intercon
   // addr_decode.sv:129 asserts start_addr < end_addr -- at 1 KB the range ends at
   // 0xFFFFF400, well short of the wrap, so the earlier 0xFFFFFFFF workaround (which cost
   // one byte of coverage at the very top of the map) is no longer needed.
-  // idx 3 = SPI2 (2026-10-01). Same base and register offsets as the old Wishbone
-  // mapping, so NO SOFTWARE CHANGE. The window is the SPI's 128 bytes, ending
-  // exactly where I2C begins (0x20000300) so the two cannot overlap. This rule
-  // matches BEFORE the default master port (idx 0, the wishbone IO path), so
-  // wb_intercon simply never sees these addresses any more.
-  // idx 4 = UART1 (2026-10-01). 0x20000000..0x20000080 is the window the DTB
-  // declares (serial@20000000, reg = <0x20000000 0x80>), ending exactly where
-  // serial@20000080 (UART2) begins, so UART2 and GPIO (0x20000100) stay on the
-  // Wishbone side untouched.
-  // idx 6 = PLIC  (0x21000000, 16 MB per the DTB: reg = <0x21000000 0x1000000>)
-  // idx 5 = CLINT (0x20010000, 64 KB  per the DTB: reg = <0x20010000 0x10000>)
-  // idx 0 is the io slave (axi2wb_bridge -> wb_intercon). It used to be reached
-  // only as the DEFAULT port for every unmatched address, which meant a stray or
-  // unmapped access was handed to a bridge that never ACKs -- and a Wishbone
-  // access that never ACKs HANGS THE CORE at that instruction (stage1.c:330), it
-  // does not fault. That is the measured cause of the core stopping dead with
-  // mcycle +0. The Wishbone windows are now mapped EXPLICITLY and the default
-  // port is disabled, so anything unmapped goes to axi_xbar's built-in
-  // axi_err_slv and returns a bus error the core can trap instead of hanging.
-  //
-  // The io window is interleaved with the two devices already moved to AXI
-  // (UART1 @ +0x000-0x080 and SPI2 @ +0x280-0x300), so it takes two rules:
-  //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
-  //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
-  // Ranges per wb_intercon.sv:212-218.
+  // idx 0 = the APB bus. Two windows, both explicit: the 4 KB peripheral block and the
+  // 16 MB PLIC. A hole inside them gets PSLVERR from apb_decoder (-> SLVERR -> access
+  // fault). The default master port stays disabled, so any other unmapped address goes
+  // to axi_xbar's built-in axi_err_slv and also faults instead of hanging the core
+  // (stage1.c:330 history: a Wishbone access that never ACKs hung it).
+  // idx 3 = CLINT (0x20010000, 64 KB per the DTB: reg = <0x20010000 0x10000>).
   localparam rule_t [NoRules-1:0] AddrMap = '{
 `ifdef C1C2
-    '{idx: MbxSlv, start_addr: 32'h20006000, end_addr: 32'h20007000}, // 4 KB mailbox, application side
+    '{idx: MbxSlv,    start_addr: 32'h20006000, end_addr: 32'h20007000},  // 4 KB mailbox, application side
 `endif
 `ifdef ETH_NV
-    '{idx: 32'd9, start_addr: 32'h20004000, end_addr: 32'h20005000},  // 4 KB c2_eth_nic registers
+    '{idx: IDX_NIC,   start_addr: 32'h20004000, end_addr: 32'h20005000},  // 4 KB c2_eth_nic registers
 `endif
-    '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
-    '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
-    '{idx: 32'd0, start_addr: 32'h20000300, end_addr: 32'h20001000},  // io: I2C, PTC, rest
-    '{idx: 32'd0, start_addr: 32'h20000080, end_addr: 32'h20000280},  // io: UART2, GPIO, SPI-flash
-    '{idx: 32'd6, start_addr: 32'h21000000, end_addr: 32'h22000000},  // 16 MB PLIC
-    '{idx: 32'd5, start_addr: 32'h20010000, end_addr: 32'h20020000},  // 64 KB CLINT
-    '{idx: 32'd4, start_addr: 32'h20000000, end_addr: 32'h20000080},  // 128 B UART1
-    '{idx: 32'd3, start_addr: 32'h20000280, end_addr: 32'h20000300},  // 128 B SPI2
-    '{idx: 32'd2, start_addr: 32'hFFFFF000, end_addr: 32'hFFFFF400},  // 1 KB boot ROM
-    '{idx: 32'd1, start_addr: 32'h80000000, end_addr: `C2_DRAM_END}}; // DRAM → MIG: 128 MB, 512 MB under DDR3_NV
+    '{idx: IDX_SD,    start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
+    '{idx: IDX_DMA,   start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
+    '{idx: 32'd0,     start_addr: 32'h21000000, end_addr: 32'h22000000},  // 16 MB PLIC (APB slot 7)
+    '{idx: IDX_CLINT, start_addr: 32'h20010000, end_addr: 32'h20020000},  // 64 KB CLINT
+    '{idx: 32'd0,     start_addr: 32'h20000000, end_addr: 32'h20001000},  // 4 KB APB: UART1/2, GPIO, SPI x2, I2C, PTC
+    '{idx: 32'd2,     start_addr: 32'hFFFFF000, end_addr: 32'hFFFFF400},  // 1 KB boot ROM
+    '{idx: 32'd1,     start_addr: 32'h80000000, end_addr: `C2_DRAM_END}}; // DRAM → MIG: 128 MB, 512 MB under DDR3_NV
    slv_req_t  [NoMasters-1:0] masters_req;
    slv_resp_t [NoMasters-1:0] masters_resp;
    mst_req_t  [NoSlaves-1:0]  slaves_req;
@@ -1236,163 +1094,46 @@ module axi_intercon
    assign slaves_resp[0].r_valid = i_io_rvalid;
    assign o_io_rready = slaves_req[0].r_ready;
 
-   // ---- SPI2 slave: xbar mst port 3 straight out, same clock domain ----
-   assign o_spiax_awid = c2_idc(slaves_req[3].aw.id);
-   assign o_spiax_awaddr = slaves_req[3].aw.addr;
-   assign o_spiax_awlen = slaves_req[3].aw.len;
-   assign o_spiax_awsize = slaves_req[3].aw.size;
-   assign o_spiax_awburst = slaves_req[3].aw.burst;
-   assign o_spiax_awlock = slaves_req[3].aw.lock;
-   assign o_spiax_awcache = slaves_req[3].aw.cache;
-   assign o_spiax_awprot = slaves_req[3].aw.prot;
-   assign o_spiax_awregion = slaves_req[3].aw.region;
-   assign o_spiax_awqos = slaves_req[3].aw.qos;
-   assign o_spiax_awvalid = slaves_req[3].aw_valid;
-   assign slaves_resp[3].aw_ready = i_spiax_awready;
-   assign o_spiax_arid = c2_idc(slaves_req[3].ar.id);
-   assign o_spiax_araddr = slaves_req[3].ar.addr;
-   assign o_spiax_arlen = slaves_req[3].ar.len;
-   assign o_spiax_arsize = slaves_req[3].ar.size;
-   assign o_spiax_arburst = slaves_req[3].ar.burst;
-   assign o_spiax_arlock = slaves_req[3].ar.lock;
-   assign o_spiax_arcache = slaves_req[3].ar.cache;
-   assign o_spiax_arprot = slaves_req[3].ar.prot;
-   assign o_spiax_arregion = slaves_req[3].ar.region;
-   assign o_spiax_arqos = slaves_req[3].ar.qos;
-   assign o_spiax_arvalid = slaves_req[3].ar_valid;
-   assign slaves_resp[3].ar_ready = i_spiax_arready;
-   assign o_spiax_wdata = slaves_req[3].w.data;
-   assign o_spiax_wstrb = slaves_req[3].w.strb;
-   assign o_spiax_wlast = slaves_req[3].w.last;
-   assign o_spiax_wvalid = slaves_req[3].w_valid;
-   assign slaves_resp[3].w_ready = i_spiax_wready;
-   assign slaves_resp[3].b.id = c2_idd(i_spiax_bid);
-   assign slaves_resp[3].b.resp = i_spiax_bresp;
-   assign slaves_resp[3].b_valid = i_spiax_bvalid;
-   assign o_spiax_bready = slaves_req[3].b_ready;
-   assign slaves_resp[3].r.id = c2_idd(i_spiax_rid);
-   assign slaves_resp[3].r.data = i_spiax_rdata;
-   assign slaves_resp[3].r.resp = i_spiax_rresp;
-   assign slaves_resp[3].r.last = i_spiax_rlast;
-   assign slaves_resp[3].r_valid = i_spiax_rvalid;
-   assign o_spiax_rready = slaves_req[3].r_ready;
-   assign o_uartax_awid = c2_idc(slaves_req[4].aw.id);
-   assign o_uartax_awaddr = slaves_req[4].aw.addr;
-   assign o_uartax_awlen = slaves_req[4].aw.len;
-   assign o_uartax_awsize = slaves_req[4].aw.size;
-   assign o_uartax_awburst = slaves_req[4].aw.burst;
-   assign o_uartax_awlock = slaves_req[4].aw.lock;
-   assign o_uartax_awcache = slaves_req[4].aw.cache;
-   assign o_uartax_awprot = slaves_req[4].aw.prot;
-   assign o_uartax_awregion = slaves_req[4].aw.region;
-   assign o_uartax_awqos = slaves_req[4].aw.qos;
-   assign o_uartax_awvalid = slaves_req[4].aw_valid;
-   assign slaves_resp[4].aw_ready = i_uartax_awready;
-   assign o_uartax_arid = c2_idc(slaves_req[4].ar.id);
-   assign o_uartax_araddr = slaves_req[4].ar.addr;
-   assign o_uartax_arlen = slaves_req[4].ar.len;
-   assign o_uartax_arsize = slaves_req[4].ar.size;
-   assign o_uartax_arburst = slaves_req[4].ar.burst;
-   assign o_uartax_arlock = slaves_req[4].ar.lock;
-   assign o_uartax_arcache = slaves_req[4].ar.cache;
-   assign o_uartax_arprot = slaves_req[4].ar.prot;
-   assign o_uartax_arregion = slaves_req[4].ar.region;
-   assign o_uartax_arqos = slaves_req[4].ar.qos;
-   assign o_uartax_arvalid = slaves_req[4].ar_valid;
-   assign slaves_resp[4].ar_ready = i_uartax_arready;
-   assign o_uartax_wdata = slaves_req[4].w.data;
-   assign o_uartax_wstrb = slaves_req[4].w.strb;
-   assign o_uartax_wlast = slaves_req[4].w.last;
-   assign o_uartax_wvalid = slaves_req[4].w_valid;
-   assign slaves_resp[4].w_ready = i_uartax_wready;
-   assign slaves_resp[4].b.id = c2_idd(i_uartax_bid);
-   assign slaves_resp[4].b.resp = i_uartax_bresp;
-   assign slaves_resp[4].b_valid = i_uartax_bvalid;
-   assign o_uartax_bready = slaves_req[4].b_ready;
-   assign slaves_resp[4].r.id = c2_idd(i_uartax_rid);
-   assign slaves_resp[4].r.data = i_uartax_rdata;
-   assign slaves_resp[4].r.resp = i_uartax_rresp;
-   assign slaves_resp[4].r.last = i_uartax_rlast;
-   assign slaves_resp[4].r_valid = i_uartax_rvalid;
-   assign o_uartax_rready = slaves_req[4].r_ready;
-   assign o_clintax_awid = c2_idc(slaves_req[5].aw.id);
-   assign o_clintax_awaddr = slaves_req[5].aw.addr;
-   assign o_clintax_awlen = slaves_req[5].aw.len;
-   assign o_clintax_awsize = slaves_req[5].aw.size;
-   assign o_clintax_awburst = slaves_req[5].aw.burst;
-   assign o_clintax_awlock = slaves_req[5].aw.lock;
-   assign o_clintax_awcache = slaves_req[5].aw.cache;
-   assign o_clintax_awprot = slaves_req[5].aw.prot;
-   assign o_clintax_awregion = slaves_req[5].aw.region;
-   assign o_clintax_awqos = slaves_req[5].aw.qos;
-   assign o_clintax_awvalid = slaves_req[5].aw_valid;
-   assign slaves_resp[5].aw_ready = i_clintax_awready;
-   assign o_clintax_arid = c2_idc(slaves_req[5].ar.id);
-   assign o_clintax_araddr = slaves_req[5].ar.addr;
-   assign o_clintax_arlen = slaves_req[5].ar.len;
-   assign o_clintax_arsize = slaves_req[5].ar.size;
-   assign o_clintax_arburst = slaves_req[5].ar.burst;
-   assign o_clintax_arlock = slaves_req[5].ar.lock;
-   assign o_clintax_arcache = slaves_req[5].ar.cache;
-   assign o_clintax_arprot = slaves_req[5].ar.prot;
-   assign o_clintax_arregion = slaves_req[5].ar.region;
-   assign o_clintax_arqos = slaves_req[5].ar.qos;
-   assign o_clintax_arvalid = slaves_req[5].ar_valid;
-   assign slaves_resp[5].ar_ready = i_clintax_arready;
-   assign o_clintax_wdata = slaves_req[5].w.data;
-   assign o_clintax_wstrb = slaves_req[5].w.strb;
-   assign o_clintax_wlast = slaves_req[5].w.last;
-   assign o_clintax_wvalid = slaves_req[5].w_valid;
-   assign slaves_resp[5].w_ready = i_clintax_wready;
-   assign slaves_resp[5].b.id = c2_idd(i_clintax_bid);
-   assign slaves_resp[5].b.resp = i_clintax_bresp;
-   assign slaves_resp[5].b_valid = i_clintax_bvalid;
-   assign o_clintax_bready = slaves_req[5].b_ready;
-   assign slaves_resp[5].r.id = c2_idd(i_clintax_rid);
-   assign slaves_resp[5].r.data = i_clintax_rdata;
-   assign slaves_resp[5].r.resp = i_clintax_rresp;
-   assign slaves_resp[5].r.last = i_clintax_rlast;
-   assign slaves_resp[5].r_valid = i_clintax_rvalid;
-   assign o_clintax_rready = slaves_req[5].r_ready;
-   assign o_plicax_awid = c2_idc(slaves_req[6].aw.id);
-   assign o_plicax_awaddr = slaves_req[6].aw.addr;
-   assign o_plicax_awlen = slaves_req[6].aw.len;
-   assign o_plicax_awsize = slaves_req[6].aw.size;
-   assign o_plicax_awburst = slaves_req[6].aw.burst;
-   assign o_plicax_awlock = slaves_req[6].aw.lock;
-   assign o_plicax_awcache = slaves_req[6].aw.cache;
-   assign o_plicax_awprot = slaves_req[6].aw.prot;
-   assign o_plicax_awregion = slaves_req[6].aw.region;
-   assign o_plicax_awqos = slaves_req[6].aw.qos;
-   assign o_plicax_awvalid = slaves_req[6].aw_valid;
-   assign slaves_resp[6].aw_ready = i_plicax_awready;
-   assign o_plicax_arid = c2_idc(slaves_req[6].ar.id);
-   assign o_plicax_araddr = slaves_req[6].ar.addr;
-   assign o_plicax_arlen = slaves_req[6].ar.len;
-   assign o_plicax_arsize = slaves_req[6].ar.size;
-   assign o_plicax_arburst = slaves_req[6].ar.burst;
-   assign o_plicax_arlock = slaves_req[6].ar.lock;
-   assign o_plicax_arcache = slaves_req[6].ar.cache;
-   assign o_plicax_arprot = slaves_req[6].ar.prot;
-   assign o_plicax_arregion = slaves_req[6].ar.region;
-   assign o_plicax_arqos = slaves_req[6].ar.qos;
-   assign o_plicax_arvalid = slaves_req[6].ar_valid;
-   assign slaves_resp[6].ar_ready = i_plicax_arready;
-   assign o_plicax_wdata = slaves_req[6].w.data;
-   assign o_plicax_wstrb = slaves_req[6].w.strb;
-   assign o_plicax_wlast = slaves_req[6].w.last;
-   assign o_plicax_wvalid = slaves_req[6].w_valid;
-   assign slaves_resp[6].w_ready = i_plicax_wready;
-   assign slaves_resp[6].b.id = c2_idd(i_plicax_bid);
-   assign slaves_resp[6].b.resp = i_plicax_bresp;
-   assign slaves_resp[6].b_valid = i_plicax_bvalid;
-   assign o_plicax_bready = slaves_req[6].b_ready;
-   assign slaves_resp[6].r.id = c2_idd(i_plicax_rid);
-   assign slaves_resp[6].r.data = i_plicax_rdata;
-   assign slaves_resp[6].r.resp = i_plicax_rresp;
-   assign slaves_resp[6].r.last = i_plicax_rlast;
-   assign slaves_resp[6].r_valid = i_plicax_rvalid;
-   assign o_plicax_rready = slaves_req[6].r_ready;
+   // ---- CLINT slave: xbar mst port 3 straight out, same clock domain ----
+   assign o_clintax_awid = c2_idc(slaves_req[IDX_CLINT].aw.id);
+   assign o_clintax_awaddr = slaves_req[IDX_CLINT].aw.addr;
+   assign o_clintax_awlen = slaves_req[IDX_CLINT].aw.len;
+   assign o_clintax_awsize = slaves_req[IDX_CLINT].aw.size;
+   assign o_clintax_awburst = slaves_req[IDX_CLINT].aw.burst;
+   assign o_clintax_awlock = slaves_req[IDX_CLINT].aw.lock;
+   assign o_clintax_awcache = slaves_req[IDX_CLINT].aw.cache;
+   assign o_clintax_awprot = slaves_req[IDX_CLINT].aw.prot;
+   assign o_clintax_awregion = slaves_req[IDX_CLINT].aw.region;
+   assign o_clintax_awqos = slaves_req[IDX_CLINT].aw.qos;
+   assign o_clintax_awvalid = slaves_req[IDX_CLINT].aw_valid;
+   assign slaves_resp[IDX_CLINT].aw_ready = i_clintax_awready;
+   assign o_clintax_arid = c2_idc(slaves_req[IDX_CLINT].ar.id);
+   assign o_clintax_araddr = slaves_req[IDX_CLINT].ar.addr;
+   assign o_clintax_arlen = slaves_req[IDX_CLINT].ar.len;
+   assign o_clintax_arsize = slaves_req[IDX_CLINT].ar.size;
+   assign o_clintax_arburst = slaves_req[IDX_CLINT].ar.burst;
+   assign o_clintax_arlock = slaves_req[IDX_CLINT].ar.lock;
+   assign o_clintax_arcache = slaves_req[IDX_CLINT].ar.cache;
+   assign o_clintax_arprot = slaves_req[IDX_CLINT].ar.prot;
+   assign o_clintax_arregion = slaves_req[IDX_CLINT].ar.region;
+   assign o_clintax_arqos = slaves_req[IDX_CLINT].ar.qos;
+   assign o_clintax_arvalid = slaves_req[IDX_CLINT].ar_valid;
+   assign slaves_resp[IDX_CLINT].ar_ready = i_clintax_arready;
+   assign o_clintax_wdata = slaves_req[IDX_CLINT].w.data;
+   assign o_clintax_wstrb = slaves_req[IDX_CLINT].w.strb;
+   assign o_clintax_wlast = slaves_req[IDX_CLINT].w.last;
+   assign o_clintax_wvalid = slaves_req[IDX_CLINT].w_valid;
+   assign slaves_resp[IDX_CLINT].w_ready = i_clintax_wready;
+   assign slaves_resp[IDX_CLINT].b.id = c2_idd(i_clintax_bid);
+   assign slaves_resp[IDX_CLINT].b.resp = i_clintax_bresp;
+   assign slaves_resp[IDX_CLINT].b_valid = i_clintax_bvalid;
+   assign o_clintax_bready = slaves_req[IDX_CLINT].b_ready;
+   assign slaves_resp[IDX_CLINT].r.id = c2_idd(i_clintax_rid);
+   assign slaves_resp[IDX_CLINT].r.data = i_clintax_rdata;
+   assign slaves_resp[IDX_CLINT].r.resp = i_clintax_rresp;
+   assign slaves_resp[IDX_CLINT].r.last = i_clintax_rlast;
+   assign slaves_resp[IDX_CLINT].r_valid = i_clintax_rvalid;
+   assign o_clintax_rready = slaves_req[IDX_CLINT].r_ready;
 
    // ---- boot ROM slave: xbar mst port 2 straight out, same clock domain ----
    assign o_rom_awid = c2_idc(slaves_req[2].aw.id);
@@ -1607,114 +1348,114 @@ module axi_intercon
    assign masters_req[3].r_ready = i_dma_rready;
    assign masters_req[3].aw.atop = 6'd0;
    //Slave dmar (DMA registers)
-   assign o_dmar_awid = c2_idc(slaves_req[7].aw.id);
-   assign o_dmar_awaddr = slaves_req[7].aw.addr;
-   assign o_dmar_awlen = slaves_req[7].aw.len;
-   assign o_dmar_awsize = slaves_req[7].aw.size;
-   assign o_dmar_awburst = slaves_req[7].aw.burst;
-   assign o_dmar_awlock = slaves_req[7].aw.lock;
-   assign o_dmar_awcache = slaves_req[7].aw.cache;
-   assign o_dmar_awprot = slaves_req[7].aw.prot;
-   assign o_dmar_awregion = slaves_req[7].aw.region;
-   assign o_dmar_awqos = slaves_req[7].aw.qos;
-   assign o_dmar_awvalid = slaves_req[7].aw_valid;
-   assign slaves_resp[7].aw_ready = i_dmar_awready;
-   assign o_dmar_arid = c2_idc(slaves_req[7].ar.id);
-   assign o_dmar_araddr = slaves_req[7].ar.addr;
-   assign o_dmar_arlen = slaves_req[7].ar.len;
-   assign o_dmar_arsize = slaves_req[7].ar.size;
-   assign o_dmar_arburst = slaves_req[7].ar.burst;
-   assign o_dmar_arlock = slaves_req[7].ar.lock;
-   assign o_dmar_arcache = slaves_req[7].ar.cache;
-   assign o_dmar_arprot = slaves_req[7].ar.prot;
-   assign o_dmar_arregion = slaves_req[7].ar.region;
-   assign o_dmar_arqos = slaves_req[7].ar.qos;
-   assign o_dmar_arvalid = slaves_req[7].ar_valid;
-   assign slaves_resp[7].ar_ready = i_dmar_arready;
-   assign o_dmar_wdata = slaves_req[7].w.data;
-   assign o_dmar_wstrb = slaves_req[7].w.strb;
-   assign o_dmar_wlast = slaves_req[7].w.last;
-   assign o_dmar_wvalid = slaves_req[7].w_valid;
-   assign slaves_resp[7].w_ready = i_dmar_wready;
-   assign slaves_resp[7].b.id = c2_idd(i_dmar_bid);
-   assign slaves_resp[7].b.resp = i_dmar_bresp;
-   assign slaves_resp[7].b_valid = i_dmar_bvalid;
-   assign o_dmar_bready = slaves_req[7].b_ready;
-   assign slaves_resp[7].r.id = c2_idd(i_dmar_rid);
-   assign slaves_resp[7].r.data = i_dmar_rdata;
-   assign slaves_resp[7].r.resp = i_dmar_rresp;
-   assign slaves_resp[7].r.last = i_dmar_rlast;
-   assign slaves_resp[7].r_valid = i_dmar_rvalid;
-   assign o_dmar_rready = slaves_req[7].r_ready;
+   assign o_dmar_awid = c2_idc(slaves_req[IDX_DMA].aw.id);
+   assign o_dmar_awaddr = slaves_req[IDX_DMA].aw.addr;
+   assign o_dmar_awlen = slaves_req[IDX_DMA].aw.len;
+   assign o_dmar_awsize = slaves_req[IDX_DMA].aw.size;
+   assign o_dmar_awburst = slaves_req[IDX_DMA].aw.burst;
+   assign o_dmar_awlock = slaves_req[IDX_DMA].aw.lock;
+   assign o_dmar_awcache = slaves_req[IDX_DMA].aw.cache;
+   assign o_dmar_awprot = slaves_req[IDX_DMA].aw.prot;
+   assign o_dmar_awregion = slaves_req[IDX_DMA].aw.region;
+   assign o_dmar_awqos = slaves_req[IDX_DMA].aw.qos;
+   assign o_dmar_awvalid = slaves_req[IDX_DMA].aw_valid;
+   assign slaves_resp[IDX_DMA].aw_ready = i_dmar_awready;
+   assign o_dmar_arid = c2_idc(slaves_req[IDX_DMA].ar.id);
+   assign o_dmar_araddr = slaves_req[IDX_DMA].ar.addr;
+   assign o_dmar_arlen = slaves_req[IDX_DMA].ar.len;
+   assign o_dmar_arsize = slaves_req[IDX_DMA].ar.size;
+   assign o_dmar_arburst = slaves_req[IDX_DMA].ar.burst;
+   assign o_dmar_arlock = slaves_req[IDX_DMA].ar.lock;
+   assign o_dmar_arcache = slaves_req[IDX_DMA].ar.cache;
+   assign o_dmar_arprot = slaves_req[IDX_DMA].ar.prot;
+   assign o_dmar_arregion = slaves_req[IDX_DMA].ar.region;
+   assign o_dmar_arqos = slaves_req[IDX_DMA].ar.qos;
+   assign o_dmar_arvalid = slaves_req[IDX_DMA].ar_valid;
+   assign slaves_resp[IDX_DMA].ar_ready = i_dmar_arready;
+   assign o_dmar_wdata = slaves_req[IDX_DMA].w.data;
+   assign o_dmar_wstrb = slaves_req[IDX_DMA].w.strb;
+   assign o_dmar_wlast = slaves_req[IDX_DMA].w.last;
+   assign o_dmar_wvalid = slaves_req[IDX_DMA].w_valid;
+   assign slaves_resp[IDX_DMA].w_ready = i_dmar_wready;
+   assign slaves_resp[IDX_DMA].b.id = c2_idd(i_dmar_bid);
+   assign slaves_resp[IDX_DMA].b.resp = i_dmar_bresp;
+   assign slaves_resp[IDX_DMA].b_valid = i_dmar_bvalid;
+   assign o_dmar_bready = slaves_req[IDX_DMA].b_ready;
+   assign slaves_resp[IDX_DMA].r.id = c2_idd(i_dmar_rid);
+   assign slaves_resp[IDX_DMA].r.data = i_dmar_rdata;
+   assign slaves_resp[IDX_DMA].r.resp = i_dmar_rresp;
+   assign slaves_resp[IDX_DMA].r.last = i_dmar_rlast;
+   assign slaves_resp[IDX_DMA].r_valid = i_dmar_rvalid;
+   assign o_dmar_rready = slaves_req[IDX_DMA].r_ready;
    //Slave sdr (LiteSDCard registers)
-   assign o_sdr_awid = c2_idc(slaves_req[8].aw.id);
-   assign o_sdr_awaddr = slaves_req[8].aw.addr;
-   assign o_sdr_awlen = slaves_req[8].aw.len;
-   assign o_sdr_awsize = slaves_req[8].aw.size;
-   assign o_sdr_awburst = slaves_req[8].aw.burst;
-   assign o_sdr_awlock = slaves_req[8].aw.lock;
-   assign o_sdr_awcache = slaves_req[8].aw.cache;
-   assign o_sdr_awprot = slaves_req[8].aw.prot;
-   assign o_sdr_awregion = slaves_req[8].aw.region;
-   assign o_sdr_awqos = slaves_req[8].aw.qos;
-   assign o_sdr_awvalid = slaves_req[8].aw_valid;
-   assign slaves_resp[8].aw_ready = i_sdr_awready;
-   assign o_sdr_arid = c2_idc(slaves_req[8].ar.id);
-   assign o_sdr_araddr = slaves_req[8].ar.addr;
-   assign o_sdr_arlen = slaves_req[8].ar.len;
-   assign o_sdr_arsize = slaves_req[8].ar.size;
-   assign o_sdr_arburst = slaves_req[8].ar.burst;
-   assign o_sdr_arlock = slaves_req[8].ar.lock;
-   assign o_sdr_arcache = slaves_req[8].ar.cache;
-   assign o_sdr_arprot = slaves_req[8].ar.prot;
-   assign o_sdr_arregion = slaves_req[8].ar.region;
-   assign o_sdr_arqos = slaves_req[8].ar.qos;
-   assign o_sdr_arvalid = slaves_req[8].ar_valid;
-   assign slaves_resp[8].ar_ready = i_sdr_arready;
-   assign o_sdr_wdata = slaves_req[8].w.data;
-   assign o_sdr_wstrb = slaves_req[8].w.strb;
-   assign o_sdr_wlast = slaves_req[8].w.last;
-   assign o_sdr_wvalid = slaves_req[8].w_valid;
-   assign slaves_resp[8].w_ready = i_sdr_wready;
-   assign slaves_resp[8].b.id = c2_idd(i_sdr_bid);
-   assign slaves_resp[8].b.resp = i_sdr_bresp;
-   assign slaves_resp[8].b_valid = i_sdr_bvalid;
-   assign o_sdr_bready = slaves_req[8].b_ready;
-   assign slaves_resp[8].r.id = c2_idd(i_sdr_rid);
-   assign slaves_resp[8].r.data = i_sdr_rdata;
-   assign slaves_resp[8].r.resp = i_sdr_rresp;
-   assign slaves_resp[8].r.last = i_sdr_rlast;
-   assign slaves_resp[8].r_valid = i_sdr_rvalid;
-   assign o_sdr_rready = slaves_req[8].r_ready;
+   assign o_sdr_awid = c2_idc(slaves_req[IDX_SD].aw.id);
+   assign o_sdr_awaddr = slaves_req[IDX_SD].aw.addr;
+   assign o_sdr_awlen = slaves_req[IDX_SD].aw.len;
+   assign o_sdr_awsize = slaves_req[IDX_SD].aw.size;
+   assign o_sdr_awburst = slaves_req[IDX_SD].aw.burst;
+   assign o_sdr_awlock = slaves_req[IDX_SD].aw.lock;
+   assign o_sdr_awcache = slaves_req[IDX_SD].aw.cache;
+   assign o_sdr_awprot = slaves_req[IDX_SD].aw.prot;
+   assign o_sdr_awregion = slaves_req[IDX_SD].aw.region;
+   assign o_sdr_awqos = slaves_req[IDX_SD].aw.qos;
+   assign o_sdr_awvalid = slaves_req[IDX_SD].aw_valid;
+   assign slaves_resp[IDX_SD].aw_ready = i_sdr_awready;
+   assign o_sdr_arid = c2_idc(slaves_req[IDX_SD].ar.id);
+   assign o_sdr_araddr = slaves_req[IDX_SD].ar.addr;
+   assign o_sdr_arlen = slaves_req[IDX_SD].ar.len;
+   assign o_sdr_arsize = slaves_req[IDX_SD].ar.size;
+   assign o_sdr_arburst = slaves_req[IDX_SD].ar.burst;
+   assign o_sdr_arlock = slaves_req[IDX_SD].ar.lock;
+   assign o_sdr_arcache = slaves_req[IDX_SD].ar.cache;
+   assign o_sdr_arprot = slaves_req[IDX_SD].ar.prot;
+   assign o_sdr_arregion = slaves_req[IDX_SD].ar.region;
+   assign o_sdr_arqos = slaves_req[IDX_SD].ar.qos;
+   assign o_sdr_arvalid = slaves_req[IDX_SD].ar_valid;
+   assign slaves_resp[IDX_SD].ar_ready = i_sdr_arready;
+   assign o_sdr_wdata = slaves_req[IDX_SD].w.data;
+   assign o_sdr_wstrb = slaves_req[IDX_SD].w.strb;
+   assign o_sdr_wlast = slaves_req[IDX_SD].w.last;
+   assign o_sdr_wvalid = slaves_req[IDX_SD].w_valid;
+   assign slaves_resp[IDX_SD].w_ready = i_sdr_wready;
+   assign slaves_resp[IDX_SD].b.id = c2_idd(i_sdr_bid);
+   assign slaves_resp[IDX_SD].b.resp = i_sdr_bresp;
+   assign slaves_resp[IDX_SD].b_valid = i_sdr_bvalid;
+   assign o_sdr_bready = slaves_req[IDX_SD].b_ready;
+   assign slaves_resp[IDX_SD].r.id = c2_idd(i_sdr_rid);
+   assign slaves_resp[IDX_SD].r.data = i_sdr_rdata;
+   assign slaves_resp[IDX_SD].r.resp = i_sdr_rresp;
+   assign slaves_resp[IDX_SD].r.last = i_sdr_rlast;
+   assign slaves_resp[IDX_SD].r_valid = i_sdr_rvalid;
+   assign o_sdr_rready = slaves_req[IDX_SD].r_ready;
 `ifdef ETH_NV
    //Slave nicr (c2_eth_nic registers)
-   assign o_nicr_awid = c2_idc(slaves_req[9].aw.id);
-   assign o_nicr_awaddr = slaves_req[9].aw.addr;
-   assign o_nicr_awlen = slaves_req[9].aw.len;
-   assign o_nicr_awvalid = slaves_req[9].aw_valid;
-   assign slaves_resp[9].aw_ready = i_nicr_awready;
-   assign o_nicr_wdata = slaves_req[9].w.data;
-   assign o_nicr_wstrb = slaves_req[9].w.strb;
-   assign o_nicr_wlast = slaves_req[9].w.last;
-   assign o_nicr_wvalid = slaves_req[9].w_valid;
-   assign slaves_resp[9].w_ready = i_nicr_wready;
-   assign slaves_resp[9].b.id = c2_idd(i_nicr_bid);
-   assign slaves_resp[9].b.resp = i_nicr_bresp;
-   assign slaves_resp[9].b.user = '0;
-   assign slaves_resp[9].b_valid = i_nicr_bvalid;
-   assign o_nicr_bready = slaves_req[9].b_ready;
-   assign o_nicr_arid = c2_idc(slaves_req[9].ar.id);
-   assign o_nicr_araddr = slaves_req[9].ar.addr;
-   assign o_nicr_arlen = slaves_req[9].ar.len;
-   assign o_nicr_arvalid = slaves_req[9].ar_valid;
-   assign slaves_resp[9].ar_ready = i_nicr_arready;
-   assign slaves_resp[9].r.id = c2_idd(i_nicr_rid);
-   assign slaves_resp[9].r.data = i_nicr_rdata;
-   assign slaves_resp[9].r.resp = i_nicr_rresp;
-   assign slaves_resp[9].r.last = i_nicr_rlast;
-   assign slaves_resp[9].r.user = '0;
-   assign slaves_resp[9].r_valid = i_nicr_rvalid;
-   assign o_nicr_rready = slaves_req[9].r_ready;
+   assign o_nicr_awid = c2_idc(slaves_req[IDX_NIC].aw.id);
+   assign o_nicr_awaddr = slaves_req[IDX_NIC].aw.addr;
+   assign o_nicr_awlen = slaves_req[IDX_NIC].aw.len;
+   assign o_nicr_awvalid = slaves_req[IDX_NIC].aw_valid;
+   assign slaves_resp[IDX_NIC].aw_ready = i_nicr_awready;
+   assign o_nicr_wdata = slaves_req[IDX_NIC].w.data;
+   assign o_nicr_wstrb = slaves_req[IDX_NIC].w.strb;
+   assign o_nicr_wlast = slaves_req[IDX_NIC].w.last;
+   assign o_nicr_wvalid = slaves_req[IDX_NIC].w_valid;
+   assign slaves_resp[IDX_NIC].w_ready = i_nicr_wready;
+   assign slaves_resp[IDX_NIC].b.id = c2_idd(i_nicr_bid);
+   assign slaves_resp[IDX_NIC].b.resp = i_nicr_bresp;
+   assign slaves_resp[IDX_NIC].b.user = '0;
+   assign slaves_resp[IDX_NIC].b_valid = i_nicr_bvalid;
+   assign o_nicr_bready = slaves_req[IDX_NIC].b_ready;
+   assign o_nicr_arid = c2_idc(slaves_req[IDX_NIC].ar.id);
+   assign o_nicr_araddr = slaves_req[IDX_NIC].ar.addr;
+   assign o_nicr_arlen = slaves_req[IDX_NIC].ar.len;
+   assign o_nicr_arvalid = slaves_req[IDX_NIC].ar_valid;
+   assign slaves_resp[IDX_NIC].ar_ready = i_nicr_arready;
+   assign slaves_resp[IDX_NIC].r.id = c2_idd(i_nicr_rid);
+   assign slaves_resp[IDX_NIC].r.data = i_nicr_rdata;
+   assign slaves_resp[IDX_NIC].r.resp = i_nicr_rresp;
+   assign slaves_resp[IDX_NIC].r.last = i_nicr_rlast;
+   assign slaves_resp[IDX_NIC].r.user = '0;
+   assign slaves_resp[IDX_NIC].r_valid = i_nicr_rvalid;
+   assign o_nicr_rready = slaves_req[IDX_NIC].r_ready;
    assign o_perf_ddr_rv = slaves_resp[1].r_valid;
    assign o_perf_ddr_rr = slaves_req[1].r_ready;
    assign o_perf_ddr_wv = slaves_req[1].w_valid;

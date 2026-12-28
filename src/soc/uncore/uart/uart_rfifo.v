@@ -152,6 +152,7 @@ module uart_rfifo (clk,
 	overrun,
 	count,
 	error_bit,
+	error_push,
 	fifo_reset,
 	reset_status
 	);
@@ -175,6 +176,7 @@ output	[fifo_width-1:0]	data_out;
 output				overrun;
 output	[fifo_counter_w-1:0]	count;
 output				error_bit;
+output				error_push; // 2026-12-22 (DB-1): a character with PE/FE/BI has entered the FIFO
 
 wire	[fifo_width-1:0]	data_out;
 wire [7:0] data8_out;
@@ -190,11 +192,19 @@ reg				overrun;
 
 wire [fifo_pointer_w-1:0] top_plus_1 = top + 4'h1;
 
+// 2026-10-09 (docs/PERIPHERAL_VERIFICATION.md): the RAM write was ungated (.we(push)).
+// The pointer/count logic below refuses a push when the FIFO is full, but the RAM was
+// still written at `top`, which equals `bottom` when full -- so every character that
+// arrived while full OVERWROTE THE OLDEST entry (UART16550 spec §4.7 OE: "the FIFO will
+// remain intact"). Measured: 18 chars into the 16-deep RX FIFO read back as
+// 0x41,0x31..0x3F instead of 0x30..0x3F; on TX the 20th char replaced the 2nd on the
+// line. Now the RAM is written only when the push is accepted: room, or a pop in the
+// same cycle (the read port is asynchronous, so the popped byte is read first).
 raminfr #(fifo_pointer_w,8,fifo_depth) rfifo  
         (   
 			.clk(clk), 
 			.reset_n(~wb_rst_i),
-			.we(push), 
+			.we(push & ((count < fifo_depth) | pop)), // 2026-10-09: was .we(push)
 			.a(top), 
 			.dpra(bottom), 
 			.di(data_in[fifo_width-1:fifo_width-8]), 
@@ -265,6 +275,10 @@ begin
 		2'b11 : begin
 				bottom   <= bottom + 4'd1;
 				top       <= top_plus_1;
+				// 2026-12-17: the flags of the popped character were left in their slot
+				// here, so error_bit could stay 1 with no error character in the FIFO. Cleared
+				// first; the write below wins when top == bottom (FIFO full).
+				fifo[bottom] <= 0;
 				fifo[top] <= data_in[2:0];
 		        end
 		endcase
@@ -313,5 +327,13 @@ assign	error_bit = |(word0[2:0]  | word1[2:0]  | word2[2:0]  | word3[2:0]  |
             		      word4[2:0]  | word5[2:0]  | word6[2:0]  | word7[2:0]  |
             		      word8[2:0]  | word9[2:0]  | word10[2:0] | word11[2:0] |
             		      word12[2:0] | word13[2:0] | word14[2:0] | word15[2:0] );
+
+// 2026-12-22 (verification finding DB-1): one clock pulse in the clock after a character with
+// PE, FE or BI was written into the FIFO (not when the push is refused because the FIFO is
+// full). It is in step with data_out and count, which also change in that clock.
+reg	error_push;
+always @(posedge clk or posedge wb_rst_i)
+	if (wb_rst_i) error_push <= 1'b0;
+	else error_push <= ~fifo_reset & push & ((count < fifo_depth) | pop) & (|data_in[2:0]);
 
 endmodule

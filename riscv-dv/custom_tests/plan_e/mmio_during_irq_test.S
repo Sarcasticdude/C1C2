@@ -79,7 +79,8 @@ mmio_loop_entry:
 mmio_loop:
     sw      s2, 0(t0)                       # uncached store
     lwu     t1, 0(t0)                       # uncached load (read-back)
-    bne     t1, s2, fail_readback_mismatch  # data must match
+    andi    t3, s2, 7                       # priority is PRIORITY_WIDTH = 3 bits wide
+    bne     t1, t3, fail_readback_mismatch  # data must match
     addi    s2, s2, 1
     li      t2, COUNT
     bne     s2, t2, mmio_loop

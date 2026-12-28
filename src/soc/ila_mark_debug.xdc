@@ -72,7 +72,7 @@ set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*aac_stall*}]
 
 # --- MMIO STORE PATH (2026-06-11): core uncached_axi OUT + UART1 wb IN ---
 # Localize where the running-core uncached MMIO store drops on silicon (works in
-# every sim AND on the DM path). Probe BOTH ends of the sb->axi2wb->UART bridge.
+# every sim AND on the DM path). Probe the core AXI master, the APB bus and the UART input.
 # AXI OUTPUT (core uncached_axi master — does the store FIRE here?):
 set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_awvalid*}]
 set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_awready*}]
@@ -87,14 +87,21 @@ set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_arvalid*}]
 set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_araddr*}]
 set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_rvalid*}]
 set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uncached_axi_rdata*}]
-# UART1 INPUT (wb into the UART — does the store ARRIVE here?):
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_m2s_uart1_stb*}]
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_m2s_uart1_we*}]
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_m2s_uart1_cyc*}]
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_m2s_uart1_adr*}]
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_m2s_uart1_dat*}]
-set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*wb_s2m_uart1_ack*}]
-puts "  MMIO store path: uncached_axi OUT (13) + UART1 wb IN (6)"
+# APB BUS (2026-10-07: replaced axim2wbsp + wb_intercon) -- does the access reach
+# the peripheral bus, and with which address/data? Plan §8.6 ILA set.
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_psel*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_penable*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_pready*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_pwrite*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_paddr*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*apb_pwdata*}]
+# UART1 INPUT (classic Wishbone into the UART -- does the store ARRIVE here?):
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uart1_wb_stb*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uart1_wb_we*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uart1_wb_adr*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uart1_wb_dat_o*}]
+set_property MARK_DEBUG TRUE [get_nets -quiet -hier {*uart1_wb_ack*}]
+puts "  MMIO store path: uncached_axi OUT (13) + APB bus (6) + UART1 wb IN (5)"
 
 # --- UC-FSM GATE INTERNALS (2026-06-12): WHERE inside the core does the store die? ---
 # Store->AXI gate (data_path.sv:2142): uncached_wr_req = ~sel_hptw & mem_write_mem &

@@ -153,6 +153,7 @@ logic I2C_SUPPORTED  ;
 logic DMEM_SUPPORTED ;
 logic IMEM_SUPPORTED ;
 logic PTC_SUPPORTED  ;
+logic ERRCAP_SUPPORTED;
 
 logic [63 : 0] DMEM_BASE_ADDRESS ;
 logic [63 : 0] DMEM_END_ADDRESS  ;
@@ -172,6 +173,8 @@ logic [63 : 0] I2C_BASE_ADDRESS  ;
 logic [63 : 0] I2C_END_ADDRESS   ;
 logic [63 : 0] PTC_BASE_ADDRESS  ;
 logic [63 : 0] PTC_END_ADDRESS   ;
+logic [63 : 0] ERRCAP_BASE_ADDRESS;
+logic [63 : 0] ERRCAP_END_ADDRESS ;
 logic [63 : 0] CLINT_BASE_ADDRESS;
 logic [63 : 0] CLINT_END_ADDRESS ;
 logic [63 : 0] PLIC_BASE_ADDRESS ;

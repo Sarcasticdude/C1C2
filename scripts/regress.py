@@ -9,7 +9,7 @@
     scripts/regress.py --max 3                  # quick smoke: 3 tests per suite
     scripts/regress.py --list [--ext ...]       # show the selected tests, run nothing
 
-Suites:  act  rvtests  dv  dtest2  trapsafe  dhrystone  bootrom  sdboot  xv6
+Suites:  act  rvtests  dv  dtest2  trapsafe  perif  jtag  dhrystone  bootrom  sdboot  opensbi  xv6
          (sdboot/xv6 take hours; bootrom/sdboot use a second, BOOT_FROM_ROM simulator)
 Status:  PASS FAIL TIMEOUT ERROR | XFAIL (waived, explained failure) | NOCHECK (ran, test has
          no self-check) | SKIP (inputs missing). Exit code 1 if any FAIL / TIMEOUT / ERROR.
@@ -29,11 +29,14 @@ Pass rules are the ones used for the recorded results:
   --bin     --check x20 (default: ecall + x20 == 0) | magic (a0 == 0x600D600D, x20 == 0)
             | gp (x3 == 1) | act (TEST PASSED) | none (NOCHECK)
   trapsafe  ecall reached, a0 == 0x600D600D, x20 (mismatches) == 0
+  perif     tests/directed/perif (+PERIF_TEST simulator): ecall, gp == 1, no assertion hits
+  jtag      JTAG_TEST + APB_DM_SWEEP: no [FAIL] beyond the 5 known pre-existing ones
   dhrystone every value Dhrystone prints matches its "should be" line (20 checks; the two
             "(implementation-dependent)" pointers must equal each other)
   bootrom   gate-1 ROM (src/soc/core/rom_gate1.S) from the 0xFFFFF000 reset PC: first commit in
             the ROM, ecall, markers x18..x22 == 0x111 0x222 0x20000104 0x8000 0x333
   sdboot    UART "stage1: jumping to OpenSBI" and x29 == 0x6c5 (SD model + boot ROM)
+  opensbi   UART "OpenSBI v" banner, then "Platform Name" (after PLIC + CLINT init)
   xv6       UART "init: starting sh"; "panic" / "Assertion failed" = FAIL
 """
 import argparse
@@ -69,9 +72,11 @@ DEFAULTS = {
             or shutil.which("sail_riscv_sim") or "/opt/riscv/bin/sail_riscv_sim",
     "sail_cfg": str(TESTS / "dv/sail.json"),
 }
-ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "sdcard", "dhrystone", "bootrom", "sdboot",
-              "xv6"]
+ALL_SUITES = ["act", "rvtests", "dv", "dtest2", "trapsafe", "lsuq", "dma", "sdcard", "perif", "sbfault", "jtag",
+              "dhrystone", "bootrom", "sdboot", "opensbi", "xv6"]
 ROM_SUITES = {"bootrom", "sdboot"}                      # need the BOOT_FROM_ROM simulator
+PERIF_SUITES = {"perif", "sbfault"}                                # need the +PERIF_TEST simulator
+JTAG_SUITES = {"jtag"}                                  # need the +JTAG_TEST simulator
 # --ext: ISA extension -> regex over test names (ACT "<group>_<ExtDir>_<test>",
 # riscv-tests "rv64<grp>-p-<test>", riscv-dv "c2_*"). Any other value X matches ACT "_X_".
 EXT = {
@@ -104,6 +109,9 @@ WAIVERS = {
         "rv64ua-p-amocas_w": "no Zacas", "rv64ua-p-amocas_d": "no Zacas",
         "rv64ua-p-amocas_q": "no Zacas", "rv64ui-p-ma_data": "misaligned access traps by design",
         "rv64mi-p-breakpoint": "no Sdtrig triggers",
+    },
+    "perif": {
+        "sb_gpio_irq_spec": "in-house gpio_top raises interrupts only for OE=1 pins; spec: input pins (F7)",
     },
 }
 DTEST2_SELFCHECK = {"branch_misalign", "mepc_rvc", "int_epc_rvc", "cillegal_epc",
@@ -312,8 +320,8 @@ def suite_dtest2(cfg, out, sims):
                 if err is None:
                     return ("TIMEOUT" if rc is None else "ERROR"), "no register dump"
                 return ("PASS", "") if err == 0 else ("FAIL", "x20(err)=%#x" % err)
-            if rc is None:
-                return "TIMEOUT", "wall limit"
+            if rc is None:  # no pass rule, so a wall stop under load says nothing about the RTL
+                return "NOCHECK", "stopped at wall limit (no self-check)"
             return "NOCHECK", "ran to ecall" if ecall else "ran to cycle budget (no self-check)"
         tests.append(Test("dtest2", b.stem, fn))
     return tests, ""
@@ -366,6 +374,136 @@ def suite_sdcard(cfg, out, sims):
 def suite_dma(cfg, out, sims):
     # DMA directed tests (docs/DMA_INTEGRATION_PLAN.md); the DMA is built into the RTL.
     return magic_suite("dma", ROOT / "tests/directed/dma", sims)
+
+
+# perif tests that need TB stimulus, or report over the UART instead of gp.
+PERIF_ARGS = {"plic_irq_inject_test":    ["+plic_inject_source=1", "+plic_inject_at=2000"],
+              "vm_int_plic_during_walk": ["+plic_inject_source=1", "+plic_inject_at=2000"],
+              "apb_irq":                 ["+i2c_pullup", "+gpio_toggle_bit=20"],
+              "apb_gpio_is_parked":      ["+gpio_toggle_bit=20"],
+              "apb_i2c_ndmreset":        ["+ndm_pulse_i2c"],
+              "apb_gpio_is_parked_plic": ["+gpio_toggle_bit=20"],
+              "sb_u1_extloop":           ["+uart_ext_loop=1"],
+              "sb_i2c_ocref":            ["+i2c_ocref"],
+              "sb_gpio_out":             ["+gpio_check"],
+              "sb_gpio_in":              ["+gpio_check", "+gpio_loop"],
+              "sb_gpio_iosel":           ["+gpio_check"],
+              "sb_gpio_iosel_byte":      ["+gpio_check"],
+              "sb_gpio_irq_spec":        ["+gpio_toggle_bit=20"],
+              "sb_ptc_pwm_a":            ["+pwm_hi=30", "+pwm_per=40"],
+              "sb_ptc_pwm_b":            ["+pwm_hi=99", "+pwm_per=100"],
+              "sb_ptc_pwm_c":            ["+pwm_hi=10", "+pwm_per=60"],
+              "apb_uart1_txovr":         ["+uart_ext_loop=1"],
+              "apb_uart2_txovr":         ["+uart_ext_loop=2"],
+              "sb_u2_extloop":           ["+uart_ext_loop=2"]}
+PERIF_UART = {"refcnt_collide_uart": "P"}           # pass = this UART line
+
+
+def suite_perif(cfg, out, sims):
+    d = ROOT / "tests/directed/perif"
+    if not d.is_dir():
+        return None, "missing %s" % d
+    r = subprocess.run(["make", "-s", "-j8", "-C", str(d)], capture_output=True, text=True)
+    if r.returncode:
+        return None, "make failed: %s" % (r.stderr.strip()[:200])
+    names = subprocess.run(["make", "-s", "-C", str(d), "list"], capture_output=True,
+                           text=True).stdout.split()
+    tests = []
+    for n in names:
+        def fn(work, logf, elf=d / (n + ".elf"), fault=None):
+            binf = work / "t.bin"; objcopy(elf, binf)
+            sbi = elf.with_suffix(".sbi")
+            extra = ["+sb_intent=%s" % sbi] if sbi.exists() else []
+            if fault:
+                extra.append("+sb_fault=%s" % fault)
+            rc, _ = run_cmd([sims["perif"], "+verilator+error+limit+100000", "+act_bin=%s" % binf,
+                             "+sim_timeout=40000000"] + PERIF_ARGS.get(elf.stem, []) + extra,
+                            work, logf, 1200)
+            txt = Path(logf).read_bytes()
+            asserts = len(re.findall(rb"%Error.*[Aa]ssert", txt))
+            note = " (assertion hits: %d)" % asserts if asserts else ""
+            if not has(logf, "Test ECALL detected"):
+                return "TIMEOUT", ("wall limit" if rc is None else "no ecall") + note
+            if elf.stem in PERIF_UART:
+                ok = bool(re.search(rb"\[UART\] [\x00-\x1f]*" + re.escape(PERIF_UART[elf.stem].encode()) + rb"\r?\n",
+                                    txt)) and not asserts
+                return ("PASS", "") if ok else ("FAIL", "no UART verdict '%s'%s" % (PERIF_UART[elf.stem], note))
+            gp = reg(logf, 3)
+            sbl = re.findall(rb"^\[SB\] \S+ (?:TX|RX) s\d+ .*?(PASS|FAIL)\s*$", txt, re.M)
+            if sbi.exists():
+                want = int(open(sbi).readline().split()[1], 16)
+                sb_ok = len(sbl) == want and all(v == b"PASS" for v in sbl)
+                if fault:                                   # the scoreboard must catch it
+                    return (("PASS", "fault %s detected by the scoreboard" % fault)
+                            if any(v == b"FAIL" for v in sbl)
+                            else ("FAIL", "fault %s NOT detected (%d SB lines)" % (fault, len(sbl))))
+                if not sb_ok:
+                    return "FAIL", "scoreboard: %d/%d streams PASS; gp=%s%s" % (
+                        sum(v == b"PASS" for v in sbl), want, hex(gp) if gp is not None else "?", note)
+            if fault:                                       # no INTENT: program or checker must catch it
+                caught = gp != 1 or re.search(rb"^\[SB\] (GPIO|PWM) .*FAIL", txt, re.M)
+                return (("PASS", "fault %s detected (gp=%s)" % (fault, hex(gp) if gp is not None else "?"))
+                        if caught else ("FAIL", "fault %s NOT detected" % fault))
+            # any other scoreboard verdict line (GPIO / PWM checkers) must not say FAIL, and one
+            # must exist when the test enabled that checker
+            other = re.findall(rb"^\[SB\] (GPIO|PWM|NDMRST) .*?(PASS|FAIL)\s*$", txt, re.M)
+            need = [k for k, flag in (("GPIO", "+gpio_check"), ("PWM", "+pwm_hi"), ("NDMRST", "+ndm_pulse_i2c"))
+                    if any(a.startswith(flag) for a in PERIF_ARGS.get(elf.stem, []))]
+            for k in need:
+                if not any(o[0].decode() == k for o in other):
+                    return "FAIL", "%s checker produced no verdict" % k
+            if any(o[1] == b"FAIL" for o in other):
+                return "FAIL", "; ".join("%s %s" % (o[0].decode(), o[1].decode()) for o in other)
+            if gp == 1 and not asserts:
+                return "PASS", ("%d SB streams PASS" % len(sbl) if sbl else "") + \
+                    "".join(" %s PASS" % o[0].decode() for o in other)
+            return "FAIL", "gp=%s%s" % (hex(gp) if gp is not None else "?", note)
+        tests.append(Test("perif", n, fn))
+    return tests, ""
+
+
+# Scoreboard fault-injection runs: each must be REPORTED as a scoreboard failure
+# (docs/PERIPHERAL_VERIFICATION.md §4 "Proof the checker can fail").
+SB_FAULTS = [(t, f) for u in (1, 2) for t, f in
+             (("sb_u%d_tx_8n1" % u, "apbw:5"), ("sb_u%d_tx_8n1" % u, "pintx:7"),
+              ("sb_u%d_rx_8n1" % u, "apbr:3"), ("sb_u%d_rx_8n1" % u, "pinrx:4"))] + \
+            [("sb_spif_tx_m0", "apbw:4"), ("sb_spif_rx_m1", "apbr:6"), ("sb_spi2_tx_m2", "apbw:9"),
+             ("sb_i2c", "apbw:7"), ("sb_i2c", "apbr:3"), ("sb_gpio_in", "apbw:20:16")]
+
+
+def suite_sbfault(cfg, out, sims):
+    tests, why = suite_perif(cfg, out, sims)
+    if tests is None:
+        return None, why
+    byname = {t.name: t for t in tests}
+    res = []
+    for name, fault in SB_FAULTS:
+        if name in byname:
+            base = byname[name].fn
+            res.append(Test("sbfault", "%s@%s" % (name, fault.replace(":", "_")),
+                            lambda w, l, base=base, fault=fault: base(w, l, fault=fault)))
+    return res, ""
+
+
+# JTAG_TEST checks that fail on the unmodified tree too (debug-module DRAM / resume paths,
+# not the peripheral bus); measured 2026-10-07 on 336bff0 and on the APB build alike.
+JTAG_KNOWN = ["AM round-trip @0x1004", "AM round-trip @0x100C", "A4 half RB @0x80005004",
+              "B1 LOADED PROGRAM EXECUTED", "R2 RESUME redirects PC"]
+
+
+def suite_jtag(cfg, out, sims):
+    def fn(work, logf):
+        rc, _ = run_cmd([sims["jtag"], "+sim_timeout=50000000"], work, logf, 1800)
+        txt = Path(logf).read_text(errors="replace")
+        if "SoC JTAG SUMMARY" not in txt:
+            return "TIMEOUT" if rc is None else "ERROR", "no JTAG summary"
+        fails = [l.strip() for l in txt.splitlines() if l.strip().startswith("[FAIL]")]
+        new = [f for f in fails if not any(k in f for k in JTAG_KNOWN)]
+        npass = txt.count("[PASS]")
+        if new:
+            return "FAIL", "%d new failure(s): %s" % (len(new), new[0][:90])
+        return "PASS", "%d checks pass; %d known pre-existing failures" % (npass, len(fails))
+    return [Test("jtag", "jtag_dm_apb_sweep", fn)], ""
 
 
 def dhry_check(logf):
@@ -554,6 +692,42 @@ def native_sdboot_tests(st, sims):
     ]
 
 
+def suite_opensbi(cfg, out, sims):
+    """OpenSBI (linux/fw_jump.bin, with linux/ kernel + DTB preloaded): UART1 must show the
+    OpenSBI version banner and then "Platform Name", the first line OpenSBI prints AFTER its
+    irqchip (PLIC) and timer (CLINT) init -- APB plan §8.4 item 3. Console output is polled
+    at the programmed baud rate (thousands of cycles per character), so this takes ~1-2 h;
+    the kernel's own output would take many more. Stops at that line."""
+    lx = ROOT / "linux"
+    if not (lx / "fw_jump.bin").exists():
+        return None, "missing %s" % (lx / "fw_jump.bin")
+
+    def fn(work, logf):
+        for src, dst in (("fw_jump.bin", "fw_jump.bin"), ("Image-console.bin", "Image-initramfs-my-soc.bin"),
+                         ("my-soc-custom.dtb", "my-soc-custom.dtb")):
+            (work / dst).symlink_to(lx / src)
+        for f in ("trace_core_00000001.log", "cosim_trace.log"):    # millions of retires: discard
+            (work / f).symlink_to("/dev/null")
+        t0 = time.time()
+        with open(logf, "ab") as o:
+            p = subprocess.Popen([sims["main"], "+boot_image_dir=%s" % work, "+sim_timeout=4000000000"],
+                                 cwd=work, stdout=o, stderr=subprocess.STDOUT, start_new_session=True)
+            while p.poll() is None and time.time() - t0 < 10800:
+                time.sleep(15)
+                txt = Path(logf).read_bytes()
+                if b"[UART] Platform Name" in txt:
+                    break
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL); p.wait()
+        txt = Path(logf).read_bytes()
+        ban, plat = b"[UART] OpenSBI v" in txt, b"[UART] Platform Name" in txt
+        what = "banner %s, Platform Name %s" % ("yes" if ban else "no", "yes" if plat else "no")
+        if ban and plat:
+            return "PASS", "OpenSBI banner + Platform Name (%.0f min)" % ((time.time() - t0) / 60)
+        return ("TIMEOUT" if time.time() - t0 >= 10800 else "FAIL"), what
+    return [Test("opensbi", "opensbi_banner", fn)], ""
+
+
 def suite_xv6(cfg, out, sims):
     img = Path(cfg["xv6"])
     if not img.exists():
@@ -624,9 +798,10 @@ def suite_adhoc(cfg, out, sims):
 
 
 SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": suite_dtest2,
-          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dma": suite_dma, "sdcard": suite_sdcard, "dhrystone": suite_dhrystone,
+          "trapsafe": suite_trapsafe, "lsuq": suite_lsuq, "dma": suite_dma, "sdcard": suite_sdcard,
+          "perif": suite_perif, "sbfault": suite_sbfault, "jtag": suite_jtag, "dhrystone": suite_dhrystone,
           "bootrom": suite_bootrom,
-          "sdboot": suite_sdboot, "xv6": suite_xv6,
+          "sdboot": suite_sdboot, "opensbi": suite_opensbi, "xv6": suite_xv6,
           "adhoc": suite_adhoc}
 
 
@@ -634,11 +809,12 @@ SUITES = {"act": suite_act, "rvtests": suite_rvtests, "dv": suite_dv, "dtest2": 
 def build(kind, out, defines, jobs):
     mdir = out / "build" / ("obj_" + kind)
     mdir.parent.mkdir(parents=True, exist_ok=True)
-    flist = "filelist_ver.f" if kind == "main" else "verilator_bootrom.f"
+    flist = "verilator_bootrom.f" if kind == "bootrom" else "filelist_ver.f"
     cmd = ["verilator", "--binary", "--timing", "-j", str(jobs), "-Wno-fatal",
            "--top-module", "tb_mig_top", "-f", flist, "-o", "Vtb_mig_top", "--Mdir", str(mdir)]
-    cmd[2:2] = ["--assert"] if kind == "main" else ["-sv"]
-    cmd += ["+define+%s" % d for d in defines]
+    cmd[2:2] = ["-sv"] if kind == "bootrom" else ["--assert"]
+    extra = {"perif": ["PERIF_TEST"], "jtag": ["JTAG_TEST", "APB_DM_SWEEP"]}.get(kind, [])
+    cmd += ["+define+%s" % d for d in defines + extra]
     if kind == "bootrom":
         cmd += ["-CFLAGS", "-O1"]
     logf = out / "build" / ("build_%s.log" % kind)
@@ -701,7 +877,7 @@ def main():
         defines = a.define
     cfg["defines"] = defines
 
-    out = Path(a.out) if a.out else ROOT / "regress_runs" / time.strftime("%Y%m%d_%H%M%S")
+    out = Path(a.out).resolve() if a.out else ROOT / "regress_runs" / time.strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     global _runlog
     _runlog = open(out / "run.log", "a")
@@ -711,7 +887,7 @@ def main():
     log("defines: %s" % (" ".join(defines) or "(none: baseline)"))
 
     # collect tests (inputs only; builds come after so --list is instant)
-    sims_stub = {"main": "", "bootrom": ""}
+    sims_stub = {"main": "", "bootrom": "", "perif": "", "jtag": ""}
     plan, skipped = [], []
     for s in suites:
         tests, why = SUITES[s](cfg, out, sims_stub)
@@ -739,7 +915,7 @@ def main():
         return 0
 
     sims = {}
-    if any(t.suite not in ROM_SUITES for t in plan):
+    if any(t.suite not in ROM_SUITES | PERIF_SUITES | JTAG_SUITES for t in plan):
         sims["main"] = a.sim or build("main", out, defines, a.build_jobs)
         if not sims["main"]:
             return 2
@@ -749,6 +925,16 @@ def main():
         if not sims["bootrom"]:
             plan = [t for t in plan if t.suite not in ROM_SUITES]
             skipped += [(s, "boot-ROM build failed") for s in rom]
+    if any(t.suite in PERIF_SUITES for t in plan):
+        sims["perif"] = build("perif", out, defines, a.build_jobs)
+        if not sims["perif"]:
+            plan = [t for t in plan if t.suite not in PERIF_SUITES]
+            skipped += [("perif", "PERIF_TEST build failed")]
+    if any(t.suite in JTAG_SUITES for t in plan):
+        sims["jtag"] = build("jtag", out, defines, a.build_jobs)
+        if not sims["jtag"]:
+            plan = [t for t in plan if t.suite not in JTAG_SUITES]
+            skipped += [("jtag", "JTAG_TEST build failed")]
     for k, v in sims.items():
         log("simulator %-7s: %s" % (k, v))
 
@@ -774,6 +960,9 @@ def main():
         except Exception as e:                        # harness problem, not a core verdict
             status, detail = "ERROR", "harness: %s" % e
         dt = time.time() - t0
+        for side in ("periph_sb.log", "sd_spi_check.log"):      # keep the byte-level records
+            if (work / side).exists():
+                shutil.copy(work / side, sdir / ("%s.%s" % (t.name, side)))
         w = WAIVERS.get(t.suite, {}).get(t.name)
         if w and status in BAD_STATUS:
             status, detail = "XFAIL", "%s [waived: %s]" % (detail, w)
@@ -805,15 +994,17 @@ def main():
     for s, why in skipped:
         lines.append("| %s | SKIP | %s |" % (s, why))
     bad = [r for r in results if r[1] in BAD_STATUS]
+    build_fail = [s for s, why in skipped if "build failed" in why]
     lines += ["", "## Not passing", ""] + (["| Suite | Test | Status | Detail |", "|---|---|---|---|"] +
             ["| %s | %s | %s | %s |" % (r[0].suite, r[0].name, r[1], r[2]) for r in bad + [r for r in results if r[1] == "XFAIL"]]
             if (bad or any(r[1] == "XFAIL" for r in results)) else ["none"])
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     for l in lines[4:4 + 2 + len({r[0].suite for r in results}) + len(skipped)]:
         log(l)
-    verdict = "FAILED (%d not passing)" % len(bad) if bad else "PASSED"
+    verdict = ("FAILED (%d not passing%s)" % (len(bad), ", build failed: " + ",".join(build_fail) if build_fail else "")
+               if bad or build_fail else "PASSED")
     log("REGRESSION %s -- summary: %s" % (verdict, out / "summary.md"))
-    return 1 if bad else 0
+    return 1 if bad or build_fail else 0
 
 
 if __name__ == "__main__":

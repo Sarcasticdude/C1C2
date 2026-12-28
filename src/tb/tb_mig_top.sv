@@ -525,10 +525,14 @@ module tb_mig_top;
 `endif
 
     // ---- Uncached MMIO path monitor (reproduce silicon core-MMIO bug in sim) ----
-    // Chain: UNC_AW (core AXI store) -> WB_IO_WR (bridge out) -> UART1_WR (UART reg write).
-    // If UNC_AW fires but WB_IO_WR doesn't -> dies in xbar/bridge. etc.
+    // Chain: UNC_AW (core AXI store) -> APB_WR (bridge out) -> UART1_WR (UART reg write).
+    // If UNC_AW fires but APB_WR doesn't -> dies in xbar/bridge. etc.
+    // Per-access MMIO trace monitors (this block, CORE_ST, CANARY, APB_WR/RD) print on every
+    // uncached access; a polling loop then writes gigabytes. Opt-in: +mmio_trace.
+    bit mmio_trace;
+    initial mmio_trace = $test$plusargs("mmio_trace");
     reg unc_aw_p, unc_ar_p, wbio_p, uart_p, uwr_p, urd_p;
-    always @(posedge ui_clk) begin
+    always @(posedge ui_clk) if (mmio_trace) begin
         // core-side via data_path PORTS (kept by verilator, unlike soc_top wires)
         if (`DATA_PATH.uncached_wr_req & ~uwr_p)
             $display("[UNCWR_REQ] t=%0t addr=%h dcache=%b", $time, `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.is_dcacheable);
@@ -547,18 +551,23 @@ module tb_mig_top;
         if ((`DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i) & ~unc_ar_p)
             $display("[UNC_AR] t=%0t araddr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
         unc_ar_p <= `DATA_PATH.uncached_axi_arvalid_o & `DATA_PATH.uncached_axi_arready_i;
-        if ((DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack) & ~wbio_p)
-            $display("[WB_IO_WR] t=%0t adr=%h iocap=%h dat_lo=%h", $time,
-                     DUT.wb_m2s_io_adr, DUT.io_captured_addr, DUT.wb_m2s_io_dat[31:0]);
-        wbio_p <= DUT.wb_m2s_io_stb & DUT.wb_m2s_io_we & DUT.wb_s2m_io_ack;
         if ((DUT.uart1_wb_stb & DUT.uart1_wb_we) & ~uart_p)
             $display("[UART1_WR] t=%0t adr=%h dat=%h", $time, DUT.uart1_wb_adr, DUT.uart1_wb_dat_o);
         uart_p <= DUT.uart1_wb_stb & DUT.uart1_wb_we;
     end
 
+    // APB peripheral bus: one line per completed transfer (plan §5 Phase 2 step 6).
+    // Sampled on the bus's own clock (the core clock), not ui_clk.
+    always @(posedge DUT.clk)
+        if (mmio_trace && DUT.apb_psel & DUT.apb_penable & DUT.apb_pready)
+            $display("[APB_%s] t=%0t paddr=%h %s=%h strb=%b%s", DUT.apb_pwrite ? "WR" : "RD", $time,
+                     DUT.apb_paddr, DUT.apb_pwrite ? "pwdata" : "prdata",
+                     DUT.apb_pwrite ? DUT.apb_pwdata : DUT.apb_prdata, DUT.apb_pstrb,
+                     DUT.apb_pslverr ? " PSLVERR" : "");
+
     // ---- Core-store debug: where does a sw to 0x200xxxxx (UART region) go? ----
     reg cst_p;
-    always @(posedge ui_clk) begin
+    always @(posedge ui_clk) if (mmio_trace) begin
         if ((`DATA_PATH.mem_write_mem & (`DATA_PATH.mem_addr_mem[31:20] == 12'h200)) & ~cst_p)
             $display("[CORE_ST] t=%0t addr=%h dcacheable=%b uncwr=%b", $time,
                      `DATA_PATH.mem_addr_mem[31:0], `DATA_PATH.is_dcacheable, `DATA_PATH.uncached_wr_req);
@@ -574,10 +583,10 @@ module tb_mig_top;
         if (`DATA_PATH.mem_write_mem) n_memwr=n_memwr+1;
         if (`DATA_PATH.mem_write_mem & (`DATA_PATH.mem_addr_mem[31:24]==8'h20)) n_memwr2k=n_memwr2k+1;
         if (`DATA_PATH.uncached_axi_awvalid_o) n_uncaw=n_uncaw+1;
-        if ((`DATA_PATH.uncached_wr_req | `DATA_PATH.uncached_rd_req))
+        if (mmio_trace && (`DATA_PATH.uncached_wr_req | `DATA_PATH.uncached_rd_req))
             $display("[DUNC] t=%0t addr=%h wr=%b rd=%b dcache=%b", $time, `DATA_PATH.mem_addr_mem[31:0],
                      `DATA_PATH.uncached_wr_req, `DATA_PATH.uncached_rd_req, `DATA_PATH.is_dcacheable);
-        if (cyc < 4 || cyc % 300 == 0)
+        if (mmio_trace && (cyc < 4 || cyc % 300 == 0))
             $display("[CANARY] cyc=%0d n_memwr=%0d n_memwr@0x20=%0d n_uncwr=%0d n_uncrd=%0d n_uncaw=%0d",
                      cyc, n_memwr, n_memwr2k, n_uncwr, n_uncrd, n_uncaw);
     end
@@ -590,16 +599,17 @@ module tb_mig_top;
     wire spi_mosi = DUT.spi1.mosi_o;
     wire spi_ss   = DUT.spi1.ss_o[0];
     // Probe internal FIFO / spcr state to debug stuck transfers.
-    wire        spi_wfwe   = DUT.spi1.wfwe;
-    wire        spi_wfempty = DUT.spi1.wfempty;
-    wire [7:0]  spi_dat_i  = DUT.spi1.dat_i;
-    wire [2:0]  spi_adr_i  = DUT.spi1.adr_i;
-    wire [7:0]  spi_spcr   = DUT.spi1.spcr;
-    wire [1:0]  spi_state  = DUT.spi1.state;
-    wire        spi_cyc    = DUT.spi1.cyc_i;
-    wire        spi_stb    = DUT.spi1.stb_i;
-    wire        spi_we     = DUT.spi1.we_i;
-    wire        spi_ack    = DUT.spi1.ack_o;
+    // core.* = spi_core.sv; bus_* exist in both front ends (simple_spi / simple_spi_apb).
+    wire        spi_wfwe   = DUT.spi1.core.wfwe;
+    wire        spi_wfempty = DUT.spi1.core.wfempty;
+    wire [7:0]  spi_dat_i  = DUT.spi1.core.wdat;
+    wire [2:0]  spi_adr_i  = DUT.spi1.core.adr;
+    wire [7:0]  spi_spcr   = DUT.spi1.core.spcr;
+    wire [1:0]  spi_state  = DUT.spi1.core.state;
+    wire        spi_cyc    = DUT.spi1.bus_acc;
+    wire        spi_stb    = DUT.spi1.bus_acc;
+    wire        spi_we     = DUT.spi1.bus_we;
+    wire        spi_ack    = DUT.spi1.bus_ack;
     always @(posedge ui_clk) begin
         if (spi_wfwe) begin
             $display("[PERIF_SPI] t=%0t  wfwe! adr=%h dat_i=0x%02h (loaded into TX FIFO)",
@@ -699,6 +709,144 @@ module tb_mig_top;
         end
     end
 
+
+    // =========================================================================
+    // Opt-in peripheral stimulus for the APB interrupt test (tests/directed/perif/apb_irq.S).
+    //   +i2c_pullup         open-drain I2C bus with pull-ups: SCL/SDA (gpio 13/14) read 0
+    //                       only while the master drives 0 (padoen = 0, pad = 0).
+    //   +gpio_toggle_bit=N  toggle i_gpio[N] every 1000 clocks (an otherwise unused pin)
+    //                       so gpio_top's edge detector can raise its interrupt.
+    // =========================================================================
+    bit i2c_pullup = 0;
+    int gpio_toggle_bit = -1;
+    initial begin
+        i2c_pullup = $test$plusargs("i2c_pullup");
+        void'($value$plusargs("gpio_toggle_bit=%d", gpio_toggle_bit));
+    end
+`ifndef PERIF_TEST   // the PERIF_TEST build has the full open-drain bus model (periph_sb)
+    always @(*) if (i2c_pullup) begin
+        i_gpio[13] = (en_gpio[13] === 1'b0 && o_gpio[13] === 1'b0) ? 1'b0 : 1'b1;
+        i_gpio[14] = (en_gpio[14] === 1'b0 && o_gpio[14] === 1'b0) ? 1'b0 : 1'b1;
+    end
+`endif
+    int gpio_toggle_cnt = 0;
+    always @(posedge ui_clk) if (gpio_toggle_bit >= 0) begin
+        gpio_toggle_cnt <= (gpio_toggle_cnt == 999) ? 0 : gpio_toggle_cnt + 1;
+        if (gpio_toggle_cnt == 999) i_gpio[gpio_toggle_bit] = ~i_gpio[gpio_toggle_bit];
+    end
+
+`ifdef PERIF_TEST
+    // =========================================================================
+    // Three-tap peripheral scoreboard (docs/PERIPHERAL_VERIFICATION.md). Inactive unless the
+    // run passes +sb_intent=<test>.sbi. Its RX drivers idle at 1, so they are transparent
+    // for every other test.
+    // =========================================================================
+    wire sb_uart1_rx, sb_uart2_rx, sb_fault_apbw, sb_fault_apbr, sb_spif_miso;
+    wire i2c_scl_bus, i2c_sda_bus, sb_i2c_pull;
+    wire [31:0] sb_fault_bit;
+    periph_sb u_periph_sb (
+        .clk(DUT.clk),
+        .psel(DUT.apb_psel), .penable(DUT.apb_penable), .pready(DUT.apb_pready),
+        .pslverr(DUT.apb_pslverr), .pwrite(DUT.apb_pwrite), .paddr(DUT.apb_paddr),
+        .pwdata(DUT.apb_pwdata), .prdata(DUT.apb_prdata), .pstrb(DUT.apb_pstrb),
+        .uart1_tx(O_UART_TX_PAD), .uart2_tx(o_gpio[6]),
+        .uart1_rx(sb_uart1_rx), .uart2_rx(sb_uart2_rx),
+        // SPI pins through io_mux (io_sel resets to 15'h7fff: pins 0-14 belong to the peripherals)
+        .spif_sck(o_gpio[10]), .spif_mosi(o_gpio[8]), .spif_ss_n(o_gpio[11]),
+        .spi2_sck(o_gpio[2]),  .spi2_mosi(o_gpio[0]), .spi2_miso(i_gpio[1]), .spi2_ss_n(o_gpio[3]),
+        .spif_miso(sb_spif_miso),
+        .i2c_scl(i2c_scl_bus), .i2c_sda(i2c_sda_bus), .i2c_sda_pull(sb_i2c_pull),
+        .fault_apbw_now(sb_fault_apbw), .fault_apbr_now(sb_fault_apbr), .fault_bit(sb_fault_bit));
+    // +uart_ext_loop=1|2: that UART's TX pin wired straight back to its RX pin (test U6)
+    int uart_ext_loop = 0;
+    initial void'($value$plusargs("uart_ext_loop=%d", uart_ext_loop));
+    always @(*) I_UART_RX_PAD = (uart_ext_loop == 1) ? O_UART_TX_PAD : sb_uart1_rx;
+    always @(*) i_gpio[7]     = (uart_ext_loop == 2) ? o_gpio[6]     : sb_uart2_rx;
+    always @(*) i_gpio[9]     = sb_spif_miso;     // SPI-flash MISO (model idles 1, as before)
+    // +gpio_loop: GPIO pins 16..23 (outputs) wired to pins 24..31 (inputs), for test G2
+    bit gpio_loop;
+    initial gpio_loop = $test$plusargs("gpio_loop");
+    always @(*) if (gpio_loop) i_gpio[31:24] = o_gpio[23:16];
+    // I2C open-drain bus with pull-ups: the master (io_mux pins 13/14, padoen = 0 drives the pad
+    // value) and the TB slaves can only pull low.
+    assign i2c_scl_bus = (en_gpio[13] === 1'b0 && o_gpio[13] === 1'b0) ? 1'b0 : 1'b1;
+    assign i2c_sda_bus = ((en_gpio[14] === 1'b0 && o_gpio[14] === 1'b0) || sb_i2c_pull) ? 1'b0 : 1'b1;
+    always @(*) i_gpio[13]    = i2c_scl_bus;
+    always @(*) i_gpio[14]    = i2c_sda_bus;
+
+    // GPIO BUS-vs-PIN checker (+gpio_check) and PTC PWM measurement (+pwm_hi=<n> +pwm_per=<n>).
+    gpio_pin_chk u_gpio_chk (
+        .clk(DUT.clk), .psel(DUT.apb_psel), .penable(DUT.apb_penable), .pready(DUT.apb_pready),
+        .pslverr(DUT.apb_pslverr), .pwrite(DUT.apb_pwrite), .paddr(DUT.apb_paddr),
+        .pwdata(DUT.apb_pwdata), .prdata(DUT.apb_prdata), .pstrb(DUT.apb_pstrb),
+        .o_gpio(o_gpio), .en_gpio(en_gpio), .i_gpio(i_gpio));
+    int pwm_hi_exp = -1, pwm_per_exp = -1;
+    initial begin
+        void'($value$plusargs("pwm_hi=%d", pwm_hi_exp));
+        void'($value$plusargs("pwm_per=%d", pwm_per_exp));
+    end
+    int unsigned pwm_n, pwm_hmin, pwm_hmax, pwm_pmin, pwm_pmax;
+    pwm_mon u_pwm_mon (.clk(DUT.clk), .en(pwm_hi_exp >= 0), .pin(o_gpio[5]), .n_per(pwm_n),
+                       .hi_min(pwm_hmin), .hi_max(pwm_hmax), .per_min(pwm_pmin), .per_max(pwm_pmax));
+    // PTC spec rev 0.2 "PWM Mode": high for LRC - HRC clocks; the counter resets on reaching LRC
+    // and the spec does not say whether that reset cycle counts, so the period is LRC or LRC + 1.
+    final if (pwm_hi_exp >= 0)
+        $display("[SB] PWM periods=%0d high=%0d..%0d (spec %0d) period=%0d..%0d (spec %0d or %0d) %s",
+                 pwm_n, pwm_hmin, pwm_hmax, pwm_hi_exp, pwm_pmin, pwm_pmax, pwm_per_exp, pwm_per_exp + 1,
+                 (pwm_n >= 3 && pwm_hmin == pwm_hi_exp && pwm_hmax == pwm_hi_exp && pwm_pmin == pwm_pmax &&
+                  (pwm_pmin == pwm_per_exp || pwm_pmin == pwm_per_exp + 1)) ? "PASS" : "FAIL");
+
+    // D6.1 (BUG_FIX_PLAN.md §4): report any PLIC input high for fewer than 2 clocks (a glitch
+    // the gateway would latch as an interrupt). Same port name on both bus configurations.
+    irq_pulse_mon #(.N(7), .MIN_CLK(2)) u_irq_pulse_mon (
+        .clk(DUT.clk), .rst(DUT.wb_rst), .src(DUT.plic_inst.int_sources));
+
+    // BL-02 (BUG_FIX_PLAN.md §5), test apb_i2c_ndmreset: +ndm_pulse_i2c waits for the I2C
+    // prescaler to be programmed (0x1234), pulses dbg_ndmreset once (as the debug module's
+    // DMCONTROL.ndmreset does) and checks that the prescaler is back at its reset value.
+    // Same instance and register name on both bus configurations.
+    bit ndm_i2c_en = 1'b0, ndm_i2c_done = 1'b0;
+    initial begin
+        ndm_i2c_en = $test$plusargs("ndm_pulse_i2c");
+        if (ndm_i2c_en) begin
+            wait (DUT.i2c_master_inst.prer == 16'h1234);
+            repeat (50) @(posedge DUT.clk);
+            force DUT.dbg_ndmreset = 1'b1;
+            repeat (16) @(posedge DUT.clk);
+            release DUT.dbg_ndmreset;
+            repeat (2) @(posedge DUT.clk);
+            $display("[SB] NDMRST I2C PRER after ndmreset = 0x%04h (expect 0xffff) %s",
+                     DUT.i2c_master_inst.prer, DUT.i2c_master_inst.prer == 16'hffff ? "PASS" : "FAIL");
+            ndm_i2c_done = 1'b1;
+        end
+    end
+    final if (ndm_i2c_en && !ndm_i2c_done) $display("[SB] NDMRST I2C check never ran: FAIL");
+
+    // +sb_fault=apbw/apbr: corrupt the APB data of one transfer (the DUT really sees it).
+    // Applied on the FALLING edge, while the targeted transfer's data is stable, so the
+    // value latched on the next rising edge (by the UART for writes, by the bridge for reads)
+    // is the corrupted one. The scoreboard's pulse is visible during the first ACCESS cycle.
+    always @(negedge DUT.clk) begin
+        if (sb_fault_apbw) begin : fw
+            logic [31:0] v; v = DUT.apb_pwdata;
+            force DUT.apb_pwdata = v ^ sb_fault_bit;
+            $display("[SB] FAULT: APB write data %08h forced to %08h", v, v ^ sb_fault_bit);
+            while (!(DUT.apb_psel && DUT.apb_penable && DUT.apb_pready)) @(negedge DUT.clk);
+            @(negedge DUT.clk);
+            release DUT.apb_pwdata;
+        end
+        if (sb_fault_apbr) begin : fr
+            logic [31:0] v;
+            while (!(DUT.apb_psel && DUT.apb_penable && DUT.apb_pready)) @(negedge DUT.clk);
+            v = DUT.apb_prdata;
+            force DUT.apb_prdata = v ^ sb_fault_bit;
+            $display("[SB] FAULT: APB read data %08h forced to %08h", v, v ^ sb_fault_bit);
+            @(negedge DUT.clk);
+            release DUT.apb_prdata;
+        end
+    end
+`endif
+
     // =========================================================================
     // SD CARD MODEL (sim only, +define+SD_MODEL). See tb/sd_card_spi_model.sv.
     //
@@ -713,6 +861,12 @@ module tb_mig_top;
     //     o_gpio[3] = spi2 cs_n    i_gpio[1] = spi2 miso
     // =========================================================================
 `ifdef SD_MODEL
+    // S4 (docs/PERIPHERAL_VERIFICATION.md §5): +sd_spi_check compares every MISO byte on the SD
+    // pins with what software reads over APB (SPDR + the SPI2 burst window).
+    sd_spi_check u_sd_spi_check (
+        .clk(DUT.clk), .psel(DUT.apb_psel), .penable(DUT.apb_penable), .pready(DUT.apb_pready),
+        .pslverr(DUT.apb_pslverr), .pwrite(DUT.apb_pwrite), .paddr(DUT.apb_paddr),
+        .prdata(DUT.apb_prdata), .sck(o_gpio[2]), .mosi(o_gpio[0]), .miso(i_gpio[1]), .cs_n(o_gpio[3]));
     wire sd_model_miso;
     sd_card_spi_model #(
         .DISK_IMAGE  ("sim_disk.hex"),  // built by stage1/mkdisk.py; $readmemh
@@ -1148,6 +1302,9 @@ module tb_mig_top;
 `endif
         i_gpio        = '0;
         i_gpio[9]     = 1'b1;
+        // UART2 RX idles HIGH (mark). It used to idle 0, which a UART sees as a permanent
+        // break (UART16550 spec §4.7 BI). docs/PERIPHERAL_VERIFICATION.md §8a decision 2.
+        i_gpio[7]     = 1'b1;
     end
 
     // Plusarg-controlled boot mode. Pass +boot_image_dir=/abs/path to load
@@ -3684,12 +3841,9 @@ module tb_mig_top;
                         $display("[UC_AXI] t=%0t AR handshake: addr=%h", $time, `DATA_PATH.uncached_axi_araddr_o);
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
                         $display("[UC_AXI] t=%0t R response: data=%h resp=%b", $time, `DATA_PATH.uncached_axi_rdata_i, `DATA_PATH.uncached_axi_rresp_i);
-                    // io_captured_addr (public): the bridge reg-select. On AR/R, is it the
-                    // read's 0x14, or stale (prior write's addr -> reads wrong reg)?
-                    if (`DATA_PATH.uncached_axi_arvalid_o && `DATA_PATH.uncached_axi_arready_i)
-                        $display("[IOCAP-AR] t=%0t araddr=%h io_captured=%h", $time, `DATA_PATH.uncached_axi_araddr_o, DUT.io_captured_addr);
+                    // APB address the bridge presents for this access (was io_captured_addr).
                     if (`DATA_PATH.uncached_axi_rvalid_i && `DATA_PATH.uncached_axi_rready_o)
-                        $display("[IOCAP-R] t=%0t io_captured=%h rdata=%h", $time, DUT.io_captured_addr, `DATA_PATH.uncached_axi_rdata_i);
+                        $display("[APB-R] t=%0t paddr=%h rdata=%h", $time, DUT.apb_paddr, `DATA_PATH.uncached_axi_rdata_i);
                     // UART config writes: which reg + what data the UART actually receives
                     if (DUT.uart1_wb_stb && DUT.uart1_wb_we)
                         $display("[UARTWR] t=%0t reg=%0d data=%h", $time,
@@ -4654,6 +4808,51 @@ module tb_mig_top;
     end
     jcheck("DMSTATUS allhalted (real core)", st[9], 1'b1);
     jcheck("core_halted (DUT probe)", DUT.core_halted, 1'b1);
+
+`ifdef APB_DM_SWEEP
+    // ============================================================
+    // T10 (docs/APB_PERIPHERAL_MIGRATION_PLAN.md §8.3): the T1 register sweep
+    // through the DEBUG MODULE (abstract Access Memory -> dbga FSM -> sb AXI
+    // master -> xbar -> APB), not the core. Byte and word sizes; for GPIO OUT
+    // every byte lane. Run: +define+JTAG_TEST +define+APB_DM_SWEEP.
+    // ============================================================
+    begin : apb_dm_sweep
+      logic [31:0] amrd;
+      logic [31:0] pats [4] = '{32'h0000_00A5, 32'h0000_005A, 32'h0000_00FF, 32'h0000_0000};
+      logic [31:0] r8 [9]   = '{32'h2000_001C, 32'h2000_009C, 32'h2000_020C, 32'h2000_028C,
+                                32'h2000_0300, 32'h2000_0304, 32'h2000_0408, 32'h2000_0404,
+                                32'h2100_0004};
+      logic [31:0] m8 [9]   = '{32'hFF, 32'hFF, 32'hFF, 32'hFF, 32'hFF, 32'hFF,
+                                32'hFFFF_FFFF, 32'hFFFF_FFFF, 32'h7};
+      $display("================================================================");
+      $display(" APB DM SWEEP (T10): peripheral registers via the debug module");
+      $display("================================================================");
+      for (int r = 0; r < 9; r++)
+        for (int p = 0; p < 4; p++) begin
+          jam_write_sz(r8[r], pats[p], 3'd2);
+          jam_read_sz (r8[r], 3'd2, amrd);
+          jcheck($sformatf("DM word %08h <- %02h", r8[r], pats[p]), amrd & m8[r], pats[p] & m8[r]);
+          // PTC (0x2000_04xx) is 32-bit only: a byte write gets PSLVERR (class C4,
+          // docs/apb4_native/PHASE0_PREP_PLAN.md §4.2; before 2026-11-26 FORCE_SEL turned it
+          // into a full-word write with undefined upper lanes). Covered by apb_err_rules.S.
+          if (r8[r][31:8] != 24'h2000_04) begin
+          jam_write_sz(r8[r], ~pats[p], 3'd0);
+          jam_read_sz (r8[r], 3'd0, amrd);
+          jcheck($sformatf("DM byte %08h <- %02h", r8[r], (~pats[p]) & 8'hFF),
+                 amrd & 32'hFF & m8[r], (~pats[p]) & 32'hFF & m8[r]);
+          end
+        end
+      // GPIO OUT (32-bit, byte strobes): build a word one byte lane at a time
+      jam_write_sz(32'h2000_0104, 32'h0, 3'd2);
+      for (int b = 0; b < 4; b++) jam_write_sz(32'h2000_0104 + b, 32'h11 * (b + 1), 3'd0);
+      jam_read_sz(32'h2000_0104, 3'd2, amrd);
+      jcheck("DM GPIO OUT byte lanes", amrd, 32'h4433_2211);
+      for (int b = 0; b < 4; b++) begin
+        jam_read_sz(32'h2000_0104 + b, 3'd0, amrd);
+        jcheck($sformatf("DM GPIO OUT byte %0d", b), amrd & 32'hFF, 32'h11 * (b + 1));
+      end
+    end
+`endif
 
 `ifdef MMIO_DMRESUME_TEST
     // ============================================================

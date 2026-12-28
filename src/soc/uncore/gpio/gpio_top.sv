@@ -3,6 +3,8 @@
 ////  WISHBONE General-Purpose I/O with Interrupt Support         ////
 ////                                                              ////
 ////  Modified from the OpenCores GPIO core                       ////
+////  Since 2026-11-26: Wishbone front end around gpio_core.sv    ////
+////  (the debug path, CX_GPIO_BUS_WB); same behaviour as before.  ////
 ////  Adds per-pin interrupt enable, status, edge_-detect & mask  ////
 //////////////////////////////////////////////////////////////////////
 
@@ -33,118 +35,28 @@ module gpio_top #(
   output                        wb_inta_o
 );
 
-// Derived signals
+// Wishbone front end: classic single access; the register write is applied while CYC&STB&WE
+// (both cycles of the access: idempotent), ACK one clock after STB.
 logic wb_acc;
-logic gpio_write;
+assign wb_acc = wb_stb_i & wb_cyc_i;
 
-assign wb_acc     = wb_stb_i & wb_cyc_i;
-assign gpio_write = wb_acc & wb_we_i;
-
-
-// Register sets
-logic [NO_OF_GPIO_PINS-1:0] rgpio_in;
-logic [NO_OF_GPIO_PINS-1:0] rgpio_out;
-logic [NO_OF_GPIO_PINS-1:0] rgpio_oe;
-logic [NO_OF_SHARED_PINS-1:0] io_sel_reg;
-
-// Interrupt-specific registers
-logic [NO_OF_GPIO_PINS-1:0] rgpio_ie;   // Interrupt enable
-logic [NO_OF_GPIO_PINS-1:0] rgpio_is;   // Interrupt status (latched)
-
-// Synchronizer & edge_ detect
-logic [NO_OF_GPIO_PINS-1:0] sync0, sync1, prev_sync;
-wire  [NO_OF_GPIO_PINS-1:0] edge_;
-// wire [NO_OF_GPIO_PINS-1:0] fall = ~sync1 &  prev_sync; // for falling-edge_
-
-// Decode WB address to select register
-logic rgpio_is_sel, rgpio_ie_sel;
-logic io_sel_sel, rgpio_oe_sel, rgpio_out_sel, rgpio_in_sel;
-logic [1:0] unsed_sel;
-
-n_bit_dec #(
-  .n(3)
-) gpio_reg_sel_decoder (
-  .in_(wb_adr_i[4:2]),
-  .out_({ unsed_sel,
-          rgpio_is_sel,
-          rgpio_ie_sel,
-          io_sel_sel,
-          rgpio_oe_sel,
-          rgpio_out_sel,
-          rgpio_in_sel  })
+gpio_core #(
+  .NO_OF_GPIO_PINS  (NO_OF_GPIO_PINS),
+  .NO_OF_SHARED_PINS(NO_OF_SHARED_PINS)
+) core (
+  .clk    (wb_clk_i),
+  .rst    (wb_rst_i),
+  .wr     (wb_acc & wb_we_i),
+  .adr    (wb_adr_i[4:2]),
+  .wdata  (wb_dat_i),
+  .be     (wb_sel_i),
+  .rdata  (wb_dat_o),
+  .i_gpio (i_gpio),
+  .o_gpio (o_gpio),
+  .en_gpio(en_gpio),
+  .io_sel (io_sel),
+  .irq    (wb_inta_o)
 );
-
-// Synchronous register writes
-always @(posedge wb_clk_i or posedge wb_rst_i) begin
-  if (wb_rst_i) begin
-    rgpio_out <= '0;
-    rgpio_oe  <= 32'hffffffff; // upper 16 set as output pins by default 
-    io_sel_reg<= 15'h7fff;     // all the pins to be used by the uart by default
-    rgpio_ie  <= 32'h00000000; // enable interrupts for the gpio pin 31  and 30
-  end else if (gpio_write) begin
-    if (rgpio_out_sel) begin
-      if (wb_sel_i[0]) rgpio_out[ 7: 0] <= wb_dat_i[ 7: 0];
-      if (wb_sel_i[1]) rgpio_out[15: 8] <= wb_dat_i[15: 8];
-      if (wb_sel_i[2]) rgpio_out[23:16] <= wb_dat_i[23:16];
-      if (wb_sel_i[3]) rgpio_out[31:24] <= wb_dat_i[31:24];
-
-    end else if (rgpio_oe_sel) begin
-      if (wb_sel_i[0]) rgpio_oe[ 7: 0] <= wb_dat_i[ 7: 0];
-      if (wb_sel_i[1]) rgpio_oe[15: 8] <= wb_dat_i[15: 8];
-      if (wb_sel_i[2]) rgpio_oe[23:16] <= wb_dat_i[23:16];
-      if (wb_sel_i[3]) rgpio_oe[31:24] <= wb_dat_i[31:24];
-
-    end else if (io_sel_sel) begin
-      if (wb_sel_i[1]) io_sel_reg[ 7: 0] <= wb_dat_i[ 7: 0];
-      if (wb_sel_i[2]) io_sel_reg[NO_OF_SHARED_PINS-1:8] <= wb_dat_i[NO_OF_SHARED_PINS-1:8];
-
-    end else if (rgpio_ie_sel) begin
-      if (wb_sel_i[0]) rgpio_ie[ 7: 0] <= wb_dat_i[ 7: 0];
-      if (wb_sel_i[1]) rgpio_ie[15: 8] <= wb_dat_i[15: 8];
-      if (wb_sel_i[2]) rgpio_ie[23:16] <= wb_dat_i[23:16];
-      if (wb_sel_i[3]) rgpio_ie[31:24] <= wb_dat_i[31:24];
-
-    end 
-  end
-end
-
-// Input sampling & edge_ detection
-always @(posedge wb_clk_i or posedge wb_rst_i) begin
-  if (wb_rst_i) begin
-    sync0     <= '0;
-    sync1     <= '0;
-    prev_sync <= '0;
-  end else begin
-    sync0     <= i_gpio;
-    sync1     <= sync0;
-    prev_sync <= sync1;
-  end
-end
-
-assign edge_  =  sync1 ^ prev_sync;
-
-// Latch interrupts on rising-edge_ when enabled
-always @(posedge wb_clk_i or posedge wb_rst_i) begin
-  if (wb_rst_i) begin
-    rgpio_is <= '0;
-  end else if (rgpio_is_sel) begin
-      if (wb_sel_i[0]) rgpio_is[ 7: 0] <= rgpio_is[ 7: 0] & ~wb_dat_i[ 7: 0];
-      if (wb_sel_i[1]) rgpio_is[15: 8] <= rgpio_is[15: 8] & ~wb_dat_i[15: 8];
-      if (wb_sel_i[2]) rgpio_is[23:16] <= rgpio_is[23:16] & ~wb_dat_i[23:16];
-      if (wb_sel_i[3]) rgpio_is[31:24] <= rgpio_is[31:24] & ~wb_dat_i[31:24];
-  end else begin
-    rgpio_is <= rgpio_is | (rgpio_oe & (rgpio_ie & edge_));
-  end
-end
-
-// Readback mux. Use 32-bit-wide assignment to auto zero-extend; avoids
-// zero-replication warning when NO_OF_GPIO_PINS == 32 (Synth 8-693 fix).
-assign wb_dat_o = rgpio_in_sel  ? 32'(sync1)      :
-                  rgpio_out_sel ? 32'(rgpio_out)  :
-                  rgpio_oe_sel  ? 32'(rgpio_oe)   :
-                  rgpio_ie_sel  ? 32'(rgpio_ie)   :
-                  rgpio_is_sel  ? 32'(rgpio_is)   :
-                                  32'(io_sel_reg);
 
 // Acknowledge_ logic
 always @(posedge wb_clk_i or posedge wb_rst_i) begin
@@ -155,11 +67,5 @@ always @(posedge wb_clk_i or posedge wb_rst_i) begin
 end
 
 assign wb_err_o  = 1'b0;
-assign o_gpio    = rgpio_out;
-assign en_gpio   = rgpio_oe;
-assign io_sel    = io_sel_reg;
-
-// Interrupt output: OR of any enabled & pending
-assign wb_inta_o = |(rgpio_ie & rgpio_is);
 
 endmodule
