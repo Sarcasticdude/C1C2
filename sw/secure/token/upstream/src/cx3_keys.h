@@ -39,6 +39,10 @@ int      cx3k_verify(const uint8_t pk[1312], const uint8_t *m, size_t mlen, cons
 uint16_t cx3k_seal(uint8_t type, uint8_t flags, const uint8_t *pt, uint16_t len,
                    uint8_t *out, uint8_t *wire_flags, uint16_t *wire_seq);
 int      cx3k_open(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, uint8_t *rec, uint16_t len);
+#ifdef CX_C1C2
+int      cx3k_open_to(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, const uint8_t *rec, uint16_t len,
+                      uint8_t *out);                   /* plaintext to out, the record untouched */
+#endif
 int      cx3k_tx_ready(void);                          /* traffic keys exist (alerts get sealed) */
 uint64_t cx3k_tx_seq(void);                            /* next record number to send */
 uint64_t cx3k_rx_seq(void);                            /* next record number expected */

@@ -38,5 +38,19 @@ int main(void)
     printf("4 KB from the window: 32-bit %llu us, 64-bit %llu us\n", (unsigned long long)(a32r / R), (unsigned long long)(a64r / R));
     printf("4 KB in ordinary memory (memcpy): %llu us aligned, %llu us unaligned (sum %u)\n",
            (unsigned long long)(mc / (R * 20)), (unsigned long long)(mu / (R * 20)), sum);
+    /* what a data-cache miss costs: one access per 32-byte line over 1 MB (the cache is 16 KB),
+     * reading (clean lines are replaced) and then writing (every miss also writes a line back) */
+    static uint8_t big[1 << 20];
+    memset(big, 1, sizeof big);
+    volatile uint8_t *b = big;
+    unsigned acc = 0;
+    uint64_t tr, tw, tp;
+    t = us(); for (int r = 0; r < 4; r++) for (unsigned i = 0; i < sizeof big; i += 32) acc += b[i]; tr = us() - t;
+    t = us(); for (int r = 0; r < 4; r++) for (unsigned i = 0; i < sizeof big; i += 32) b[i] = (uint8_t)r; tw = us() - t;
+    t = us(); for (int r = 0; r < 4; r++) for (unsigned i = 0; i < sizeof big; i += 4096) acc += b[i]; tp = us() - t;
+    unsigned lines = 4 * (sizeof big / 32);
+    printf("data cache miss: read %llu ns a line, write %llu ns a line (20 ns = 1 cycle); one access a page %llu ns (%u)\n",
+           (unsigned long long)(tr * 1000 / lines), (unsigned long long)(tw * 1000 / lines),
+           (unsigned long long)(tp * 1000 / (4 * (sizeof big / 4096))), acc);
     return 0;
 }

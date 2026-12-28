@@ -15,4 +15,8 @@
 
 int  c1p11_open(void);          /* 0, or -1 with errno set */
 void c1p11_close(void);
+
+/* Set to a function to have it called repeatedly while a request waits for the token (several
+ * milliseconds for a 4 KB record): a relay does its socket work there. NULL: plain polling. */
+extern void (*cx_mbx_idle)(void);
 #endif

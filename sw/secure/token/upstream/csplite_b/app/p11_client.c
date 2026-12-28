@@ -48,6 +48,9 @@ static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const v
 volatile uint32_t *cx_mbx_regs;            /* application-side mailbox registers */
 volatile uint8_t  *cx_mbx_shared;          /* start of the shared window, as mapped here */
 uint32_t           cx_mbx_shared_phys;     /* the same place as the secure core addresses it */
+void             (*cx_mbx_idle)(void);     /* if set: called over and over while a request waits for the
+                                              token, so the caller's other work (its sockets) overlaps
+                                              the token's computing. It must return quickly. */
 #define BNC_PARAM 0x0000u                  /* MBX2_PARAM_MAX bytes */
 #define BNC_TX    0x1000u
 #define BNC_RX    0x3000u
@@ -123,7 +126,7 @@ static uint32_t mbx_call_split(uint32_t cmd, const void *param, uint32_t plen, c
     PROF(0);
     *reg(MBX_CSR_NS) = MBX_NS_VALID;
     uint32_t s;
-    while (!((s = *reg(MBX_CSR_S)) & (MBX_S_DONE | MBX_S_ERROR))) { }
+    while (!((s = *reg(MBX_CSR_S)) & (MBX_S_DONE | MBX_S_ERROR))) { if (cx_mbx_idle) cx_mbx_idle(); }
     PROF(1);
     r->rv = *reg(MBX_RV);
     r->out_len = *reg(MBX_OUTPUT_LEN);
@@ -623,7 +626,7 @@ CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
     const uint8_t *in = pPlaintext;                     /* CX_C1C2: an aligned record goes out as it is */
     if (((uintptr_t)in & 7u) && ulPlaintextLen) { memcpy(gbuf, pPlaintext, ulPlaintextLen); in = gbuf; }
-#ifdef CX_C1C2          /* an aligned caller buffer takes the ciphertext straight from the window: every
+#if defined(CX_C1C2) && !defined(CX_HOST_TEST)   /* an aligned caller buffer takes the ciphertext straight from the window: every
                            4 KB buffer less matters to a 16 KB data cache (a cold line costs this
                            application core about 600 cycles) */
     uint8_t tail[28] = { 0 };
@@ -665,7 +668,7 @@ CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
     const uint8_t *in = pCiphertext;
     if (((uintptr_t)in & 7u) && ulCiphertextLen) { memcpy(gbuf, pCiphertext, ulCiphertextLen); in = gbuf; }
-#ifdef CX_C1C2          /* this transport writes nothing to the buffer unless the token answered CKR_OK */
+#if defined(CX_C1C2) && !defined(CX_HOST_TEST)   /* this transport writes nothing to the buffer unless the token answered CKR_OK */
     uint8_t *out = ((uintptr_t)pPlaintext & 7u) ? gbuf : pPlaintext;
 #else
     uint8_t *out = gbuf;
