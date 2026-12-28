@@ -323,6 +323,32 @@ module tb_mig_top;
     wire       sdn_cmd_line = sdn_card_cmd_t ? (sdn_cmd_oe ? sdn_cmd_o : 1'b1) : sdn_card_cmd_o;
     wire [3:0] sdn_dat_line;
 
+`ifdef C1C2
+    // C1C2: the secure zone's pins. The secure core's firmware is loaded by its memories
+    // themselves (C1V2_*_HEX). The application core starts when the secure core releases it.
+    wire c1_uart_tx, c1_alert_fatal, c1_alert_recov, c1_c2_release, c1_app_lock;
+    always @(posedge c1_c2_release)
+        $display("[C1C2] %0t application core released by the secure core (app_lock=%b)", $time, c1_app_lock);
+    always @(posedge c1_alert_fatal) $display("[C1C2] %0t secure core: FATAL ALERT", $time);
+    // the secure core's console: 8N1, 16 core clocks a bit (its simulation firmware sets divisor 1)
+    int          c1u_cnt = -1;
+    logic [7:0]  c1u_sh;
+    string       c1u_line = "";
+    always @(posedge soc_clk) begin
+        if (c1u_cnt < 0) begin
+            if (c1_uart_tx === 1'b0) c1u_cnt = 0;
+        end else begin
+            c1u_cnt++;
+            if (c1u_cnt % 16 == 8 && c1u_cnt / 16 >= 1 && c1u_cnt / 16 <= 8) c1u_sh = {c1_uart_tx, c1u_sh[7:1]};
+            if (c1u_cnt == 9 * 16 + 8) begin
+                c1u_cnt = -1;
+                if (c1u_sh == 8'h0A) begin $display("[C1C2] secure console: %s", c1u_line); c1u_line = ""; end
+                else if (c1u_sh != 8'h0D) c1u_line = {c1u_line, string'(c1u_sh)};
+            end
+        end
+    end
+`endif
+
     // ========================================================================
     // DUT: soc_top with MIG DDR2 inside
     // ========================================================================
@@ -345,6 +371,14 @@ module tb_mig_top;
         .sd_dat_o       (sdn_dat_o),
         .sd_dat_oe      (sdn_dat_oe),
         .sd_dat_i       (sdn_dat_line),
+`ifdef C1C2
+        .c1_uart_tx_o     (c1_uart_tx),
+        .c1_uart_rx_i     (1'b1),
+        .c1_alert_fatal_o (c1_alert_fatal),
+        .c1_alert_recov_o (c1_alert_recov),
+        .c1_c2_release_o  (c1_c2_release),
+        .c1_app_lock_o    (c1_app_lock),
+`endif
         .tck_i          (I_TCK_PAD),
         .tdi_i          (I_TDI_PAD),
         .tms_i          (I_TMS_PAD),

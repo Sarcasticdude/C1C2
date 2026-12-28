@@ -68,6 +68,17 @@ module soc_top import cvw::*; #(
     input  logic        eth_mdio_i,
     output logic        eth_phy_rst_n
 `endif
+`ifdef C1C2
+    ,
+    // C1C2: the secure zone (src/soc/c1c2/c1c2_zone.sv). Console of the secure core, its
+    // alert lines, and the two states it sets at the end of boot (for LEDs).
+    output logic        c1_uart_tx_o,
+    input  logic        c1_uart_rx_i,
+    output logic        c1_alert_fatal_o,
+    output logic        c1_alert_recov_o,
+    output logic        c1_c2_release_o,
+    output logic        c1_app_lock_o
+`endif
     
 `ifndef USE_FPGA_JTAG
     , 
@@ -261,6 +272,11 @@ module soc_top import cvw::*; #(
     logic dbg_haltreq;
     logic dbg_resumereq;
     logic dbg_ndmreset;
+`ifdef C1C2
+    // what the debug module asks for; dbg_haltreq / dbg_ndmreset are these gated with
+    // the secure core's C2_DEBUG_EN (assigned next to the application core's reset)
+    logic dbg_haltreq_dm, dbg_ndmreset_dm;
+`endif
 
     logic        dbg_ar_en;
     logic        dbg_ar_wr;
@@ -438,12 +454,23 @@ module soc_top import cvw::*; #(
     // ============================================
     //              RISC-V Processor Core
     // ============================================ 
+    // C1C2: the application core stays in reset until the secure core releases it
+    // (C2_RELEASE in c1s_sysctrl, which the secure core can set only with APP_LOCK). The
+    // rest of the SoC runs meanwhile: the secure core loads the images through it.
+`ifdef C1C2
+    logic c1_c2_release, c1_c2_debug_en, c1_mbx_irq;
+    wire  c2_core_reset_n = reset_n & ~dbg_ndmreset & c1_c2_release;
+    assign dbg_haltreq  = dbg_haltreq_dm  & c1_c2_debug_en;
+    assign dbg_ndmreset = dbg_ndmreset_dm & c1_c2_debug_en;
+`else
+    wire  c2_core_reset_n = reset_n & ~dbg_ndmreset;
+`endif
     rv64imac_top #(
         .P(P),
         .DMEM_DEPTH(DMEM_DEPTH),
         .IMEM_DEPTH(IMEM_DEPTH)
     ) rv64imac_core_inst (
-        .reset_n(reset_n & ~dbg_ndmreset),
+        .reset_n(c2_core_reset_n),
         .*
     );
 
@@ -2110,6 +2137,38 @@ module soc_top import cvw::*; #(
    );
 `endif
 
+`ifdef C1C2
+   // =====================================================================
+   // C1C2: secure zone + mailbox. Crossbar: last master (c1m_*) and last slave (mbxr_*,
+   // 0x20006000); PLIC source 9 = mailbox response ready. Reset: the board reset only,
+   // not the application core's debug reset.
+   // =====================================================================
+   c1c2_zone #(.XBAR_ID_W(6)) u_c1c2 (
+       .clk (clk), .rst_n (reset_n),
+       .c1_uart_tx_o (c1_uart_tx_o), .c1_uart_rx_i (c1_uart_rx_i),
+       .c1_alert_fatal_o (c1_alert_fatal_o), .c1_alert_recov_o (c1_alert_recov_o),
+       .c2_release_o (c1_c2_release), .c2_debug_en_o (c1_c2_debug_en),
+       .app_lock_o (c1_app_lock_o), .mbx_irq_o (c1_mbx_irq),
+       .mbx_awvalid (mbxr_awvalid), .mbx_awready (mbxr_awready), .mbx_awaddr (mbxr_awaddr),
+       .mbx_awid    (mbxr_awid),    .mbx_awlen   (mbxr_awlen),
+       .mbx_wvalid  (mbxr_wvalid),  .mbx_wready  (mbxr_wready),  .mbx_wdata  (mbxr_wdata),
+       .mbx_wstrb   (mbxr_wstrb),   .mbx_wlast   (mbxr_wlast),
+       .mbx_bvalid  (mbxr_bvalid),  .mbx_bready  (mbxr_bready),  .mbx_bresp  (mbxr_bresp),
+       .mbx_bid     (mbxr_bid),
+       .mbx_arvalid (mbxr_arvalid), .mbx_arready (mbxr_arready), .mbx_araddr (mbxr_araddr),
+       .mbx_arid    (mbxr_arid),    .mbx_arlen   (mbxr_arlen),
+       .mbx_rvalid  (mbxr_rvalid),  .mbx_rready  (mbxr_rready),  .mbx_rdata  (mbxr_rdata),
+       .mbx_rid     (mbxr_rid),     .mbx_rlast   (mbxr_rlast),   .mbx_rresp  (mbxr_rresp),
+       .c1m_awaddr  (c1m_awaddr),   .c1m_awvalid (c1m_awvalid),  .c1m_awready (c1m_awready),
+       .c1m_wdata   (c1m_wdata),    .c1m_wstrb   (c1m_wstrb),    .c1m_wvalid  (c1m_wvalid),
+       .c1m_wready  (c1m_wready),   .c1m_bresp   (c1m_bresp),    .c1m_bvalid  (c1m_bvalid),
+       .c1m_bready  (c1m_bready),   .c1m_araddr  (c1m_araddr),   .c1m_arvalid (c1m_arvalid),
+       .c1m_arready (c1m_arready),  .c1m_rdata   (c1m_rdata),    .c1m_rresp   (c1m_rresp),
+       .c1m_rvalid  (c1m_rvalid),   .c1m_rready  (c1m_rready)
+   );
+   assign c1_c2_release_o = c1_c2_release;
+`endif
+
    spi2_axi #(
        .ID_WIDTH (6)                  // AxiIdWidthSlaves = 4 + $clog2(NoMasters)
    ) spi2_axi_inst (
@@ -2649,9 +2708,17 @@ assign wb_s2m_imem_ack = 1'b0;
 				.running_i	(onebit_sig_e'(core_running)),
 				.halted_i	(onebit_sig_e'(core_halted)),
 
+`ifdef C1C2
+				// C1C2: without C2_DEBUG_EN the debug module can neither halt the core (and
+				// so cannot use its memory access, which needs the core halted) nor reset the SoC
+				.haltreq_o	(dbg_haltreq_dm),
+				.resumereq_o(dbg_resumereq),
+				.ndmreset_o	(dbg_ndmreset_dm),
+`else
 				.haltreq_o	(dbg_haltreq),
 				.resumereq_o(dbg_resumereq),
 				.ndmreset_o	(dbg_ndmreset),
+`endif
 
 				.ar_en_o	(dbg_ar_en),
 				.ar_wr_o	(dbg_ar_wr),
@@ -2725,7 +2792,9 @@ assign wb_s2m_imem_ack = 1'b0;
     assign wb_s2m_plic_ack = 1'b0;
 
     plic_top #(
-`ifdef ETH_NV
+`ifdef C1C2
+        .NUM_SOURCES_P (9),                 // + source 9 = mailbox response ready
+`elsif ETH_NV
         .NUM_SOURCES_P (8),                 // + source 8 = c2_eth_nic
 `else
         .NUM_SOURCES_P (7),
@@ -2742,7 +2811,14 @@ assign wb_s2m_imem_ack = 1'b0;
         .wb_dat_i    (plic_wb_dat_o),
         .wb_dat_o    (plic_wb_dat_i),
         .wb_ack_o    (plic_wb_ack),
+`ifdef C1C2
+        // source 9 = mailbox in every C1C2 configuration; source 8 is the NIC or unused
 `ifdef ETH_NV
+        .int_sources({c1_mbx_irq, eth_irq, uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
+`else
+        .int_sources({c1_mbx_irq, 1'b0, uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
+`endif
+`elsif ETH_NV
         .int_sources({eth_irq, uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),
 `else
         .int_sources({uart2_irq,uart1_irq, spi_flash_irq, spi2_irq, gpio_irq, i2c_irq, ptc_irq}),

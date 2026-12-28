@@ -89,6 +89,23 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   localparam logic [64 : 0] NICBUF_MASK = 'h01FFFFFF;
   logic imem_raw, dmem_raw, dmareg_sel, nicreg_sel, nicbuf_sel;
 `endif
+`ifdef C1C2
+  // C1C2: mailbox registers, application side (the crossbar's last slave), 4 KB at
+  // 0x20006000: uncached I/O like DMA/SD.
+  localparam logic [63 : 0] MBX_BASE    = 64'h20006000;
+  localparam logic [64 : 0] MBX_MASK    = 'h00000FFF;
+  // C1C2: the shared window, 16 MB at 0x85000000 -- the memory the secure core reads and
+  // writes as well. Decoded as uncached I/O for the same reason as the NIC buffers: the two
+  // cores agree on its contents only if this one never caches it. Not executable. (With
+  // ETH_NV it lies inside the NIC buffer window, which is uncached already.) The DTB must
+  // reserve it (no-map).
+  localparam logic [63 : 0] SHWIN_BASE  = 64'h85000000;
+  localparam logic [64 : 0] SHWIN_MASK  = 'h00FFFFFF;
+  logic mbxreg_sel, shwin_sel;
+`ifndef ETH_NV
+  logic imem_raw, dmem_raw, dmareg_sel;
+`endif
+`endif
 
  // Determine which region of physical memory (if any) is being accessed
   // adrdec #(P.PA_BITS) dtimdec(PhysicalAddress, P.DTIM_BASE[P.PA_BITS-1:0], P.DTIM_RANGE[P.PA_BITS-1:0], P.DTIM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[1]);
@@ -118,6 +135,11 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, dmem_raw);
   assign SelRegions[1] = imem_raw & ~nicbuf_sel;
   assign SelRegions[2] = dmem_raw & ~nicbuf_sel;
+`elsif C1C2
+  adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, imem_raw);
+  adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, dmem_raw);
+  assign SelRegions[1] = imem_raw & ~shwin_sel;
+  assign SelRegions[2] = dmem_raw & ~shwin_sel;
 `else
   adrdec #(P.PA_BITS) imemdec(PhysicalAddress, P.IMEM_BASE_ADDRESS[P.PA_BITS-1:0], IMEM_MASK, P.IMEM_SUPPORTED, AccessRX, Size, SUPPORTED_SIZE, SelRegions[1]);
   adrdec #(P.PA_BITS) dmemdec(PhysicalAddress, P.DMEM_BASE_ADDRESS[P.PA_BITS-1:0], DMEM_MASK, P.DMEM_SUPPORTED, AccessRW, Size, SUPPORTED_SIZE, SelRegions[2]);
@@ -151,7 +173,18 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, dmareg_sel);
   adrdec #(P.PA_BITS) nicdec(PhysicalAddress, NIC_BASE[P.PA_BITS-1:0], NIC_MASK, 1'b1, AccessRW, Size, 4'b1111, nicreg_sel);
   adrdec #(P.PA_BITS) nicbufdec(PhysicalAddress, NICBUF_BASE[P.PA_BITS-1:0], NICBUF_MASK, 1'b1, AccessRW, Size, SUPPORTED_SIZE, nicbuf_sel);
+`ifdef C1C2
+  adrdec #(P.PA_BITS) mbxdec(PhysicalAddress, MBX_BASE[P.PA_BITS-1:0], MBX_MASK, 1'b1, AccessRW, Size, 4'b1111, mbxreg_sel);
+  adrdec #(P.PA_BITS) shwindec(PhysicalAddress, SHWIN_BASE[P.PA_BITS-1:0], SHWIN_MASK, 1'b1, AccessRW, Size, SUPPORTED_SIZE, shwin_sel);
+  assign SelRegions[13] = dmareg_sel | nicreg_sel | nicbuf_sel | mbxreg_sel | shwin_sel;   // all uncached I/O
+`else
   assign SelRegions[13] = dmareg_sel | nicreg_sel | nicbuf_sel;   // all uncached I/O
+`endif
+`elsif C1C2
+  adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, dmareg_sel);
+  adrdec #(P.PA_BITS) mbxdec(PhysicalAddress, MBX_BASE[P.PA_BITS-1:0], MBX_MASK, 1'b1, AccessRW, Size, 4'b1111, mbxreg_sel);
+  adrdec #(P.PA_BITS) shwindec(PhysicalAddress, SHWIN_BASE[P.PA_BITS-1:0], SHWIN_MASK, 1'b1, AccessRW, Size, SUPPORTED_SIZE, shwin_sel);
+  assign SelRegions[13] = dmareg_sel | mbxreg_sel | shwin_sel;   // all uncached I/O
 `else
   adrdec #(P.PA_BITS) dmadec(PhysicalAddress, DMA_BASE[P.PA_BITS-1:0], DMA_MASK, 1'b1, AccessRW, Size, 4'b1111, SelRegions[13]);
 `endif

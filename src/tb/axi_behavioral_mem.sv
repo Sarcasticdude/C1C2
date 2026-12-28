@@ -439,15 +439,19 @@ module axi_behavioral_mem #(
             unique case (rd_state2)
                 RD_IDLE_S: begin
                     if (arvalid && arready) begin
-                        rd_addr     <= araddr;
+                        // As for writes above: a beat carries the 8-byte-aligned word, with each
+                        // byte in its own lane, whatever the low address bits are (a compliant
+                        // slave/MIG does this). Without it an uncached read of DRAM at an address
+                        // that is not a multiple of 8 returned the bytes shifted (C1C2 shared window).
+                        rd_addr     <= {araddr[31:3], 3'b000};
                         rd_len      <= arlen;
                         rd_beat_cnt <= '0;
                         rid         <= arid;
                         rresp       <= 2'b00;
-                        fi_rsnap     = read_qword(araddr);
+                        fi_rsnap     = read_qword({araddr[31:3], 3'b000});
                         fi_rd_count  = fi_rd_count + 1;
                         if (fi_rd_lat(fi_rd_count - 1) == 0) begin
-                            rdata    <= read_qword(araddr);
+                            rdata    <= read_qword({araddr[31:3], 3'b000});
                             rlast    <= (arlen == 8'd0);
                             rvalid   <= 1'b1;
                             rd_state <= RD_BURST;

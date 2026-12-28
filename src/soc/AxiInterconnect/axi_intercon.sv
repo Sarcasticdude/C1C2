@@ -598,6 +598,54 @@ module axi_intercon
     output wire        o_perf_ddr_arv,
     output wire        o_perf_ddr_arr
 `endif
+`ifdef C1C2
+    ,
+    // C1C2: the secure zone (src/soc/c1c2/c1c2_zone.sv). Its master is the last crossbar
+    // master (single 64-bit beats, ID 0); the mailbox's application-side registers are the
+    // last slave (0x20006000-0x20006FFF).
+    input  wire [31:0] i_c1m_awaddr,
+    input  wire        i_c1m_awvalid,
+    output wire        o_c1m_awready,
+    input  wire [63:0] i_c1m_wdata,
+    input  wire  [7:0] i_c1m_wstrb,
+    input  wire        i_c1m_wvalid,
+    output wire        o_c1m_wready,
+    output wire  [1:0] o_c1m_bresp,
+    output wire        o_c1m_bvalid,
+    input  wire        i_c1m_bready,
+    input  wire [31:0] i_c1m_araddr,
+    input  wire        i_c1m_arvalid,
+    output wire        o_c1m_arready,
+    output wire [63:0] o_c1m_rdata,
+    output wire  [1:0] o_c1m_rresp,
+    output wire        o_c1m_rvalid,
+    input  wire        i_c1m_rready,
+    output wire  [5:0] o_mbxr_awid,
+    output wire [31:0] o_mbxr_awaddr,
+    output wire  [7:0] o_mbxr_awlen,
+    output wire        o_mbxr_awvalid,
+    input  wire        i_mbxr_awready,
+    output wire [63:0] o_mbxr_wdata,
+    output wire  [7:0] o_mbxr_wstrb,
+    output wire        o_mbxr_wlast,
+    output wire        o_mbxr_wvalid,
+    input  wire        i_mbxr_wready,
+    input  wire  [5:0] i_mbxr_bid,
+    input  wire  [1:0] i_mbxr_bresp,
+    input  wire        i_mbxr_bvalid,
+    output wire        o_mbxr_bready,
+    output wire  [5:0] o_mbxr_arid,
+    output wire [31:0] o_mbxr_araddr,
+    output wire  [7:0] o_mbxr_arlen,
+    output wire        o_mbxr_arvalid,
+    input  wire        i_mbxr_arready,
+    input  wire  [5:0] i_mbxr_rid,
+    input  wire [63:0] i_mbxr_rdata,
+    input  wire  [1:0] i_mbxr_rresp,
+    input  wire        i_mbxr_rlast,
+    input  wire        i_mbxr_rvalid,
+    output wire        o_mbxr_rready
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
     // DEBUG-ONLY: commit_trace_writer write-only master (ctw). Read channel unused.
@@ -635,6 +683,16 @@ module axi_intercon
 `ifdef CT_TRACE_WRITER_XBAR
   `error "DMA_EN and CT_TRACE_WRITER_XBAR both use crossbar master slot 3"
 `endif
+// C1C2: one more master (the secure core, last master port) and one more slave (the
+// mailbox, last slave port, one more address rule).
+`ifdef C1C2
+`ifdef C2_ETH_MUX
+  `error "C1C2 with ETH_NV needs ETH_M5"
+`endif
+  `define C2_C1C2_N 32'd1
+`else
+  `define C2_C1C2_N 32'd0
+`endif
 `ifdef CT_TRACE_WRITER_XBAR
   // DEBUG-ONLY: 4th master = commit_trace_writer (ctw), write-only, routed to
   // the RAM slave (idx 1). AddrMap UNCHANGED. $clog2(4)==$clog2(3)==2 so
@@ -647,9 +705,9 @@ module axi_intercon
 `ifdef ETH_M5
   // ETH_M5: master 4 = c2_eth_nic DMA. $clog2(5) = 3, so crossbar slave IDs are 7 bits;
   // c2_idc / c2_idd below map them to the 6-bit slave ports, so nothing outside changes.
-  localparam int unsigned NoMasters   = 32'd5;
+  localparam int unsigned NoMasters   = 32'd5 + `C2_C1C2_N;
 `else
-  localparam int unsigned NoMasters   = 32'd4;
+  localparam int unsigned NoMasters   = 32'd4 + `C2_C1C2_N;
 `endif
 `endif
   // 2026-09-29: 2 -> 3. Slave 2 is the boot ROM at 0xFFFFF000 (see AddrMap below).
@@ -664,12 +722,15 @@ module axi_intercon
 `ifdef ETH_NV
   // ETH_NV: slave 9 = c2_eth_nic registers. NoMasters stays 4 (the NIC shares port 2),
   // so AxiIdWidthSlaves stays 6: no MIG / adapter / slave ID changes.
-  localparam int unsigned NoSlaves    = 32'd10;
-  localparam int unsigned NoRules     = 32'd11;
+  localparam int unsigned NoSlaves    = 32'd10 + `C2_C1C2_N;
+  localparam int unsigned NoRules     = 32'd11 + `C2_C1C2_N;
 `else
-  localparam int unsigned NoSlaves    = 32'd9;
-  localparam int unsigned NoRules     = 32'd10;
+  localparam int unsigned NoSlaves    = 32'd9 + `C2_C1C2_N;
+  localparam int unsigned NoRules     = 32'd10 + `C2_C1C2_N;
 `endif
+  // C1C2 only: the secure core's master port and the mailbox's slave port
+  localparam int unsigned C1Mst       = NoMasters - 1;
+  localparam int unsigned MbxSlv      = NoSlaves - 1;
 
   // axi configuration
   localparam int unsigned AxiIdWidthMasters =  32'd4;
@@ -723,7 +784,30 @@ module axi_intercon
   // use at most: IFU 4, LSU 4, sb 1, DMA 4, NIC 3 ID bits = 58 IDs, so this bijection
   // fits them into the existing 6-bit slave ports (MIG, adapter and slaves unchanged):
   //   master 0 IFU -> 00iiii   1 LSU -> 01iiii   3 DMA -> 11iiii   2 sb -> 100iii   4 NIC -> 101iii
-`ifdef ETH_M5
+`ifdef C1C2
+  // C1C2: one master more, with or without ETH_M5, so the crossbar's slave IDs are 7 bits
+  // in both cases. The debug master (sb) uses one ID bit and the secure core only ID 0, so
+  // the two share what sb had:  2 sb -> 1000ii   secure core -> 1001ii   (4 NIC -> 101iii)
+  function automatic logic [5:0] c2_idc(input id_slv_t i);
+    case (i[6:4])
+      3'd0:       c2_idc = {2'b00, i[3:0]};
+      3'd1:       c2_idc = {2'b01, i[3:0]};
+      3'd3:       c2_idc = {2'b11, i[3:0]};
+      3'd2:       c2_idc = {4'b1000, i[1:0]};
+      C1Mst[2:0]: c2_idc = {4'b1001, i[1:0]};
+      default:    c2_idc = {3'b101, i[2:0]};       // 3'd4 under ETH_M5: NIC
+    endcase
+  endfunction
+  function automatic id_slv_t c2_idd(input logic [5:0] o);
+    case (o[5:4])
+      2'b00:   c2_idd = {3'd0, o[3:0]};
+      2'b01:   c2_idd = {3'd1, o[3:0]};
+      2'b11:   c2_idd = {3'd3, o[3:0]};
+      default: c2_idd = o[3] ? {3'd4, 1'b0, o[2:0]} :
+                        o[2] ? {C1Mst[2:0], 2'b00, o[1:0]} : {3'd2, 2'b00, o[1:0]};
+    endcase
+  endfunction
+`elsif ETH_M5
   function automatic logic [5:0] c2_idc(input id_slv_t i);
     case (i[6:4])
       3'd0:    c2_idc = {2'b00, i[3:0]};
@@ -788,11 +872,12 @@ module axi_intercon
   //   0x20000080-0x20000280  UART2, GPIO, SPI-flash
   //   0x20000300-0x20001000  I2C, PTC, and the rest of the 4 KB window
   // Ranges per wb_intercon.sv:212-218.
+  localparam rule_t [NoRules-1:0] AddrMap = '{
+`ifdef C1C2
+    '{idx: MbxSlv, start_addr: 32'h20006000, end_addr: 32'h20007000}, // 4 KB mailbox, application side
+`endif
 `ifdef ETH_NV
-  localparam rule_t [10:0] AddrMap = '{
     '{idx: 32'd9, start_addr: 32'h20004000, end_addr: 32'h20005000},  // 4 KB c2_eth_nic registers
-`else
-  localparam rule_t [9:0] AddrMap = '{
 `endif
     '{idx: 32'd8, start_addr: 32'h20003000, end_addr: 32'h20004000},  // 4 KB LiteSDCard registers
     '{idx: 32'd7, start_addr: 32'h20002000, end_addr: 32'h20003000},  // 4 KB DMA registers
@@ -1636,6 +1721,77 @@ module axi_intercon
    assign o_perf_ddr_wr = slaves_resp[1].w_ready;
    assign o_perf_ddr_arv = slaves_req[1].ar_valid;
    assign o_perf_ddr_arr = slaves_resp[1].ar_ready;
+`endif
+`ifdef C1C2
+   //Master c1m (the secure core): single 8-byte beats, ID 0, like the core's uncached accesses
+   assign masters_req[C1Mst].aw.id = '0;
+   assign masters_req[C1Mst].aw.addr = i_c1m_awaddr;
+   assign masters_req[C1Mst].aw.len = 8'd0;
+   assign masters_req[C1Mst].aw.size = 3'b011;
+   assign masters_req[C1Mst].aw.burst = 2'b01;
+   assign masters_req[C1Mst].aw.lock = 1'b0;
+   assign masters_req[C1Mst].aw.cache = 4'd0;
+   assign masters_req[C1Mst].aw.prot = 3'b001;
+   assign masters_req[C1Mst].aw.region = 4'd0;
+   assign masters_req[C1Mst].aw.qos = 4'd0;
+   assign masters_req[C1Mst].aw.user = '0;
+   assign masters_req[C1Mst].aw.atop = 6'd0;
+   assign masters_req[C1Mst].aw_valid = i_c1m_awvalid;
+   assign o_c1m_awready = masters_resp[C1Mst].aw_ready;
+   assign masters_req[C1Mst].ar.id = '0;
+   assign masters_req[C1Mst].ar.addr = i_c1m_araddr;
+   assign masters_req[C1Mst].ar.len = 8'd0;
+   assign masters_req[C1Mst].ar.size = 3'b011;
+   assign masters_req[C1Mst].ar.burst = 2'b01;
+   assign masters_req[C1Mst].ar.lock = 1'b0;
+   assign masters_req[C1Mst].ar.cache = 4'd0;
+   assign masters_req[C1Mst].ar.prot = 3'b001;
+   assign masters_req[C1Mst].ar.region = 4'd0;
+   assign masters_req[C1Mst].ar.qos = 4'd0;
+   assign masters_req[C1Mst].ar.user = '0;
+   assign masters_req[C1Mst].ar_valid = i_c1m_arvalid;
+   assign o_c1m_arready = masters_resp[C1Mst].ar_ready;
+   assign masters_req[C1Mst].w.data = i_c1m_wdata;
+   assign masters_req[C1Mst].w.strb = i_c1m_wstrb;
+   assign masters_req[C1Mst].w.last = 1'b1;
+   assign masters_req[C1Mst].w.user = '0;
+   assign masters_req[C1Mst].w_valid = i_c1m_wvalid;
+   assign o_c1m_wready = masters_resp[C1Mst].w_ready;
+   assign o_c1m_bresp = masters_resp[C1Mst].b.resp;
+   assign o_c1m_bvalid = masters_resp[C1Mst].b_valid;
+   assign masters_req[C1Mst].b_ready = i_c1m_bready;
+   assign o_c1m_rdata = masters_resp[C1Mst].r.data;
+   assign o_c1m_rresp = masters_resp[C1Mst].r.resp;
+   assign o_c1m_rvalid = masters_resp[C1Mst].r_valid;
+   assign masters_req[C1Mst].r_ready = i_c1m_rready;
+   //Slave mbxr (mailbox registers, application side)
+   assign o_mbxr_awid = c2_idc(slaves_req[MbxSlv].aw.id);
+   assign o_mbxr_awaddr = slaves_req[MbxSlv].aw.addr;
+   assign o_mbxr_awlen = slaves_req[MbxSlv].aw.len;
+   assign o_mbxr_awvalid = slaves_req[MbxSlv].aw_valid;
+   assign slaves_resp[MbxSlv].aw_ready = i_mbxr_awready;
+   assign o_mbxr_wdata = slaves_req[MbxSlv].w.data;
+   assign o_mbxr_wstrb = slaves_req[MbxSlv].w.strb;
+   assign o_mbxr_wlast = slaves_req[MbxSlv].w.last;
+   assign o_mbxr_wvalid = slaves_req[MbxSlv].w_valid;
+   assign slaves_resp[MbxSlv].w_ready = i_mbxr_wready;
+   assign slaves_resp[MbxSlv].b.id = c2_idd(i_mbxr_bid);
+   assign slaves_resp[MbxSlv].b.resp = i_mbxr_bresp;
+   assign slaves_resp[MbxSlv].b.user = '0;
+   assign slaves_resp[MbxSlv].b_valid = i_mbxr_bvalid;
+   assign o_mbxr_bready = slaves_req[MbxSlv].b_ready;
+   assign o_mbxr_arid = c2_idc(slaves_req[MbxSlv].ar.id);
+   assign o_mbxr_araddr = slaves_req[MbxSlv].ar.addr;
+   assign o_mbxr_arlen = slaves_req[MbxSlv].ar.len;
+   assign o_mbxr_arvalid = slaves_req[MbxSlv].ar_valid;
+   assign slaves_resp[MbxSlv].ar_ready = i_mbxr_arready;
+   assign slaves_resp[MbxSlv].r.id = c2_idd(i_mbxr_rid);
+   assign slaves_resp[MbxSlv].r.data = i_mbxr_rdata;
+   assign slaves_resp[MbxSlv].r.resp = i_mbxr_rresp;
+   assign slaves_resp[MbxSlv].r.last = i_mbxr_rlast;
+   assign slaves_resp[MbxSlv].r.user = '0;
+   assign slaves_resp[MbxSlv].r_valid = i_mbxr_rvalid;
+   assign o_mbxr_rready = slaves_req[MbxSlv].r_ready;
 `endif
 
 axi_xbar

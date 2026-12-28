@@ -4,14 +4,20 @@
 // Every access is one beat. As the application core's own uncached accesses
 // do, the beat is 8 bytes wide (AxSIZE = 3) with only the strobes of the
 // addressed 32-bit half set, and address bit 2 names the half; the slaves
-// behind the crossbar are proven with exactly this. The address goes out as
-// the secure core gave it, low bits included: the byte-wide devices over
-// there (the UART) pick the register a read wants from them.
+// behind the crossbar are proven with exactly this.
+// Address: to memory (MEM_BASE/MEM_MASK) it goes out aligned to the 8-byte
+// beat, as the application core's uncached path sends it; a memory need not
+// cope with anything else (the behavioural DDR model does not). Anywhere else
+// it goes out as the secure core gave it, low bits included: the byte-wide
+// devices over there (the UART) pick the register a read wants from them.
 //
 // One write and one read at a time. A write's data waits for its address,
 // because the address decides the half; a second address is held back
 // until that data has gone.
-module c1c2_axil2axi64 (
+module c1c2_axil2axi64 #(
+    parameter logic [31:0] MEM_BASE = 32'h8000_0000,
+    parameter logic [31:0] MEM_MASK = 32'h8000_0000
+)(
     input  logic        clk,
     input  logic        rst_n,
 
@@ -56,7 +62,11 @@ module c1c2_axil2axi64 (
 );
   logic aw_seen_q, w_hi_q, r_busy_q, r_hi_q;
 
-  assign m_awaddr  = s_awaddr;
+  function automatic logic [31:0] out_addr(input logic [31:0] a);
+    return ((a & MEM_MASK) == MEM_BASE) ? {a[31:3], 3'b000} : a;
+  endfunction
+
+  assign m_awaddr  = out_addr(s_awaddr);
   assign m_awvalid = s_awvalid && !aw_seen_q;
   assign s_awready = m_awready && !aw_seen_q;
 
@@ -69,7 +79,7 @@ module c1c2_axil2axi64 (
   assign s_bvalid  = m_bvalid;
   assign m_bready  = s_bready;
 
-  assign m_araddr  = s_araddr;
+  assign m_araddr  = out_addr(s_araddr);
   assign m_arvalid = s_arvalid && !r_busy_q;
   assign s_arready = m_arready && !r_busy_q;
 

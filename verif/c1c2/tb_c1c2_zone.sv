@@ -80,14 +80,21 @@ module tb_c1c2_zone;
   task automatic addr_rules(input logic [31:0] a, input string what);
     if (app_lock && !(a >= SH && a <= SH + 32'h00FF_FFFF))
       check(0, $sformatf("c1m %s address %h outside the shared window after the lock", what, a));
+    // memory gets the address of the 8-byte beat (the behavioural DDR of the SoC simulation
+    // reads eight bytes from wherever the address points)
+    if (a[31] && a[2:0] != 3'b000)
+      check(0, $sformatf("c1m %s address %h to memory is not aligned to the beat", what, a));
   endtask
 
   always @(posedge clk) if (rst_n) begin
     if (c1m_awvalid && c1m_awready) begin wa_q <= c1m_awaddr; w_ph <= 1; addr_rules(c1m_awaddr, "write"); end
     if (c1m_wvalid && c1m_wready) begin
       w_ph <= 0; b_ph <= 1; b_wait <= lfsr[5:4]; b_err <= !mapped(wa_q); n_c1_wr++;
-      if (c1m_wstrb == 8'h00 || (wa_q[2] ? |c1m_wstrb[3:0] : |c1m_wstrb[7:4]))
-        check(0, $sformatf("c1m write %h: strobes %b not in the addressed half", wa_q, c1m_wstrb));
+      // one 32-bit half per beat: to memory either half (the address is the beat's), to a
+      // device the half its address names
+      if (c1m_wstrb == 8'h00 || (|c1m_wstrb[3:0] && |c1m_wstrb[7:4]) ||
+          (!wa_q[31] && (wa_q[2] ? |c1m_wstrb[3:0] : |c1m_wstrb[7:4])))
+        check(0, $sformatf("c1m write %h: strobes %b not in one half, or not the addressed one", wa_q, c1m_wstrb));
       if (mapped(wa_q)) begin
         for (int i = 0; i < 8; i++)
           if (c1m_wstrb[i]) mem[{wa_q[31:3], 3'b000} + i] = c1m_wdata[8*i +: 8];

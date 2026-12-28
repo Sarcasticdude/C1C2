@@ -7,7 +7,9 @@ package plic_pkg;
   // instantiates plic_top with NUM_SOURCES_P=7 (live source 7 = uart2, ndev=7), but
   // the package said 6. clog2(7+1)=clog2(6+1)=3 so widths survived only by the clog2
   // boundary; an 8th source would have silently broken claim/complete IDs. Fix to 7.
-`ifdef ETH_NV
+`ifdef C1C2
+  parameter int NUM_SOURCES     = 9;               // + mailbox response ready (source 9)
+`elsif ETH_NV
   parameter int NUM_SOURCES     = 8;               // + c2_eth_nic (source 8): SOURCE_ID_WIDTH 3 -> 4
 `else
   parameter int NUM_SOURCES     = 7;

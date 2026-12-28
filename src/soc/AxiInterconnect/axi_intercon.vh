@@ -325,6 +325,51 @@ wire        perf_ddr_wr;
 wire        perf_ddr_arv;
 wire        perf_ddr_arr;
 `endif
+`ifdef C1C2
+// C1C2: the secure core's master (c1m_*) and the mailbox's application-side registers (mbxr_*).
+wire [31:0] c1m_awaddr;
+wire        c1m_awvalid;
+wire        c1m_awready;
+wire [63:0] c1m_wdata;
+wire  [7:0] c1m_wstrb;
+wire        c1m_wvalid;
+wire        c1m_wready;
+wire  [1:0] c1m_bresp;
+wire        c1m_bvalid;
+wire        c1m_bready;
+wire [31:0] c1m_araddr;
+wire        c1m_arvalid;
+wire        c1m_arready;
+wire [63:0] c1m_rdata;
+wire  [1:0] c1m_rresp;
+wire        c1m_rvalid;
+wire        c1m_rready;
+wire  [5:0] mbxr_awid;
+wire [31:0] mbxr_awaddr;
+wire  [7:0] mbxr_awlen;
+wire        mbxr_awvalid;
+wire        mbxr_awready;
+wire [63:0] mbxr_wdata;
+wire  [7:0] mbxr_wstrb;
+wire        mbxr_wlast;
+wire        mbxr_wvalid;
+wire        mbxr_wready;
+wire  [5:0] mbxr_bid;
+wire  [1:0] mbxr_bresp;
+wire        mbxr_bvalid;
+wire        mbxr_bready;
+wire  [5:0] mbxr_arid;
+wire [31:0] mbxr_araddr;
+wire  [7:0] mbxr_arlen;
+wire        mbxr_arvalid;
+wire        mbxr_arready;
+wire  [5:0] mbxr_rid;
+wire [63:0] mbxr_rdata;
+wire  [1:0] mbxr_rresp;
+wire        mbxr_rlast;
+wire        mbxr_rvalid;
+wire        mbxr_rready;
+`endif
 
 // SPI2 slave (xbar mst port 3)
 wire  [5:0] spiax_awid;
@@ -1202,6 +1247,51 @@ axi_intercon axi_intercon
     .o_perf_ddr_wr (perf_ddr_wr),
     .o_perf_ddr_arv (perf_ddr_arv),
     .o_perf_ddr_arr (perf_ddr_arr)
+`endif
+`ifdef C1C2
+    ,
+    .i_c1m_awaddr (c1m_awaddr),
+    .i_c1m_awvalid (c1m_awvalid),
+    .i_c1m_wdata (c1m_wdata),
+    .i_c1m_wstrb (c1m_wstrb),
+    .i_c1m_wvalid (c1m_wvalid),
+    .i_c1m_bready (c1m_bready),
+    .i_c1m_araddr (c1m_araddr),
+    .i_c1m_arvalid (c1m_arvalid),
+    .i_c1m_rready (c1m_rready),
+    .o_c1m_awready (c1m_awready),
+    .o_c1m_wready (c1m_wready),
+    .o_c1m_bresp (c1m_bresp),
+    .o_c1m_bvalid (c1m_bvalid),
+    .o_c1m_arready (c1m_arready),
+    .o_c1m_rdata (c1m_rdata),
+    .o_c1m_rresp (c1m_rresp),
+    .o_c1m_rvalid (c1m_rvalid),
+    .o_mbxr_awid (mbxr_awid),
+    .o_mbxr_awaddr (mbxr_awaddr),
+    .o_mbxr_awlen (mbxr_awlen),
+    .o_mbxr_awvalid (mbxr_awvalid),
+    .o_mbxr_wdata (mbxr_wdata),
+    .o_mbxr_wstrb (mbxr_wstrb),
+    .o_mbxr_wlast (mbxr_wlast),
+    .o_mbxr_wvalid (mbxr_wvalid),
+    .o_mbxr_bready (mbxr_bready),
+    .o_mbxr_arid (mbxr_arid),
+    .o_mbxr_araddr (mbxr_araddr),
+    .o_mbxr_arlen (mbxr_arlen),
+    .o_mbxr_arvalid (mbxr_arvalid),
+    .o_mbxr_rready (mbxr_rready),
+    .i_mbxr_awready (mbxr_awready),
+    .i_mbxr_wready (mbxr_wready),
+    .i_mbxr_bid (mbxr_bid),
+    .i_mbxr_bresp (mbxr_bresp),
+    .i_mbxr_bvalid (mbxr_bvalid),
+    .i_mbxr_arready (mbxr_arready),
+    .i_mbxr_rid (mbxr_rid),
+    .i_mbxr_rdata (mbxr_rdata),
+    .i_mbxr_rresp (mbxr_rresp),
+    .i_mbxr_rlast (mbxr_rlast),
+    .i_mbxr_rvalid (mbxr_rvalid)
 `endif
 `ifdef CT_TRACE_WRITER_XBAR
     ,
