@@ -189,5 +189,9 @@ int main(void)
 
     cx_puts(n_fails ? "P11 TEST: FAIL\n" : "P11 TEST: PASS\n");
     __result_block[0] = n_fails ? RES_FAIL : RES_PASS;
+#ifdef CX_C1C2
+    return (int)n_fails;                /* the C1C2 test harness reports the verdict */
+#else
     for (;;) {}
+#endif
 }

@@ -38,6 +38,70 @@ static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const v
     r->arg[0] = t.arg[0]; r->arg[1] = t.arg[1]; r->arg[2] = t.arg[2];
     return r->rv;
 }
+#elif defined(CX_C1C2)
+/* C1C2: the token is on the secure core of another zone and reaches only the
+ * shared window of this zone's memory (the mailbox refuses any other address),
+ * and this side may be a 64-bit program with the window mapped anywhere. So a
+ * request's three buffers are bounced through fixed places in the window.
+ * The program that links this file sets the three variables before
+ * C_Initialize (bare metal: the physical addresses; Linux: what mmap gave). */
+volatile uint32_t *cx_mbx_regs;            /* application-side mailbox registers */
+volatile uint8_t  *cx_mbx_shared;          /* start of the shared window, as mapped here */
+uint32_t           cx_mbx_shared_phys;     /* the same place as the secure core addresses it */
+#define BNC_PARAM 0x0000u                  /* MBX2_PARAM_MAX bytes */
+#define BNC_TX    0x1000u
+#define BNC_RX    0x2000u
+#define BNC_MAX   0x1000u                  /* per buffer; the token's largest are 3840 / 2432 */
+
+static inline volatile uint32_t *reg(uint32_t off) { return cx_mbx_regs + off / 4; }
+
+static void to_window(uint32_t off, const void *src, uint32_t n)
+{
+    const uint8_t *s = src;
+    volatile uint8_t *d = cx_mbx_shared + off;
+    for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w; memcpy(&w, s, 4); *(volatile uint32_t *)d = w; }
+    while (n--) *d++ = *s++;
+}
+
+static void from_window(void *dst, uint32_t off, uint32_t n)
+{
+    uint8_t *d = dst;
+    const volatile uint8_t *s = cx_mbx_shared + off;
+    for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w = *(const volatile uint32_t *)s; memcpy(d, &w, 4); }
+    while (n--) *d++ = *s++;
+}
+
+static uint32_t mbx_call(uint32_t cmd, const void *param, uint32_t plen, const void *tx, uint32_t txlen,
+                         void *rx, uint32_t rxlen, mbx_resp_t *r)
+{
+    r->rv = CKR_ARGUMENTS_BAD; r->out_len = 0; r->arg[0] = r->arg[1] = r->arg[2] = 0;
+    if (!cx_mbx_regs || !cx_mbx_shared) return r->rv = CKR_CRYPTOKI_NOT_INITIALIZED;
+    if (plen > MBX2_PARAM_MAX || txlen > BNC_MAX || rxlen > BNC_MAX) return r->rv;
+    while (!(*reg(MBX_CSR_NS) & MBX_NS_READY)) { }
+    to_window(BNC_PARAM, param, plen);
+    if (txlen) to_window(BNC_TX, tx, txlen);
+    *reg(MBX_CMD) = cmd;
+    *reg(MBX_PARAM_ADDR) = cx_mbx_shared_phys + BNC_PARAM;
+    *reg(MBX_PARAM_LEN) = plen;
+    *reg(MBX_TX_ADDR) = cx_mbx_shared_phys + BNC_TX;
+    *reg(MBX_TX_LEN) = txlen;
+    *reg(MBX_RX_ADDR) = cx_mbx_shared_phys + BNC_RX;
+    *reg(MBX_RX_LEN) = rxlen;
+    *reg(MBX_CSR_NS) = MBX_NS_VALID;
+    uint32_t s;
+    while (!((s = *reg(MBX_CSR_S)) & (MBX_S_DONE | MBX_S_ERROR))) { }
+    r->rv = *reg(MBX_RV);
+    r->out_len = *reg(MBX_OUTPUT_LEN);
+    r->arg[0] = *reg(MBX_ARG0);
+    r->arg[1] = *reg(MBX_ARG1);
+    r->arg[2] = *reg(MBX_ARG2);
+    if (r->rv == CKR_OK && !(s & MBX_S_ERROR) && rx && r->out_len)
+        from_window(rx, BNC_RX, r->out_len < rxlen ? r->out_len : rxlen);
+    *reg(MBX_CSR_NS) = MBX_NS_RESP_ACK;
+    /* the mailbox itself answers RV=1 with ERROR when it rejects a buffer address */
+    if ((s & MBX_S_ERROR) && (r->rv == CKR_OK || r->rv == 1u)) r->rv = r->rv ? CKR_ARGUMENTS_BAD : CKR_DEVICE_ERROR;
+    return r->rv;
+}
 #else
 static inline volatile uint32_t *reg(uint32_t off) { return (volatile uint32_t *)(uintptr_t)(MBX_BASE + off); }
 

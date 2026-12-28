@@ -12,13 +12,13 @@ rm -rf "$D"; mkdir -p "$D"
 cd "$FW"
 cp --parents \
    csplite_b/token/*.[ch] csplite_b/app/p11_client.[ch] csplite_b/app/rng_app.c \
-   boot/cx_boot.[ch] boot/cx_boot_pk.h \
+   boot/*.[ch] \
    src/rng_drbg.c src/drbg.c src/trng_zkr.c src/sha256.c src/aes_gcm.c src/aes_rvk32.c src/hal_uart.c src/*.h \
    kyber/keccak_zbkb.c kyber/cbd.c kyber/fips202.c kyber/indcpa.c kyber/kem.c kyber/ntt.c kyber/poly.c \
    kyber/polyvec.c kyber/reduce.c kyber/symmetric-shake.c kyber/verify.c kyber/*.h \
    platform/csplite/start_s.S platform/csplite/platform.[ch] platform/csplite/link_s.ld platform/csplite/elf2hex.py \
    provision/dev/identity_b1.c provision/dev/identity_b2.c provision/dev/pin_b1.c provision/dev/pin_b2.c \
-   test/p11/p11_test.c \
+   test/p11/p11_test.c tools/cx_bootsign.c tools/randombytes_host.c tools/Makefile provision/dev/boot_seed.bin \
    "$D"/
 cp -r --parents third_party/mldsa44_m4fstack csplite_b/include "$D"/
 find "$D" -name '*.o' -delete

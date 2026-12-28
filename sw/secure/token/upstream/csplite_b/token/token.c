@@ -543,6 +543,13 @@ static uint32_t do_msg_final(sess_t *s)
  * from the NS IMEM window the header names (the NS core is still in its ROM) */
 static uint32_t do_boot_verify(const token_req_t *q, token_resp_t *r)
 {
+#ifdef CX_C1C2
+    /* C1C2: the secure core verifies the application zone's images itself, before it
+     * releases that core (and after the lock it cannot read outside the shared window,
+     * where this command would look). Not a service here. */
+    (void)q; (void)r;
+    return CKR_FUNCTION_NOT_SUPPORTED;
+#else
     if (!boot_class_open) return CKR_FUNCTION_NOT_SUPPORTED;
     if (q->tx_len != CXB_HDR_LEN + CXB_SIG_LEN) return CKR_ARGUMENTS_BAD;
     copy_in(xin, q->tx, CXB_HDR_LEN + CXB_SIG_LEN);
@@ -558,6 +565,7 @@ static uint32_t do_boot_verify(const token_req_t *q, token_resp_t *r)
     status |= MBX2_ST_BOOT_DONE;
     r->arg[0] = h.entry;
     return CKR_OK;
+#endif
 }
 
 /* ------------------------------------------------------------ dispatch */

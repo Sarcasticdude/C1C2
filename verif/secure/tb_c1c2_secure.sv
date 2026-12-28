@@ -10,14 +10,15 @@
 // the whole mailbox port, answers SLVERR.
 `timescale 1ns / 1ps
 module tb_c1c2_secure;
-  localparam int unsigned MAX_CYCLES = 4_000_000;
+  int unsigned MAX_CYCLES = 4_000_000;      // +MAX_CYCLES=<n>
+  initial void'($value$plusargs("MAX_CYCLES=%d", MAX_CYCLES));
   localparam logic [31:0] PASS = 32'h600D_600D;
   localparam logic [31:0] FAIL = 32'h0BAD_0BAD;
 
   logic clk = 1'b0, rst_n = 1'b0;
   always #5 clk = ~clk;
 
-  logic        uart_tx, mbx_irq = 1'b0;
+  logic        uart_tx, uart_rx = 1'b1, mbx_irq = 1'b0;
   logic        alert_fatal, alert_recov;
   logic        c2_release, app_lock, c2_debug_en;
 
@@ -36,7 +37,7 @@ module tb_c1c2_secure;
   logic        ext_arvalid, ext_arready, ext_rvalid, ext_rready;
 
   c1c2_secure dut (
-      .clk, .rst_n, .uart_tx_o(uart_tx), .uart_rx_i(1'b1),
+      .clk, .rst_n, .uart_tx_o(uart_tx), .uart_rx_i(uart_rx),
       .mbx_irq_i(mbx_irq), .mbx_abort_irq_i(1'b0),
       .alert_fatal_o(alert_fatal), .alert_recov_o(alert_recov),
       .c2_release_o(c2_release), .app_lock_o(app_lock), .c2_debug_en_o(c2_debug_en), .*);
@@ -124,6 +125,7 @@ module tb_c1c2_secure;
 
   // console UART monitor (+BAUD=<bps>; firmware divisor 1 -> clk/16)
   int unsigned baud = 6250000;
+  int unsigned uart_prompts = 0;     // lines with "CXBU" seen on the console
   initial begin : uart_mon
     real bit_ns;
     byte c;
@@ -134,8 +136,43 @@ module tb_c1c2_secure;
       @(negedge uart_tx);
       #(bit_ns * 1.5);
       for (int b = 0; b < 8; b++) begin c[b] = uart_tx; #(bit_ns); end
-      if (c == 8'h0a) begin $display("[UART] %s", line); line = ""; end
+      if (c == 8'h0a) begin
+        $display("[UART] %s", line);
+        for (int k = 0; k + 4 <= line.len(); k++) if (line.substr(k, k + 3) == "CXBU") begin uart_prompts++; break; end
+        line = "";
+      end
       else if (c != 8'h0d) line = {line, string'(c)};
+    end
+  end
+
+  // console input: +UART_BIN=<file> is sent to the secure core's receiver, at the
+  // same baud rate, each time the firmware prints a line with "CXBU" in it (the boot
+  // ROM's prompt), as a host script would. +UART_FLIP=<n> inverts bit 0 of byte n of
+  // the file in the first transfer only (for the boot ROM's refusal tests).
+  initial begin : uart_drv
+    string fn;
+    int fd, c, flip = -1, n;
+    real bit_ns;
+    if ($value$plusargs("UART_BIN=%s", fn)) forever begin
+      void'($value$plusargs("UART_FLIP=%d", flip));
+      @(uart_prompts);
+      if (uart_prompts > 1) flip = -1;
+      fd = $fopen(fn, "rb");
+      if (fd == 0) $fatal(1, "cannot open +UART_BIN=%s", fn);
+      n = 0;
+      repeat (4000) @(posedge clk);
+      bit_ns = 1.0e9 / baud;
+      c = $fgetc(fd);
+      while (c >= 0) begin
+        if (n == flip) c = c ^ 1;
+        uart_rx = 1'b0; #(bit_ns);
+        for (int b = 0; b < 8; b++) begin uart_rx = c[b]; #(bit_ns); end
+        uart_rx = 1'b1; #(bit_ns);
+        n++;
+        c = $fgetc(fd);
+      end
+      $fclose(fd);
+      $display("[TB] sent %0d bytes to the console input", n);
     end
   end
 
