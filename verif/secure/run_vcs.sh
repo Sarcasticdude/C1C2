@@ -16,6 +16,7 @@ mkdir -p "$BDIR"
 if [ -n "${ALL:-}" ]; then
   rc=0
   for t in $(ls "$FW/tests"); do
+    [ -e "$FW/tests/$t/zone" ] && continue     # runs on the whole block: verif/c1c2
     printf '%-10s ' "$t"
     if ALL= REUSE=${REUSE:-} "$0" "$t" > "$BDIR/$t.out" 2>&1 && grep -q '^RESULT PASS' "$BDIR/$t.out"; then
       echo "PASS $(grep -o 'checks=[0-9]*' "$BDIR/$t.out") $(grep -o 'cycle [0-9]*, retired [0-9]*' "$BDIR/$t.out")"
