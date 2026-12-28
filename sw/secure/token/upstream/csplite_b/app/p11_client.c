@@ -51,6 +51,12 @@ uint32_t           cx_mbx_shared_phys;     /* the same place as the secure core 
 void             (*cx_mbx_idle)(void);     /* if set: called over and over while a request waits for the
                                               token, so the caller's other work (its sockets) overlaps
                                               the token's computing. It must return quickly. */
+uint32_t         (*cx_mbx_xfer)(uint32_t cmd, const void *param, uint32_t plen, const void *tx, uint32_t txlen,
+                                void *rx, uint32_t rxlen, void *rx2, uint32_t rx2len, uint32_t resp[5]);
+                                           /* if set: the whole request goes through it and the registers and
+                                              the window are not touched here (Linux: the c1mbx driver). It
+                                              fills resp with RV, OUTPUT_LEN, ARG0..2 and returns CSR_S, or
+                                              0xFFFFFFFF if the request could not be made at all */
 #define BNC_PARAM 0x0000u                  /* MBX2_PARAM_MAX bytes */
 #define BNC_TX    0x1000u
 #define BNC_RX    0x3000u
@@ -110,6 +116,13 @@ static uint32_t mbx_call_split(uint32_t cmd, const void *param, uint32_t plen, c
                                void *rx, uint32_t rxlen, void *rx2, uint32_t rx2len, mbx_resp_t *r)
 {
     r->rv = CKR_ARGUMENTS_BAD; r->out_len = 0; r->arg[0] = r->arg[1] = r->arg[2] = 0;
+    if (cx_mbx_xfer) {
+        if (plen > MBX2_PARAM_MAX || txlen > BNC_MAX || rxlen > BNC_MAX || rx2len > BNC_MAX - rxlen) return r->rv;
+        uint32_t st = cx_mbx_xfer(cmd, param, plen, tx, txlen, rx, rxlen, rx2, rx2len, (uint32_t *)(void *)r);
+        if (st == 0xFFFFFFFFu) return r->rv = CKR_DEVICE_ERROR;
+        if ((st & MBX_S_ERROR) && (r->rv == CKR_OK || r->rv == 1u)) r->rv = r->rv ? CKR_ARGUMENTS_BAD : CKR_DEVICE_ERROR;
+        return r->rv;
+    }
     if (!cx_mbx_regs || !cx_mbx_shared) return r->rv = CKR_CRYPTOKI_NOT_INITIALIZED;
     if (plen > MBX2_PARAM_MAX || txlen > BNC_MAX || rxlen > BNC_MAX || rx2len > BNC_MAX - rxlen) return r->rv;
     while (!(*reg(MBX_CSR_NS) & MBX_NS_READY)) { }
