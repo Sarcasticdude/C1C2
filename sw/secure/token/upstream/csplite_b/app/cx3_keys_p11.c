@@ -360,7 +360,18 @@ uint16_t cx3k_seal(uint8_t type, uint8_t flags, const uint8_t *pt, uint16_t len,
     return (uint16_t)(len + 16);
 }
 
+#ifdef CX_C1C2
+/* CX_C1C2: as cx3k_open, with the plaintext written to out and the record left as it is (the
+ * relay's input buffer may be reused while the token works) */
+static int open_to(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, const uint8_t *rec, uint16_t len, uint8_t *out);
 int cx3k_open(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, uint8_t *rec, uint16_t len)
+{ return open_to(type, wire_flags, wire_seq, rec, len, rec); }
+int cx3k_open_to(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, const uint8_t *rec, uint16_t len, uint8_t *out)
+{ return open_to(type, wire_flags, wire_seq, rec, len, out); }
+static int open_to(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, const uint8_t *rec, uint16_t len, uint8_t *out)
+#else
+int cx3k_open(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, uint8_t *rec, uint16_t len)
+#endif
 {
     uint8_t a[14], iv[12], tag[16];
     if (!rx.on || len < 16) return BAD(-1);
@@ -375,7 +386,11 @@ int cx3k_open(uint8_t type, uint8_t wire_flags, uint16_t wire_seq, uint8_t *rec,
     memcpy(tag, rec + ptlen, 16);
     CK_GCM_MESSAGE_PARAMS p = { iv, 12, 0, CKG_NO_GENERATE, tag, 128 };
     CK_ULONG n = ptlen;
+#ifdef CX_C1C2
+    if (C_DecryptMessage(hs, &p, sizeof p, a, 14, (CK_BYTE_PTR)rec, ptlen, out, &n)) return BAD(-1);
+#else
     if (C_DecryptMessage(hs, &p, sizeof p, a, 14, rec, ptlen, rec, &n)) return BAD(-1);
+#endif
     rx.seq = seq + 1;
     return 0;
 }

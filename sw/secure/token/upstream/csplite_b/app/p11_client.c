@@ -626,7 +626,7 @@ CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
     const uint8_t *in = pPlaintext;                     /* CX_C1C2: an aligned record goes out as it is */
     if (((uintptr_t)in & 7u) && ulPlaintextLen) { memcpy(gbuf, pPlaintext, ulPlaintextLen); in = gbuf; }
-#ifdef CX_C1C2          /* an aligned caller buffer takes the ciphertext straight from the window: every
+#if defined(CX_C1C2) && !defined(CX_HOST_TEST)   /* an aligned caller buffer takes the ciphertext straight from the window: every
                            4 KB buffer less matters to a 16 KB data cache (a cold line costs this
                            application core about 600 cycles) */
     uint8_t tail[28] = { 0 };
@@ -668,7 +668,7 @@ CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession, CK_VOID_PTR pParameter, CK_UL
     if (ulAssociatedDataLen) memcpy(p->aad, pAssociatedData, ulAssociatedDataLen);
     const uint8_t *in = pCiphertext;
     if (((uintptr_t)in & 7u) && ulCiphertextLen) { memcpy(gbuf, pCiphertext, ulCiphertextLen); in = gbuf; }
-#ifdef CX_C1C2          /* this transport writes nothing to the buffer unless the token answered CKR_OK */
+#if defined(CX_C1C2) && !defined(CX_HOST_TEST)   /* this transport writes nothing to the buffer unless the token answered CKR_OK */
     uint8_t *out = ((uintptr_t)pPlaintext & 7u) ? gbuf : pPlaintext;
 #else
     uint8_t *out = gbuf;

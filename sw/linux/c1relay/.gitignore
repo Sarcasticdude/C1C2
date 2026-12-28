@@ -1,2 +1,8 @@
 c1relay
+c1relay_b1
+c1relay_b2
 c1relay_prof
+c1relay_host_b1
+c1relay_host_b2
+obj_*/
+linkshim/
