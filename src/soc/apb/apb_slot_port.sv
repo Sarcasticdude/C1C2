@@ -16,8 +16,10 @@
 module apb_slot_port #(
     parameter apb_err_pkg::slot_kind_e KIND = apb_err_pkg::K_UART,
     parameter int unsigned ERR_MODE   = 2,
-    parameter bit          PROT_CHECK = 1'b0,
-    parameter string       NAME       = "slot"
+`ifndef SYNTHESIS              // C1C2: no string type in Vivado 2018.2 synthesis; used in messages only
+    parameter string       NAME       = "slot",
+`endif
+    parameter bit          PROT_CHECK = 1'b0
 )(
     input  logic        clk,
     // decoder side

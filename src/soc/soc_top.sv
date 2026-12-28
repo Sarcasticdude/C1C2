@@ -1380,7 +1380,11 @@ module soc_top import cvw::*; #(
         apb_err_pkg::K_UART, apb_err_pkg::K_UART, apb_err_pkg::K_GPIO, apb_err_pkg::K_SPIF,
         apb_err_pkg::K_SPI2, apb_err_pkg::K_I2C,  apb_err_pkg::K_PTC,  apb_err_pkg::K_PLIC,
         apb_err_pkg::K_ERRCAP};
+    // C1C2: the names are for the simulation messages only; Vivado 2018.2 (the VC707 flow) has
+    // no string type in synthesis (Synth 8-27)
+`ifndef SYNTHESIS
     localparam string APB_NAME [APB_NSLV] = '{"UART1", "UART2", "GPIO", "SPIF", "SPI2", "I2C", "PTC", "PLIC", "ERRCAP"};
+`endif
 `ifdef CX_APB_PROT_CHECK
     localparam bit APB_PROT_CHECK = 1'b1;
 `else
@@ -1388,7 +1392,10 @@ module soc_top import cvw::*; #(
 `endif
     for (genvar gi = 0; gi < APB_NSLV; gi++) begin : g_apb_slot
         apb_slot_port #(.KIND(APB_KIND[gi]), .ERR_MODE(`CX_APB_ERR_MODE),
-                        .PROT_CHECK(APB_PROT_CHECK), .NAME(APB_NAME[gi])) u_port (
+`ifndef SYNTHESIS
+                        .NAME(APB_NAME[gi]),
+`endif
+                        .PROT_CHECK(APB_PROT_CHECK)) u_port (
             .clk     (clk),
             .psel_i  (apb_sel[gi]), .penable(apb_penable), .pwrite(apb_pwrite), .paddr(apb_paddr),
             .pstrb   (apb_pstrb),   .pprot  (apb_pprot),
