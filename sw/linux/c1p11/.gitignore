@@ -1,3 +1,4 @@
 p11test
 *.o
 *.a
+p11bench
