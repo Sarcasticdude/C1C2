@@ -27,3 +27,19 @@ Linux gets ~1 timer interrupt per second instead of HZ=250. c2tmr shows every hr
 ~1.0006 s after the previous one whatever delay is asked. c2sbi programs sbi_set_timer directly
 with interrupts off and reports when sip.STIP rises, to split OpenSBI/CLINT from Linux/core.
 Both print to dmesg and unload themselves (insmod returns EAGAIN on purpose).
+
+## c1mbx -- mailbox test tool for the C1C2 secure zone (user space)
+A static RV64IMAC program, not a module: `make -C sw/linux/c1mbx` (toolchain with an lp64 soft-float
+glibc, default /opt/riscv), then add it to the initramfs like the modules:
+
+    python3 linux/make_image_add.py <in Image> <out Image> --add usr/bin/c1mbx=sw/linux/c1mbx/c1mbx
+
+It maps the mailbox registers (0x2000_6000) and the shared window (0x8500_0000) through /dev/mem and
+talks to the secure core's first firmware (verif/secure/fw/tests/c1c2boot). No device-tree change is
+needed: the window lies inside the 32 MB the tree already reserves `no-map` for the NIC, whose driver
+uses only the first 2 MB (0x8400_0000).
+
+    c1mbx info | probe | copy [len] | kat | bench [len] [n]
+
+`kat` checks AES-256-GCM against a known answer; `bench` prints the throughput of sealing records
+through the mailbox and the secure core's own cycle counts.

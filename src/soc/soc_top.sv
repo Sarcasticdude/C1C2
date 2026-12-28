@@ -53,6 +53,21 @@ module soc_top import cvw::*; #(
     input  logic [3:0]  sd_dat_i
 `ifdef ETH_NV
     ,
+`ifdef ETH_GMII
+    // ETH_NV + ETH_GMII (VC707): the NIC's MAC on an on-chip GMII. The board top owns the Xilinx
+    // 1G PCS/PMA (SGMII to the 88E1111) and the MDIO IOBUF; eth_gmii_rst is synchronous to
+    // eth_gmii_clk. As on the Concordia-2 multicore VC707 build (feat/ace-interconnect).
+    input  logic        eth_gmii_clk,
+    input  logic        eth_gmii_rst,
+    input  logic        eth_gmii_clk_en,
+    input  logic [7:0]  eth_gmii_rxd,
+    input  logic        eth_gmii_rx_dv,
+    input  logic        eth_gmii_rx_er,
+    output logic [7:0]  eth_gmii_txd,
+    output logic        eth_gmii_tx_en,
+    output logic        eth_gmii_tx_er,
+    input  logic [1:0]  eth_gmii_speed,
+`else
     // ETH_NV: RTL8211E RGMII PHY. The wrapper owns the 125 MHz MMCM, the RX IDELAYs and the
     // MDIO IOBUF; gtx_rst is synchronous to gtx_clk.
     input  logic        eth_gtx_clk,
@@ -64,6 +79,7 @@ module soc_top import cvw::*; #(
     output logic        eth_rgmii_tx_clk,
     output logic [3:0]  eth_rgmii_txd,
     output logic        eth_rgmii_tx_ctl,
+`endif
     output logic        eth_mdc,
     output logic        eth_mdio_o,
     output logic        eth_mdio_oe,
@@ -114,6 +130,32 @@ module soc_top import cvw::*; #(
     input  wire         c0_sys_clk_n,
     // ACTIVE-HIGH. The MIG's sys_rst below is active-LOW; the DDR4 IP's is not.
     input  wire         ddr4_sys_rst,
+`elsif DDR3_VC707
+    // Xilinx VC707: DDR3 SODIMM MT8JTF12864HZ-1G6 (1 GB, x64) via the 7-series MIG generated
+    // from src/vc707/mig_vc707.prj (src/soc/mig_vc707; regen_mig_vc707.tcl). Same AXI contract
+    // (64-bit data, 6-bit IDs); 30-bit AXI address. ui_clk = 200 MHz (800 MHz memory clock,
+    // 4:1). The MIG takes the board's 200 MHz differential system clock itself (it is also
+    // the IDELAY reference) and an ACTIVE-HIGH reset.
+    ,
+    inout  wire [63:0]  ddr3_dq,
+    inout  wire [7:0]   ddr3_dqs_p,
+    inout  wire [7:0]   ddr3_dqs_n,
+    output wire [13:0]  ddr3_addr,
+    output wire [2:0]   ddr3_ba,
+    output wire         ddr3_ras_n,
+    output wire         ddr3_cas_n,
+    output wire         ddr3_we_n,
+    output wire         ddr3_reset_n,
+    output wire [0:0]   ddr3_ck_p,
+    output wire [0:0]   ddr3_ck_n,
+    output wire [0:0]   ddr3_cke,
+    output wire [0:0]   ddr3_cs_n,
+    output wire [7:0]   ddr3_dm,
+    output wire [0:0]   ddr3_odt,
+
+    input  wire         sys_clk_p,
+    input  wire         sys_clk_n,
+    input  wire         sys_rst,
 `elsif DDR3_NV
     // Digilent Nexys Video: DDR3 MT41K256M16HA-125 (512 MB, x16) via the 7-series MIG
     // regenerated from mig_nv.prj (src/soc/mig_nv). Same AXI contract as the DDR2 MIG
@@ -1001,6 +1043,90 @@ module soc_top import cvw::*; #(
         .c0_ddr4_s_axi_rvalid      (mig_rvalid),
         .c0_ddr4_s_axi_rready      (mig_rready)
     );
+`elsif DDR3_VC707
+    // MIG 7-Series DDR3 Controller (VC707, src/soc/mig_vc707). AXI address 30 bits (1 GB
+    // SODIMM): the low bits of the 32-bit adapter address. axi_mig_id_adapter masks to the
+    // DRAM window (512 MB, as on the Nexys Video, so both boards share one memory map).
+    mig_vc707 u_mig (
+        // DDR3 Physical Interface
+        .ddr3_addr              (ddr3_addr),
+        .ddr3_ba                (ddr3_ba),
+        .ddr3_cas_n             (ddr3_cas_n),
+        .ddr3_ck_n              (ddr3_ck_n),
+        .ddr3_ck_p              (ddr3_ck_p),
+        .ddr3_cke               (ddr3_cke),
+        .ddr3_ras_n             (ddr3_ras_n),
+        .ddr3_reset_n           (ddr3_reset_n),
+        .ddr3_we_n              (ddr3_we_n),
+        .ddr3_dq                (ddr3_dq),
+        .ddr3_dqs_n             (ddr3_dqs_n),
+        .ddr3_dqs_p             (ddr3_dqs_p),
+        .ddr3_cs_n              (ddr3_cs_n),
+        .ddr3_dm                (ddr3_dm),
+        .ddr3_odt               (ddr3_odt),
+        .init_calib_complete    (init_calib_complete),
+        .device_temp            (),
+
+        // Application Interface
+        .ui_clk                 (ui_clk),
+        .ui_clk_sync_rst        (ui_clk_sync_rst),
+        .mmcm_locked            (mmcm_locked),
+        .aresetn                (aresetn),
+        .app_sr_req             (1'b0),
+        .app_ref_req            (1'b0),
+        .app_zq_req             (1'b0),
+        .app_sr_active          (app_sr_active),
+        .app_ref_ack            (app_ref_ack),
+        .app_zq_ack             (app_zq_ack),
+
+        // AXI Slave Interface
+        .s_axi_awid             (mig_awid),
+        .s_axi_awaddr           (mig_awaddr[29:0]),
+        .s_axi_awlen            (mig_awlen),
+        .s_axi_awsize           (mig_awsize),
+        .s_axi_awburst          (mig_awburst),
+        .s_axi_awlock           (mig_awlock),
+        .s_axi_awcache          (mig_awcache),
+        .s_axi_awprot           (mig_awprot),
+        .s_axi_awqos            (mig_awqos),
+        .s_axi_awvalid          (mig_awvalid),
+        .s_axi_awready          (mig_awready),
+
+        .s_axi_wdata            (mig_wdata),
+        .s_axi_wstrb            (mig_wstrb),
+        .s_axi_wlast            (mig_wlast),
+        .s_axi_wvalid           (mig_wvalid),
+        .s_axi_wready           (mig_wready),
+
+        .s_axi_bid              (mig_bid),
+        .s_axi_bresp            (mig_bresp),
+        .s_axi_bvalid           (mig_bvalid),
+        .s_axi_bready           (mig_bready),
+
+        .s_axi_arid             (mig_arid),
+        .s_axi_araddr           (mig_araddr[29:0]),
+        .s_axi_arlen            (mig_arlen),
+        .s_axi_arsize           (mig_arsize),
+        .s_axi_arburst          (mig_arburst),
+        .s_axi_arlock           (mig_arlock),
+        .s_axi_arcache          (mig_arcache),
+        .s_axi_arprot           (mig_arprot),
+        .s_axi_arqos            (mig_arqos),
+        .s_axi_arvalid          (mig_arvalid),
+        .s_axi_arready          (mig_arready),
+
+        .s_axi_rid              (mig_rid),
+        .s_axi_rdata            (mig_rdata),
+        .s_axi_rresp            (mig_rresp),
+        .s_axi_rlast            (mig_rlast),
+        .s_axi_rvalid           (mig_rvalid),
+        .s_axi_rready           (mig_rready),
+
+        // System clock (differential, buffered inside the MIG) and reset (active high)
+        .sys_clk_p              (sys_clk_p),
+        .sys_clk_n              (sys_clk_n),
+        .sys_rst                (sys_rst)
+    );
 `elsif DDR3_NV
     // MIG 7-Series DDR3 Controller (Nexys Video, src/soc/mig_nv). Module name is the
     // same as the DDR2 MIG on purpose; the build reads exactly one of the two.
@@ -1729,11 +1855,27 @@ module soc_top import cvw::*; #(
 `ifdef ETH_M5
                 .BUF_LO(32'h84000000), .BUF_HI(32'h86000000),   // DTB trace_ring / nic_buffers, no-map
 `endif
+`ifdef ETH_GMII
+                .PHY_IF("GMII"),
+`endif
                 .MAC_TARGET("XILINX")) u_eth_nic (
        .clk (clk), .rst (eth_rst),
+`ifdef ETH_GMII
+       .gtx_clk (1'b0), .gtx_clk90 (1'b0), .gtx_rst (1'b1),
+       .rgmii_rx_clk (1'b0), .rgmii_rxd (4'd0), .rgmii_rx_ctl (1'b0),
+       .rgmii_tx_clk (), .rgmii_txd (), .rgmii_tx_ctl (),
+       .gmii_clk (eth_gmii_clk), .gmii_rst (eth_gmii_rst), .gmii_clk_en (eth_gmii_clk_en),
+       .gmii_rxd (eth_gmii_rxd), .gmii_rx_dv (eth_gmii_rx_dv), .gmii_rx_er (eth_gmii_rx_er),
+       .gmii_txd (eth_gmii_txd), .gmii_tx_en (eth_gmii_tx_en), .gmii_tx_er (eth_gmii_tx_er),
+       .gmii_speed (eth_gmii_speed),
+`else
        .gtx_clk (eth_gtx_clk), .gtx_clk90 (eth_gtx_clk90), .gtx_rst (eth_gtx_rst),
        .rgmii_rx_clk (eth_rgmii_rx_clk), .rgmii_rxd (eth_rgmii_rxd), .rgmii_rx_ctl (eth_rgmii_rx_ctl),
        .rgmii_tx_clk (eth_rgmii_tx_clk), .rgmii_txd (eth_rgmii_txd), .rgmii_tx_ctl (eth_rgmii_tx_ctl),
+       .gmii_clk (1'b0), .gmii_rst (1'b1), .gmii_clk_en (1'b0),
+       .gmii_rxd (8'd0), .gmii_rx_dv (1'b0), .gmii_rx_er (1'b0),
+       .gmii_txd (), .gmii_tx_en (), .gmii_tx_er (), .gmii_speed (2'b10),
+`endif
        .mdc (eth_mdc), .mdio_o (eth_mdio_o), .mdio_oe (eth_mdio_oe), .mdio_i (eth_mdio_i),
        .phy_rst_n (eth_phy_rst_n),
        .irq (eth_irq),
@@ -2209,7 +2351,14 @@ module soc_top import cvw::*; #(
         .WORDS     (256),           // 1 KB, matches BOOTROM_RANGE and the AddrMap rule.
                                     // Stage 0 is budgeted at 150-250 instructions; 4 KB was
                                     // three-quarters waste on a design at ~91% LUT.
+`ifdef C1C2_JUMP_ROM
+        // C1C2 secure boot: the secure core has loaded and verified OpenSBI, the kernel and the
+        // device tree (sw/secure/boot/c2boot.c) before it releases this core, so the ROM only
+        // jumps to them. Nothing is read from the SD card here: that would undo the check.
+        .INIT_FILE ("rom_jump.mem"),    // rom_jump.S
+`else
         .INIT_FILE ("rom_native.mem"),  // rom_stage0_native.S: SD card in native 4-bit mode (dividers per core clock, scripts/build_rom.sh)
+`endif
         .ID_WIDTH  (6)              // AxiIdWidthSlaves = 4 + $clog2(3)
     ) boot_rom_axi_inst (
         .clk        (clk),

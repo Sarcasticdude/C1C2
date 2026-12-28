@@ -2,6 +2,9 @@
 `ifdef DDR3_NV
   `define C2_DRAM_MASK 32'h1FFFFFFF   // Nexys Video: 512 MB DDR3 (nv-port)
   `define C2_DRAM_END  32'hA0000000
+`elsif DDR3_VC707
+  `define C2_DRAM_MASK 32'h1FFFFFFF   // VC707: 512 MB of the 1 GB SODIMM (same map as the Nexys Video)
+  `define C2_DRAM_END  32'hA0000000
 `else
   `define C2_DRAM_MASK 32'h07FFFFFF   // 128 MB (A7 DDR2 / AXKU5 / sim)
   `define C2_DRAM_END  32'h88000000

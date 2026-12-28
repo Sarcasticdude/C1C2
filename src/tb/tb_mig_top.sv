@@ -330,6 +330,24 @@ module tb_mig_top;
     always @(posedge c1_c2_release)
         $display("[C1C2] %0t application core released by the secure core (app_lock=%b)", $time, c1_app_lock);
     always @(posedge c1_alert_fatal) $display("[C1C2] %0t secure core: FATAL ALERT", $time);
+    // +c1_trace=<n>: every n core clocks, where the secure core is and what its TRNG has
+    // delivered (seed CSR reads that returned entropy / all reads; health-test state)
+    int c1t_n = 0, c1t_cnt = 0, c1t_es16 = 0, c1t_polls = 0;
+    initial void'($value$plusargs("c1_trace=%d", c1t_n));
+    always @(posedge soc_clk) if (c1t_n != 0) begin
+        if (DUT.u_c1c2.u_secure.u_core.u_csr.seed_poll) begin
+            c1t_polls++;
+            if (DUT.u_c1c2.u_secure.u_core.u_csr.seed_rdata[31:30] == 2'd2) c1t_es16++;
+        end
+        c1t_cnt++;
+        if (c1t_cnt % c1t_n == 0)
+            $display("[C1C2] %0t trace: pc %h, seed reads %0d of %0d with entropy, trng dead=%b rct=%b apt=%b markov=%b",
+                     $time, DUT.u_c1c2.u_secure.dbg_pc, c1t_es16, c1t_polls,
+                     DUT.u_c1c2.u_secure.u_core.u_csr.gen_zkr.u_trng.dead_o,
+                     DUT.u_c1c2.u_secure.u_core.u_csr.gen_zkr.u_trng.rct_fail_o,
+                     DUT.u_c1c2.u_secure.u_core.u_csr.gen_zkr.u_trng.apt_fail_o,
+                     DUT.u_c1c2.u_secure.u_core.u_csr.gen_zkr.u_trng.markov_fail_o);
+    end
     // the secure core's console: 8N1, 16 core clocks a bit (its simulation firmware sets divisor 1)
     int          c1u_cnt = -1;
     logic [7:0]  c1u_sh;
@@ -681,7 +699,12 @@ module tb_mig_top;
         assign sdn_dat_line[gi] = sdn_card_dat_t[gi] ? (sdn_dat_oe ? sdn_dat_o[gi] : 1'b1)
                                                      : sdn_card_dat_o[gi];
     end
-    sd_card_native_model #(.DISK_BLOCKS(256)) u_sd_native (
+`ifdef C1C2
+    localparam int unsigned SDN_BLOCKS = 512;   // room for the secure boot's FSBL, manifest and images
+`else
+    localparam int unsigned SDN_BLOCKS = 256;
+`endif
+    sd_card_native_model #(.DISK_BLOCKS(SDN_BLOCKS)) u_sd_native (
         .sys_clk (soc_clk), .sys_rst (~soc_reset_n), .sd_clk (sdn_clk),
         .cmd_i (sdn_cmd_line), .cmd_o (sdn_card_cmd_o), .cmd_t (sdn_card_cmd_t),
         .dat_i (sdn_dat_line), .dat_o (sdn_card_dat_o), .dat_t (sdn_card_dat_t)

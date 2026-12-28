@@ -38,7 +38,7 @@ set_input_delay 0    [get_ports eth_mdio]
 ##    gtx / rx domains. The driver writes it once, before enabling the rings.
 ##  * speed is 2-flop synchronised into core_clk (speed_sync_reg_1/2), never changes at 1G.
 set_false_path -from [get_cells -hier -filter {NAME =~ *u_eth_nic/cfg_* && IS_SEQUENTIAL}]
-set_false_path -to   [get_cells -hier -filter {NAME =~ *u_eth_nic/u_mac/speed_sync_reg_1_reg* && IS_SEQUENTIAL}]
-set_property ASYNC_REG TRUE [get_cells -hier -filter {NAME =~ *u_eth_nic/u_mac/speed_sync_reg_* && IS_SEQUENTIAL}]
+set_false_path -to   [get_cells -hier -filter {NAME =~ *u_eth_nic/*u_mac/speed_sync_reg_1_reg* && IS_SEQUENTIAL}]
+set_property ASYNC_REG TRUE [get_cells -hier -filter {NAME =~ *u_eth_nic/*u_mac/speed_sync_reg_* && IS_SEQUENTIAL}]
 ## MDIO input 2-flop synchroniser in c2_eth_nic
 set_property ASYNC_REG TRUE [get_cells -hier -filter {NAME =~ *u_eth_nic/mdio_i_sync_reg* && IS_SEQUENTIAL}]

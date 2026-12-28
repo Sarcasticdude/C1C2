@@ -1,3 +1,15 @@
+// C2_DDR_512M: boards with 512 MB of DDR mapped at 0x8000_0000 (Nexys Video, VC707). Without it the
+// core's own memory map ends at 128 MB and every access above faults, whatever the bus decodes.
+`ifdef DDR3_NV
+  `ifndef C2_DDR_512M
+    `define C2_DDR_512M
+  `endif
+`endif
+`ifdef DDR3_VC707
+  `ifndef C2_DDR_512M
+    `define C2_DDR_512M
+  `endif
+`endif
 //////////////////////////////////////////
 // config.vh
 //
@@ -214,7 +226,7 @@ localparam logic [63:0] BOOTROM_RANGE    = 64'h000003FF;
 localparam logic BOOTROM_PRELOAD = 1'b0;
 localparam logic UNCORE_RAM_SUPPORTED = 1;
 localparam logic [63:0] UNCORE_RAM_BASE  = 64'h80000000;
-`ifdef DDR3_NV
+`ifdef C2_DDR_512M
 localparam logic [63:0] UNCORE_RAM_RANGE = 64'h1FFFFFFF;
 `else
 localparam logic [63:0] UNCORE_RAM_RANGE = 64'h07FFFFFF;
@@ -222,7 +234,7 @@ localparam logic [63:0] UNCORE_RAM_RANGE = 64'h07FFFFFF;
 localparam logic UNCORE_RAM_PRELOAD = 1'b0;
 localparam logic EXT_MEM_SUPPORTED = 0;
 localparam logic [63:0] EXT_MEM_BASE     = 64'h80000000;
-`ifdef DDR3_NV
+`ifdef C2_DDR_512M
 localparam logic [63:0] EXT_MEM_RANGE    = 64'h1FFFFFFF;
 `else
 localparam logic [63:0] EXT_MEM_RANGE    = 64'h07FFFFFF;

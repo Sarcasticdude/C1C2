@@ -9,6 +9,10 @@
  *     shared window
  *   4 the mailbox service of tests/mbxsvc/svc.h, for ever
  *
+ * Built with -DC2_DEBUG=1 it also sets C2_DEBUG_EN first, so the application
+ * core's debug module (JTAG halt, reset) works; without it those requests
+ * are blocked in hardware for good, which is the default.
+ *
  * If the TRNG is dead the application core is still released (so the board
  * is not a brick while this is being brought up) and the banner says so; the
  * real boot flow must stop instead.
@@ -21,6 +25,9 @@
 #define LSR_THRE     (1u << 5)
 #ifndef UART_DIV
 #define UART_DIV     1
+#endif
+#ifndef C2_DEBUG
+#define C2_DEBUG     0
 #endif
 
 static void uart_init(void)
@@ -58,6 +65,10 @@ int main(void)
     uart_puts(valid == 8 ? "trng ok\r\n" : "trng FAILED\r\n");
     res_info(0, valid);
 
+#if C2_DEBUG
+    W(SYS) = 4u;                            /* C2_DEBUG_EN: only possible before the lock */
+    uart_puts("application core debug ENABLED\r\n");
+#endif
     W(SYS) = 2u | 1u;                       /* APP_LOCK | C2_RELEASE */
     res_info(1, W(SYS));
     uart_puts("application core released, ctrl ");
