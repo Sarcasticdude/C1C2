@@ -40,7 +40,7 @@
  * 2026-12-29): handshake 0.7 to 1.1 s in either role; the board sealing 434 to 455 kB/s, the
  * board opening 434 to 439 kB/s; a bit flipped on the link ends the stream at that record and
  * the session; a peer with another key is refused in the handshake.
- * Needs root (/dev/mem). One connection at a time.
+ * Needs root (/dev/c1mbx of the c1mbx driver, or /dev/mem without it). One connection at a time.
  *
  * RELAY_HOST: the same program for a PC, with the token inside the process (no secure core).
  * It stands in for the other board in tests. */
@@ -62,6 +62,8 @@
 #include "cx_link.h"
 #ifdef RELAY_HOST
 static int  c1p11_open(void) { return 0; }
+static int  c1p11_fd(void) { return -1; }
+static uint32_t c1p11_idle_wait_us __attribute__((unused));
 static void (*cx_mbx_idle)(void) __attribute__((unused));   /* the token is in this process: nothing overlaps */
 #else
 #include "c1p11.h"
@@ -180,13 +182,19 @@ static void push(void)
 static void idle_hook(void)
 {
     unsigned b, l, e;
-    int plain = mode == M_LOOP_SEAL || mode == M_CX_SEAL;
-    if (hook_skip) { hook_skip--; return; }
+    int plain = mode == M_LOOP_SEAL || mode == M_CX_SEAL, mbx = c1p11_fd();
+    if (mbx < 0 && hook_skip) { hook_skip--; return; }
     pump_out(pend, 1);
     if (!next_rec(&b, &l, &e) || (plain && l < REC)) pump_in();
     int have = next_rec(&b, &l, &e) && (!plain || l == REC);
-    int done = (!pend || pend->off == pend->len) && (have || in_eof || in_bad);
-    hook_skip = done ? 0x7fffffffu : 2000;
+    int out_left = pend && pend->off < pend->len, in_left = !(have || in_eof || in_bad);
+    if (mbx < 0) { hook_skip = !out_left && !in_left ? 0x7fffffffu : 2000; return; }
+    /* with the driver: sleep until the token has answered, or until there is socket work */
+    if (in_bad || (!out_left && !in_left)) { c1p11_idle_wait_us = 0xFFFFFFFFu; return; }
+    struct pollfd f[3] = { { mbx, POLLIN, 0 }, { src, (short)(in_left ? POLLIN : 0), 0 },
+                           { dst, (short)(out_left ? POLLOUT : 0), 0 } };
+    poll(f, 3, 1000);
+    c1p11_idle_wait_us = 0;
 }
 
 static void wait_io(int want_in, int want_out)

@@ -28,6 +28,21 @@ Linux gets ~1 timer interrupt per second instead of HZ=250. c2tmr shows every hr
 with interrupts off and reports when sip.STIP rises, to split OpenSBI/CLINT from Linux/core.
 Both print to dmesg and unload themselves (insmod returns EAGAIN on purpose).
 
+## c1mbx_ko -- kernel driver for the C1C2 mailbox to the secure core (/dev/c1mbx)
+    KDIR=<built kernel tree> OUT=<build dir> sw/linux/c1mbx_ko/build_ko.sh
+    insmod c1mbx.ko
+A request to the PKCS#11 token is one ioctl (c1mbx_ioctl.h): the driver copies the parameter
+block and data through the shared window, starts the request and sleeps until the mailbox's
+interrupt (PLIC source 9; no device-tree node, mapped through the PLIC's domain like the NIC's).
+Requests of different programs take turns, and the token sessions of a program that died are
+closed for it (the token has two). The library sw/linux/c1p11 uses the driver when /dev/c1mbx
+exists and /dev/mem otherwise; programs need no change. While the driver is loaded, /dev/mem
+tools on the mailbox (c1mbx below, or C1P11_DEVMEM=1) do not work: the driver takes the answers.
+Counters: /sys/module/c1mbx/parameters/{n_req,n_irq,n_stale,n_closed}.
+Status 2026-12-29, VC707: token test 32 checks pass; two programs at once correct; three programs
+killed in mid-run, sessions closed, token test passes after; p11bench 628/644 kB/s (638-670 with
+/dev/mem); relay over Ethernet 422-429 kB/s (442-444 with /dev/mem, same binary).
+
 ## c1mbx -- mailbox test tool for the C1C2 secure zone (user space)
 A static RV64IMAC program, not a module: `make -C sw/linux/c1mbx` (toolchain with an lp64 soft-float
 glibc, default /opt/riscv), then add it to the initramfs like the modules:
