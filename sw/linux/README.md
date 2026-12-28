@@ -43,6 +43,17 @@ Status 2026-12-29, VC707: token test 32 checks pass; two programs at once correc
 killed in mid-run, sessions closed, token test passes after; p11bench 628/644 kB/s (638-670 with
 /dev/mem); relay over Ethernet 422-429 kB/s (442-444 with /dev/mem, same binary).
 
+## c1p11 -- the PKCS #11 library for the token on the secure core
+    make -C sw/linux/c1p11        # libc1p11.a, libc1p11.so, p11test, p11bench, p11rand, p11dl
+`libc1p11.so` is a PKCS #11 v3.2 module in the usual sense: a program loads it and gets the
+functions from C_GetFunctionList (2.40 list) or C_GetInterface (3.0 and 3.2 lists). 34 of the
+104 functions are implemented (session, random, ML-KEM-1024, ML-DSA-44, HKDF, HMAC, AES-256-GCM
+by message, and the slot, token and mechanism information); the rest answer
+CKR_FUNCTION_NOT_SUPPORTED. No PIN, one slot, one session for each process. `libc1p11.a` is the
+same for static programs (call c1p11_open() first). Both use /dev/c1mbx, or /dev/mem without
+the driver. `p11dl [module]` loads the module with dlopen and runs 24 checks through the lists.
+Status 2026-12-29, VC707: p11dl PASS on the board's own glibc; p11test 32 checks pass.
+
 ## c1relay and the video demo (two boards, two PCs)
     make -C sw/linux/c1p11 && make -C sw/linux/c1relay          # c1relay_b1, c1relay_b2 for the boards
     make -C sw/linux/c1relay host                               # the same for a PC, token inside (tests)

@@ -5,7 +5,7 @@ CROSS ?= /opt/riscv/bin/riscv64-unknown-linux-gnu-
 TOK   := ../../secure/token/upstream
 INC   := -I. -I$(TOK)/csplite_b/app -I$(TOK)/csplite_b/include
 CFLAGS := -march=rv64imac -mabi=lp64 -O2 -Wall -DCX_C1C2 $(EXTRA_CFLAGS) $(INC)
-all: libc1p11.a p11test p11bench p11rand
+all: libc1p11.a p11test p11bench p11rand libc1p11.so p11dl
 p11_client.o: $(TOK)/csplite_b/app/p11_client.c
 	$(CROSS)gcc $(CFLAGS) -c -o $@ $<
 c1p11_linux.o: c1p11_linux.c c1p11.h ../c1mbx_ko/c1mbx_ioctl.h
@@ -21,6 +21,14 @@ p11bench: p11bench.c libc1p11.a
 p11rand: p11rand.c libc1p11.a
 	$(CROSS)gcc $(CFLAGS) -static -o $@ p11rand.c libc1p11.a
 	$(CROSS)strip $@
+# the same client as a PKCS #11 module that programs load (dlopen), and a program that does so
+PIC := $(CFLAGS) -fPIC -fvisibility=default
+libc1p11.so: $(TOK)/csplite_b/app/p11_client.c c1p11_linux.c p11_module.c p11_stubs.c c1p11.h
+	$(CROSS)gcc $(PIC) -shared -Wl,-soname,libc1p11.so -o $@ $(TOK)/csplite_b/app/p11_client.c c1p11_linux.c p11_module.c p11_stubs.c
+	$(CROSS)strip --strip-unneeded $@
+p11dl: p11dl.c
+	$(CROSS)gcc $(CFLAGS) -o $@ p11dl.c -ldl
+	$(CROSS)strip $@
 clean:
-	rm -f *.o *.a p11test p11bench p11rand
+	rm -f *.o *.a *.so p11test p11bench p11rand p11dl
 .PHONY: all clean

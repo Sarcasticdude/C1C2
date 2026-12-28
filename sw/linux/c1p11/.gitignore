@@ -3,3 +3,5 @@ p11test
 *.a
 p11bench
 p11rand
+libc1p11.so
+p11dl
