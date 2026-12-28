@@ -7,7 +7,7 @@
 
 #define MBX_PHYS     0x20006000ul
 #define SHARED_PHYS  0x85000000ul
-#define SHARED_MAP   0x4000ul            /* p11_client.c uses the first three pages */
+#define SHARED_MAP   0x8000ul            /* p11_client.c uses the first five pages (BNC_RX + BNC_MAX) */
 
 extern volatile uint32_t *cx_mbx_regs;
 extern volatile uint8_t  *cx_mbx_shared;

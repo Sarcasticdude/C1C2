@@ -76,7 +76,14 @@ static uint8_t  dev_pk[MLDSA44_PUBLICKEYBYTES];
 static uint32_t h_dev_priv, h_dev_pub;
 
 /* scratch in secure memory (inputs copied here) */
-static uint8_t  xin[3840];                               /* message (+ signature, e.g. a CX-Cert:
+#ifdef CX_C1C2
+#define REC_MAX 4096u                                    /* CX_C1C2: 4 KB records (p11_client.h) */
+#define XIN_LEN (REC_MAX + 32u)                          /* record + tag + IV */
+#else
+#define REC_MAX (CX3_FRAG + 32)
+#define XIN_LEN 3840u
+#endif
+static uint8_t  xin[XIN_LEN];                            /* message (+ signature, e.g. a CX-Cert:
                                                             1372 + 2420), ct, records */
 static uint8_t  xout[MLDSA44_SIGBYTES + 12];             /* signature / ciphertext / random out */
 static uint8_t  sk_tmp[MLDSA44_SECRETKEYBYTES];
@@ -497,7 +504,7 @@ static uint32_t do_message(sess_t *s, const token_req_t *q, token_resp_t *r, int
 {
     const mbx2_gcm_t *g = &P.gcm;
     if (g->aad_len > sizeof g->aad) return CKR_MECHANISM_PARAM_INVALID;
-    if (q->tx_len > CX3_FRAG + 32) return CKR_DATA_LEN_RANGE;
+    if (q->tx_len > REC_MAX) return CKR_DATA_LEN_RANGE;
     uint32_t n = q->tx_len;
     if (enc) {
         if (!s->enc_on || !obj_get(s->enc_key)) return CKR_OPERATION_NOT_INITIALIZED;

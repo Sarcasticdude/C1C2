@@ -1,7 +1,9 @@
 /* p11bench - AES-256-GCM throughput through the token from Linux on the C1C2 application
  * core: keys agreed with ML-KEM-1024 + HKDF inside the token (as a session would), then
  * records of the largest size the token takes, encrypted and decrypted one after another.
- *   p11bench [records, default 200]        needs root (/dev/mem) */
+ *   p11bench [records, default 200]        needs root (/dev/mem)
+ * A program that ends without C_Finalize leaves its session open in the token (two slots);
+ * after two such exits C_OpenSession answers CKR_SESSION_COUNT until the token restarts. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +16,8 @@ volatile uint32_t __result_block[64];
 static uint8_t ek[1568], ct[1568], pt[CX3_P11_MAX_REC], ctx[CX3_P11_MAX_REC + 16], back[CX3_P11_MAX_REC + 16];
 
 static uint64_t us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000u; }
-#define OK(x) do { CK_RV r_ = (x); if (r_ != CKR_OK) { printf("%s -> 0x%lx\n", #x, (unsigned long)r_); return 1; } } while (0)
+/* the token has two session slots and keeps them across programs: always give ours back */
+#define OK(x) do { CK_RV r_ = (x); if (r_ != CKR_OK) { printf("%s -> 0x%lx\n", #x, (unsigned long)r_); C_Finalize(0); return 1; } } while (0)
 
 int main(int argc, char **argv)
 {
@@ -81,5 +84,6 @@ int main(int argc, char **argv)
     printf("%u records of %u bytes, %u wrong\n", nrec, (unsigned)sizeof pt, bad);
     printf("encrypt: %llu us a record, %llu kB/s\n", (unsigned long long)(te / nrec), bytes * 1000ull / (te ? te : 1));
     printf("decrypt: %llu us a record, %llu kB/s\n", (unsigned long long)(td / nrec), bytes * 1000ull / (td ? td : 1));
+    C_Finalize(0);
     return bad != 0;
 }

@@ -50,8 +50,8 @@ volatile uint8_t  *cx_mbx_shared;          /* start of the shared window, as map
 uint32_t           cx_mbx_shared_phys;     /* the same place as the secure core addresses it */
 #define BNC_PARAM 0x0000u                  /* MBX2_PARAM_MAX bytes */
 #define BNC_TX    0x1000u
-#define BNC_RX    0x2000u
-#define BNC_MAX   0x1000u                  /* per buffer; the token's largest are 3840 / 2432 */
+#define BNC_RX    0x3000u
+#define BNC_MAX   0x2000u                  /* per buffer; the largest is a 4 KB record + tag + IV */
 
 static inline volatile uint32_t *reg(uint32_t off) { return cx_mbx_regs + off / 4; }
 
@@ -59,6 +59,10 @@ static void to_window(uint32_t off, const void *src, uint32_t n)
 {
     const uint8_t *s = src;
     volatile uint8_t *d = cx_mbx_shared + off;
+#if __riscv_xlen == 64      /* the window is not cached on this side: one access costs about 30 cycles
+                               whatever its width (VC707: 4 KB in 595 us with 32-bit words, 297 us with 64) */
+    for (; n >= 8; n -= 8, s += 8, d += 8) { uint64_t w; memcpy(&w, s, 8); *(volatile uint64_t *)d = w; }
+#endif
     for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w; memcpy(&w, s, 4); *(volatile uint32_t *)d = w; }
     while (n--) *d++ = *s++;
 }
@@ -67,6 +71,9 @@ static void from_window(void *dst, uint32_t off, uint32_t n)
 {
     uint8_t *d = dst;
     const volatile uint8_t *s = cx_mbx_shared + off;
+#if __riscv_xlen == 64
+    for (; n >= 8; n -= 8, s += 8, d += 8) { uint64_t w = *(const volatile uint64_t *)s; memcpy(d, &w, 8); }
+#endif
     for (; n >= 4; n -= 4, s += 4, d += 4) { uint32_t w = *(const volatile uint32_t *)s; memcpy(d, &w, 4); }
     while (n--) *d++ = *s++;
 }
