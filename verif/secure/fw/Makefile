@@ -1,4 +1,4 @@
-# Build one directed test for the C1 core.
+# Build one directed test for the secure core (C1 v2 in c1c2_secure).
 #   make TEST=<name> OUT=<dir>   -> <dir>/c1_{rom,imem,dmem}.hex
 # Source: tests/<name>/c1.c.
 include memmap.mk
@@ -6,7 +6,8 @@ TEST ?= isa
 OUT  ?= build/$(TEST)
 CC   := riscv32-unknown-elf-gcc
 ARCH := -march=rv32imc_zicsr_zkne_zknd_zknh -mabi=ilp32
-CFLAGS := $(ARCH) -O2 -g -ffreestanding -fno-builtin -nostdlib -Wall -Icommon -Itests/$(TEST) $(EXTRA_CFLAGS)
+CFLAGS := $(ARCH) -O2 -g -ffreestanding -fno-builtin -nostdlib -Wall -Icommon -Itests/$(TEST) \
+          -DIMEM_BASE=$(IMEM_BASE)u -DIMEM_SIZE=$(IMEM_SIZE)u -DDMEM_BASE=$(DMEM_BASE)u $(EXTRA_CFLAGS)
 
 all: $(OUT)/c1_imem.hex
 

@@ -79,7 +79,7 @@ int main(void)
     res_info(0, ref);
     res_info(1, bad);
     res_info(2, hits);
-    check(3, ((uintptr_t)rom_tab & 0xFFFF0000u) == 0x80000000u);   /* table really in IMEM */
+    check(3, ((uintptr_t)rom_tab & ~(IMEM_SIZE - 1u)) == IMEM_BASE);   /* table really in IMEM */
     res_done();
     return 0;
 }

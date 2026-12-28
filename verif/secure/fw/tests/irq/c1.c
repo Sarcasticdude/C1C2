@@ -1,14 +1,16 @@
-/* Interrupts: CLINT timer, PLIC external (UART1 THR-empty, source 7),
- * direct and vectored mtvec, masking, and interrupts landing on a stream of
- * divides (results must stay exact).
- * info: 0 timer irq count, 1 external irq count, 2 claim id, 3 mepc of the
+/* Interrupts: machine timer, machine external (the mailbox request line,
+ * driven by the testbench), direct and vectored mtvec, masking, and
+ * interrupts landing on a stream of divides (results must stay exact).
+ * The secure zone has no PLIC: the mailbox lines go straight to MEIP.
+ * Result slot 10 asks the testbench for the line: 0xE1E10001 raise it,
+ * 0xE1E10002 drop it.
+ * info: 0 timer irq count, 1 external irq count, 2 unused, 3 mepc of the
  *       first timer irq, 4 divides checked, 5 vectored-mode irq count */
 #include "result.h"
 
 #define CLINT(o) (*(volatile uint32_t *)(0x20000C00u + (o)))   /* 0 cmp lo, 4 cmp hi, 8 time lo, c time hi */
-#define PLIC(o)  (*(volatile uint32_t *)(0x21000000u + (o)))
-#define UART1(o) (*(volatile uint32_t *)(0x20000000u + (o)))
-#define IER 0x04
+#define EXT_RAISE 0xE1E10001u
+#define EXT_DROP  0xE1E10002u
 
 volatile uint32_t n_timer, n_ext, claim_id, first_mepc, n_vec, last_cause, n_exc;
 
@@ -26,13 +28,8 @@ void irq_c(uint32_t cause, uint32_t epc) {
         n_timer++;
         timer_off();
     } else if (cause == 0x8000000Bu) {
-        uint32_t id = PLIC(0x200004);   /* claim */
-        claim_id = id;
-        UART1(IER) = 0;                 /* drop the source */
-        /* the gateway re-requests if the (2-flop synchronized) source is
-         * still high at completion: let the deassertion settle first */
-        for (int k = 0; k < 3; k++) (void)UART1(IER);
-        PLIC(0x200004) = id;            /* complete */
+        __result_block[10] = EXT_DROP;  /* the testbench drops the line */
+        for (volatile int k = 0; k < 8; k++) {}
         n_ext++;
     } else {
         n_exc++;
@@ -105,19 +102,19 @@ int main(void) {
     disable_all();
     check(4, n_timer == 1);
     check(5, last_cause == 0x80000007u);
-    check(6, first_mepc >= 0x80000000u && first_mepc < 0x80010000u);
+    check(6, first_mepc >= IMEM_BASE && first_mepc < IMEM_BASE + IMEM_SIZE);
 
-    /* 3: external interrupt via the PLIC from UART1 THR-empty */
-    for (int s = 1; s <= 8; s++) PLIC(4 * s) = 1;
-    PLIC(0x2000) = 1u << 7;            /* enable source 7 */
-    PLIC(0x200000) = 0;                /* threshold */
-    UART1(IER) = 0x02;                 /* THR-empty interrupt */
+    /* 3: external interrupt from the mailbox request line */
+    __result_block[10] = EXT_RAISE;
+    for (volatile int i = 0; i < 20; i++) {}
+    __asm__ volatile("csrr %0, mip" : "=r"(mip));
+    check(8, (mip >> 11) & 1);         /* pending while masked */
     enable(1u << 11);
     for (int g = 0; g < 2000 && n_ext == 0; g++) __asm__ volatile("nop");
     disable_all();
     check(7, n_ext == 1);
-    check(8, claim_id == 7);
-    check(9, PLIC(0x1000) == 0);       /* nothing pending after complete */
+    __asm__ volatile("csrr %0, mip" : "=r"(mip));
+    check(9, ((mip >> 11) & 1) == 0);  /* line dropped by the handler */
 
     /* 4: timer interrupts landing on a stream of divides */
     uint32_t bad = 0, nd = 0, x = 0x12345679u;
