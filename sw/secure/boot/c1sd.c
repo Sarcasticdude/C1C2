@@ -56,7 +56,13 @@
 #else
 #define SD_DIV_ID SD_CLAMP(SD_DIV_FOR(400000u))
 #endif
-#define SD_DIV_25 SD_CLAMP(SD_DIV_FOR(25000000u))
+/* data clock. 12.5 MHz by default, as the application core's own loader uses on these boards: at
+ * 25 MHz the first block read from the real card on the VC707 (level shifters in the SD path)
+ * ended early with a data error, 2026-12-28. */
+#ifndef C1SD_DATA_HZ
+#define C1SD_DATA_HZ 12500000u
+#endif
+#define SD_DIV_25 SD_CLAMP(SD_DIV_FOR(C1SD_DATA_HZ))
 
 static uint32_t block_addressing = 1, rca;
 

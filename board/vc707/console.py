@@ -4,7 +4,7 @@
   console.py [--port DEV] [--baud 115200] [--log FILE] [--timeout 60] [--boot-wait 0] "cmd" ["cmd" ...]
 
 The console of the shipped kernels is the SBI console (hvc0): input is polled, so characters
-are typed slowly (--cps, default 150 a second) and nothing large can be sent this way; files
+are typed in small pieces, each after the echo of the one before, and nothing large can be sent this way; files
 reach the board through JTAG (jtag_linux.sh EXTRA=...). Logs in as root (no password) when a
 login prompt shows. Each command is followed by a marker echo; the command's exit status is
 printed and the tool's exit status is the last command's.
@@ -34,7 +34,7 @@ logf = open(a.log, "ab") if a.log else None
 buf = b""
 
 def pump(timeout):
-    global buf
+    global buf, rxn
     r, _, _ = select.select([fd], [], [], timeout)
     if not r:
         return b""
@@ -43,11 +43,23 @@ def pump(timeout):
         sys.stdout.write(d.decode("latin-1").replace("\r", "")); sys.stdout.flush()
         if logf: logf.write(d); logf.flush()
         buf = (buf + d)[-65536:]
+        rxn += len(d)
     return d
 
+rxn = 0
+
 def typ(s):
-    for ch in s.encode():
-        os.write(fd, bytes([ch]))
+    """Typed in pieces of 8 characters, each sent only when the previous one has been echoed: the
+    console polls its input (at most every 2 s when idle) from a 16-byte FIFO, and whatever
+    arrives beyond that is lost."""
+    data = s.encode()
+    for i in range(0, len(data), 8):
+        piece = data[i:i + 8]
+        want = rxn + len(piece.rstrip(b"\n"))
+        os.write(fd, piece)
+        end = time.time() + 4
+        while rxn < want and time.time() < end:
+            pump(0.05)
         pump(1.0 / a.cps)
 
 def wait_for(pat, timeout):

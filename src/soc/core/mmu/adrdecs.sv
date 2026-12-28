@@ -1,3 +1,15 @@
+// C2_DDR_512M: boards with 512 MB of DDR mapped at 0x8000_0000 (Nexys Video, VC707). Without it the
+// core's own memory map ends at 128 MB and every access above faults, whatever the bus decodes.
+`ifdef DDR3_NV
+  `ifndef C2_DDR_512M
+    `define C2_DDR_512M
+  `endif
+`endif
+`ifdef DDR3_VC707
+  `ifndef C2_DDR_512M
+    `define C2_DDR_512M
+  `endif
+`endif
 ///////////////////////////////////////////
 // adrdecs.sv
 //
@@ -44,7 +56,7 @@ module adrdecs import cvw::*;  #(parameter cvw_t P) (
   // it, so AtomicAllowed (=SelRegions[2]=dmem) was 0 there -> Store/AMO access
   // fault. Widen to 128MB (0x07FFFFFF) to match EXT_MEM_RANGE + the AXI RAM rule
   // (0x80000000-0x88000000, Issue #20). riscv-dv addrs stay in range (no regress).
-`ifdef DDR3_NV
+`ifdef C2_DDR_512M
   // nv-port: 512 MB DDR3 on the Nexys Video
   localparam logic [63 : 0] DMEM_MASK  = 'h1fffffff;
   localparam logic [63 : 0] IMEM_MASK  = 'h1fffffff;

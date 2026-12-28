@@ -13,7 +13,9 @@ SECTIONS
 {
     /DISCARD/ : { *(.boot) }            /* reset and NMI vectors are the boot ROM's */
     .text : { KEEP(*(.cx_entry)) *(.text*) . = ALIGN(4); } > IMEM
-    .imem_rodata : { *(.imem_rodata*) . = ALIGN(4); } > IMEM
+    /* the pinned boot key and the message strings stay in the ITCM, which the data port reads as
+     * well: the DTCM keeps 8 KB of stack with the token's buffers in it */
+    .imem_rodata : { *(.imem_rodata*) *(.rodata.cx_boot_pk) *(.rodata*.str1.*) . = ALIGN(4); } > IMEM
     .rodata : { __data_vma = .; *(.rodata*) *(.srodata*) . = ALIGN(4); } > DMEM AT > IMEM
     .data : { *(.data*) *(.sdata*) . = ALIGN(4); __data_vend = .; } > DMEM AT > IMEM
     __data_lma = LOADADDR(.rodata);

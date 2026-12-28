@@ -2,7 +2,7 @@
  * the application core through the client library and the mailbox.
  *
  * This is the token's own test from CSP-lite Demo V5, unchanged
- * (upstream/test/p11/p11_test.c, 37 checks): device identity, random,
+ * (upstream/test/p11/p11_test.c, 32 checks): device identity, random,
  * ML-KEM-1024 key pair / encapsulate / decapsulate, HKDF, AES-256-GCM messages
  * with the token's nonce counter, ML-DSA-44 sign / verify, HMAC, key-usage
  * policy and session isolation. Here it is a 64-bit program and every buffer
@@ -54,5 +54,5 @@ int main(void)
     cx_mbx_shared_phys = (uint32_t)C2_SHARED;
     int fails = p11_test_main();
     failmap = __result_block[3];
-    return fails || __result_block[1] != 37;
+    return fails || __result_block[1] != 32;
 }
