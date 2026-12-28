@@ -96,6 +96,18 @@ module soc_top_synth_wrapper
     inout  wire         eth_mdio,
     output wire         eth_rst_n
 `endif
+`ifdef C1C2
+    ,
+    // C1C2 secure zone, Pmod JA (3.3 V); pins in src/soc/c1c2/c1c2_nv.xdc.
+    // Top row takes a PmodUSBUART as it is: pin 2 = our TX, pin 3 = our RX.
+    output wire         c1_uart_tx,       // JA2  secure core console
+    input  wire         c1_uart_rx,       // JA3
+    // Bottom row: status, for a scope or a Pmod LED strip
+    output wire         c1_c2_release,    // JA7  application core out of reset
+    output wire         c1_app_lock,      // JA8  secure core locked out of the application zone
+    output wire         c1_alert_fatal,   // JA9
+    output wire         c1_alert_recov    // JA10
+`endif
 );
 
     `include "BranchPredictorType.vh"
@@ -321,6 +333,14 @@ module soc_top_synth_wrapper
         .sd_dat_o               (sd_dat_o),
         .sd_dat_oe              (sd_dat_oe),
         .sd_dat_i               (sd_dat_i),
+`ifdef C1C2
+        .c1_uart_tx_o           (c1_uart_tx),
+        .c1_uart_rx_i           (c1_uart_rx),
+        .c1_alert_fatal_o       (c1_alert_fatal),
+        .c1_alert_recov_o       (c1_alert_recov),
+        .c1_c2_release_o        (c1_c2_release),
+        .c1_app_lock_o          (c1_app_lock),
+`endif
 `ifdef ETH_NV
         .eth_gtx_clk            (eth_gtx_clk),
         .eth_gtx_clk90          (eth_gtx_clk90),

@@ -129,6 +129,31 @@ if {[info exists ::ETH_M5] && $::ETH_M5} {
     if {!$ETH} { error "ETH_M5 needs ETH_NV" }
     lappend DEFINES ETH_M5=1; lappend C2_BUILTIN ETH_M5=1
 }
+# C1C2: the secure zone (Concordia-1 v2 core + TRNG, src/soc/secure), the mailbox
+# (src/soc/mailbox) and the block that joins them to this SoC (src/soc/c1c2). Needs BOARD_NV
+# (pins: src/soc/c1c2/c1c2_nv.xdc) and, with ETH_NV, ETH_M5.
+# ::C1C2_FW_DIR = directory holding the secure core's c1_rom.hex / c1_imem.hex / c1_dmem.hex
+# (make -C verif/secure/fw TEST=<name> OUT=<dir>); they become the initial contents of its
+# block RAMs through $OUT_DIR/c1c2_img/c1v2_img.svh, which c1v2_tcm.sv includes under C1V2_IMG.
+set C1C2 [expr {[info exists ::C1C2] && $::C1C2}]
+if {$C1C2} {
+    if {!$NV} { error "C1C2 needs BOARD_NV" }
+    if {$ETH && !([info exists ::ETH_M5] && $::ETH_M5)} { error "C1C2 with ETH_NV needs ETH_M5" }
+    if {![info exists ::C1C2_FW_DIR]} { error "C1C2 needs ::C1C2_FW_DIR (the secure core's firmware images)" }
+    set _c1fw [file normalize $::C1C2_FW_DIR]
+    foreach _h {c1_rom.hex c1_imem.hex c1_dmem.hex} {
+        if {![file exists $_c1fw/$_h]} { error "C1C2: $_c1fw/$_h not found" }
+    }
+    file mkdir $OUT_DIR/c1c2_img
+    set _fp [open $OUT_DIR/c1c2_img/c1v2_img.svh w]
+    puts $_fp "`define C1V2_ROM_HEX  \"$_c1fw/c1_rom.hex\""
+    puts $_fp "`define C1V2_IMEM_HEX \"$_c1fw/c1_imem.hex\""
+    puts $_fp "`define C1V2_DMEM_HEX \"$_c1fw/c1_dmem.hex\""
+    close $_fp
+    lappend INCDIRS $OUT_DIR/c1c2_img $SOC_DIR/secure/trng/rtl
+    lappend DEFINES C1C2=1 C1V2_IMG=1; lappend C2_BUILTIN C1C2=1
+    puts "INFO: C1C2 secure zone ON, firmware images from $_c1fw"
+}
 # AXKU5_CORE_CDIV: core MMCM divide (default 128 in RTL = 10.15625 MHz). fmax probing only.
 if {$AXKU5 && [info exists ::AXKU5_CORE_CDIV]} { lappend DEFINES AXKU5_CORE_CDIV=$::AXKU5_CORE_CDIV }
 # AXKU5_ILA: data_path freeze-capture taps for insert_ila_axku5core.tcl (debug builds only).
@@ -1706,6 +1731,17 @@ if {$ETH} {
     foreach _f [lsort [glob $SOC_DIR/eth/forencich/*.v]] { read_verilog $_f }
     read_verilog -sv $SOC_DIR/eth/c2_eth_nic.sv
 }
+## ---------- C1C2: secure zone, mailbox, src/soc/c1c2 (packages first) ----------
+if {$C1C2} {
+    set _c1pk [list $SOC_DIR/secure/trng/rtl/sha256_pkg.sv $SOC_DIR/secure/c1v2/c1v2_pkg.sv \
+                    $SOC_DIR/mailbox/rtl/mailbox_pkg.sv]
+    foreach _f $_c1pk { read_verilog -sv $_f }
+    foreach _d {secure/c1v2 secure/crypto secure/trng/rtl secure/rtl mailbox/rtl c1c2} {
+        foreach _f [lsort [glob $SOC_DIR/$_d/*.sv]] {
+            if {[lsearch -exact $_c1pk $_f] < 0} { read_verilog -sv $_f }
+        }
+    }
+}
 read_verilog -sv $SOC_DIR/core/axi_mig_id_adapter.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_axi.sv
 read_verilog -sv $SOC_DIR/core/l2_cache_core_vipt.sv
@@ -1998,6 +2034,11 @@ if {$NV} {
             read_xdc -unmanaged $SOC_DIR/eth/forencich/$_t.tcl
         }
     }
+    if {$C1C2} {
+        read_xdc $SOC_DIR/c1c2/c1c2_nv.xdc
+        # TRNG ring oscillators (Tcl, applied to the synthesized netlist; checked below)
+        read_xdc -unmanaged $SOC_DIR/c1c2/c1c2_trng.tcl
+    }
 } elseif {$ONBOARD_JTAG} {
     read_xdc $SOC_DIR/pin-assignment-bscan.xdc
 } else {
@@ -2057,6 +2098,20 @@ synth_design -top $TOP -part $PART \
     -retiming
 
 puts "INFO: Synthesis complete."
+
+# C1C2: the TRNG's 16 ring oscillators must have survived synthesis as loops, and the
+# exceptions of src/soc/c1c2/c1c2_trng.tcl must have found them. Without the loops the TRNG
+# has no entropy (and its health tests keep the secure core from ever seeing a seed).
+if {$C1C2} {
+    set _ro [get_nets -quiet -hierarchical -regexp {.*u_ro_array/gen_ro\[[0-9]+\]\.u_ro/n0$}]
+    set _md [get_pins -quiet -hierarchical -regexp {.*u_sampler/ring_meta_q_reg\[[0-9]+\]/D$}]
+    puts "C1C2_TRNG: ring loop nets=[llength $_ro] sampler D pins=[llength $_md] (16 each expected)"
+    if {[llength $_ro] != 16 || [llength $_md] != 16} {
+        error "C1C2: TRNG ring oscillators not found in the netlist (optimised away, or hierarchy renamed)"
+    }
+    set_property ALLOW_COMBINATORIAL_LOOPS TRUE $_ro
+    set_false_path -to $_md
+}
 
 ## =============================================================================
 ## STEP 4b: Y2 — DO NOT force ui_clk period.
