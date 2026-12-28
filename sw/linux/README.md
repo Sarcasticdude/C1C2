@@ -43,6 +43,24 @@ Status 2026-12-29, VC707: token test 32 checks pass; two programs at once correc
 killed in mid-run, sessions closed, token test passes after; p11bench 628/644 kB/s (638-670 with
 /dev/mem); relay over Ethernet 422-429 kB/s (442-444 with /dev/mem, same binary).
 
+## c1relay and the video demo (two boards, two PCs)
+    make -C sw/linux/c1p11 && make -C sw/linux/c1relay          # c1relay_b1, c1relay_b2 for the boards
+    make -C sw/linux/c1relay host                               # the same for a PC, token inside (tests)
+The token of board 1 is built with `BOARD=1` (the default) and that of board 2 with `BOARD=2`
+(`make -C sw/secure/token ... BOARD=2`): each holds its own ML-DSA key and the other's is pinned.
+Development identities, upstream/provision/dev; a real pair is provisioned with its own.
+
+    board 2:  c1relay_b2 recv 15011 listen 15010                # waits for board 1
+    board 1:  c1relay_b1 send 15011 connect <board 2 address> 15010
+    PC2:      sw/pc/c1video.py recv <board 2 address>           # first
+    PC1:      sw/pc/c1video.py send <board 1 address> --source 0
+The boards run the handshake once (about a second), then every PC1 connection is one stream.
+Either board can be the one that listens for the other. `c1relay loop <port>` and relaytest.py
+measure one board alone; pairtest.py tests a pair and can damage the link on purpose.
+Status 2026-12-29: VC707 as either board against the PC build as the other: handshake 0.7-1.1 s,
+434-455 kB/s, damaged record and wrong peer refused; video test pattern 640x480 at 23 frames/s.
+Two real boards, a camera and the PC windows are not tested yet.
+
 ## c1mbx -- mailbox test tool for the C1C2 secure zone (user space)
 A static RV64IMAC program, not a module: `make -C sw/linux/c1mbx` (toolchain with an lp64 soft-float
 glibc, default /opt/riscv), then add it to the initramfs like the modules:
