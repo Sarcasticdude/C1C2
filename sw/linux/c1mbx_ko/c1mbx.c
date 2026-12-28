@@ -262,6 +262,8 @@ static long c1mbx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		c.timeout_us = C1MBX_FOREVER;
 	}
 	ret = c1mbx_collect(f, &c);
+	if (ret == -ERESTARTSYS && cmd == C1MBX_CALL)
+		ret = -EINTR;		/* not restarted by the kernel: that would submit the request again */
 	if (ret)
 		return ret;		/* interrupted: the request stays this file's, COLLECT takes it later */
 	return copy_to_user((void __user *)arg, &c, sizeof(c)) ? -EFAULT : 0;
