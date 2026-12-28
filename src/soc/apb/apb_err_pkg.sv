@@ -9,6 +9,18 @@
 package apb_err_pkg;
 
     typedef enum logic [2:0] {K_UART, K_GPIO, K_SPIF, K_SPI2, K_I2C, K_PTC, K_PLIC, K_ERRCAP} slot_kind_e;
+
+    // Interrupt sources of the PLIC, by the same switches as plic_pkg::NUM_SOURCES (kept apart
+    // so that this package still compiles alone). With 7 here, the priority registers of
+    // source 8 (the NIC) and 9 (the C1C2 mailbox) were refused in enforce mode, their priority
+    // stayed 0 and they never interrupted (VC707, 2026-12-29).
+`ifdef C1C2
+    localparam int unsigned PLIC_NSRC = 9;
+`elsif ETH_NV
+    localparam int unsigned PLIC_NSRC = 8;
+`else
+    localparam int unsigned PLIC_NSRC = 7;
+`endif
     typedef enum logic [2:0] {E_NONE = 3'd0, E_C1 = 3'd1, E_C2 = 3'd2, E_C4 = 3'd4, E_C7 = 3'd7} err_e;
 
     /* verilator lint_off UNUSEDSIGNAL */  // prot[2:1]: secure/instruction, kept for the CSP
@@ -46,10 +58,10 @@ package apb_err_pkg;
                 if (off[7:0] >= 8'h10)        return E_C1;
                 if (wr && strb != 4'hF)       return E_C4;
             end
-            K_PLIC: begin                    // 7 sources, 2 contexts (plic_core.sv). Byte
+            K_PLIC: begin                    // PLIC_NSRC sources, 2 contexts (plic_core.sv). Byte
                 logic [21:0] w;              // lanes are supported (PSTRB -> wb_sel), so no C4.
                 w = off[23:2];               // word index
-                if (w >= 22'h1 && w <= 22'h7)                    ;   // priority[1..7]
+                if (w >= 22'h1 && w <= 22'(PLIC_NSRC))           ;   // priority[1..PLIC_NSRC]
                 else if (w == 22'h400) begin                         // 0x1000 pending
                     if (wr)                 return E_C2;
                 end else if (w == 22'h800 || w == 22'h820)       ;   // enables ctx 0 / 1
