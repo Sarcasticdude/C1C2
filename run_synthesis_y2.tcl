@@ -73,6 +73,7 @@ set INCDIRS [list \
     $SOC_DIR/core/shared \
     $SOC_DIR/core/rv64gc \
     $SOC_DIR/dma/deps/opentitan \
+    $SOC_DIR/uncore/i2c/rtl \
     $SRC_DIR \
 ]
 
