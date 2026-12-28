@@ -35,6 +35,9 @@ int main(void)
         check(ok);                                              /* check 0 */
     }
     check((R32(0x80200040ul) & 0xFF00u) == 0x5A00u);
+    /* and what it left in two devices of this zone through its device window */
+    check(R32(0x20002010ul) == 0x015D5D5Du);                    /* DMA source address */
+    check(R8(0x2000001Cul) == 0xC1);                            /* UART1 scratch register */
 #endif
 
     /* 2 */

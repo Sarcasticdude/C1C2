@@ -5,7 +5,9 @@
  * Boot phase (before APP_LOCK): write a pattern into application DDR
  * outside the shared window and into a device register (the DMA's source
  * address, which only holds a value), read both back, send one character
- * to the application zone's UART, then set APP_LOCK and C2_RELEASE.
+ * to the application zone's UART and leave a value in its scratch register
+ * (a byte-wide device: the low address bits matter), then set APP_LOCK and
+ * C2_RELEASE.
  *
  * Then the service of svc.h, until the END command.
  * info: 0 requests served, 1 traps, 2 CTRL after boot, 3 last command */
@@ -25,6 +27,8 @@ int main(void)
     W(DMA_SRC) = 0x015D5D5Du;
     check(2, W(DMA_SRC) == 0x015D5D5Du);
     B(DEV) = '!';
+    B(DEV + 0x1Cu) = 0xC1;                  /* UART1 scratch register (16550 register 7) */
+    check(5, (W(DEV + 0x1Cu) & 0xFFu) == 0xC1u);
     check(3, trap_count == 0);
     W(SYS) = 2u | 1u;                       /* APP_LOCK | C2_RELEASE */
     check(4, W(SYS) == 3u);

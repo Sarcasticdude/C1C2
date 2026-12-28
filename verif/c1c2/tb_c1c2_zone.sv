@@ -241,6 +241,8 @@ module tb_c1c2_zone;
             "boot: device window 0xE000_2010 arrives at 0x2000_2010");
       check(mem_rd(32'h2000_0000) === "!" && mem_rd(32'h2000_0001) === 8'hA5,
             "boot: one byte to the application zone's UART at 0x2000_0000");
+      check(mem_rd(32'h2000_001C) === 8'hC1 && mem_rd(32'h2000_001D) === 8'hA5,
+            "boot: one byte to the UART's scratch register at 0x2000_001C");
       check(n_c1_err == 0, "boot: no access outside the application zone's map");
     end
     $display("[TB] application core released at cycle %0d (%0d writes, %0d reads by the secure core)",
