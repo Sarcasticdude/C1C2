@@ -4,7 +4,7 @@
 CROSS ?= /opt/riscv/bin/riscv64-unknown-linux-gnu-
 TOK   := ../../secure/token/upstream
 INC   := -I. -I$(TOK)/csplite_b/app -I$(TOK)/csplite_b/include
-CFLAGS := -march=rv64imac -mabi=lp64 -O2 -Wall -DCX_C1C2 $(INC)
+CFLAGS := -march=rv64imac -mabi=lp64 -O2 -Wall -DCX_C1C2 $(EXTRA_CFLAGS) $(INC)
 all: libc1p11.a p11test p11bench
 p11_client.o: $(TOK)/csplite_b/app/p11_client.c
 	$(CROSS)gcc $(CFLAGS) -c -o $@ $<

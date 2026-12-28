@@ -34,6 +34,14 @@ static uint32_t jit_n;
 void secure_zero(void *p, size_t n)
 {
     volatile uint8_t *v = (volatile uint8_t *)p;
+#ifdef CX_FAST_WIPE     /* CX_C1C2: word stores. The byte loop costs 11 cycles a byte on the C1 v2 core
+                           (two taken branches a byte): 45,378 cycles to wipe one 4 KB record, VC707 */
+    while (n && ((uintptr_t)v & 3u)) { *v++ = 0; n--; }
+    volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)v;
+    for (; n >= 16; n -= 16, w += 4) { w[0] = 0; w[1] = 0; w[2] = 0; w[3] = 0; }
+    for (; n >= 4; n -= 4) *w++ = 0;
+    v = (volatile uint8_t *)w;
+#endif
     while (n--) *v++ = 0;
 }
 
