@@ -1,0 +1,292 @@
+<h1>C1C2 secure boot</h1>
+<p class="sub">How the board starts: boot ROM (ZSBL), first stage boot loader (FSBL), release of the
+application core and the Linux boot. Design as built on 29 December 2026; the chain ran to the end on the
+VC707 from the SD card on that day.</p>
+
+<div class="lead">
+After reset only the secure core (Concordia-1) runs. Its boot ROM checks the signature of the FSBL, the FSBL
+checks the signature of a manifest and the SHA-256 of every image the Linux core will run, and only then is the
+application core (Concordia-2) taken out of reset. The signatures are ML-DSA-44 (post-quantum). If any check
+fails, the application core stays in reset and the secure console says why. There is no OTP memory and no
+lifecycle controller in this design; section 9 and section 10 say what stands in for them and what that costs.
+</div>
+
+<ol class="toc">
+<li>Terms</li><li>The chain of trust</li><li>Hardware that enforces the order</li>
+<li>The signed image format</li><li>Stage 0: boot ROM (ZSBL)</li><li>Stage 1: FSBL</li>
+<li>Release and the Linux boot</li><li>SD card layout</li><li>Lifecycle states</li>
+<li>OTP: what replaces it</li><li>Refusals</li><li>Build switches, keys and signing</li>
+<li>What has been tested</li><li>Gaps against a product</li>
+</ol>
+
+<h2>1. Terms</h2>
+<table>
+<tr><th style="width:21%">Term</th><th style="width:20%">CSP description</th><th>In C1C2</th></tr>
+<tr><td>ZSBL, zeroth stage boot loader</td><td>L0, secure boot ROM</td><td>The boot ROM of the secure core: 14 KB of code in a 32 KB block RAM that has no write port. Source <code>sw/secure/boot/rom_main.c</code>.</td></tr>
+<tr><td>FSBL, first stage boot loader</td><td>L1, in the secure flash</td><td>One signed image that holds the PKCS #11 token and, in front of it, the loader of the application images (<code>c2boot.c</code>). 37,652 bytes. It stays resident: after the boot it is the token.</td></tr>
+<tr><td>Manifest</td><td>(part of L1's check of L2)</td><td>A small signed image that lists every application image: block on the card, length, load address, SHA-256.</td></tr>
+<tr><td>Application images</td><td>L2, Linux image</td><td>OpenSBI, the Linux kernel with its built-in file system, the device tree, and an archive of extra files.</td></tr>
+<tr><td>CXB image</td><td></td><td>The signed container used for the FSBL and for the manifest: header, signature, payload (section 4).</td></tr>
+<tr><td>Jump ROM</td><td></td><td>The application core's own 1 KB boot ROM in the secure-boot build: three instructions that jump to the verified OpenSBI.</td></tr>
+<tr><td>Secure flash</td><td>External flash on the SoM</td><td>Not present. The FSBL lies on the same SD card as Linux, in front of the first partition. This is safe for authenticity, because the FSBL is signed; see section 10 for what is lost.</td></tr>
+</table>
+
+<h2>2. The chain of trust</h2>
+<figure>{{dia:sb_chain}}<figcaption><b>Figure 1.</b> The chain. The only thing trusted from the start is the
+public key inside the boot ROM.</figcaption></figure>
+<figure>{{dia:boot}}<figcaption><b>Figure 2.</b> The whole boot in seven steps. The application core does nothing
+until step 7.</figcaption></figure>
+<p>Three properties hold for every link:</p>
+<ul>
+<li><b>Load once, check the copy that will be used.</b> The FSBL is checked after it lies in the ITCM, where it
+runs. Each application image is hashed after it lies in the DDR3 at its run address. The card is never read a
+second time, so swapping the card's content after the check gains nothing.</li>
+<li><b>Nothing else can write while the check runs.</b> The application core is in reset, its debug module is
+gated off, the DMA engine is idle, and the secure core is the only other bus master.</li>
+<li><b>The transport is not trusted.</b> The SD card, the SD controller, the DMA engine and the DDR3 only carry
+bytes. A fault or a change in any of them shows up as a failed signature or digest.</li>
+</ul>
+
+<h2>3. Hardware that enforces the order</h2>
+<figure>{{dia:sb_hw}}<figcaption><b>Figure 3.</b> The three control bits and what they gate.</figcaption></figure>
+<p>The firmware decides when to release the application core, but the rules below are kept by logic, so a
+firmware mistake cannot break them.</p>
+<table>
+<tr><th style="width:27%">Rule</th><th>How it is built (source)</th></tr>
+<tr><td>The application core cannot run before release</td><td>Its reset is <code>board reset AND C2_RELEASE</code> (<code>soc_top.sv</code>). The rest of the application zone (crossbar, DDR3, SD controller, DMA) runs meanwhile, because the secure core loads the images through it.</td></tr>
+<tr><td>Release only with the lock</td><td><code>C2_RELEASE</code> takes effect only together with or after <code>APP_LOCK</code> (<code>c1s_sysctrl.sv</code>). The application core never runs while the secure core can still reach all of its memory and devices.</td></tr>
+<tr><td>Bits are one-way</td><td>The three bits can be set and never cleared; only a board reset clears them. Only full-word writes are accepted.</td></tr>
+<tr><td>Debug is decided before the lock</td><td><code>C2_DEBUG_EN</code> can be set only before <code>APP_LOCK</code>. The debug module's halt and reset requests are ANDed with it. JTAG memory access works only through a halted core, and a core in reset or one that never receives a halt request cannot be halted.</td></tr>
+<tr><td>The boot ROM cannot be changed</td><td>Block RAM without a write port; its content is part of the bitstream.</td></tr>
+<tr><td>The secure core runs only its own memory</td><td>It fetches instructions from the ROM and the ITCM only, never from the application zone. Data accesses to the application zone pass the guard.</td></tr>
+<tr><td>Reach of the secure core</td><td>Before the lock: all 512 MB of DDR3 and 64 KB of device registers (SD controller and DMA engine are among them). After the lock: the 16 MB shared window only. A refused access is answered with an error and counted in <code>GUARD_CNT</code>.</td></tr>
+<tr><td>The secure core has no debug port</td><td>No debug module is connected to it.</td></tr>
+</table>
+
+<h2>4. The signed image format</h2>
+<figure>{{dia:sb_cxb}}<figcaption><b>Figure 4.</b> CXB image. The same format carries the FSBL (type 2) and the
+manifest (type 3).</figcaption></figure>
+<figure>{{dia:sb_verify}}<figcaption><b>Figure 5.</b> The check <code>cx_boot_verify</code>, in the order the
+code runs it. Both stages use this one function.</figcaption></figure>
+<table>
+<tr><th style="width:22%">Item</th><th>Value</th></tr>
+<tr><td>Signature</td><td>ML-DSA-44 (FIPS 204), pure mode with a context string. Public key 1312 bytes, signature 2420 bytes.</td></tr>
+<tr><td>Digest</td><td>SHA-256, computed with the secure core's SHA instructions.</td></tr>
+<tr><td>What is signed</td><td>The 128 header bytes. The header contains the payload's SHA-256, so the payload is covered.</td></tr>
+<tr><td>Type field</td><td>Each stage accepts one type only. An FSBL image offered as a manifest, or the reverse, is refused as "format".</td></tr>
+<tr><td>Reserved bytes</td><td>Must be zero and are signed, so they cannot be used to carry anything.</td></tr>
+<tr><td>Order of the checks</td><td>Cheap checks first; the signature before the digest, so the long hash runs only for a header that is already known to be genuine.</td></tr>
+</table>
+
+<h2 class="pb">5. Stage 0: boot ROM (ZSBL)</h2>
+<figure>{{dia:sb_zsbl}}<figcaption><b>Figure 6.</b> Boot ROM flow. Yellow boxes are decisions.</figcaption></figure>
+<table class="long">
+<tr><th style="width:24%">Point</th><th>Detail</th></tr>
+<tr><td>Where the FSBL must go</td><td>The header must say load address and entry <code>0x1000_0000</code> (the ITCM) and a length of at most 64 KB. Anything else is not taken as an FSBL.</td></tr>
+<tr><td>Reading the SD card</td><td>The secure core has no card interface of its own. Through the guard it drives the application zone's SD controller (<code>0x2000_3000</code> there, <code>0xE000_3000</code> from the secure core) and its DMA engine, which copies card blocks into DDR3. The command sequence is the one of Concordia-2's own loader. Source <code>c1sd.c</code>.</td></tr>
+<tr><td>Staging address</td><td><code>0x85F0_0000</code>, at the top of the shared window. The secure core then copies from there into its own memory.</td></tr>
+<tr><td>Console path</td><td>Built in with <code>ROM_UART_BOOT=1</code>. The sender (<code>c1load.py</code>) writes <code>CXBU</code> and then the same image bytes that would lie on the card. The image passes exactly the same check, so this path does not weaken the chain; it only offers a second place to take the image from.</td></tr>
+<tr><td>Version floor</td><td><code>ROM_MIN_SECVER</code>, a constant in the ROM, 1 today.</td></tr>
+<tr><td>After a refusal</td><td>The ITCM is overwritten with zeros, so no unchecked code stays in executable memory.</td></tr>
+<tr><td>What the ROM leaves behind</td><td>Nothing the FSBL relies on. The FSBL sets up its own stack, trap vector and data.</td></tr>
+</table>
+
+<h2>6. Stage 1: FSBL</h2>
+<figure>{{dia:sb_fsbl}}<figcaption><b>Figure 7.</b> FSBL flow. Yellow boxes are checks; each can end the boot.</figcaption></figure>
+<h3>6.1 The manifest</h3>
+<p>The manifest is the payload of a CXB image of type 3 at block 384 of the card. All fields are 32-bit little
+endian.</p>
+<table>
+<tr><th style="width:18%">Field</th><th style="width:14%">Bytes</th><th>Meaning and check</th></tr>
+<tr><td><code>magic</code></td><td>4</td><td><code>0x464D3243</code>, "C2MF".</td></tr>
+<tr><td><code>count</code></td><td>4</td><td>Number of images, 1 to 6. The payload length must be exactly 16 + 48 &times; count.</td></tr>
+<tr><td><code>entry</code></td><td>4</td><td>Must be <code>0x8000_0000</code>, the address the jump ROM jumps to.</td></tr>
+<tr><td><code>dtb</code></td><td>4</td><td>Must be <code>0x87F0_0000</code>, the address the jump ROM passes as the device tree.</td></tr>
+<tr><td>entry &times; count</td><td>48 each</td><td><code>lba</code> (first card block), <code>len</code> (bytes), <code>load_addr</code> (DDR3 address, multiple of 512), one reserved word, <code>sha256</code> (32 bytes).</td></tr>
+</table>
+<p>The entry point and the device tree address are fixed in two places that must agree: the jump ROM (hardware)
+and the manifest check (FSBL). A manifest made for other addresses is refused, so a valid signature cannot be
+used to start the application core somewhere else.</p>
+<h3>6.2 Why the token starts before the images are loaded</h3>
+<p>The token start-up runs the TRNG health tests and seeds the random bit generator. If the TRNG is dead, the
+FSBL stops there. The application core is therefore never released on a board whose secure zone has no
+entropy.</p>
+<h3>6.3 Memory at the moment of release</h3>
+<figure>{{dia:sb_ddr}}<figcaption><b>Figure 8.</b> DDR3 as the FSBL leaves it, with the card image used on the
+VC707.</figcaption></figure>
+
+<h2>7. Release and the Linux boot</h2>
+<figure>{{dia:sb_linux}}<figcaption><b>Figure 9.</b> What the application core does after release.</figcaption></figure>
+<table>
+<tr><th style="width:21%">Step</th><th>Detail</th></tr>
+<tr><td>Release</td><td>One write of <code>APP_LOCK | C2_RELEASE</code> to the control register. The console shows <code>application core released, ctrl 00000003</code> (<code>00000007</code> when debug was enabled).</td></tr>
+<tr><td>Jump ROM</td><td>The application core starts in its 1 KB ROM at <code>0xFFFF_F000</code>: <code>a0 = 0</code> (hart number), <code>a1 = 0x87F0_0000</code> (device tree), jump to <code>0x8000_0000</code>. It reads nothing from the card. Source <code>src/soc/core/rom_jump.S</code>.</td></tr>
+<tr><td>OpenSBI v1.4</td><td>Runs in machine mode: console, timer, interrupt delegation; then enters the kernel at <code>0x8020_0000</code> in supervisor mode. This OpenSBI build carries a device tree inside its own image and uses that one; the image is covered by its SHA-256 like the others.</td></tr>
+<tr><td>Linux 6.6.123</td><td>Sv39 virtual memory, PLIC, SBI console. The root file system is built into the kernel image and runs from memory. The boot arguments name the extra archive at <code>0x8600_0000</code>; the kernel unpacks it over the root file system. It holds the drivers, the test programs, the relay and the SSH keys.</td></tr>
+<tr><td>Drivers</td><td><code>c2eth.ko</code> (Ethernet) and <code>c1mbx.ko</code> (mailbox) are loaded by hand after login. From then on Linux programs reach the token through PKCS #11.</td></tr>
+<tr><td>Consoles</td><td>On the VC707 one UART connector is shared: the secure core's console until the release, the application core's console after it. The secure core's transmit line is also on an SMA pin. On the Nexys Video the secure console has its own pins (Pmod JA).</td></tr>
+<tr><td>Development build</td><td>Without <code>JUMP_ROM=1</code> the application core keeps Concordia-2's ordinary boot ROM and loads the card by itself after the release, unchecked. That build proves the release mechanism, not the chain.</td></tr>
+</table>
+<h3>7.1 Console of the run on the VC707 (29 December 2026, from the SD card)</h3>
+<pre>C1C2 boot ROM
+  console: send CXBU and an image now, or the SD card is read
+  image from the SD card
+  FSBL verified: version 1, 37652 bytes
+C1C2 FSBL: PKCS#11 token and application core loader
+token ready, status 00000003
+second stage: application core images from the SD card
+  manifest verified: version 1, 4 images
+  image 0: 270752 bytes to 80000000 ok
+  image 1: 28187688 bytes to 80200000 ok
+  image 2: 2999 bytes to 87f00000 ok
+  image 3: 3407872 bytes to 86000000 ok
+application core debug ENABLED
+application core released, ctrl 00000007
+
+OpenSBI v1.4
+ ...
+my-soc login:</pre>
+<h3>7.2 Measured times of that boot</h3>
+<p>Measured on the console of a second run of the same card on the same day, counted from the boot ROM's first
+line. Core clock 50 MHz, SD card clock 12.5 MHz.</p>
+<table>
+<tr><th class="n" style="width:13%">Time</th><th style="width:36%">Event</th><th>Remark</th></tr>
+<tr><td class="n">0.0 s</td><td>Boot ROM prints its first line</td><td></td></tr>
+<tr><td class="n">1.0 s</td><td>Console wait over, the card is read</td><td>The wait exists only in the console build.</td></tr>
+<tr><td class="n">1.2 s</td><td>FSBL verified and started</td><td>0.17 s for reading 75 blocks, the ML-DSA-44 check and the digest.</td></tr>
+<tr><td class="n">1.2 s</td><td>Token ready</td><td>0.07 s, TRNG health tests included.</td></tr>
+<tr><td class="n">1.4 s</td><td>Manifest verified</td><td>0.12 s.</td></tr>
+<tr><td class="n">1.9 s</td><td>OpenSBI loaded and hashed</td><td>0.5 s for 271 KB.</td></tr>
+<tr><td class="n">55.9 s</td><td>Kernel loaded and hashed</td><td>54 s for 28.2 MB, about 520 kB/s. This is 87 % of the secure boot.</td></tr>
+<tr><td class="n">62.4 s</td><td>Extra files loaded and hashed; application core released</td><td>6.5 s for 3.4 MB.</td></tr>
+<tr><td class="n">62.8 s</td><td>Linux prints its version line</td><td>OpenSBI takes 0.4 s.</td></tr>
+<tr><td class="n">189 s</td><td>Kernel starts <code>init</code></td><td>126 s in the kernel. 85 s of it is the kernel's RAID-6 speed test, about 20 s is unpacking the built-in file system.</td></tr>
+<tr><td class="n">504 s</td><td>Login prompt</td><td>5 minutes in the start scripts. For 255 s of it the device manager waits until the kernel's random number pool is initialised (<code>crng init done</code>).</td></tr>
+</table>
+<p>The secure boot itself takes 62 seconds. The remaining 7.4 minutes are the Linux image's own start on a
+50 MHz core and are the same with or without secure boot.</p>
+<div class="note">Two waits make up 5.7 of those minutes, and neither is needed: the RAID-6 speed test (a kernel
+built without RAID-6 skips it) and the wait for random numbers (Linux has no entropy source on this board,
+although the secure zone has a TRNG; a seed handed over at boot or a small random-number driver on the mailbox
+would end the wait). The causes are read from the gaps in the console log, not yet confirmed by a changed
+image.</div>
+
+<h2>8. SD card layout</h2>
+<figure>{{dia:sb_card}}<figcaption><b>Figure 10.</b> The card. The FSBL and the manifest use blocks that are free
+on a Concordia-2 boot card, so the partition table is not changed.</figcaption></figure>
+<p>The tool <code>sw/secure/boot/mkc1c2sd.py</code> signs the manifest and writes either the 133 KB boot area
+(blocks 128 to 391) or a whole small card image. The card is not a trusted store: anyone can rewrite it, and
+the result is a refusal, not a boot.</p>
+
+<h2>9. Lifecycle states</h2>
+<figure>{{dia:sb_life}}<figcaption><b>Figure 11.</b> No lifecycle controller: the state is a property of the
+build.</figcaption></figure>
+<p><b>C1C2 has no lifecycle states.</b> There is no lifecycle controller and no stored state. The board always
+behaves as one fixed configuration, chosen by build switches. What a lifecycle state would decide is decided
+like this:</p>
+<table>
+<tr><th style="width:27%">Decision</th><th style="width:30%">A product</th><th>C1C2</th></tr>
+<tr><td>Is application core debug open?</td><td>Lifecycle state (open in DEV, closed in PROD)</td><td>The FSBL image sets <code>C2_DEBUG_EN</code> or does not (<code>C2_DEBUG=1</code> at build). The hardware only makes sure it cannot be changed after the lock. Whoever can sign an FSBL decides.</td></tr>
+<tr><td>Is secure core debug open?</td><td>Lifecycle state</td><td>Never: the secure core has no debug module.</td></tr>
+<tr><td>Which boot key is trusted?</td><td>Key hash in OTP, test key revoked in PROD</td><td>The key compiled into the ROM. One key, the public development key.</td></tr>
+<tr><td>May an image come over the console?</td><td>Strap, allowed only in early states</td><td>Compiled into the ROM (<code>ROM_UART_BOOT</code>). Harmless for authenticity, since the image is checked the same way.</td></tr>
+<tr><td>TRNG test taps (raw capture)</td><td>DEV state and an OTP enable, never in PROD</td><td>The TRNG block has these inputs. They are tied to "DEV, not PROD"; the capture enable is a build parameter.</td></tr>
+<tr><td>Erase keys on a state change</td><td>Yes (to RMA or END)</td><td>Not applicable: keys live in the secure core's RAM and are gone at power-off.</td></tr>
+</table>
+<div class="note">A lifecycle controller for a later stage would be small here: a state word read at reset
+that drives <code>C2_DEBUG_EN</code> permission, the console path of the ROM and the choice of key. It needs a
+place to keep the state, which is the OTP question of the next section.</div>
+
+<h2>10. OTP: what replaces it</h2>
+<p><b>There is no OTP or eFuse block and no model of one.</b> FPGA boards have no storage that only the secure
+core can write, so everything the CSP description keeps in OTP is fixed at build time.</p>
+<table>
+<tr><th style="width:23%">OTP content in a product</th><th style="width:33%">C1C2 stand-in</th><th>What is lost</th></tr>
+<tr><td>Boot public key or its hash</td><td>The 1312-byte ML-DSA-44 public key is compiled into the boot ROM, and again into the FSBL for the manifest check (<code>cx_boot_pk.h</code>; another key with <code>CX_BOOT_PK_FILE</code>).</td><td>Nothing for integrity: the ROM is part of the bitstream and has no write port. A key change needs a new bitstream. Key revocation does not exist.</td></tr>
+<tr><td>Rollback counter for the FSBL</td><td><code>ROM_MIN_SECVER</code>, a constant in the ROM (1).</td><td>The floor cannot be raised in the field. An older, validly signed FSBL is accepted until a new bitstream raises the constant.</td></tr>
+<tr><td>Rollback counter for the application images</td><td><code>C2_MIN_SECVER</code>, a constant in the FSBL (1). A new FSBL can raise it.</td><td>It holds only as long as the old FSBL itself is refused, which again depends on the ROM constant.</td></tr>
+<tr><td>Device identity and device keys</td><td>Development identities compiled into the token (<code>BOARD=1</code> or <code>2</code>).</td><td>Every board built with the same switch has the same identity. The keys are public.</td></tr>
+<tr><td>Lifecycle state</td><td>None (section 9).</td><td>No way to close a board permanently.</td></tr>
+<tr><td>Secure flash for the FSBL and the key store</td><td>The FSBL is on the SD card. The token keeps keys in RAM only.</td><td>Authenticity is kept by the signature. Availability is not: whoever can reach the card can stop the board from booting. Token objects do not survive a power cycle.</td></tr>
+</table>
+<p>The rollback check itself is real and tested: an FSBL with a security version below the floor is refused on
+the board with <code>security version too old</code>. What is missing is only a floor that can move.</p>
+
+<h2>11. Refusals</h2>
+<table>
+<tr><th style="width:9%">Stage</th><th style="width:40%">Console message</th><th>Cause</th><th style="width:15%">Seen on</th></tr>
+<tr><td>ROM</td><td><code>SD card: no answer, step n</code> / <code>read error n</code></td><td>No card, or the card does not answer</td><td>Not exercised</td></tr>
+<tr><td>ROM</td><td><code>SD card: no FSBL image at block 128</code></td><td>Block 128 does not start with a header for the ITCM</td><td>Board</td></tr>
+<tr><td>ROM</td><td><code>console: transfer broken off</code></td><td>The sender stopped or the header was not an FSBL header</td><td>Board</td></tr>
+<tr><td>ROM</td><td><code>FSBL REFUSED: format</code></td><td>Wrong type or format, or a reserved byte not zero</td><td>Board, simulation</td></tr>
+<tr><td>ROM</td><td><code>FSBL REFUSED: signed with another key</code></td><td>Key id is not the pinned key's</td><td>Board</td></tr>
+<tr><td>ROM</td><td><code>FSBL REFUSED: security version too old</code></td><td>Version below <code>ROM_MIN_SECVER</code></td><td>Board</td></tr>
+<tr><td>ROM</td><td><code>FSBL REFUSED: signature</code></td><td>Header or signature changed</td><td>Board, simulation</td></tr>
+<tr><td>ROM</td><td><code>FSBL REFUSED: payload digest</code></td><td>A payload byte changed</td><td>Board, simulation</td></tr>
+<tr><td>FSBL</td><td><code>application image REFUSED: no manifest at block 384</code></td><td>No manifest image there</td><td>Board</td></tr>
+<tr><td>FSBL</td><td><code>... manifest signature</code> / <code>manifest digest</code> / <code>manifest security version too old</code> / <code>manifest signed with another key</code></td><td>As for the FSBL, for the manifest image</td><td>Simulation (a changed manifest)</td></tr>
+<tr><td>FSBL</td><td><code>... manifest length</code> / <code>manifest layout, count</code> / <code>manifest made for another entry point</code></td><td>The signed content is not a usable manifest</td><td>Not exercised</td></tr>
+<tr><td>FSBL</td><td><code>... address range of image n</code></td><td>Load address outside the DDR3, not block aligned, or in the shared window</td><td>Not exercised</td></tr>
+<tr><td>FSBL</td><td><code>... SHA-256 mismatch, image n</code></td><td>An image byte on the card or in DDR3 differs</td><td>Simulation</td></tr>
+<tr><td>FSBL</td><td><code>secure boot FAILED: application core stays in reset</code></td><td>Printed after any FSBL refusal; the secure core stops</td><td>Board, simulation</td></tr>
+</table>
+<p>The three "not exercised" FSBL lines need a manifest that is validly signed and wrong in content, which only the
+holder of the signing key can make.</p>
+
+<h2>12. Build switches, keys and signing</h2>
+<table>
+<tr><th style="width:21%">Switch</th><th style="width:15%">Where</th><th>Effect</th></tr>
+<tr><td><code>FW=rom</code></td><td>bitstream</td><td>The secure core's ROM holds the boot ROM. (Other values put a test program or the token directly into the memories, without the chain.)</td></tr>
+<tr><td><code>JUMP_ROM=1</code></td><td>bitstream</td><td>Application core gets the jump ROM. Required for the chain to mean anything.</td></tr>
+<tr><td><code>ROM_UART_BOOT</code></td><td>boot ROM</td><td>1 (default): console path present, a refusal returns to the wait. 0: card only, a refusal halts.</td></tr>
+<tr><td><code>ROM_MIN_SECVER</code></td><td>boot ROM</td><td>Lowest FSBL security version accepted.</td></tr>
+<tr><td><code>C2_MIN_SECVER</code></td><td>FSBL</td><td>Lowest manifest security version accepted.</td></tr>
+<tr><td><code>SECVER</code></td><td>FSBL image</td><td>The security version written into the FSBL header (<code>--secver</code> for the manifest).</td></tr>
+<tr><td><code>C2_DEBUG=1</code></td><td>FSBL</td><td>Sets <code>C2_DEBUG_EN</code> before the lock: JTAG debug of the application core stays usable.</td></tr>
+<tr><td><code>SEED</code>, <code>CX_BOOT_PK_FILE</code></td><td>signing, ROM</td><td>The signing key is derived from a 32-byte seed; the default is the public development seed in the source tree.</td></tr>
+</table>
+<pre>R=/mnt/storage/aqdas/C2C1;  C=$R/c1c2;  M=$R/manual
+# bitstream with the boot ROM and the jump ROM (about 2 hours)
+cd $C; FW=rom ETH=1 JUMP_ROM=1 scripts/build_c1c2_vc707.sh $M/bit_jump
+# the FSBL, signed
+make -C sw/secure/token fsbl OUT=$M/fsbl BOARD=1 UART_DIV=27
+# the manifest, signed, and the card image
+python3 sw/secure/boot/mkc1c2sd.py --fsbl $M/fsbl/fsbl.cxb --bootsign $M/fsbl/cx_bootsign \
+  --image fw_jump.bin:2048:0x80000000 --image Image:4096:0x80200000 \
+  --image soc.dtb:61440:0x87F00000 --image extra.cpio:63488:0x86000000 \
+  --disk 72000 --out $M/card.img
+# write blocks 128 and up; the partition table stays
+sudo dd if=$M/card.img of=/dev/sdX bs=512 skip=128 seek=128 conv=notrunc,fsync</pre>
+<p>An image is named as <code>file:first block:load address</code>. The files are hashed as they are, so the
+card must hold exactly those bytes.</p>
+
+<h2>13. What has been tested</h2>
+<table>
+<tr><th style="width:31%">Test</th><th style="width:13%">Where</th><th>Result</th></tr>
+<tr><td>Whole chain from the SD card, jump ROM</td><td>VC707</td><td>FSBL, manifest and four images verified; application core released; Linux to the login prompt (section 7.1). Then network, mailbox driver, PKCS #11 test (32 checks, 0 failed) and the video path with a camera (611 frames, none bad or missing). Run twice.</td></tr>
+<tr><td>FSBL over the console</td><td>VC707</td><td>Accepted when genuine. Refused with the right message for: changed payload, changed signature, changed header, old security version, another key, non-zero reserved byte.</td></tr>
+<tr><td>Card without a manifest, jump ROM</td><td>VC707</td><td><code>no manifest at block 384</code>, <code>secure boot FAILED</code>; the application core stayed in reset.</td></tr>
+<tr><td>Whole chain accepted</td><td>Simulation of the whole SoC</td><td>Pass: the application core starts at the verified entry point.</td></tr>
+<tr><td>Changed FSBL, changed manifest, changed image</td><td>Simulation of the whole SoC</td><td>Each refused, application core in reset.</td></tr>
+</table>
+
+<h2>14. Gaps against a product</h2>
+<ul>
+<li><b>The run on the board was a development configuration.</b> The boot ROM in the bitstream has the console
+path, and the FSBL on the card was built with <code>C2_DEBUG=1</code>, so JTAG debug of the application core was
+open. A locked build (right column of Figure 11) has not been run on a board.</li>
+<li><b>Development key.</b> The signing seed is in the source tree. Anyone with the tree can sign an image this
+ROM accepts.</li>
+<li><b>No movable rollback floor, no key revocation, no lifecycle</b> (sections 9 and 10).</li>
+<li><b>No secure flash.</b> The FSBL shares the SD card with Linux, and Linux (as root) or anyone with the card
+can overwrite it. The result is a board that refuses to boot, not one that boots something else.</li>
+<li><b>No measured boot.</b> The FSBL does not record the hashes it checked, so the token cannot later attest
+which Linux image is running.</li>
+<li><b>Images are not encrypted.</b> The chain protects origin and integrity only.</li>
+<li><b>Boot time.</b> The secure boot adds 62 seconds, of which 54 are loading and hashing the 28 MB kernel
+(section 7.2); the secure core reads the DDR3 one word at a time. A smaller kernel image or a wider path would
+shorten it.</li>
+<li><b>Fault attacks on the boot decision.</b> The secure core has its countermeasures (doubled security registers, program counter check,
+register-file error correction, dummy instructions), but the boot code itself has no doubled checks.</li>
+<li><b>Nexys Video.</b> Its bitstream has the boot ROM but not the jump ROM, and has not run yet.</li>
+</ul>

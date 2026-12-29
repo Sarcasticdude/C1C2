@@ -1,0 +1,94 @@
+<h1>C1C2 SoC: the steps that led here</h1>
+<p class="sub">Development record, 28 to 29 December 2026. Concise.</p>
+
+<div class="lead">
+Starting point: a Concordia-2 Linux SoC for the Nexys Video, a rewritten Concordia-1 core that had only
+been simulated, and the CSP-lite firmware that ran on Concordia-1 boards over UART. End point: one SoC with
+both cores that boots securely, serves PKCS #11 from Linux and carries encrypted video over Ethernet on the
+VC707. Seventeen steps, roughly in the order they were done.
+</div>
+
+<h2>1. Decisions taken first</h2>
+<table>
+<tr><th style="width:30%">Question</th><th>Decision</th></tr>
+<tr><td>Base of the application zone</td><td>Concordia-2 branch <code>nv-eth</code>: single core, AXI crossbar, 512 MB DDR3, Gigabit Ethernet, Linux 6.6 at 50 MHz.</td></tr>
+<tr><td>Secure core</td><td>The rewritten Concordia-1 (<code>c1-v2</code>): built-in memories, one simple peripheral port, PMP.</td></tr>
+<tr><td>Buses</td><td>No Wishbone anywhere. Secure zone on a private AXI4-Lite bus; application peripherals on APB.</td></tr>
+<tr><td>Boards</td><td>Nexys Video 200T and VC707, from one source.</td></tr>
+<tr><td>Boot</td><td>Two ML-DSA-44 stages built from the CSP-lite Demo V5 sources. The first-stage loader sits on the same SD card as the Linux images.</td></tr>
+<tr><td>Cryptography</td><td>Instructions only, plus the random number generator. An AES engine is the next stage, not this one.</td></tr>
+<tr><td>Target to match</td><td>450 kB/s, the rate of the Concordia-1 only video demo.</td></tr>
+</table>
+
+<h2>2. Steps</h2>
+<table class="long">
+<tr><th class="n">No.</th><th style="width:27%">Step</th><th>What was done</th><th style="width:27%">Result</th></tr>
+<tr><td class="n">1</td><td>Survey and plan</td><td>Read both descriptions, the CSP and CSP-lite trees, every branch of the Concordia-1, Concordia-2, multicore and Secure_Boot repositories.</td><td>Plan with gaps and 12 work steps.</td></tr>
+<tr><td class="n">2</td><td>Baseline</td><td>Rebuilt <code>nv-eth</code> for the Nexys Video with the Vivado installed here (2018.2).</td><td>74,893 LUTs, same timing as the team's build.</td></tr>
+<tr><td class="n">3</td><td>Secure zone</td><td>Imported the <code>c1-v2</code> core, its crypto cells and the random number generator. Wrapped them in an AXI4-Lite zone with console, timer and system control.</td><td>13 of 13 directed tests; AES-256-GCM known answers.</td></tr>
+<tr><td class="n">4</td><td>Mailbox</td><td>Kept the formally proven mailbox core unchanged; wrote a wrapper with one AXI4-Lite port for each zone.</td><td>418 simulation checks; all formal properties proven; 6 planted faults found.</td></tr>
+<tr><td class="n">5</td><td>Path into the application zone</td><td>Made the secure core a master on the Concordia-2 crossbar behind a guard; added reset hold and debug gate for the application core.</td><td>After the lock, only the shared window is reachable.</td></tr>
+<tr><td class="n">6</td><td>Whole SoC in simulation</td><td>Put the zone into the Concordia-2 SoC as one module. The application core calls AES-GCM through the mailbox.</td><td>Correct answers; bad pointers and changed tags refused; existing Concordia-2 tests still pass (33 of 33).</td></tr>
+<tr><td class="n">7</td><td>Nexys Video build</td><td>Full bitstream with the ring oscillator constraints redone.</td><td>97,486 LUTs (72.9 %), timing met. Board away, so untested.</td></tr>
+<tr><td class="n">8</td><td>VC707 port</td><td>Board top, DDR3 controller, pins and SGMII Ethernet taken from the multicore tree; one USB UART shared by both consoles.</td><td>First C1C2 run on hardware.</td></tr>
+<tr><td class="n">9</td><td>Token</td><td>Imported the Demo V5 PKCS #11 token unchanged, then ported it to this mailbox. Wrote the Linux client library and tests.</td><td>32 checks pass from Linux on the VC707.</td></tr>
+<tr><td class="n">10</td><td>Two-stage secure boot</td><td>Boot ROM, second stage (signed manifest, images checked in DDR3), card-image tool, console loader.</td><td>Whole chain and three refusal cases pass in simulation. On the board: stage 1 accepted, seven bad images refused, stage 2 refuses a card without a manifest.</td></tr>
+<tr><td class="n">11</td><td>Ethernet on the VC707</td><td>Brought up the link and the Linux driver in interrupt mode.</td><td>100 Mb/s link, DHCP, TCP 10.4 Mbit/s in and 9.2 out.</td></tr>
+<tr><td class="n">12</td><td>Throughput</td><td>Software only: 4 KB records, 64-bit copies, AES-GCM compiled for speed, word-wise wipe, aligned copies without a bounce buffer.</td><td>315 to 670 kB/s through the token.</td></tr>
+<tr><td class="n">13</td><td>Relay</td><td><code>c1relay</code>: TCP in, records sealed or opened by the token, TCP out. Then the two-board form with the Demo V5 handshake between the tokens, over TCP.</td><td>434 to 455 kB/s against a PC stand-in; changed bit and wrong peer refused.</td></tr>
+<tr><td class="n">14</td><td>PC programs</td><td><code>c1video.py send</code> and <code>recv</code>.</td><td>Test pattern 640x480 at 23 frames/s, every frame intact.</td></tr>
+<tr><td class="n">15</td><td>Linux driver and module</td><td>Kernel driver <code>c1mbx</code> (interrupt, several programs, clean-up after a killed program); the library as a loadable PKCS #11 module.</td><td>All tests pass through the driver; about 4 % slower than polling.</td></tr>
+<tr><td class="n">16</td><td>Wishbone removed</td><td>Merged the team's finished APB migration into the C1C2 line; built it for the VC707.</td><td>673 regression tests pass. On the board one fault (below), fixed; then every test passes. Nexys Video bitstream built.</td></tr>
+<tr><td class="n">17</td><td>Secure boot from the card</td><td>Bitstream whose application core only jumps to checked code; a complete card image.</td><td>Bitstream tested on the board except the boot from the card, which needs the image written to a card.</td></tr>
+</table>
+
+<h2>3. How the throughput was reached</h2>
+<table>
+<tr><th style="width:62%">Change (each on top of the one before)</th><th class="n">Rate through the token</th></tr>
+<tr><td>Start: 1 KB records</td><td class="n">315 kB/s</td></tr>
+<tr><td>4 KB records</td><td class="n">348 kB/s</td></tr>
+<tr><td>64-bit copies on the Linux side</td><td class="n">370 kB/s</td></tr>
+<tr><td>AES-GCM compiled for speed (53.7 cycles a byte, was 84.7)</td><td class="n">473 kB/s</td></tr>
+<tr><td>Word-wise wipe and copies in the token</td><td class="n">543 kB/s</td></tr>
+<tr><td>Aligned copies and no bounce buffer in the client</td><td class="n">670 kB/s</td></tr>
+</table>
+<p>Over Ethernet the rate is 411 to 455 kB/s, because the Linux core then becomes the limit.</p>
+
+<h2>4. Faults found on hardware and their fixes</h2>
+<table>
+<tr><th style="width:34%">What was seen</th><th style="width:33%">Cause</th><th>Fix</th></tr>
+<tr><td>Linux faulted on the VC707</td><td>The core's memory map was 128 MB on this board</td><td>512 MB map</td></tr>
+<tr><td>Reads from the real SD card failed</td><td>The secure core set a 25 MHz card clock; this board needs 12.5 MHz</td><td>Clock setting in the boot code</td></tr>
+<tr><td>Network round trips of 200 to 900 ms</td><td>The network driver in polled mode on this kernel</td><td>Interrupt mode</td></tr>
+<tr><td>A program stopped and continued lost its token request</td><td>The kernel restarted the ioctl after a signal</td><td>The driver returns and the library collects the answer</td></tr>
+<tr><td>Without Wishbone: no network, token requests never return</td><td>The APB access rules allowed interrupt priorities for 7 sources; sources 8 (Ethernet) and 9 (mailbox) stayed at priority 0</td><td>The rule follows the number of sources</td></tr>
+<tr><td>Vivado 2018.2 refused the APB tree</td><td>A missing include directory; <code>string</code> parameters in synthesis</td><td>Directory added; strings only in simulation</td></tr>
+<tr><td>Slow handshake over TCP (up to 6 s)</td><td>Acknowledge timeout made for a UART; a test proxy in the path</td><td>Longer timeout; direct connection: 0.6 to 1.1 s</td></tr>
+</table>
+
+<h2>5. Corrections to my own earlier figures</h2>
+<ul>
+<li>The token test has 32 checks, not 37.</li>
+<li>One access from the secure core to the DDR3 costs 20 to 25 cycles, not 75.</li>
+<li>A data-cache miss on the Linux core costs 50 cycles (read) or 86 (write), not 600.</li>
+</ul>
+
+<h2>6. What is left</h2>
+<table>
+<tr><th style="width:34%">Item</th><th>Waits for</th></tr>
+<tr><td>First run on the Nexys Video</td><td>The board (bitstream is built)</td></tr>
+<tr><td>Demo on two boards with two PCs, camera and screen</td><td>The Nexys Video; token images for both boards are ready</td></tr>
+<tr><td>Secure boot from the card on the VC707</td><td>Someone to write the card image to a spare SD card</td></tr>
+<tr><td>Make <code>c1c2-apb</code> the main line; push</td><td>Your agreement. Nothing is pushed.</td></tr>
+<tr><td>Higher rate over Ethernet</td><td>A decision with the Concordia-2 owners (larger caches, or a shorter path than TCP)</td></tr>
+<tr><td>AES engine in the secure zone (next stage)</td><td>Your choice of inline or out-of-line</td></tr>
+<tr><td>Smaller items</td><td>Device-tree node for the mailbox; key update in the relay; a test with a third-party PKCS #11 program</td></tr>
+</table>
+
+<h2>7. Commits</h2>
+<p>All local, none pushed. Repository <code>/mnt/storage/aqdas/C2C1/c1c2</code>.</p>
+<table>
+<tr><th style="width:18%">Branch</th><th>Commits made in this work (oldest first)</th></tr>
+<tr><td><code>c1c2</code></td><td>Secure core import; secure zone; AES-GCM tests; two-port mailbox; system control and guard; zone as one block; zone in the SoC; Nexys Video build; device-window checks; mailbox test tool; debug option; token import; VC707 port; secure-zone software; VC707 bring-up; benchmark; 4 KB records; throughput; relay; handshake import; two-board relay; video programs; driver; README; driver signal fix; PKCS #11 module.</td></tr>
+<tr><td><code>c1c2-apb</code></td><td>Merges of <code>c1c2</code>; include directory for synthesis; string parameters only in simulation; PLIC access rule for 9 sources.</td></tr>
+</table>

@@ -1,0 +1,226 @@
+<h1>C1C2 SoC: what is built and how to run the demo</h1>
+<p class="sub">Summary report. Status on 29 December 2026.</p>
+
+<div class="lead">
+C1C2 is one FPGA design with two processors: Concordia-2 runs Linux (the application zone) and
+Concordia-1 holds the keys and does the cryptography (the secure zone). Linux asks the secure core
+for PKCS #11 operations through a hardware mailbox.<br><br>
+<b>It runs on the Xilinx VC707 today</b>: secure boot stage 1, the PKCS #11 token from Linux, Ethernet,
+and the encrypted video path at 411 to 455 kB/s. The design without Wishbone passes the same tests.
+<b>Not yet done:</b> the Nexys Video run (its bitstream is built, the board was away), the demo on two real
+boards, and the secure boot from the SD card on a real board (the card has to be written by hand).
+</div>
+
+<h2>1. The design in one picture</h2>
+<figure>{{dia:soc}}
+<figcaption>Figure 1. C1C2 block diagram. Blue: application zone. Green: secure zone. Amber: the only two
+paths between them.</figcaption></figure>
+<ul>
+<li><b>Application zone.</b> Concordia-2 (64-bit RISC-V, RV64IMAC) with 512 MB of DDR3, a Gigabit Ethernet
+controller, SD card, UART, SPI, I2C and GPIO. It runs OpenSBI and Linux 6.6.</li>
+<li><b>Secure zone.</b> Concordia-1 v2 (32-bit RISC-V with the scalar cryptography instructions and the
+post-quantum instructions), its own boot ROM and memories, a true random number generator, a console and a
+timer. It has no dedicated AES or SHA engine: all cryptography is done with instructions.</li>
+<li><b>Mailbox.</b> Linux writes a command and three pointers into the mailbox. The data itself sits in a
+16 MB window of the DDR3 that both zones can reach. The mailbox refuses, in hardware, any pointer outside
+that window.</li>
+<li><b>Boot order.</b> The secure core starts first and holds the application core in reset until it has
+checked what that core will run.</li>
+<li>Both zones run from one 50 MHz clock.</li>
+</ul>
+
+<h2>2. What is built</h2>
+<table>
+<tr><th style="width:23%">Part</th><th>What it is</th><th style="width:31%">State</th></tr>
+<tr><td>SoC hardware</td><td>Both zones, the mailbox, the guard on the secure core's access to the application
+zone, and the system control register that releases the application core.</td>
+<td><span class="ok">Runs on the VC707.</span> Nexys Video bitstream built, not yet run.</td></tr>
+<tr><td>Version without Wishbone</td><td>The application zone's UART, SPI, I2C, GPIO, timer and interrupt
+controller on an APB bus (branch <code>c1c2-apb</code>). The secure zone never had Wishbone.</td>
+<td><span class="ok">Runs on the VC707</span> and passes every test the earlier version passes.</td></tr>
+<tr><td>Secure boot, stage 1</td><td>Boot ROM in the secure core. It checks the first-stage loader (FSBL) with
+an ML-DSA-44 signature and SHA-256 against a pinned key and a version floor.</td>
+<td><span class="ok">Tested on the VC707</span>: good image accepted, seven kinds of bad image refused.</td></tr>
+<tr><td>Secure boot, stage 2</td><td>The FSBL checks a signed list of the Linux images, loads them into DDR3,
+compares their SHA-256 and only then releases the application core.</td>
+<td><span class="part">Whole chain passes in simulation.</span> On the VC707 the refusal path is tested; the
+accept path waits for an SD card.</td></tr>
+<tr><td>PKCS #11 token</td><td>Firmware of the secure core (from CSP-lite Demo V5): ML-KEM-1024, ML-DSA-44,
+HKDF, HMAC, AES-256-GCM and random numbers.</td>
+<td><span class="ok">Tested from Linux on the VC707</span>, 32 checks.</td></tr>
+<tr><td>Linux side</td><td>Kernel driver <code>c1mbx</code> for the mailbox, the PKCS #11 library
+<code>libc1p11</code> (static and as a loadable module), and the network driver <code>c2eth</code>.</td>
+<td><span class="ok">Tested on the VC707.</span></td></tr>
+<tr><td>Demo programs</td><td><code>c1relay</code> on each board (handshake between the two tokens, then
+sealed records) and <code>c1video.py</code> on each PC (camera to screen).</td>
+<td><span class="part">Tested with one board</span> and a PC program standing in for the second board.
+Camera and display window not tested.</td></tr>
+</table>
+
+<h3>Bitstreams</h3>
+<table>
+<tr><th>Board</th><th>Version</th><th class="n">LUTs</th><th class="n">Setup slack</th><th>Tested on the board</th></tr>
+<tr><td>VC707</td><td>No Wishbone (APB)</td><td class="n">105,928 (34.9 %)</td><td class="n">+0.112 ns</td><td>Yes, all tests</td></tr>
+<tr><td>VC707</td><td>With Wishbone bridge</td><td class="n">107,336 (35.4 %)</td><td class="n">+0.120 ns</td><td>Yes, all tests</td></tr>
+<tr><td>VC707</td><td>With Wishbone bridge, jump ROM (for secure boot from the card)</td><td class="n">107,339 (35.4 %)</td><td class="n">+0.120 ns</td><td>Yes, except boot from the card</td></tr>
+<tr><td>Nexys Video</td><td>No Wishbone (APB)</td><td class="n">96,060 (71.8 %)</td><td class="n">+0.183 ns</td><td>No, board away</td></tr>
+</table>
+<p class="small">All four keep the 16 ring oscillators of the random number generator. Paths are in section 7.</p>
+
+<h2>3. Measured results (VC707, 50 MHz)</h2>
+<table>
+<tr><th style="width:44%">Measurement</th><th>Result</th></tr>
+<tr><td>AES-256-GCM through the token from Linux, 4 KB records</td><td>623 to 670 kB/s sealing, 626 to 685 kB/s opening, no wrong record</td></tr>
+<tr><td>Video path over Ethernet (PC to board to second board to PC)</td><td>411 to 455 kB/s, data identical at the far end</td></tr>
+<tr><td>Baseline to compare with (Concordia-1 only demo over UART)</td><td>450 kB/s</td></tr>
+<tr><td>Handshake between the two tokens</td><td>0.6 to 1.1 s, either board as initiator</td></tr>
+<tr><td>Video test pattern, 640x480 grayscale</td><td>23 frames/s, every frame intact, median delay 41 to 51 ms</td></tr>
+<tr><td>Random numbers from the token</td><td>1.06 ms a request</td></tr>
+<tr><td>Token test from Linux</td><td>32 checks, 0 failed</td></tr>
+<tr><td>One bit changed on the link between the boards</td><td>That record and the session are refused; the next session works</td></tr>
+<tr><td>Other board holds the wrong key</td><td>Refused during the handshake</td></tr>
+</table>
+<div class="note">The Ethernet rate equals the 450 kB/s baseline and does not beat it. The token alone does
+about 650 kB/s; the limit is the Linux core, which needs about 5.5 ms of processor time to take 4 KB from TCP
+and send 4 KB on. An AES engine in the secure zone will therefore not raise the Ethernet rate by itself.</div>
+
+<h2>4. Against the specification</h2>
+<table>
+<tr><th style="width:36%">Requirement</th><th style="width:13%">State</th><th>Remark</th></tr>
+<tr><td>Mailbox between the zones for PKCS #11 requests</td><td class="ok">Done</td><td>Tested from Linux on the VC707.</td></tr>
+<tr><td>Random number generator on the secure side</td><td class="ok">Done</td><td>Healthy on the VC707; no entropy assessment exists for it.</td></tr>
+<tr><td>Fits the Nexys Video 200T</td><td class="part">Built</td><td>71.8 % of the LUTs, timing met. Not yet run on the board.</td></tr>
+<tr><td>Ethernet on the application side</td><td class="ok">Done</td><td>VC707 tested at 100 Mb/s on the lab network. Nexys Video untested in this design.</td></tr>
+<tr><td>UART, SPI, I2C on the application side only</td><td class="ok">Done</td><td>The secure zone has one console UART of its own, for boot messages and for loading an image.</td></tr>
+<tr><td>No dedicated crypto engines</td><td class="ok">Done</td><td>Instructions only. The random number generator contains a SHA-256 conditioner.</td></tr>
+<tr><td>No USB, no HDMI, no FIPS claim</td><td class="ok">Done</td><td></td></tr>
+<tr><td>No Wishbone</td><td class="ok">Done</td><td>On branch <code>c1c2-apb</code>, tested on the VC707.</td></tr>
+<tr><td>Two-stage secure boot that releases the application core at the end</td><td class="part">Partly</td><td>Stage 1 on the board. Whole chain in simulation. On the board the accept path waits for a written SD card.</td></tr>
+<tr><td>Video encryption demo, two PCs and two boards</td><td class="part">Partly</td><td>Works with the VC707 and a PC program as the second board. Two real boards, camera and window not yet tried.</td></tr>
+</table>
+
+<h2 class="pb">5. How to run the demo</h2>
+
+<h3>5.1 One board, from the lab server (the tested path)</h3>
+<p>The VC707 is connected to the server by JTAG and UART. The server stands in for the second board and for
+both PCs. The address the board gets from the lab network changes; step 3 prints it. Run all steps in one shell: later steps use the variables of earlier ones.</p>
+<p><b>Step 1. Program the FPGA and load the token.</b> The boot ROM offers the console for an image;
+<code>c1load.py</code> sends the signed token.</p>
+<pre>R=/mnt/storage/aqdas/C2C1;  C=$R/c1c2
+$C/board/vc707/prog.sh $R/c1c2-apb/src/out_vc707_c1c2_apb2/soc_top_synth_wrapper_y2.bit
+sleep 3
+python3 $C/sw/secure/boot/c1load.py $R/build/sboot/tokfast/img/token.cxb --wait 60 --after 12</pre>
+<p>The console must show these three lines:</p>
+<pre>FSBL verified: version 1, 33580 bytes
+token ready, status 00000003
+application core released, ctrl 00000007</pre>
+<p><b>Step 2. Start Linux over JTAG.</b> About 5 minutes when the kernel of an earlier run is still in the
+DDR3, 15 minutes otherwise. The files named in <code>EXTRA</code> appear in <code>/c1c2</code> on the board.</p>
+<pre>cd $R/build/vc707/hw/japb
+L=$C/sw/linux
+EXTRA="$R/build/c2eth_ko2/c2eth/c2eth.ko $R/build/c1mbx_ko/c1mbx/c1mbx.ko \
+       $L/c1p11/p11test $L/c1p11/p11bench $L/c1relay/c1relay_b1" \
+  KEEP=1 REUSE=1 WORK=$PWD $C/board/vc707/jtag_linux.sh 60</pre>
+<p><b>Step 3. Network and mailbox driver.</b> The command runs on the board through its console.</p>
+<pre>python3 $C/board/vc707/console.py --boot-wait 900 --timeout 120 \
+  "insmod /c1c2/c2eth.ko use_irq=1 wide=1; ifconfig eth0 up; sleep 3; udhcpc -i eth0 -n -q; \
+   insmod /c1c2/c1mbx.ko; ifconfig eth0 | grep 'inet addr'"</pre>
+<p><b>Step 4. Check the token.</b> Put the address from step 3 in <code>B</code>.</p>
+<pre>B=10.3.25.74
+SSH="ssh -i hostkeys/board_test_key -o UserKnownHostsFile=$PWD/known_hosts root@$B"
+$SSH '/c1c2/p11test | tail -2; /c1c2/p11bench | tail -2'</pre>
+<p>Expected: <code>P11 TEST: PASS</code>, <code>32 checks, 0 failed</code>, and two lines near 630 kB/s.</p>
+<p><b>Step 5. The video path.</b> The board is board 1 (it seals). The server runs the second board's
+program with the token inside the process, and both PC programs.</p>
+<pre>$SSH '(/c1c2/c1relay_b1 send 15011 listen 15010 > /tmp/relay.log 2>&amp;1 &amp;)'
+$L/c1relay/c1relay_host_b2 recv 17102 connect $B 15010 &amp;
+sleep 8
+python3 $C/sw/pc/c1video.py recv 127.0.0.1 17102 --nogui &amp;
+python3 $C/sw/pc/c1video.py send $B 15011 --source test --seconds 15</pre>
+<p>Expected at the end: <code>received N good frames, 0 bad, 0 missing</code>.
+<code>/tmp/relay.log</code> on the board shows the handshake time and the rate.</p>
+
+<h3>5.2 Two boards and two PCs (prepared, not yet run)</h3>
+<p>This is the demo as specified. Every piece below exists; what has not been tried is the Nexys Video
+bitstream, a real camera and the display window.</p>
+<ol>
+<li><b>Connect.</b> Both boards and both PCs on one Ethernet switch.</li>
+<li><b>Program the boards.</b> VC707 as in 5.1. Nexys Video:
+<code>c1c2-apb/src/out_nexys200t_c1c2_apb/soc_top_synth_wrapper_y2.bit</code> (paths are under
+<code>/mnt/storage/aqdas/C2C1</code>).
+Its secure console is on Pmod JA (JA2 transmit, JA3 receive, 115200 baud; a PmodUSBUART plugs in as it is).</li>
+<li><b>Load a token into each board</b> with <code>c1load.py &lt;image&gt; --port &lt;serial device&gt;</code>.
+The two tokens must hold different identities:
+board 1 gets <code>build/sboot/tokfast/img/token.cxb</code>, board 2 gets
+<code>build/sboot/board2/img/token.cxb</code>.</li>
+<li><b>Start Linux on each board.</b> VC707: over JTAG as in 5.1. Nexys Video: this bitstream lets the
+application core boot from its SD card as soon as the token releases it, so it needs the Concordia-2 team's
+Nexys Video card. Copy <code>c2eth.ko</code>, <code>c1mbx.ko</code> and the relay program to the board (into
+the kernel's built-in file system with <code>linux/make_image_add.py</code>, or over the network).</li>
+<li><b>Bring up the network and the driver</b> on each board (step 3 of 5.1).</li>
+<li><b>Start the relays.</b> Start board 2 first.
+<pre>board 2:   c1relay_b2 recv 15011 listen 15010
+board 1:   c1relay_b1 send 15011 connect &lt;board 2 address&gt; 15010</pre></li>
+<li><b>Start the PC programs.</b> Start PC 2 first. They need Python with numpy and Pillow, and OpenCV for
+the camera.
+<pre>PC 2:   python3 sw/pc/c1video.py recv &lt;board 2 address&gt;
+PC 1:   python3 sw/pc/c1video.py send &lt;board 1 address&gt; --source 0</pre></li>
+</ol>
+<p>Either board can be board 1. <code>--source</code> also takes a video file or <code>test</code>;
+<code>--size</code>, <code>--quality</code>, <code>--color</code> and <code>--rate</code> set the picture.</p>
+
+<h3>5.3 Secure boot from the SD card (prepared, not yet run on a board)</h3>
+<ol>
+<li>Write the card image to a spare card in a PC's card reader. <b>This erases the card.</b> Check the
+device name first.
+<pre>lsblk -d -o NAME,SIZE,RM
+sudo dd if=$R/build/sboot/card/c1c2_vc707_card.img of=/dev/sdX bs=1M conv=fsync</pre></li>
+<li>Put the card in the VC707 and program
+<code>c1c2/src/out_vc707_c1c2_rom_eth_jump/soc_top_synth_wrapper_y2.bit</code>. In this bitstream the
+application core can only jump to what the secure core has checked.</li>
+<li>Do not run <code>c1load.py</code>. After about a second the boot ROM reads the card. The console should
+show the FSBL verified, the manifest verified, each image loaded and checked, then
+<code>application core released</code>, then OpenSBI and Linux.</li>
+</ol>
+<p>With the card that is in the slot now (the multicore team's), this bitstream prints
+<code>application image REFUSED: no manifest at block 384</code> and keeps the application core in reset.
+That is the correct refusal and has been seen on the board.</p>
+
+<h2>6. Known limits and open points</h2>
+<ul>
+<li><b>Nexys Video.</b> Nothing of C1C2 has run on it yet. The first run may need fixes, as the first VC707
+run did.</li>
+<li><b>SD card.</b> Someone has to write the card image; the board cannot write cards.</li>
+<li><b>Throughput.</b> Limited by the Linux core (see the note in section 3). Larger caches on Concordia-2
+or a shorter path than TCP are the candidates. The Concordia-2 core has not been changed.</li>
+<li><b>Keys.</b> All keys and identities are the public development ones. A real device needs its own.</li>
+<li><b>Rollback protection.</b> The version floors are constants in the boot ROM and the FSBL, because these
+boards have no storage that only the secure core can write.</li>
+<li><b>Session key update</b> is not wired into the relay. One key serves 2<sup>24</sup> records (64 GB).</li>
+<li><b>Linux reaches the VC707 by JTAG</b> until a card is written.</li>
+<li><b>Lab network.</b> The VC707 takes an address from the lab DHCP server when its port is brought up.</li>
+<li><b>Nothing is pushed.</b> All commits are local. Branch <code>c1c2-apb</code> can replace <code>c1c2</code>
+as the main line.</li>
+<li><b>For the Concordia-2 owners.</b> Their APB line with the Ethernet controller has the interrupt fault
+found here (section 4 of the steps report): interrupt source 8 can never fire.</li>
+<li><b>GitHub token.</b> One commit author name in <code>mhammad059/Concordia-2</code> is a GitHub token.
+It should be revoked.</li>
+</ul>
+
+<h2>7. Where things are</h2>
+<table>
+<tr><th style="width:30%">What</th><th>Path (under <code>/mnt/storage/aqdas/C2C1</code>)</th></tr>
+<tr><td>Source, main branch</td><td><code>c1c2</code> (git branch <code>c1c2</code>)</td></tr>
+<tr><td>Source, no Wishbone</td><td><code>c1c2-apb</code> (git branch <code>c1c2-apb</code>)</td></tr>
+<tr><td>Secure zone hardware</td><td><code>src/soc/secure</code>, <code>src/soc/mailbox</code>, <code>src/soc/c1c2</code></td></tr>
+<tr><td>Boot ROM, second stage, tools</td><td><code>sw/secure/boot</code></td></tr>
+<tr><td>Token firmware</td><td><code>sw/secure/token</code></td></tr>
+<tr><td>Linux driver, library, relay</td><td><code>sw/linux/c1mbx_ko</code>, <code>sw/linux/c1p11</code>, <code>sw/linux/c1relay</code></td></tr>
+<tr><td>PC video program</td><td><code>sw/pc/c1video.py</code></td></tr>
+<tr><td>VC707 scripts</td><td><code>board/vc707</code>; build: <code>scripts/build_c1c2_vc707.sh</code>, <code>scripts/build_c1c2_nv.sh</code></td></tr>
+<tr><td>Bitstreams</td><td><code>c1c2-apb/src/out_vc707_c1c2_apb2</code>, <code>c1c2-apb/src/out_nexys200t_c1c2_apb</code>,
+<code>c1c2/src/out_vc707_c1c2_rom_eth_v2</code>, <code>c1c2/src/out_vc707_c1c2_rom_eth_jump</code></td></tr>
+<tr><td>Signed images</td><td><code>build/sboot/tokfast</code> (board 1), <code>build/sboot/board2</code> (board 2)</td></tr>
+<tr><td>SD card image</td><td><code>build/sboot/card/c1c2_vc707_card.img</code></td></tr>
+<tr><td>Reports</td><td><code>reports</code> (this file, the datasheet, the development steps)</td></tr>
+</table>
