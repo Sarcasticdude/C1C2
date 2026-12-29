@@ -1,0 +1,538 @@
+<h1>C1C2 SoC datasheet</h1>
+<p class="sub">Two-zone system on chip: Concordia-2 application zone, Concordia-1 secure zone.
+Describes the design as built on 29 December 2026 (git branch <code>c1c2-apb</code>, commit <code>113a99b</code>).</p>
+
+<div class="lead">
+C1C2 puts a Linux-capable 64-bit RISC-V processor and a 32-bit RISC-V security processor on one FPGA.
+The security processor boots first, checks what the Linux processor will run, releases it, and then
+serves PKCS #11 requests from Linux through a hardware mailbox. Keys never leave the secure zone.
+The design runs on the Xilinx VC707 and is built for the Digilent Nexys Video.
+</div>
+
+<ol class="toc">
+<li>Features</li><li>Block diagram</li><li>Application zone</li><li>Secure zone</li>
+<li>Mailbox</li><li>Isolation between the zones</li><li>Secure boot</li><li>Software</li>
+<li>Clocks, reset, debug and consoles</li><li>FPGA implementation</li><li>Performance</li>
+<li>Verification</li><li>Limitations</li>
+</ol>
+
+<h2>1. Features</h2>
+<table>
+<tr><th style="width:24%">Item</th><th>Value</th></tr>
+<tr><td>Application processor</td><td>Concordia-2, RV64IMAC, Sv39 virtual memory, machine, supervisor and user modes. One core.</td></tr>
+<tr><td>Secure processor</td><td>Concordia-1 v2, RV32IMAC with scalar cryptography (Zkn, Zkr) and five post-quantum instructions. Machine and user modes, 16 PMP regions, fault countermeasures.</td></tr>
+<tr><td>Main memory</td><td>512 MB DDR3 (Xilinx MIG), owned by the application zone. 16 MB of it is the window shared with the secure zone.</td></tr>
+<tr><td>Secure memory</td><td>32 KB boot ROM, 64 KB instruction memory (ITCM), 32 KB data memory (DTCM), all block RAM inside the secure zone.</td></tr>
+<tr><td>Link between the zones</td><td>Mailbox with two AXI4-Lite ports and a hardware pointer check. Carries commands and pointers, never data.</td></tr>
+<tr><td>Random numbers</td><td>True random number generator in the secure zone: 16 ring oscillators, health tests, SHA-256 conditioner.</td></tr>
+<tr><td>Cryptography</td><td>By instructions only: AES-256-GCM, SHA-256, HMAC, HKDF, ML-KEM-1024, ML-DSA-44. No dedicated AES or hash engine.</td></tr>
+<tr><td>Application peripherals</td><td>Gigabit Ethernet controller with DMA, SD card (native 4-bit) with DMA, two UARTs, two SPI, I2C, GPIO, timer, interrupt controller (PLIC), core-local interrupts (CLINT).</td></tr>
+<tr><td>Buses</td><td>Application zone: AXI4 crossbar (64-bit data) and an APB bus for slow peripherals. Secure zone: private AXI4-Lite. No Wishbone.</td></tr>
+<tr><td>Secure boot</td><td>Two stages, each ML-DSA-44 signed, with SHA-256 of every image and a version floor. The application core is held in reset until the end.</td></tr>
+<tr><td>Software</td><td>OpenSBI v1.4 and Linux 6.6 on the application core. Boot ROM, loader and PKCS #11 token on the secure core. Linux driver, PKCS #11 v3.2 library and module.</td></tr>
+<tr><td>Clock</td><td>One 50 MHz clock for both zones.</td></tr>
+<tr><td>Boards</td><td>Xilinx VC707 (XC7VX485T): tested. Digilent Nexys Video (XC7A200T): built, not yet tested.</td></tr>
+</table>
+
+<h2>2. Block diagram</h2>
+<figure>{{dia:soc}}
+<figcaption>Figure 1. C1C2 block diagram. Blue: application zone. Green: secure zone. Amber: the mailbox and
+the guarded master port, the only two paths between the zones.</figcaption></figure>
+<p>The application zone is the Concordia-2 SoC of branch <code>nv-eth</code> with its slow peripherals moved
+from Wishbone to APB. Everything C1C2 adds is one module, <code>c1c2_zone</code>. To the application zone's
+crossbar it is one slave (the mailbox registers) and one master (the secure core's access to the DDR3 and,
+during boot, to the device registers).</p>
+
+<h2 class="pb">3. Application zone</h2>
+
+<h3>3.1 Concordia-2 core</h3>
+<figure>{{dia:c2core}}
+<figcaption>Figure 2. Concordia-2 core, main blocks. Sizes are read from the source parameters of this build.
+The core is the Concordia-2 team's and is used unchanged.</figcaption></figure>
+<table>
+<tr><th style="width:26%">Item</th><th>Value</th></tr>
+<tr><td>Instruction set</td><td>RV64IMAC, Zicsr, Zifencei</td></tr>
+<tr><td>Privilege modes</td><td>Machine, supervisor, user</td></tr>
+<tr><td>Virtual memory</td><td>Sv39, hardware page-table walker, instruction and data TLB of 32 entries each</td></tr>
+<tr><td>Physical memory protection</td><td>8 regions</td></tr>
+<tr><td>Instruction cache</td><td>16 KB, 4 ways, 128 sets, 32-byte lines</td></tr>
+<tr><td>Data cache</td><td>16 KB, 4 ways, 128 sets, 32-byte lines. A miss costs 50 cycles for a read and 86 for a write (measured on the VC707).</td></tr>
+<tr><td>Branch prediction</td><td>2-bit counters, 128 rows of 2; target buffer for indirect jumps, 32 rows of 2; return stack of 8</td></tr>
+<tr><td>Reset address</td><td><code>0xFFFF_F000</code> (boot ROM, 1 KB)</td></tr>
+<tr><td>Debug</td><td>RISC-V debug module over JTAG, with its own bus master port. Blocked by the secure zone unless <code>C2_DEBUG_EN</code> is set.</td></tr>
+</table>
+
+<h3>3.2 Interconnect</h3>
+<p>PULP <code>axi_xbar</code>, 32-bit addresses, 64-bit data. A hole in the address map answers with an error.</p>
+<table>
+<tr><th class="n">Master</th><th>Source</th><th class="n">Slave</th><th>Target</th></tr>
+<tr><td class="n">0</td><td>Core, instruction fetch</td><td class="n">0</td><td>APB bridge (slow peripherals and PLIC)</td></tr>
+<tr><td class="n">1</td><td>Core, load/store</td><td class="n">1</td><td>DDR3 (MIG)</td></tr>
+<tr><td class="n">2</td><td>Debug module, system bus</td><td class="n">2</td><td>Boot ROM</td></tr>
+<tr><td class="n">3</td><td>SD DMA engine</td><td class="n">3</td><td>CLINT</td></tr>
+<tr><td class="n">4</td><td>Ethernet controller DMA</td><td class="n">4</td><td>DMA engine registers</td></tr>
+<tr><td class="n">5</td><td>Secure core (through the guard)</td><td class="n">5</td><td>SD card controller registers</td></tr>
+<tr><td></td><td></td><td class="n">6</td><td>Ethernet controller registers</td></tr>
+<tr><td></td><td></td><td class="n">7</td><td>Mailbox, application port</td></tr>
+</table>
+
+<h3>3.3 Memory map</h3>
+<table>
+<tr><th style="width:17%">Base</th><th style="width:12%">Size</th><th style="width:22%">Device</th><th>Notes</th></tr>
+<tr><td><code>0x2000_0000</code></td><td>128 B</td><td>UART 1</td><td>16550. Linux console (through OpenSBI).</td></tr>
+<tr><td><code>0x2000_0080</code></td><td>128 B</td><td>UART 2</td><td>16550</td></tr>
+<tr><td><code>0x2000_0100</code></td><td>256 B</td><td>GPIO</td><td></td></tr>
+<tr><td><code>0x2000_0200</code></td><td>128 B</td><td>SPI (flash)</td><td></td></tr>
+<tr><td><code>0x2000_0280</code></td><td>128 B</td><td>SPI 2</td><td>64-bit burst read register at <code>+0x20</code></td></tr>
+<tr><td><code>0x2000_0300</code></td><td>256 B</td><td>I2C</td><td></td></tr>
+<tr><td><code>0x2000_0400</code></td><td>256 B</td><td>Timer (PTC)</td><td>32-bit access only</td></tr>
+<tr><td><code>0x2000_0700</code></td><td>256 B</td><td>APB error capture</td><td>STATUS, ADDR, INFO of the first refused APB access</td></tr>
+<tr><td><code>0x2000_2000</code></td><td>4 KB</td><td>DMA engine registers</td><td>Copies SD card blocks into DDR3</td></tr>
+<tr><td><code>0x2000_3000</code></td><td>4 KB</td><td>SD card controller</td><td>Native 4-bit mode. Read only in this build.</td></tr>
+<tr><td><code>0x2000_4000</code></td><td>4 KB</td><td>Ethernet controller</td><td>See 3.6</td></tr>
+<tr><td><code>0x2000_6000</code></td><td>4 KB</td><td>Mailbox, application port</td><td>See section 5</td></tr>
+<tr><td><code>0x2001_0000</code></td><td>64 KB</td><td>CLINT</td><td>Timer and software interrupt, 64-bit registers</td></tr>
+<tr><td><code>0x2100_0000</code></td><td>16 MB</td><td>PLIC</td><td>9 sources, 2 contexts (machine, supervisor)</td></tr>
+<tr><td><code>0x8000_0000</code></td><td>512 MB</td><td>DDR3</td><td>See 3.5</td></tr>
+<tr><td><code>0xFFFF_F000</code></td><td>1 KB</td><td>Boot ROM</td><td>Jump ROM, or the SD boot ROM in development builds</td></tr>
+</table>
+<p>The APB bus checks every access against the register map of its peripheral. An access to an undefined
+offset, a write to a read-only register or a partial write to a full-word register is answered with an
+error, which the core sees as an access fault.</p>
+
+<h3>3.4 Interrupts (PLIC sources)</h3>
+<table>
+<tr><th class="n">Source</th><th>Device</th><th class="n">Source</th><th>Device</th><th class="n">Source</th><th>Device</th></tr>
+<tr><td class="n">1</td><td>Timer (PTC)</td><td class="n">4</td><td>SPI 2</td><td class="n">7</td><td>UART 2</td></tr>
+<tr><td class="n">2</td><td>I2C</td><td class="n">5</td><td>SPI (flash)</td><td class="n">8</td><td>Ethernet controller</td></tr>
+<tr><td class="n">3</td><td>GPIO</td><td class="n">6</td><td>UART 1</td><td class="n">9</td><td>Mailbox: response ready</td></tr>
+</table>
+<p>The mailbox interrupt is a level: high while a response waits, cleared when the application side writes
+<code>RESP_ACK</code>. It has no enable bit of its own. The board's device tree states 7 sources; the
+drivers for sources 8 and 9 map their interrupt through the PLIC's domain directly.</p>
+
+<h3>3.5 DDR3 layout</h3>
+<figure>{{dia:ddrmap}}
+<figcaption>Figure 3. Use of the DDR3. Both cores use the same addresses, so pointers need no translation.</figcaption></figure>
+<table>
+<tr><th style="width:17%">Address</th><th style="width:12%">Size</th><th>Use</th></tr>
+<tr><td><code>0x8000_0000</code></td><td>2 MB</td><td>OpenSBI. Entry point of the application core.</td></tr>
+<tr><td><code>0x8020_0000</code></td><td></td><td>Linux kernel image, then Linux memory.</td></tr>
+<tr><td><code>0x8400_0000</code></td><td>16 MB</td><td>Ethernet controller frame buffers (the driver uses the first 2 MB). Uncached.</td></tr>
+<tr><td><code>0x8500_0000</code></td><td>16 MB</td><td><b>Shared window.</b> The only memory the mailbox accepts pointers into and the only memory the secure core reaches after boot. Uncached.</td></tr>
+<tr><td><code>0x8600_0000</code></td><td></td><td>Optional archive of extra files that the kernel unpacks at boot.</td></tr>
+<tr><td><code>0x87F0_0000</code></td><td></td><td>Device tree handed to OpenSBI (register a1).</td></tr>
+</table>
+<p>The device tree marks <code>0x8400_0000</code> to <code>0x85FF_FFFF</code> as reserved and not mapped, so
+Linux never places its own data there.</p>
+
+<h3>3.6 Ethernet controller (<code>c2_eth_nic</code>)</h3>
+<p>A 1 Gb/s MAC (Forencich) with receive and transmit rings of up to 256 frames of 2 KB each in DDR3. The
+controller is a bus master and moves frames itself. Physical interface: RGMII on the Nexys Video, SGMII on
+the VC707 (through the Xilinx SGMII core).</p>
+<table>
+<tr><th style="width:17%">Offset</th><th style="width:25%">Register</th><th>Notes</th></tr>
+<tr><td><code>0x000</code></td><td>ID</td><td><code>0xC2E70001</code></td></tr>
+<tr><td><code>0x004</code></td><td>CTRL</td><td>bit 0 receive enable, bit 1 transmit enable, bit 2 soft reset</td></tr>
+<tr><td><code>0x008</code></td><td>STATUS</td><td>bit 0 and 1 running, bit 2 bus error seen, bit 3 base refused, bits 5:4 speed</td></tr>
+<tr><td><code>0x010</code>, <code>0x014</code></td><td>IRQ_EN, IRQ_STATUS</td><td>receive done, transmit done, receive drop, bus error. Status: write 1 to clear.</td></tr>
+<tr><td><code>0x020</code> to <code>0x02C</code></td><td>RX_BASE, RX_LOG2N, RX_HEAD, RX_TAIL</td><td>base aligned to 2 KB and inside the buffer window</td></tr>
+<tr><td><code>0x030</code> to <code>0x03C</code></td><td>TX_BASE, TX_LOG2N, TX_HEAD, TX_TAIL</td><td></td></tr>
+<tr><td><code>0x040</code> to <code>0x054</code></td><td>Counters</td><td>frames, drops, bad frames, bus errors</td></tr>
+<tr><td><code>0x060</code>, <code>0x064</code>, <code>0x068</code></td><td>MDIO, PHY_CTRL, MAC_CFG</td><td>PHY management, PHY reset, inter-frame gap and MAC enables</td></tr>
+<tr><td><code>0x800</code>, <code>0xC00</code></td><td>RX_LEN[256], TX_LEN[256]</td><td>frame lengths of the ring slots</td></tr>
+</table>
+
+<h2 class="pb">4. Secure zone</h2>
+
+<h3>4.1 Concordia-1 v2 core</h3>
+<figure>{{dia:c1pipe}}
+<figcaption>Figure 4. Concordia-1 v2 core: six pipeline stages and what each uses.</figcaption></figure>
+<table>
+<tr><th style="width:26%">Item</th><th>Value</th></tr>
+<tr><td>Instruction set</td><td>RV32IMAC, Zicsr, Zifencei</td></tr>
+<tr><td>Scalar cryptography</td><td>Zkne and Zknd (AES), Zknh (SHA-256 and SHA-512), Zbkb (rotate, pack, byte and bit reverse, zip),
+Zbkc (carry-less multiply), Zbkx (xperm), Zkr (<code>seed</code> CSR)</td></tr>
+<tr><td>Custom instructions</td><td>Five post-quantum operations on opcode <code>0x0B</code> (see below)</td></tr>
+<tr><td>Privilege modes</td><td>Machine and user</td></tr>
+<tr><td>Memory protection</td><td>PMP, 16 regions, <code>mseccfg</code></td></tr>
+<tr><td>Pipeline</td><td>IF1, IF2, ID, EX, MEM, WB. Forwarding into EX is a multiplexer whose select is decided in ID.</td></tr>
+<tr><td>Multi-cycle units</td><td>Multiply 2 cycles; divide 34 cycles for every operand value (constant time); post-quantum operations 4 cycles</td></tr>
+<tr><td>Fetch</td><td>From the boot ROM and the ITCM only. Never from the application zone.</td></tr>
+<tr><td>Interrupts</td><td>Machine timer; machine external = mailbox request or abort</td></tr>
+<tr><td>Reset address</td><td><code>0x0000_0000</code> (boot ROM); non-maskable interrupt vector <code>0x0000_0100</code></td></tr>
+<tr><td>Debug</td><td>No debug module is connected in this build</td></tr>
+</table>
+
+<h4>Post-quantum instructions (opcode <code>0x0B</code>, selected by instruction bits 28:26)</h4>
+<table>
+<tr><th style="width:18%">Bits 28:26</th><th style="width:26%">Operation</th><th>Used for</th></tr>
+<tr><td><code>111</code>, <code>110</code></td><td>Montgomery multiply, 16-bit (low, high)</td><td>ML-KEM (Kyber) field multiplication</td></tr>
+<tr><td><code>011</code>, <code>101</code></td><td>Barrett reduction (low, high)</td><td>ML-KEM coefficient reduction</td></tr>
+<tr><td><code>000</code>, <code>100</code></td><td>Butterfly (low, high)</td><td>ML-KEM number-theoretic transform</td></tr>
+<tr><td><code>001</code></td><td>Montgomery multiply, 32-bit</td><td>ML-DSA (Dilithium) field multiplication</td></tr>
+<tr><td><code>010</code></td><td>Reduce, 32-bit</td><td>ML-DSA coefficient reduction</td></tr>
+</table>
+<p>The results are bit-exact with the first Concordia-1 core, so firmware written for it runs unchanged.</p>
+
+<h4>Fault countermeasures and custom CSRs</h4>
+<table>
+<tr><th style="width:26%">Feature</th><th>Description</th></tr>
+<tr><td>Shadowed security CSRs</td><td>Privilege level, <code>mstatus</code> fields, <code>mtvec</code> and the PMP state are kept twice, the second copy inverted; a mismatch raises an alert.</td></tr>
+<tr><td>Hardened program counter</td><td>An independent register holds the expected program counter; a fetch from any other address raises an alert.</td></tr>
+<tr><td>Register file check</td><td>Each register carries 7 check bits (single-error-correct, double-error-detect code); a bad word read by an instruction raises an alert.</td></tr>
+<tr><td>Dummy instructions</td><td>Extra instructions inserted at random, from a generator that firmware seeds, at a rate firmware sets.</td></tr>
+<tr><td>Alerts</td><td>Two outputs of the zone, fatal and recoverable (on pins on the Nexys Video).</td></tr>
+<tr><td><code>cpuctrl</code> <code>0x7C0</code></td><td>bit 0 data-independent timing, bit 1 dummy instructions on, bits 4:2 their rate, bit 5 non-maskable interrupt on a fatal alert</td></tr>
+<tr><td><code>secstat</code> <code>0x7C1</code></td><td>Read only: alert and countermeasure status</td></tr>
+<tr><td><code>dseed</code> <code>0x7C2</code></td><td>Write only: seed of the dummy-instruction generator</td></tr>
+<tr><td><code>0x7C4</code> to <code>0x7C6</code></td><td>Read only: program counter, cause and status of the last crash</td></tr>
+</table>
+
+<h3>4.2 Memory map of the secure core</h3>
+<table>
+<tr><th style="width:17%">Base</th><th style="width:12%">Size</th><th style="width:24%">Device</th><th>Notes</th></tr>
+<tr><td><code>0x0000_0000</code></td><td>32 KB</td><td>Boot ROM</td><td>Block RAM filled by the bitstream; cannot be written. The boot ROM program uses 14 KB.</td></tr>
+<tr><td><code>0x1000_0000</code></td><td>64 KB</td><td>ITCM</td><td>Instruction memory. The verified FSBL runs here.</td></tr>
+<tr><td><code>0x1001_0000</code></td><td>32 KB</td><td>DTCM</td><td>Data memory, stack</td></tr>
+<tr><td><code>0x2000_0000</code></td><td>128 B</td><td>Console UART</td><td>16550, register n at offset 4n</td></tr>
+<tr><td><code>0x2000_0500</code></td><td>256 B</td><td>Mailbox, secure port</td><td>See section 5</td></tr>
+<tr><td><code>0x2000_0600</code></td><td>256 B</td><td>System control</td><td>See 4.4</td></tr>
+<tr><td><code>0x2000_0C00</code></td><td>256 B</td><td>Machine timer</td><td>See 4.4</td></tr>
+<tr><td><code>0x8000_0000</code></td><td>512 MB</td><td>Application zone DDR3</td><td>Same addresses as the application core uses. Through the guard.</td></tr>
+<tr><td><code>0xE000_0000</code></td><td>64 KB</td><td>Application zone devices</td><td>Maps to <code>0x2000_0000</code> over there (SD controller, DMA engine). Before <code>APP_LOCK</code> only.</td></tr>
+</table>
+<p>Any other address is a bus error. One access from the secure core to the DDR3 takes 20 to 25 clock
+cycles (measured).</p>
+
+<h3>4.3 True random number generator</h3>
+<figure>{{dia:trng}}
+<figcaption>Figure 5. Random number path. The core reads it with the standard <code>seed</code> CSR (<code>0x015</code>).</figcaption></figure>
+<ul>
+<li>16 ring oscillators with 7 to 47 inverter stages, all of different length so that they do not lock to
+each other. Constraints keep all 16 through synthesis; every bitstream is checked for them.</li>
+<li>Health tests in the style of NIST SP 800-90B: repetition count (cutoff 81), adaptive proportion (cutoff
+823) and a Markov test, at start-up and continuously.</li>
+<li>Each output comes from one 1024-bit window that passed all tests, hashed with SHA-256 together with a
+label and a counter. 16 bits are delivered for each read.</li>
+<li>A fault is permanent until reset: the <code>seed</code> CSR then reports the state DEAD and the buffer
+is wiped.</li>
+<li>The application zone has no access to this block.</li>
+</ul>
+<div class="note">Status: prototype. No entropy assessment of this source on these boards exists; the
+cutoffs assume 0.5 bit of entropy for each raw sample.</div>
+
+<h3>4.4 Secure peripherals</h3>
+<h4>System control (<code>0x2000_0600</code>)</h4>
+<table>
+<tr><th style="width:14%">Offset</th><th style="width:18%">Register</th><th>Bits</th></tr>
+<tr><td><code>0x0</code></td><td>CTRL</td><td>bit 0 <code>C2_RELEASE</code>: take the application core out of reset.<br>
+bit 1 <code>APP_LOCK</code>: narrow the secure core's reach to the shared window.<br>
+bit 2 <code>C2_DEBUG_EN</code>: let the application core's debug module work.</td></tr>
+<tr><td><code>0x4</code></td><td>GUARD_CNT</td><td>Read only. Number of refused accesses to the application zone, stops at 255.</td></tr>
+<tr><td><code>0x8</code></td><td>GUARD_ADDR</td><td>Read only. Address of the last refused access.</td></tr>
+</table>
+<p>The CTRL bits can be set and never cleared; only reset clears them. Two rules are kept by the hardware,
+not by firmware:</p>
+<ul>
+<li><code>C2_RELEASE</code> takes effect only together with or after <code>APP_LOCK</code>, so the application
+core never runs while the secure core can still reach all of its memory.</li>
+<li><code>C2_DEBUG_EN</code> can be set only before <code>APP_LOCK</code>.</li>
+</ul>
+<h4>Machine timer (<code>0x2000_0C00</code>)</h4>
+<table>
+<tr><th style="width:14%">Offset</th><th style="width:18%">Register</th><th>Notes</th></tr>
+<tr><td><code>0x0</code>, <code>0x4</code></td><td>mtimecmp</td><td>low and high word</td></tr>
+<tr><td><code>0x8</code>, <code>0xC</code></td><td>mtime</td><td>counts clock cycles. Interrupt while mtime is at or above mtimecmp.</td></tr>
+</table>
+<h4>Console UART (<code>0x2000_0000</code>)</h4>
+<p>A 16550 with its registers 4 bytes apart. 115200 baud at 50 MHz with divisor 27. It prints the boot
+messages and can receive a signed image (section 7).</p>
+
+<h2>5. Mailbox</h2>
+<p>The mailbox is the only way a request travels from Linux to the secure core. It holds a command, three
+pointer and length pairs and a result. The data itself stays in the shared window of the DDR3, where the
+secure core reads and writes it through its own master port. Before the secure core is told about a
+request, the mailbox checks in hardware that every pointer plus its length lies inside the shared window.</p>
+
+<h3>5.1 Registers</h3>
+<p>Application port at <code>0x2000_6000</code>, secure port at <code>0x2000_0500</code>. Both ports see the
+same registers. 32-bit, full-word access only.</p>
+<table>
+<tr><th style="width:13%">Offset</th><th style="width:20%">Name</th><th style="width:15%">Written by</th><th>Contents</th></tr>
+<tr><td><code>0x00</code></td><td>CSR_NS</td><td>application</td><td>bit 0 VALID (submit), bit 1 READY (read only), bit 2 ABORT, bit 3 RESP_ACK</td></tr>
+<tr><td><code>0x04</code></td><td>CMD</td><td>application</td><td>command code</td></tr>
+<tr><td><code>0x08</code>, <code>0x0C</code></td><td>PARAM_ADDR, PARAM_LEN</td><td>application</td><td>parameter block</td></tr>
+<tr><td><code>0x10</code>, <code>0x14</code></td><td>TX_ADDR, TX_LEN</td><td>application</td><td>input data</td></tr>
+<tr><td><code>0x18</code>, <code>0x1C</code></td><td>RX_ADDR, RX_LEN</td><td>application</td><td>output buffer</td></tr>
+<tr><td><code>0x20</code> to <code>0x28</code></td><td>ARG0 to ARG2</td><td>secure</td><td>extra result words</td></tr>
+<tr><td><code>0x30</code></td><td>CSR_S</td><td>secure</td><td>bit 0 DONE, bit 1 ERROR</td></tr>
+<tr><td><code>0x34</code></td><td>OUTPUT_LEN</td><td>secure</td><td>bytes produced</td></tr>
+<tr><td><code>0x38</code></td><td>RV</td><td>secure</td><td>result code</td></tr>
+<tr><td><code>0x3C</code></td><td>VIOL_CNT</td><td>nobody</td><td>count of blocked writes, stops at 255</td></tr>
+</table>
+<ul>
+<li>The application side can write its registers only while READY is 1. The secure side can write its
+registers only while a request is pending. A blocked write has no effect and is counted in VIOL_CNT.</li>
+<li>When both ports have an access in the same cycle, the secure port goes first. The application zone can
+never delay the secure core.</li>
+</ul>
+
+<h3>5.2 States</h3>
+<figure>{{dia:mbxfsm}}
+<figcaption>Figure 6. Mailbox states. A request with a bad pointer never reaches the secure core: the
+mailbox answers it by itself.</figcaption></figure>
+
+<h3>5.3 One request, end to end</h3>
+<figure>{{dia:reqseq}}
+<figcaption>Figure 7. A PKCS #11 call from a Linux program to the token and back.</figcaption></figure>
+
+<h3>5.4 Result (registers CSR_S and RV)</h3>
+<table>
+<tr><th style="width:30%">Case</th><th>CSR_S</th><th>RV</th></tr>
+<tr><td>The token answered</td><td>DONE</td><td>The PKCS #11 return value of the call (0 = <code>CKR_OK</code>)</td></tr>
+<tr><td>The pointer check refused the request</td><td>ERROR</td><td>1 (bad arguments), written by the mailbox itself</td></tr>
+</table>
+<h3>5.5 Token commands (register CMD)</h3>
+<table>
+<tr><th style="width:12%">Code</th><th style="width:26%">Command</th><th style="width:12%">Code</th><th style="width:26%">Command</th></tr>
+<tr><td><code>0x1001</code></td><td>open session</td><td><code>0x1031</code></td><td>decapsulate (ML-KEM)</td></tr>
+<tr><td><code>0x1004</code></td><td>close session</td><td><code>0x1040</code></td><td>derive key (HKDF)</td></tr>
+<tr><td><code>0x1010</code></td><td>generate random</td><td><code>0x1050</code></td><td>sign</td></tr>
+<tr><td><code>0x1020</code></td><td>generate key pair</td><td><code>0x1051</code></td><td>verify</td></tr>
+<tr><td><code>0x1021</code></td><td>get attribute</td><td><code>0x1060</code>, <code>0x1061</code></td><td>message encrypt: init, one message</td></tr>
+<tr><td><code>0x1022</code>, <code>0x1023</code></td><td>create, destroy object</td><td><code>0x1062</code>, <code>0x1063</code></td><td>message decrypt: init, one message</td></tr>
+<tr><td><code>0x1030</code></td><td>encapsulate (ML-KEM)</td><td><code>0x1064</code></td><td>message final</td></tr>
+</table>
+<p>The parameter block is at most 256 bytes. The Linux driver places it at offset 0 of the shared window,
+input data at <code>0x1000</code> and output at <code>0x3000</code>; input and output are at most 8 KB each.</p>
+
+<h2>6. Isolation between the zones</h2>
+<table>
+<tr><th style="width:30%">Who</th><th style="width:35%">Can reach</th><th>Cannot reach</th></tr>
+<tr><td>Application core, Linux</td><td>Its own memory and devices; the mailbox's application port; the shared window</td>
+<td>Anything in the secure zone: ROM, ITCM, DTCM, TRNG, secure UART, timer, system control</td></tr>
+<tr><td>Secure core, before <code>APP_LOCK</code> (boot)</td><td>All of the DDR3 and 64 KB of the application zone's device registers (data access only)</td>
+<td>It cannot execute from the application zone</td></tr>
+<tr><td>Secure core, after <code>APP_LOCK</code></td><td>The shared window only</td>
+<td>The rest of the DDR3 and all application devices. A refused access never leaves the secure zone; it is counted and its address is kept.</td></tr>
+<tr><td>Debugger on the application core</td><td>The application zone, only if <code>C2_DEBUG_EN</code> was set before the lock</td>
+<td>The secure zone, always</td></tr>
+</table>
+<p>The application core's reset is held by the secure zone until <code>C2_RELEASE</code>. The lock, the
+release and the debug enable cannot be undone without a reset of the whole chip.</p>
+
+<h2 class="pb">7. Secure boot</h2>
+<figure>{{dia:boot}}
+<figcaption>Figure 8. Boot sequence. Nothing runs on either core that the secure core has not checked first.</figcaption></figure>
+
+<h3>7.1 Signed image format</h3>
+<p>One format is used for the FSBL and for the manifest: header (128 bytes), signature (2420 bytes),
+payload. The signature is ML-DSA-44 (FIPS 204) over the header with the context string
+<code>CSP-lite/boot/v1</code>. The header contains the SHA-256 of the payload, so one signature covers
+everything. All fields are little-endian.</p>
+<table>
+<tr><th class="n">Offset</th><th class="n">Bytes</th><th style="width:24%">Field</th><th>Contents</th></tr>
+<tr><td class="n">0</td><td class="n">4</td><td>magic</td><td><code>0x31425843</code>, the text "CXB1"</td></tr>
+<tr><td class="n">4</td><td class="n">2</td><td>format</td><td>1</td></tr>
+<tr><td class="n">6</td><td class="n">2</td><td>type</td><td>kind of image (secure program, manifest = 3)</td></tr>
+<tr><td class="n">8</td><td class="n">4</td><td>security_version</td><td>must be at or above the floor of the checking stage</td></tr>
+<tr><td class="n">12</td><td class="n">4</td><td>load_addr</td><td>where the payload goes</td></tr>
+<tr><td class="n">16</td><td class="n">4</td><td>entry</td><td>where execution starts</td></tr>
+<tr><td class="n">20</td><td class="n">4</td><td>payload_len</td><td>bytes</td></tr>
+<tr><td class="n">24</td><td class="n">32</td><td>payload_sha256</td><td></td></tr>
+<tr><td class="n">56</td><td class="n">8</td><td>key_id</td><td>first 8 bytes of the SHA-256 of the public key</td></tr>
+<tr><td class="n">64</td><td class="n">64</td><td>reserved</td><td>zero, and signed</td></tr>
+</table>
+<p>Order of the checks: format and lengths, key id equals the pinned key, security version, signature,
+payload digest. The check is always made on the copy that will be used, after it was loaded.</p>
+
+<h3>7.2 Manifest</h3>
+<table>
+<tr><th style="width:24%">Field</th><th>Contents</th></tr>
+<tr><td>magic</td><td><code>0x464D3243</code>, the text "C2MF"</td></tr>
+<tr><td>count</td><td>number of images, 1 to 6</td></tr>
+<tr><td>entry, dtb</td><td>must be <code>0x8000_0000</code> and <code>0x87F0_0000</code></td></tr>
+<tr><td>for each image</td><td>first block on the card, length in bytes, load address in DDR3 (a multiple of 512, outside the shared window), SHA-256</td></tr>
+</table>
+
+<h3>7.3 SD card layout</h3>
+<table>
+<tr><th style="width:22%">Blocks (512 bytes)</th><th>Contents</th></tr>
+<tr><td>0 to 33</td><td>partition table</td></tr>
+<tr><td>64 to 127</td><td>Concordia-2 stage 1 (used only by development bitstreams without the jump ROM)</td></tr>
+<tr><td>128 to 383</td><td>FSBL image</td></tr>
+<tr><td>384 to 391</td><td>manifest image</td></tr>
+<tr><td>2048 onward</td><td>the images the manifest names. In the prepared card image: OpenSBI at 2048, kernel at 4096, device tree at 61440, extra files at 63488.</td></tr>
+</table>
+<p>The secure core cannot read card data directly. The application zone's DMA engine copies each block into
+the DDR3 and the secure core reads the DDR3, while the application core is in reset and nothing else can
+change that memory.</p>
+
+<h3>7.4 Refusals</h3>
+<table>
+<tr><th style="width:38%">Fault</th><th>Message on the secure console</th></tr>
+<tr><td>Payload changed</td><td><code>FSBL REFUSED: payload digest</code></td></tr>
+<tr><td>Signature or signed header field changed</td><td><code>FSBL REFUSED: signature</code></td></tr>
+<tr><td>Reserved bytes not zero</td><td><code>FSBL REFUSED: format</code></td></tr>
+<tr><td>Correctly signed, version below the floor</td><td><code>FSBL REFUSED: security version too old</code></td></tr>
+<tr><td>Signed with another key</td><td><code>FSBL REFUSED: signed with another key</code></td></tr>
+<tr><td>No manifest on the card</td><td><code>application image REFUSED: no manifest at block 384</code></td></tr>
+<tr><td>Manifest changed</td><td><code>application image REFUSED: manifest signature</code></td></tr>
+<tr><td>A Linux image changed</td><td><code>SHA-256 mismatch, image n</code></td></tr>
+</table>
+<p>In every case the application core stays in reset.</p>
+
+<h3>7.5 Build options</h3>
+<table>
+<tr><th style="width:24%">Option</th><th>Effect</th></tr>
+<tr><td><code>FW=rom</code></td><td>The secure core starts in the boot ROM of <code>sw/secure/boot</code>.</td></tr>
+<tr><td><code>JUMP_ROM=1</code></td><td>The application core's ROM only jumps to <code>0x8000_0000</code>. This is the secure boot as designed. Without it the application core loads the SD card by itself after release (development).</td></tr>
+<tr><td><code>ROM_UART_BOOT=1</code></td><td>The boot ROM first offers the console for about a second (<code>c1load.py</code>). An image from the console is checked exactly like one from the card. Set to 0 for a ROM that only reads the card.</td></tr>
+<tr><td><code>ROM_MIN_SECVER</code>, <code>C2_MIN_SECVER</code></td><td>Version floors of stage 1 and stage 2. Both are 1.</td></tr>
+<tr><td><code>C2_DEBUG=1</code> (token build)</td><td>Development: sets <code>C2_DEBUG_EN</code> so that JTAG can load Linux.</td></tr>
+<tr><td><code>BOARD=1|2</code> (token build)</td><td>Which development identity the token holds.</td></tr>
+</table>
+<div class="note">The signing key and the board identities in the tree are public development values.
+The version floors are constants because these boards have no storage that only the secure core can write.</div>
+
+<h2>8. Software</h2>
+<figure>{{dia:swstack}}
+<figcaption>Figure 9. Software on the two cores.</figcaption></figure>
+
+<h3>8.1 Token (secure core)</h3>
+<p>The PKCS #11 token of CSP-lite Demo V5, ported to this mailbox. Two session slots.</p>
+<table>
+<tr><th style="width:36%">PKCS #11 mechanism</th><th>Use</th></tr>
+<tr><td><code>CKM_ML_KEM_KEY_PAIR_GEN</code>, <code>CKM_ML_KEM</code></td><td>ML-KEM-1024 key pair, encapsulate, decapsulate</td></tr>
+<tr><td><code>CKM_ML_DSA</code></td><td>ML-DSA-44 sign and verify</td></tr>
+<tr><td><code>CKM_HKDF_DERIVE</code>, <code>CKM_HKDF_DATA</code></td><td>key derivation</td></tr>
+<tr><td><code>CKM_SHA256_HMAC</code></td><td>message authentication</td></tr>
+<tr><td><code>CKM_AES_GCM</code></td><td>AES-256-GCM by message (<code>C_EncryptMessage</code>, <code>C_DecryptMessage</code>)</td></tr>
+<tr><td><code>C_GenerateRandom</code></td><td>random bytes from the token's DRBG, seeded by the TRNG</td></tr>
+</table>
+
+<h3>8.2 Linux driver <code>c1mbx</code></h3>
+<p>Device <code>/dev/c1mbx</code>. One request is one ioctl; the driver copies the data through the shared
+window, starts the request and sleeps until the mailbox interrupt.</p>
+<table>
+<tr><th style="width:22%">ioctl</th><th>Meaning</th></tr>
+<tr><td><code>C1MBX_CALL</code></td><td>The whole request. Returns when the token has answered.</td></tr>
+<tr><td><code>C1MBX_SUBMIT</code></td><td>Starts a request and returns. The file descriptor becomes readable for <code>poll()</code> when the answer is there.</td></tr>
+<tr><td><code>C1MBX_COLLECT</code></td><td>Takes the answer of a submitted request, waiting at most a given time.</td></tr>
+</table>
+<ul>
+<li>Requests of different programs take turns.</li>
+<li>When a program exits or is killed, the driver closes the token sessions it left open.</li>
+<li>Counters: <code>/sys/module/c1mbx/parameters/{n_req,n_irq,n_stale,n_closed}</code>.</li>
+<li>While the driver is loaded, tools that use the mailbox through <code>/dev/mem</code> get no answers.</li>
+</ul>
+
+<h3>8.3 PKCS #11 library <code>libc1p11</code></h3>
+<ul>
+<li><code>libc1p11.so</code> is a PKCS #11 v3.2 module: a program loads it and gets the function lists from
+<code>C_GetFunctionList</code> (2.40) or <code>C_GetInterface</code> (3.0 and 3.2).</li>
+<li>34 of the 104 standard functions are implemented; the others answer
+<code>CKR_FUNCTION_NOT_SUPPORTED</code>. One slot, no PIN, one session for each process.</li>
+<li><code>libc1p11.a</code> is the same for static programs.</li>
+<li>Both use <code>/dev/c1mbx</code> when it exists and <code>/dev/mem</code> otherwise.</li>
+<li>Programs on this board must be built for RV64IMAC without floating point (<code>-march=rv64imac -mabi=lp64</code>).</li>
+</ul>
+
+<h3>8.4 Relay and video programs</h3>
+<figure>{{dia:demo}}
+<figcaption>Figure 10. Data path of the video demo.</figcaption></figure>
+<ul>
+<li><b>Handshake.</b> The two relays run the CX-SC v3 handshake of Demo V5 over TCP, once: ML-KEM-1024 key
+exchange, each side proves its identity with an ML-DSA-44 signature that the other checks against the pinned
+key of its peer, then HKDF derives the session keys. All key operations happen inside the tokens.</li>
+<li><b>Records.</b> Up to 4096 bytes of data, sealed with AES-256-GCM. On the link a record is an 8-byte
+header (<code>AA 55</code>, type, flags, sequence number, length), the ciphertext and the 16-byte tag.</li>
+<li><b>Refusal.</b> A record whose tag does not match ends the stream and the session; nothing of it is
+passed on.</li>
+<li><b>Limit.</b> One key serves 2<sup>24</sup> records. Key update inside a session is not wired in.</li>
+<li><b>Video frame</b> between a PC and its board: the text "CXVF", frame number (4 bytes), sender's clock in
+milliseconds (8), length (4), then a JPEG picture.</li>
+</ul>
+<table>
+<tr><th style="width:38%">Command</th><th>Role</th></tr>
+<tr><td><code>c1relay send &lt;pc port&gt; listen|connect ...</code></td><td>Board 1: takes plain data from PC 1, sends sealed records to board 2</td></tr>
+<tr><td><code>c1relay recv &lt;pc port&gt; listen|connect ...</code></td><td>Board 2: takes sealed records, gives plain data to PC 2</td></tr>
+<tr><td><code>c1relay loop &lt;port&gt;</code></td><td>One board alone, for measurement</td></tr>
+<tr><td><code>c1video.py send|recv &lt;board&gt;</code></td><td>The PC programs</td></tr>
+</table>
+
+<h2>9. Clocks, reset, debug and consoles</h2>
+<table>
+<tr><th style="width:24%">Item</th><th>Description</th></tr>
+<tr><td>Clock</td><td>One 50 MHz clock for both zones, derived from the DDR3 controller's clocking. The Ethernet interface has its own receive and transmit clocks.</td></tr>
+<tr><td>Reset</td><td>The secure zone leaves reset with the board. The application core stays in reset until <code>C2_RELEASE</code>. The secure zone's reset does not include the application core's debug reset.</td></tr>
+<tr><td>Debug</td><td>JTAG reaches only the application core's debug module, and only when <code>C2_DEBUG_EN</code> is set.</td></tr>
+<tr><td>Console, VC707</td><td>One USB UART (115200 baud) shared: the secure core's console until the application core is released, Linux's console afterwards. The secure console alone is also on pin AN31 (USER_SMA_GPIO_P).</td></tr>
+<tr><td>Console, Nexys Video</td><td>Linux on the board's USB UART. Secure console on Pmod JA: JA2 transmit, JA3 receive.</td></tr>
+<tr><td>Status pins, Nexys Video</td><td>Pmod JA7 <code>C2_RELEASE</code>, JA8 <code>APP_LOCK</code>, JA9 fatal alert, JA10 recoverable alert</td></tr>
+</table>
+
+<h2>10. FPGA implementation</h2>
+<p>Vivado 2018.2. Both builds meet timing at 50 MHz and keep all 16 ring oscillators.</p>
+<table>
+<tr><th style="width:28%">Resource</th><th class="n">VC707 (XC7VX485T)</th><th class="n">Nexys Video (XC7A200T)</th></tr>
+<tr><td>LUTs</td><td class="n">105,928 (34.9 %)</td><td class="n">96,060 (71.8 %)</td></tr>
+<tr><td>Flip-flops</td><td class="n">89,173 (14.7 %)</td><td class="n">81,458 (30.4 %)</td></tr>
+<tr><td>Block RAM tiles</td><td class="n">75 (7.3 %)</td><td class="n">74 (20.3 %)</td></tr>
+<tr><td>DSP blocks</td><td class="n">22</td><td class="n">22</td></tr>
+<tr><td>Setup slack at 50 MHz</td><td class="n">+0.112 ns</td><td class="n">+0.183 ns</td></tr>
+<tr><td>Ethernet interface</td><td class="n">SGMII</td><td class="n">RGMII</td></tr>
+<tr><td>Tested on the board</td><td class="n">yes</td><td class="n">no</td></tr>
+</table>
+<p>The secure zone alone (core, memories, TRNG, peripherals, mailbox) is 18,963 LUTs, 11,277 flip-flops and
+26 block RAMs.</p>
+
+<h2>11. Performance</h2>
+<p>Measured on the VC707 at 50 MHz unless stated.</p>
+<table>
+<tr><th style="width:50%">Measurement</th><th>Result</th></tr>
+<tr><td>AES-256-GCM on the secure core</td><td>53.7 cycles a byte</td></tr>
+<tr><td>AES-256-GCM through the token from Linux, 4 KB records</td><td>623 to 670 kB/s sealing, 626 to 685 kB/s opening</td></tr>
+<tr><td>Where the 6.1 ms of one 4 KB record go</td><td>4.4 ms AES-GCM, 0.8 ms copies and wipe on the secure core, 0.6 ms copies on the Linux side, 0.2 ms the rest</td></tr>
+<tr><td>Relay over Ethernet, one board sealing or opening</td><td>411 to 455 kB/s</td></tr>
+<tr><td>Handshake between two tokens</td><td>0.6 to 1.1 s</td></tr>
+<tr><td>Random numbers through the token</td><td>1.06 ms a request</td></tr>
+<tr><td>Cost of the kernel driver against polling through <code>/dev/mem</code></td><td>about 4 % lower rate</td></tr>
+<tr><td>TCP on the Linux core without cryptography</td><td>10.4 Mbit/s in, 9.2 Mbit/s out; an echo of 4 KB blocks 740 kB/s</td></tr>
+<tr><td>Video test pattern, 640x480 grayscale</td><td>23 frames/s, median delay 41 to 51 ms</td></tr>
+</table>
+<p>Over Ethernet the Linux core is the limit, not the token: it needs about 5.5 ms of processor time to take
+4 KB from TCP and send 4 KB on.</p>
+
+<h2>12. Verification</h2>
+<table>
+<tr><th style="width:34%">What</th><th>Result</th></tr>
+<tr><td>Mailbox, simulation</td><td>418 checks and 200,300 pointer-check points against a model, on 5 seeds</td></tr>
+<tr><td>Mailbox, formal</td><td>All properties of the core and of the two-port wrapper proven; 6 planted faults all found</td></tr>
+<tr><td>Secure core in its zone</td><td>13 of 13 directed tests; AES-256-GCM known answers</td></tr>
+<tr><td>Whole SoC, simulation</td><td>Application core gets correct answers through the mailbox; bad pointers and changed tags refused</td></tr>
+<tr><td>Secure boot, simulation</td><td>Whole chain accepted; a changed FSBL, manifest or image each refused with the application core in reset</td></tr>
+<tr><td>Regression of the no-Wishbone tree</td><td>673 tests, 0 failures</td></tr>
+<tr><td>VC707: boot ROM</td><td>Good image accepted; 7 kinds of bad image refused</td></tr>
+<tr><td>VC707: second stage</td><td>Refuses a card without a manifest. Accept path not yet run on a board.</td></tr>
+<tr><td>VC707: token from Linux</td><td>32 checks pass; 153-case sweep of record lengths and alignments, 0 wrong</td></tr>
+<tr><td>VC707: driver</td><td>Two programs at once correct; sessions of killed programs closed; module test of 24 checks passes</td></tr>
+<tr><td>VC707: relay and video</td><td>Data identical; a changed bit and a wrong peer refused; every video frame intact</td></tr>
+</table>
+
+<h2>13. Limitations</h2>
+<ul>
+<li>The Nexys Video build has not run on a board.</li>
+<li>The demo has not run on two real boards; a PC program has stood in for the second board.</li>
+<li>Secure boot from the SD card has run to the end in simulation only.</li>
+<li>Keys and identities are public development values. There is no key provisioning.</li>
+<li>Rollback floors are constants; there is no secure storage.</li>
+<li>The random number generator has no entropy assessment.</li>
+<li>No side-channel or fault-injection evaluation has been made of the countermeasures.</li>
+<li>The secure core has no debug module connected.</li>
+<li>The SD controller cannot write. Linux on the VC707 build does not see the SD slot.</li>
+<li>The device tree has no node for the mailbox and names 7 interrupt sources.</li>
+<li>Throughput over Ethernet is limited by the application core (16 KB caches, 50 MHz).</li>
+<li>No FIPS claim is made for any part.</li>
+</ul>
