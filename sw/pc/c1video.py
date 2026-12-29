@@ -7,7 +7,7 @@
 
   on PC2, first:   c1video.py recv <board 2 address> [port, default 15011]
   on PC1, then:    c1video.py send <board 1 address> [port, default 15011]
-                       [--source 0 | <video file> | test] [--size 640x480] [--quality 70]
+                       [--source 0 | <video file> | http://<camera>/stream.mjpg | test] [--size 640x480] [--quality 70]
                        [--color] [--rate 400] [--fps 30]
 
 The PCs see only plaintext frames on a TCP connection to their own board; the boards
@@ -66,8 +66,38 @@ class TestPattern:
         return img
 
 
+class MjpegHttp:
+    """an IP camera's MJPEG stream (http://host:port/path, multipart/x-mixed-replace); no OpenCV needed"""
+
+    def __init__(self, url):
+        import urllib.request
+        self.r = urllib.request.urlopen(url, timeout=10)
+        if "multipart" not in self.r.headers.get("Content-Type", ""):
+            raise SystemExit("%s is not an MJPEG stream (give the address of the stream itself, "
+                             "for example .../stream.mjpg)" % url)
+        self.buf = b""
+
+    def read(self):
+        import numpy as np
+        from PIL import Image
+        while True:
+            a = self.buf.find(b"\xff\xd8")
+            b = self.buf.find(b"\xff\xd9", a + 2) if a >= 0 else -1
+            if b >= 0:
+                jpg, self.buf = self.buf[a:b + 2], self.buf[b + 2:]
+                try:
+                    return True, np.asarray(Image.open(io.BytesIO(jpg)).convert("RGB"))[:, :, ::-1]
+                except OSError:
+                    continue
+            d = self.r.read1(65536)
+            if not d:
+                return False, None
+            self.buf += d
+
+
 class Grabber:
-    """camera number, video file or 'test', read in its own thread; latest() is the newest picture"""
+    """camera number, video file, MJPEG address or 'test', read in its own thread; latest() is the
+    newest picture"""
 
     def __init__(self, source, size):
         self.lock, self.frame, self.count, self.stop = threading.Lock(), None, 0, False
@@ -75,6 +105,8 @@ class Grabber:
         self.file_fps = 0.0
         if source == "test":
             self.pattern = TestPattern(*size)
+        elif source.startswith(("http://", "https://")):
+            self.cap = MjpegHttp(source)
         else:
             if cv2 is None:
                 raise SystemExit("a camera or a video file needs OpenCV (pip install opencv-python); "
@@ -325,7 +357,7 @@ def main():
     ps = sub.add_parser("send", help="PC1: camera to board 1")
     ps.add_argument("board")
     ps.add_argument("port", nargs="?", type=int, default=PORT)
-    ps.add_argument("--source", default="0", help="camera number, video file, or test (default 0)")
+    ps.add_argument("--source", default="0", help="camera number, video file, MJPEG address (http://...), or test (default 0)")
     ps.add_argument("--size", default="640x480")
     ps.add_argument("--quality", type=int, default=70)
     ps.add_argument("--color", action="store_true")
